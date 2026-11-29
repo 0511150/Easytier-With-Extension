@@ -240,6 +240,15 @@ public sealed class LinuxPackagingScriptTests : IDisposable
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
+        if (prependPath is not null)
+        {
+            // Git for Windows 的 bin\bash.exe 启动器会把 /usr/bin 等放回 PATH 最前面，从外面加的假命令（如 id）就失效了：
+            // 改为在 bash 里面把假命令目录放到 PATH 最前，再执行脚本
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add("PATH=\"$ET_FAKE_BIN:$PATH\"; export PATH; exec bash \"$@\"");
+            psi.ArgumentList.Add("bash");
+            psi.Environment["ET_FAKE_BIN"] = SecurityHardeningTests.ToBashPath(prependPath);
+        }
         psi.ArgumentList.Add(SecurityHardeningTests.ToBashPath(script));
         foreach (var a in args)
         {
@@ -255,11 +264,6 @@ public sealed class LinuxPackagingScriptTests : IDisposable
             {
                 psi.Environment[key] = value;
             }
-        }
-        if (prependPath is not null)
-        {
-            // Windows 上 Git Bash 启动时把 Windows 形式的 PATH 换成 POSIX 形式
-            psi.Environment["PATH"] = prependPath + Path.PathSeparator + (psi.Environment.TryGetValue("PATH", out var p) ? p : string.Empty);
         }
         using var proc = Process.Start(psi)!;
         proc.StandardInput.Close();
