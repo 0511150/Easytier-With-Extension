@@ -4,6 +4,22 @@ namespace MouseShare.Engine;
 
 public sealed record EngineState(bool Remote, string? TargetDevice, string? ControlledBy, string? ActiveDevice, string? ActiveMonitor);
 
+/// <summary>光标的精确位置：所在设备与显示器，以及在该显示器内的相对位置（0~1，左上为 0）。用于在排列图上画指针。</summary>
+public sealed record PointerPosition(string DeviceId, string MonitorId, double X, double Y)
+{
+    /// <summary>由显示器与其所属设备输入坐标系里的点换算（取像素中心，截到显示器范围内）。</summary>
+    public static PointerPosition FromPixel(PlacedMonitor m, int x, int y)
+    {
+        var p = m.Pixel;
+        double fx = p.W > 0 ? Math.Clamp((x - p.X + 0.5) / p.W, 0, 1) : 0.5;
+        double fy = p.H > 0 ? Math.Clamp((y - p.Y + 0.5) / p.H, 0, 1) : 0.5;
+        return new PointerPosition(m.DeviceId, m.MonitorId, fx, fy);
+    }
+
+    /// <summary>在排列（布局坐标）中的位置。</summary>
+    public (double X, double Y) ToLayout(LayoutRect layout) => (layout.X + X * layout.W, layout.Y + Y * layout.H);
+}
+
 /// <summary>
 /// 键鼠引擎（与平台无关的跨屏状态机），通过 <see cref="IInputCapture"/> / <see cref="IInputInjector"/> / <see cref="IIdentifyOverlay"/> 使用平台能力。
 /// <list type="bullet">
@@ -33,6 +49,7 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
     private volatile string? _activeMonitor;
     private volatile bool _resetTakeBack;
     private volatile bool _listenWanted;
+    private volatile PointerPosition? _pointer;
 
     // 仅输入线程访问
     private bool _remote;
@@ -60,6 +77,12 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
     public event Action? StateChanged;
 
     public EngineState Current => new(_remoteFlag, _stateTarget, _controlledBy, _activeDevice, _activeMonitor);
+
+    /// <summary>
+    /// 光标的精确位置（本机光标、控制其他设备时的远端光标、被控时对方注入的位置）；未监听且未被控时为 null。
+    /// 每次移动都会更新（不触发 <see cref="StateChanged"/>），界面按需轮询。
+    /// </summary>
+    public PointerPosition? Pointer => _pointer;
 
     /// <summary>全局监听是否已完整开启。</summary>
     public bool IsListening { get; private set; }
@@ -109,6 +132,7 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
                 _capture.StopListening();
                 IsListening = false;
                 _activeDevice = _activeMonitor = null;
+                if (_controlledBy is null) _pointer = null;
                 RaiseState();
             }
         });
@@ -165,6 +189,7 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
                 _resetTakeBack = true;
                 var (x, y) = Protocol.ReadPoint(payload);
                 _injector.MoveTo(x, y);
+                SetInjectedPointer(x, y);
                 RaiseState();
                 break;
             }
@@ -175,6 +200,7 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
             {
                 var (x, y) = Protocol.ReadPoint(payload);
                 _injector.MoveTo(x, y);
+                SetInjectedPointer(x, y);
                 break;
             }
             case MsgType.MouseButton when _controlledBy == from:
@@ -208,6 +234,8 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
     {
         if (_controlledBy != controller) return;
         _controlledBy = null;
+        // 没有监听时拿不到本机光标位置，不再显示对方最后注入的位置
+        if (!IsListening) _pointer = null;
         // 可能在捕获回调中调用：注入放到线程池，不在输入线程上注入
         ThreadPool.QueueUserWorkItem(_ => _injector.ReleaseAll());
         if (notify) _send(controller, Protocol.Frame(MsgType.TakeBack));
@@ -235,6 +263,7 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
         var m = snap?.LocalAtOrNearest(x, y);
         if (snap is null || m is null) return;
         SetActive(m);
+        _pointer = PointerPosition.FromPixel(m, x, y);
         if (!_enabled || _localButtons != 0 || _controlledBy is not null || !snap.HasRemote) return;
         TryLeaveLocal(snap, m, x, y);
     }
@@ -341,6 +370,7 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
         // 本机仍按着的键在离开前松开，否则本机程序会一直认为它们处于按下状态
         ReleaseLocalKeys();
         SetActive(to);
+        _pointer = PointerPosition.FromPixel(to, ex, ey);
         RaiseState();
         return true;
     }
@@ -412,6 +442,7 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
         if (ix == _lastSentX && iy == _lastSentY) return;
         _lastSentX = ix;
         _lastSentY = iy;
+        _pointer = PointerPosition.FromPixel(t, ix, iy);
         Send(t, Protocol.PointFrame(MsgType.MouseMove, ix, iy));
     }
 
@@ -432,6 +463,7 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
         _lastSentY = ey;
         _remoteButtons = 0;
         SetActive(to);
+        _pointer = PointerPosition.FromPixel(to, ex, ey);
         RaiseState();
     }
 
@@ -446,7 +478,11 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
         _remoteButtons = 0;
         _capture.ExitRemote(x, y);
         if (old is not null) _send(old.DeviceId, Protocol.Frame(MsgType.Leave));
-        if (_snapshot?.LocalAtOrNearest(x, y) is { } m) SetActive(m);
+        if (_snapshot?.LocalAtOrNearest(x, y) is { } m)
+        {
+            SetActive(m);
+            _pointer = PointerPosition.FromPixel(m, x, y);
+        }
         RaiseState();
     }
 
@@ -466,6 +502,12 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
         _localKeys.Clear();
         // 注入不在输入线程上进行（Windows 钩子线程要及时处理注入事件本身经过的钩子回调）
         ThreadPool.QueueUserWorkItem(_ => _injector.ReleaseKeys(keys));
+    }
+
+    /// <summary>被控时对方注入的光标位置（本机输入坐标）。</summary>
+    private void SetInjectedPointer(int x, int y)
+    {
+        if (_snapshot?.LocalAtOrNearest(x, y) is { } m) _pointer = PointerPosition.FromPixel(m, x, y);
     }
 
     private void SetActive(PlacedMonitor m)

@@ -46,4 +46,13 @@ public interface ICoreProcessHost : IAsyncDisposable
     string Description { get; }
 
     Task<ICoreProcess> StartAsync(CoreLaunchRequest request, CancellationToken ct = default);
+
+    /// <summary>
+    /// 提前准备启动环境：经特权助手启动时在此刻建立连接（弹出管理员授权），而不是等第一次启动网络。
+    /// 默认空操作（直接启动 / 常驻助手可直连）。失败时抛出异常，之后启动网络仍会重新尝试。
+    /// </summary>
+    Task PrepareAsync(CancellationToken ct = default) => Task.CompletedTask;
 }
+
+/// <summary><see cref="EasyTierManager.PrepareCoreHostAsync"/> 的结果：<see cref="Ready"/> 为 false 表示授权被拒绝或失败（应用继续可用）。</summary>
+public sealed record CoreHostPrepareResult(bool Ready, string Message);

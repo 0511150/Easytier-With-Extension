@@ -37,6 +37,8 @@ public sealed class DeclarativePluginRenderer
     private static readonly Color ControlBackground = Color.FromArgb(255, 42, 42, 48);
     private static readonly Color ControlBorder = Color.FromArgb(255, 58, 58, 68);
     private static readonly Color SuccessColor = Color.FromArgb(255, 16, 185, 129);
+    /// <summary>style: success 按钮底色（比 <see cref="SuccessColor"/> 深一些，白字更清楚）。</summary>
+    internal static readonly Color SuccessButtonColor = Color.FromArgb(255, 5, 150, 105);
     private static readonly Color WarningColor = Color.FromArgb(255, 245, 158, 11);
     private static readonly Color ErrorColor = Color.FromArgb(255, 239, 68, 68);
 
@@ -841,16 +843,13 @@ public sealed class DeclarativePluginRenderer
             btn.FontWeight = FontWeight.SemiBold;
         }
 
-        void ApplyButtonTheme(bool danger)
+        bool danger = item.Danger;
+        string? style = item.Style;
+        void ApplyButtonTheme()
         {
-            if (danger)
+            if (ButtonFill(danger, style, item.Primary) is { } fill)
             {
-                btn.Background = Brush(DangerColor);
-                btn.Foreground = Brush(Colors.White);
-            }
-            else if (item.Primary)
-            {
-                btn.Background = Brush(Accent);
+                btn.Background = Brush(fill);
                 btn.Foreground = Brush(Colors.White);
             }
             else
@@ -860,7 +859,7 @@ public sealed class DeclarativePluginRenderer
             }
         }
 
-        ApplyButtonTheme(item.Danger);
+        ApplyButtonTheme();
 
         btn.Click += async (_, _) => await RaiseAsync(pluginId, menuId, item.Key, "click", null);
         _updaters[item.Key] = v =>
@@ -875,11 +874,37 @@ public sealed class DeclarativePluginRenderer
                     label.Text = lbl.GetString() ?? item.Label;
                 if (v.TryGetProperty("disabled", out var dis))
                     btn.IsEnabled = dis.ValueKind != JsonValueKind.True;
+                bool restyle = false;
                 if (v.TryGetProperty("danger", out var dng))
-                    ApplyButtonTheme(dng.ValueKind == JsonValueKind.True);
+                {
+                    danger = dng.ValueKind == JsonValueKind.True;
+                    restyle = true;
+                }
+                if (v.TryGetProperty("style", out var sty))
+                {
+                    style = sty.ValueKind == JsonValueKind.String ? sty.GetString() : null;
+                    restyle = true;
+                }
+                if (restyle) ApplyButtonTheme();
             }
         };
         return btn;
+    }
+
+    /// <summary>
+    /// 按钮底色：<c>danger: true</c> 红色优先（旧插件只设 danger）；其次 <c>style</c>（success 绿色 / accent 蓝色 / danger 红色）；
+    /// 再次 primary 蓝色；都没有时为 null（主题默认样式）。未知的 style 按未设置处理。
+    /// </summary>
+    internal static Color? ButtonFill(bool danger, string? style, bool primary)
+    {
+        if (danger) return DangerColor;
+        return style switch
+        {
+            UiItemStyles.Success => SuccessButtonColor,
+            UiItemStyles.Accent => Accent,
+            UiItemStyles.Danger => DangerColor,
+            _ => primary ? Accent : null
+        };
     }
 
     private Control CreateButtonGroup(string pluginId, string menuId, UiItem item)

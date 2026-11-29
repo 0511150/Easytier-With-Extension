@@ -372,6 +372,7 @@ public sealed partial class MainWindow
             _ = ApplyRunOnStartupAsync(startupSwitch.IsChecked == true, showErrorDialog: true);
         };
         globalStack.Children.Add(OptionRow(GetAutoStartLabel(), startupSwitch, GetAutoStartDescription()));
+        globalStack.Children.Add(CreatePersistentPrivilegeRow());
 
         if (!OperatingSystem.IsWindows())
         {

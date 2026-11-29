@@ -1,3 +1,5 @@
+using ScreenShare.Media;
+
 namespace ScreenShare.Platform;
 
 /// <summary>界面提示的级别（对应声明式 UI alert 的 severity）。</summary>
@@ -44,6 +46,15 @@ public sealed record ScreenShareCapabilities
 
     public IReadOnlyList<PlatformNotice> Notices { get; init; } = [];
 
+    /// <summary>
+    /// 本机能硬件编码的格式（按 <see cref="VideoCodecs.Preference"/> 排序）。共享端据此与观众协商：先 H.265，不行再 H.264。
+    /// <see cref="CanShare"/> 为 true 时至少有一项。默认只有 H.265（未实现 H.264 的平台）。
+    /// </summary>
+    public IReadOnlyList<VideoCodec> EncodeCodecs { get; init; } = [VideoCodec.Hevc];
+
+    /// <summary>本机能硬件解码的格式（排序同上），随 hello 的 decoders 字段告诉共享端。<see cref="CanView"/> 为 true 时至少有一项。</summary>
+    public IReadOnlyList<VideoCodec> DecodeCodecs { get; init; } = [VideoCodec.Hevc];
+
     /// <summary>至少能共享屏幕或窗口之一。</summary>
     public bool CanShare => CanShareScreen || CanShareWindow;
 
@@ -65,7 +76,9 @@ public sealed record ScreenShareCapabilities
         AudioHint = message,
         RemoteControlHint = message,
         ViewHint = message,
-        Notices = [new PlatformNotice(NoticeSeverity.Warning, title, message)]
+        Notices = [new PlatformNotice(NoticeSeverity.Warning, title, message)],
+        EncodeCodecs = [],
+        DecodeCodecs = []
     };
 
     public bool Equals(ScreenShareCapabilities? other) =>
@@ -80,7 +93,9 @@ public sealed record ScreenShareCapabilities
         AudioHint == other.AudioHint &&
         RemoteControlHint == other.RemoteControlHint &&
         ViewHint == other.ViewHint &&
-        Notices.SequenceEqual(other.Notices);
+        Notices.SequenceEqual(other.Notices) &&
+        EncodeCodecs.SequenceEqual(other.EncodeCodecs) &&
+        DecodeCodecs.SequenceEqual(other.DecodeCodecs);
 
     public override int GetHashCode() =>
         HashCode.Combine(CanShareScreen, CanShareWindow, CanShareAudio, CanBeControlled, CanView, Notices.Count);

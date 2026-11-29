@@ -2,14 +2,14 @@
   <PropertyGroup>
     <!--
       三平台同一份代码，只用 .NET 跨平台 API（TCP 套接字；命名管道在 Linux / macOS 上由 .NET 映射为 Unix Domain Socket）。
-      不写死 RuntimeIdentifier：发布时用 -r win-x64 / win-arm64 / linux-x64 / osx-arm64 / osx-x64 指定平台。
+      不写死 RuntimeIdentifier：发布时用 -r win-x64 / win-arm64 / linux-x64 / linux-arm64 / osx-x64 / osx-arm64 指定平台。
       WinExe 在 Windows 上不弹控制台窗口，在 Linux / macOS 上等同 Exe。
     -->
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>PeerSpeedTest</AssemblyName>
     <RootNamespace>PeerSpeedTest</RootNamespace>
-    <Version>1.2.0</Version>
+    <Version>2.0.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

@@ -1,3 +1,4 @@
+using ScreenShare.Media;
 using ScreenShare.Streaming;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -14,7 +15,7 @@ public readonly record struct MediaProbeResult(bool Supported, string? Reason)
 }
 
 /// <summary>
-/// Windows 的 H.265 硬件编解码能力：能否共享取决于有没有可用的 HEVC 硬件编码器 MFT，能否观看取决于显卡的 HEVC Main D3D11 解码配置
+/// Windows 的 H.265 / H.264 硬件编解码能力：能否共享取决于有没有可用的 HEVC 硬件编码器 MFT，能否观看取决于显卡的 HEVC Main D3D11 解码配置
 /// 与系统 H.265 解码器能否接受 D3D11 设备。探测成功后在进程内缓存（避免每次进入页面都占用显卡编码会话），失败的结果下次重新探测
 /// （用户装好驱动 / HEVC 视频扩展后重新进入页面即可生效）。
 /// </summary>
@@ -23,37 +24,81 @@ public static class WindowsMediaCapabilities
     /// <summary>DXVA 解码配置 D3D11_DECODER_PROFILE_HEVC_VLD_MAIN（d3d11.h）。</summary>
     public static readonly Guid HevcMainDecoderProfile = new("5B11D51B-2F4C-4452-BCC3-09F2A1160CC0");
 
+    /// <summary>DXVA 解码配置 D3D11_DECODER_PROFILE_H264_VLD_NOFGT（d3d11.h，H.264 High 及以下的通用配置）。</summary>
+    public static readonly Guid H264DecoderProfile = new("1B81BE68-A0C7-11D3-B984-00C04F2E73C5");
+
     public const string NoEncoderReason = "未找到显卡的 H.265 硬件编码器，请确认显卡支持 H.265 编码并已安装显卡驱动。";
     public const string EncoderInitFailedReason = "显卡的 H.265 硬件编码器（{0}）无法启动，请更新显卡驱动后重试。";
     public const string NoVideoDeviceReason = "无法创建支持视频解码的 Direct3D 11 设备，请更新显卡驱动。";
     public const string NoHevcProfileReason = "显卡不支持 H.265（HEVC Main）硬件解码。";
     public const string NoHevcDecoderReason = "系统的 H.265 解码器不可用，请在 Microsoft Store 安装“HEVC 视频扩展”后重试。";
 
+    public const string NoH264EncoderReason = "未找到显卡的 H.264 硬件编码器，请确认显卡支持 H.264 编码并已安装显卡驱动。";
+    public const string H264EncoderInitFailedReason = "显卡的 H.264 硬件编码器（{0}）无法启动，请更新显卡驱动后重试。";
+    public const string NoH264ProfileReason = "显卡不支持 H.264 硬件解码。";
+    public const string NoH264DecoderReason = "系统的 H.264 解码器不可用。";
+
+    /// <summary>只能用 H.264 共享时的提示标题。</summary>
+    public const string H264ShareNoticeTitle = "将使用 H.264 共享";
+
+    public const string H264ShareNoticeMessage = "本机没有可用的 H.265 硬件编码器，共享时使用 H.264（同码率下画质略低）。";
+
+    /// <summary>只能用 H.264 观看时的提示标题。</summary>
+    public const string H264ViewNoticeTitle = "将使用 H.264 观看";
+
+    public const string H264ViewNoticeMessage = "本机不能硬解 H.265，共享端会为你切换到 H.264（同码率下画质略低）。";
+
+    public const string H264ViewNoticeInstallSuffix = "在 Microsoft Store 安装“HEVC 视频扩展”后即可使用 H.265。";
+
+    /// <summary>H.265 与 H.264 都不能硬解时的开头（后接各自原因）。</summary>
+    public const string NoAnyHardwareDecoderMessage = "本机不支持 H.265 / H.264 硬件解码，无法观看。";
+
     /// <summary>码流分辨率超出显卡 H.265 硬解上限时观看端断开的提示（{0} × {1} 为码流尺寸）。</summary>
     public const string DecoderSizeUnsupportedMessage = "显卡的 H.265 硬件解码不支持 {0}x{1} 的画面，已断开。请让共享端选择较低的分辨率后重新观看。";
 
+    /// <summary>H.264 版本的 <see cref="DecoderSizeUnsupportedMessage"/>。</summary>
+    public const string H264DecoderSizeUnsupportedMessage = "显卡的 H.264 硬件解码不支持 {0}x{1} 的画面，已断开。请让共享端选择较低的分辨率后重新观看。";
+
+    public static string DecoderSizeUnsupportedMessageFor(VideoCodec codec) =>
+        codec == VideoCodec.H264 ? H264DecoderSizeUnsupportedMessage : DecoderSizeUnsupportedMessage;
+
+    /// <summary>指定格式的 DXVA 解码配置。</summary>
+    public static Guid DecoderProfileOf(VideoCodec codec) => codec == VideoCodec.H264 ? H264DecoderProfile : HevcMainDecoderProfile;
+
     private static volatile bool _encoderConfirmed;
     private static volatile bool _decoderConfirmed;
+    private static volatile bool _h264EncoderConfirmed;
+    private static volatile bool _h264DecoderConfirmed;
 
     /// <summary>
     /// 能否共享：枚举 HEVC 硬件编码器 MFT（没有就不必再试），首次还会实际创建一个 640×360 的编码器确认能启动。不抛异常。
     /// </summary>
-    public static MediaProbeResult ProbeHevcEncoder()
+    public static MediaProbeResult ProbeHevcEncoder() => ProbeEncoder(VideoCodec.Hevc);
+
+    /// <summary>H.264 版本的 <see cref="ProbeHevcEncoder"/>。</summary>
+    public static MediaProbeResult ProbeH264Encoder() => ProbeEncoder(VideoCodec.H264);
+
+    private static MediaProbeResult ProbeEncoder(VideoCodec codec)
     {
+        bool h264 = codec == VideoCodec.H264;
+        string noEncoder = h264 ? NoH264EncoderReason : NoEncoderReason;
         try
         {
-            var encoders = MfVideoEncoder.EnumerateHardwareEncoders();
-            if (encoders.Count == 0) return MediaProbeResult.Fail(NoEncoderReason);
-            if (_encoderConfirmed) return MediaProbeResult.Ok;
+            var encoders = MfVideoEncoder.EnumerateHardwareEncoders(codec);
+            if (encoders.Count == 0) return MediaProbeResult.Fail(noEncoder);
+            if (h264 ? _h264EncoderConfirmed : _encoderConfirmed) return MediaProbeResult.Ok;
 
-            using var encoder = MfVideoEncoder.TryCreate(640, 360, 30, VideoBitrates.Default, static (_, _) => { });
-            if (encoder is null) return MediaProbeResult.Fail(string.Format(EncoderInitFailedReason, encoders[0]));
-            _encoderConfirmed = true;
+            using var encoder = MfVideoEncoder.TryCreate(640, 360, 30, VideoBitrates.Default, static (_, _) => { }, codec);
+            if (encoder is null)
+            {
+                return MediaProbeResult.Fail(string.Format(h264 ? H264EncoderInitFailedReason : EncoderInitFailedReason, encoders[0]));
+            }
+            if (h264) _h264EncoderConfirmed = true; else _encoderConfirmed = true;
             return MediaProbeResult.Ok;
         }
         catch
         {
-            return MediaProbeResult.Fail(NoEncoderReason);
+            return MediaProbeResult.Fail(noEncoder);
         }
     }
 
@@ -61,9 +106,15 @@ public static class WindowsMediaCapabilities
     /// 能否观看：建一个带视频支持的 D3D11 设备，确认显卡有 HEVC Main 解码配置（且能输出、采样 NV12），
     /// 再确认系统 H.265 解码器接受该设备（<see cref="MfVideoDecoder.ProbeD3D11"/>）。不抛异常。
     /// </summary>
-    public static MediaProbeResult ProbeHevcDecoder()
+    public static MediaProbeResult ProbeHevcDecoder() => ProbeDecoder(VideoCodec.Hevc);
+
+    /// <summary>H.264 版本的 <see cref="ProbeHevcDecoder"/>（DXVA H.264 配置 + 系统自带的 H.264 解码器）。</summary>
+    public static MediaProbeResult ProbeH264Decoder() => ProbeDecoder(VideoCodec.H264);
+
+    private static MediaProbeResult ProbeDecoder(VideoCodec codec)
     {
-        if (_decoderConfirmed) return MediaProbeResult.Ok;
+        bool h264 = codec == VideoCodec.H264;
+        if (h264 ? _h264DecoderConfirmed : _decoderConfirmed) return MediaProbeResult.Ok;
         try
         {
             if (D3D11.D3D11CreateDevice(
@@ -81,16 +132,16 @@ public static class WindowsMediaCapabilities
                 {
                     multithread?.SetMultithreadProtected(true);
                 }
-                if (!DeviceSupportsDecoderProfile(device, HevcMainDecoderProfile) || !CanSampleNv12(device))
+                if (!DeviceSupportsDecoderProfile(device, DecoderProfileOf(codec)) || !CanSampleNv12(device))
                 {
-                    return MediaProbeResult.Fail(NoHevcProfileReason);
+                    return MediaProbeResult.Fail(h264 ? NoH264ProfileReason : NoHevcProfileReason);
                 }
-                if (!MfVideoDecoder.ProbeD3D11(device.NativePointer))
+                if (!MfVideoDecoder.ProbeD3D11(device.NativePointer, codec))
                 {
-                    return MediaProbeResult.Fail(NoHevcDecoderReason);
+                    return MediaProbeResult.Fail(h264 ? NoH264DecoderReason : NoHevcDecoderReason);
                 }
             }
-            _decoderConfirmed = true;
+            if (h264) _h264DecoderConfirmed = true; else _decoderConfirmed = true;
             return MediaProbeResult.Ok;
         }
         catch
@@ -99,26 +150,71 @@ public static class WindowsMediaCapabilities
         }
     }
 
-    /// <summary>纯函数：由两项探测结果生成平台能力（声音、远控在 Windows 上总是可用）。</summary>
-    public static ScreenShareCapabilities Build(MediaProbeResult encoder, MediaProbeResult decoder)
+    /// <summary>纯函数：只有 H.265 探测结果时的便捷重载（H.264 视为不可用）。</summary>
+    public static ScreenShareCapabilities Build(MediaProbeResult encoder, MediaProbeResult decoder) =>
+        Build(encoder, decoder, MediaProbeResult.Fail(NoH264EncoderReason), MediaProbeResult.Fail(NoH264DecoderReason));
+
+    /// <summary>
+    /// 纯函数：由四项探测结果生成平台能力（声音、远控在 Windows 上总是可用）。
+    /// 编码 / 解码格式列表按 H.265、H.264 排序；任一格式可用即可共享 / 观看。
+    /// </summary>
+    public static ScreenShareCapabilities Build(
+        MediaProbeResult hevcEncoder, MediaProbeResult hevcDecoder, MediaProbeResult h264Encoder, MediaProbeResult h264Decoder)
     {
-        string? shareHint = encoder.Supported ? null : VideoEncoderPolicy.NoHardwareEncoderMessage + (encoder.Reason ?? string.Empty);
-        string? viewHint = decoder.Supported ? null : ScreenShareProtocol.NoHardwareDecoderMessage + (decoder.Reason ?? string.Empty);
+        var encodeCodecs = new List<VideoCodec>();
+        if (hevcEncoder.Supported) encodeCodecs.Add(VideoCodec.Hevc);
+        if (h264Encoder.Supported) encodeCodecs.Add(VideoCodec.H264);
+        var decodeCodecs = new List<VideoCodec>();
+        if (hevcDecoder.Supported) decodeCodecs.Add(VideoCodec.Hevc);
+        if (h264Decoder.Supported) decodeCodecs.Add(VideoCodec.H264);
+        bool canShare = encodeCodecs.Count > 0;
+        bool canView = decodeCodecs.Count > 0;
+
+        string? shareHint = null;
+        if (!canShare)
+        {
+            shareHint = VideoEncoderPolicy.NoAnyHardwareEncoderMessage + (hevcEncoder.Reason ?? string.Empty) + (h264Encoder.Reason ?? string.Empty);
+        }
+        string? viewHint = null;
+        if (!canView)
+        {
+            viewHint = NoAnyHardwareDecoderMessage + (hevcDecoder.Reason ?? string.Empty) + (h264Decoder.Reason ?? string.Empty);
+        }
+
+        var notices = new List<PlatformNotice>();
+        if (!hevcEncoder.Supported && h264Encoder.Supported)
+        {
+            notices.Add(new PlatformNotice(NoticeSeverity.Info, H264ShareNoticeTitle, H264ShareNoticeMessage));
+        }
+        if (!hevcDecoder.Supported && h264Decoder.Supported)
+        {
+            string message = H264ViewNoticeMessage;
+            if (hevcDecoder.Reason == NoHevcDecoderReason) message += H264ViewNoticeInstallSuffix;
+            notices.Add(new PlatformNotice(NoticeSeverity.Info, H264ViewNoticeTitle, message));
+        }
+
         return new ScreenShareCapabilities
         {
-            CanShareScreen = encoder.Supported,
-            CanShareWindow = encoder.Supported,
+            CanShareScreen = canShare,
+            CanShareWindow = canShare,
             CanShareAudio = true,
             CanBeControlled = true,
-            CanView = decoder.Supported,
+            CanView = canView,
             ScreenShareHint = shareHint,
             WindowShareHint = shareHint,
-            ViewHint = viewHint
+            ViewHint = viewHint,
+            Notices = notices,
+            EncodeCodecs = encodeCodecs,
+            DecodeCodecs = decodeCodecs
         };
     }
 
     /// <summary>共享失败时的完整提示（<see cref="VideoEncoderPolicy.NoHardwareEncoderMessage"/> + 原因）。</summary>
     public static string EncoderUnavailableMessage(string? reason) => VideoEncoderPolicy.NoHardwareEncoderMessage + (reason ?? string.Empty);
+
+    /// <summary>指定格式的共享失败提示（<see cref="VideoEncoderPolicy.NoHardwareEncoderMessageFor"/> + 原因）。</summary>
+    public static string EncoderUnavailableMessage(VideoCodec codec, string? reason) =>
+        VideoEncoderPolicy.NoHardwareEncoderMessageFor(codec) + (reason ?? string.Empty);
 
     /// <summary>显卡是否有该 DXVA 解码配置且能输出 NV12（ID3D11VideoDevice 查询）。</summary>
     public static bool DeviceSupportsDecoderProfile(ID3D11Device device, Guid profile)

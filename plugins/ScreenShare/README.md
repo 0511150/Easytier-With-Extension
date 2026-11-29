@@ -4,7 +4,7 @@
 
 ## 安装方式
 
-本插件采用与主程序分离的分发方式，在 `EasyTier with Extension` 客户端左侧 **插件中心** 中即可直接下载安装与更新（需主程序版本 `>= 2.0.0`）。插件中心会按本机系统下载对应的安装包（`win-x64`、`win-arm64`、`linux-x64`、`osx-arm64`、`osx-x64`）。Windows ARM64 上使用原生 ARM64 版，硬件编解码同样依赖显卡驱动提供的 H.265 编码器 / 解码器。
+本插件采用与主程序分离的分发方式，在 `EasyTier with Extension` 客户端左侧 **插件中心** 中即可直接下载安装与更新（需主程序版本 `>= 2.0.0`）。插件中心会按本机系统下载对应的安装包（`win-x64`、`win-arm64`、`linux-x64`、`linux-arm64`、`osx-x64`、`osx-arm64`）。Windows ARM64 上使用原生 ARM64 版，硬件编解码同样依赖显卡驱动提供的 H.265（或备用的 H.264）编码器 / 解码器。
 
 > 2.0 的网络协议与 1.x 不兼容：共享端与观看端都需要升级到 2.0 或更高版本。连到旧版本时会提示“对方的屏幕共享插件版本过旧”。
 
@@ -21,11 +21,12 @@
    - **帧率**（共享端设置）：`15 FPS`、`30 FPS`（默认）、`60 FPS`。
    - **码率**（观看端工具栏选择）：`2`、`4`、`8`、`12`、`16`、`20 Mbps`。每次开始共享从 `8 Mbps` 起步；任何一位观众在工具栏的“码率”下拉里选择后实时生效（不会断开观众，最后一次选择为准），全部观众的工具栏同步显示当前码率，共享端状态行也会显示，如“共享中 · 1920x1080@30fps · 8 Mbps · 观众 2 人 · H.265 硬件编码”。
    - 共享端的编码器没能换到新码率时（显卡不支持运行中改码率、按新码率重建也失败），继续按原码率共享，工具栏与状态行会改回实际生效的码率。
-4. **只用 H.265 硬件编解码**
-   - 共享端只用显卡的 H.265 硬件编码器，观看端只用硬件解码，不再使用 H.264 或软件编解码（避免占满 CPU、画面卡顿）。
-   - 本机没有可用的 H.265 硬件编码器时无法共享（仍可观看）；不支持 H.265 硬件解码时无法观看。设置页的“本机能力”分别显示能否共享（硬件编码）与能否观看（硬件解码）及原因。
-   - 观看中硬件解码器出错时自动重建（最多 3 次），仍失败则断开并提示“H.265 硬件解码失败，已断开。”。网络丢包严重、关键帧迟迟收不全时不算解码器出错：画面停在最后一帧，状态栏提示“网络丢包较多，正在等待关键帧”，收到关键帧后自动恢复。
-   - 共享端的分辨率超出观看端显卡的 H.265 硬解上限时（如部分显卡最高只支持 4096×2304，看不了 3840×2400），Windows 观看端会断开并说明原因，请共享端改用较低的分辨率。
+4. **H.265 硬件编解码优先，H.264 硬件编解码备用**
+   - 只用显卡的硬件编码器 / 硬件解码，不使用软件编解码（避免占满 CPU、画面卡顿）。首选 H.265；共享端没有 H.265 硬件编码器、H.265 编码器无法启动，或有观看者不能硬解 H.265 时，**整场改用 H.264**（共享端只有一路编码，所有观看者收同一路码流）。
+   - 改用 H.264 时共享端状态行与观看端状态栏都会说明原因，如“乙 不支持 H.265 硬件解码，整场改用 H.264（同码率下画质略低）。”；这位观看者离开后自动恢复 H.265 并提示“已恢复 H.265。”。
+   - 两种格式都没有硬件编码器时无法共享（仍可观看）；两种都不能硬解时无法观看。新观看者与在场观看者没有共同能硬解的格式时（例如在场的是只支持 H.265 的 2.0.0 观看端，而新观看者只能解 H.264），共享端会拒绝新观看者并说明原因。设置页的“本机能力”分别显示能否共享 / 观看、用的是哪种格式及原因。
+   - 观看中硬件解码器出错时自动重建（最多 3 次），仍失败则断开并提示“H.265 硬件解码失败，已断开。”（或 H.264）。网络丢包严重、关键帧迟迟收不全时不算解码器出错：画面停在最后一帧，状态栏提示“网络丢包较多，正在等待关键帧”，收到关键帧后自动恢复。
+   - 共享端的分辨率超出观看端显卡的硬解上限时（如部分显卡 H.265 最高只支持 4096×2304，看不了 3840×2400），Windows 观看端会断开并说明原因，请共享端改用较低的分辨率。
 5. **使用主控端鼠标（远控）**
    - 共享画面里不画入光标，光标位置与形状单独传输：正在远控的一方在画面上看到的是自己的鼠标，形状跟随对方（文本 I 形、调整大小箭头等），跟手性更好；只看不控的观众在画面上看到叠加绘制的对方光标。光标形状随画面一起缩放，相对画面内容的大小与共享端屏幕上一致。
    - 共享端取不到光标时（见下方“各平台说明”），观众看不到对方光标，远控时画面上显示本机的默认箭头。
@@ -38,13 +39,13 @@
    - 默认开启 **共享声音**（Opus 编码同步传输）。
    - 开启共享后自动生效到当前所有已连接的 EasyTier 虚拟网络，同网络内运行本插件的节点可在上方列表直接点击 **观看** 或 **远控**。
 
-## H.265 硬件编解码要求
+## 硬件编解码要求（H.265 优先，H.264 备用）
 
 | 平台 | 共享（硬件编码） | 观看（硬件解码） |
 | --- | --- | --- |
-| Windows 10 / 11 | 显卡驱动提供的 H.265 编码器（Media Foundation：NVIDIA NVENC、Intel Quick Sync、AMD AMF），一般需要 NVIDIA GTX 950 / Intel 第 6 代酷睿 / AMD RX 400 系列或更新的显卡，并安装显卡厂商的最新驱动 | D3D11（DXVA）HEVC Main 硬件解码，同样需要较新的显卡与驱动；另外需要系统的 H.265 解码器：在 Microsoft Store 安装 **“HEVC 视频扩展”**（没有安装时只升级显卡驱动无法观看，“本机能力”会提示） |
-| Linux（X11） | ffmpeg 的 `hevc_vaapi`（Intel / AMD，需要 VA-API 驱动与 `/dev/dri/renderD*` 访问权限）、`hevc_nvenc`（NVIDIA；ffmpeg 4.3 起用 `-preset p1 -tune ull`，更早的版本自动改用 `-preset llhp`）或 `hevc_qsv` | ffmpeg 的 VAAPI 或 CUDA（NVDEC）硬件解码 |
-| macOS | ffmpeg 的 `hevc_videotoolbox`（不允许退回软件编码） | ffmpeg 的 VideoToolbox 硬件解码（Apple 芯片与 2017 年后的大部分 Intel Mac 支持） |
+| Windows 10 / 11 | 显卡驱动提供的 H.265 编码器（Media Foundation：NVIDIA NVENC、Intel Quick Sync、AMD AMF），一般需要 NVIDIA GTX 950 / Intel 第 6 代酷睿 / AMD RX 400 系列或更新的显卡，并安装显卡厂商的最新驱动 | D3D11（DXVA）硬件解码，同样需要较新的显卡与驱动。H.265 还需要系统的 H.265 解码器：在 Microsoft Store 安装 **“HEVC 视频扩展”**；没有安装时用系统自带的 H.264 解码器观看（共享端会为你整场改用 H.264，“本机能力”会提示） |
+| Linux（X11） | ffmpeg 的 `hevc_vaapi` / `h264_vaapi`（Intel / AMD，需要 VA-API 驱动与 `/dev/dri/renderD*` 访问权限）、`hevc_nvenc` / `h264_nvenc`（NVIDIA；ffmpeg 4.3 起用 `-preset p1 -tune ull`，更早的版本自动改用 `-preset llhp`）或 `hevc_qsv` / `h264_qsv` | ffmpeg 的 VAAPI 或 CUDA（NVDEC）硬件解码（H.265 或 H.264） |
+| macOS | ffmpeg 的 `hevc_videotoolbox` / `h264_videotoolbox`（不允许退回软件编码） | ffmpeg 的 VideoToolbox 硬件解码（Apple 芯片与 2017 年后的大部分 Intel Mac 支持） |
 
 - **Linux 显卡驱动**：Intel 显卡安装 `intel-media-va-driver` 与 `libva2`（较老的显卡用 `i965-va-driver`）；AMD 显卡安装 `mesa-va-drivers`；NVIDIA 显卡安装官方专有驱动，并使用带 NVENC / CUDA 支持的 ffmpeg。Fedora 需从 RPM Fusion 安装 `intel-media-driver` 或 `mesa-va-drivers-freeworld`。可用 `vainfo` 查看显卡是否支持 HEVC。
 - Linux / macOS 的硬件编解码都通过系统安装的 ffmpeg 完成，Windows 通过 Media Foundation 与 D3D11 完成。插件启动时会实际试一次硬件编码 / 解码，之后每次进入页面只重新测试失败的项（已确认可用的项不再重测；Linux / macOS 两次测试至少间隔 10 秒），结果显示在设置页的“本机能力”里。装好驱动、ffmpeg 或 HEVC 视频扩展后重新进入页面即可生效。
@@ -55,13 +56,13 @@
 | 功能 | Windows 10 / 11 | Linux（X11 会话） | macOS |
 | --- | --- | --- | --- |
 | 共享内容 | 屏幕、程序窗口（WGC，失败时 DXGI 桌面复制） | 屏幕、程序窗口（ffmpeg `x11grab`，按窗口所在的屏幕区域采集） | 只能共享整块屏幕（ffmpeg `avfoundation`） |
-| 编码 | Media Foundation H.265 硬件编码 | ffmpeg H.265 硬件编码（VAAPI / NVENC / QSV） | ffmpeg `hevc_videotoolbox` |
+| 编码 | Media Foundation H.265 / H.264 硬件编码 | ffmpeg H.265 / H.264 硬件编码（VAAPI / NVENC / QSV） | ffmpeg `hevc_videotoolbox` / `h264_videotoolbox` |
 | 观看 | D3D11 硬件解码，子窗口嵌入 | ffmpeg 硬件解码 + 共享内存画面 | ffmpeg 硬件解码 + 共享内存画面 |
 | 远端光标（共享端取光标，采集画面都不含光标） | `GetCursorInfo` | X11 XFIXES 扩展（需要 `libXfixes`）；Wayland 下取不到 | AppKit `NSCursor` |
 | 系统声音 | WASAPI 回环 | PulseAudio / PipeWire 监听源 | 需要安装 BlackHole 等虚拟声卡并把系统输出设为它 |
 | 被远控 | SendInput | XTest | CGEvent（需辅助功能权限） |
 
-- **Linux / macOS 依赖系统安装的 ffmpeg**（屏幕采集、编解码与声音都通过它完成）。插件页面顶部会提示缺少的依赖，安装后重新进入页面即可生效：
+- **Linux / macOS 依赖系统安装的 ffmpeg**（屏幕采集、编解码与声音都通过它完成）。设置页会列出缺少的组件（ffmpeg、显卡的 VA-API 驱动、render / video 用户组权限、X11 扩展库），点“一键安装”即可：Linux 按发行版用 apt / dnf / zypper / pacman 安装，只弹一次系统授权窗口（加入用户组需注销重新登录后生效）；macOS 用 Homebrew 安装（需要先装好 Homebrew）。NVIDIA 专有驱动和 Fedora 的完整版 ffmpeg（RPM Fusion）不能自动安装，会给出说明。也可以手动安装：
   - Ubuntu / Debian：`sudo apt install ffmpeg`
   - Fedora：`sudo dnf install ffmpeg`（需先启用 RPM Fusion）
   - macOS：`brew install ffmpeg`（Homebrew 安装在 `/opt/homebrew/bin` 或 `/usr/local/bin`，插件会自动查找；也可用环境变量 `EASYTIER_FFMPEG` 指定 ffmpeg 的完整路径）
@@ -78,4 +79,4 @@
 ## 网络端口与协议
 
 - `TCP 39600`：控制信令（按行 JSON，协议版本 `proto = 2`：握手、码率、光标位置与形状、静音、远控申请与键鼠事件）
-- `UDP 39601`：H.265 视频分片（包类型 `0x03`）与 Opus 音频（包类型 `0x02`）
+- `UDP 39601`：视频分片（H.265 包类型 `0x03`，H.264 包类型 `0x04`）与 Opus 音频（包类型 `0x02`）

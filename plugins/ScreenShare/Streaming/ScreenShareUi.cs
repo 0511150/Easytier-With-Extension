@@ -1,6 +1,7 @@
 using System.Text.Json;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
+using ScreenShare.Media;
 using ScreenShare.Platform;
 
 namespace ScreenShare.Streaming;
@@ -48,21 +49,48 @@ public static class ScreenShareUi
     /// <summary>“独立窗口”按钮文字：未弹出时“独立窗口”，弹出后“收回到页面”。</summary>
     public static string PopoutButtonLabel(bool poppedOut) => poppedOut ? "收回到页面" : "独立窗口";
 
-    /// <summary>设置页“本机能力”：分别说明能否共享（H.265 硬件编码）与能否观看（H.265 硬件解码）。</summary>
+    /// <summary>
+    /// 设置页“本机能力”：只列出有问题的项（都正常时为空，页面不显示这一块），每项一行。
+    /// 不能共享 / 观看时取原因的第一句；只能用 H.264 时注明“仅 H.264”。
+    /// </summary>
     public static List<Dictionary<string, string>> CapabilityEntries(ScreenShareCapabilities caps)
     {
         ArgumentNullException.ThrowIfNull(caps);
-        string share = caps.CanShare
-            ? "可以共享"
-            : $"无法共享：{caps.ScreenShareHint ?? caps.WindowShareHint ?? VideoEncoderPolicy.NoHardwareEncoderMessage}";
-        string view = caps.CanView
-            ? "可以观看"
-            : $"无法观看：{caps.ViewHint ?? ScreenShareProtocol.NoHardwareDecoderMessage}";
-        return
-        [
-            new() { ["label"] = "共享（H.265 硬件编码）", ["value"] = share },
-            new() { ["label"] = "观看（H.265 硬件解码）", ["value"] = view }
-        ];
+        var entries = new List<Dictionary<string, string>>();
+        if (!caps.CanShare)
+        {
+            entries.Add(Entry("共享", "无法共享：" + OneLine(caps.ScreenShareHint ?? caps.WindowShareHint ?? VideoEncoderPolicy.NoAnyHardwareEncoderMessage)));
+        }
+        else if (!caps.EncodeCodecs.Contains(VideoCodec.Hevc) && caps.EncodeCodecs.Contains(VideoCodec.H264))
+        {
+            entries.Add(Entry("共享", "仅支持 H.264 硬件编码（画质略低）"));
+        }
+        if (!caps.CanView)
+        {
+            entries.Add(Entry("观看", "无法观看：" + OneLine(caps.ViewHint ?? ScreenShareProtocol.NoHardwareDecoderMessage)));
+        }
+        else if (!caps.DecodeCodecs.Contains(VideoCodec.Hevc) && caps.DecodeCodecs.Contains(VideoCodec.H264))
+        {
+            entries.Add(Entry("观看", "仅支持 H.264 硬件解码"));
+        }
+        return entries;
+
+        static Dictionary<string, string> Entry(string label, string value) => new() { ["label"] = label, ["value"] = value };
+    }
+
+    /// <summary>
+    /// 长说明压成一行：取第一句（到“。”或换行），去掉重复的结论（“，无法共享屏幕（仍可观看）”“，无法观看”）。
+    /// </summary>
+    public static string OneLine(string text)
+    {
+        var s = text.Trim();
+        int end = s.IndexOfAny(['。', '\n', '\r']);
+        if (end > 0) s = s[..end];
+        foreach (var tail in new[] { "，无法共享屏幕（仍可观看）", "，无法共享屏幕", "，无法观看" })
+        {
+            if (s.EndsWith(tail, StringComparison.Ordinal)) s = s[..^tail.Length];
+        }
+        return s.TrimEnd('，', '；', ' ');
     }
 
     /// <summary>

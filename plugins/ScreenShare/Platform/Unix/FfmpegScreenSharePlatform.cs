@@ -1,10 +1,10 @@
 namespace ScreenShare.Platform.Unix;
 
 /// <summary>
-/// Linux / macOS 平台实现的公共基类：视频编码（<see cref="FfmpegVideoStreamer"/>，只用 H.265 硬件编码）、硬件解码与 shared_memory 呈现
+/// Linux / macOS 平台实现的公共基类：视频编码（<see cref="FfmpegVideoStreamer"/>，只用 H.265 / H.264 硬件编码）、硬件解码与 shared_memory 呈现
 /// （<see cref="FfmpegVideoViewer"/>，含远端光标与双击）、声音采集 / 播放（<see cref="FfmpegAudioCapturer"/> / <see cref="FfmpegOpusAudioPlayer"/>）都已在这里接好。
 /// 派生类只提供平台相关的部分：选源、采集参数（<see cref="CaptureBackend"/>）、键鼠注入、光标采样（<see cref="CursorSource"/>）、
-/// 声音设备参数、H.265 硬件解码方式与能力描述。
+/// 声音设备参数、H.265 / H.264 硬件解码方式与能力描述。
 /// </summary>
 public abstract class FfmpegScreenSharePlatform : IScreenSharePlatform
 {
@@ -30,7 +30,7 @@ public abstract class FfmpegScreenSharePlatform : IScreenSharePlatform
 
     /// <summary>
     /// 探测能力（在后台线程调用）。实现应先 <c>Toolchain.Refresh()</c>，缺少 ffmpeg 时用
-    /// <see cref="UnixDependencyHints.FfmpegMissingNotice"/>；没有 H.265 硬件编码器时不能共享、没有 H.265 硬件解码时不能观看，
+    /// <see cref="UnixDependencyHints.FfmpegMissingNotice"/>；没有 H.265 / H.264 硬件编码器时不能共享、没有 H.265 / H.264 硬件解码时不能观看（<see cref="ScreenShareCapabilities.EncodeCodecs"/> / <see cref="ScreenShareCapabilities.DecodeCodecs"/>），
     /// Wayland、权限等限制同样以 hint + notice 说明。
     /// </summary>
     public abstract ScreenShareCapabilities GetCapabilities();
@@ -42,7 +42,7 @@ public abstract class FfmpegScreenSharePlatform : IScreenSharePlatform
     protected abstract IReadOnlyList<string>? GetAudioPlaybackOutputArgs(FfmpegInfo ffmpeg);
 
     /// <summary>
-    /// H.265 硬件解码方式（观看端每次连接前调用，可以较慢，实现自行缓存）；没有可用硬件解码时返回 <see cref="FfmpegDecoderOptions.None"/>。
+    /// H.265 / H.264 硬件解码方式（观看端每次连接前调用，可以较慢，实现自行缓存）；没有可用硬件解码时返回 <see cref="FfmpegDecoderOptions.None"/>。
     /// </summary>
     protected abstract FfmpegDecoderOptions GetDecoderOptions(FfmpegInfo ffmpeg);
 

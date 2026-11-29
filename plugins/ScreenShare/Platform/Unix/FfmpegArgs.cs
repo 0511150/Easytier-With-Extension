@@ -4,7 +4,7 @@ using ScreenShare.Media;
 namespace ScreenShare.Platform.Unix;
 
 /// <summary>
-/// 一种 ffmpeg H.265 <b>硬件</b>编码器的参数模板（屏幕共享 2.0 不用软件编码）。
+/// 一种 ffmpeg H.265 / H.264 <b>硬件</b>编码器的参数模板（屏幕共享 2.0 不用软件编码）。
 /// </summary>
 /// <param name="Name">ffmpeg 编码器名（-c:v），如 hevc_vaapi、hevc_nvenc、hevc_videotoolbox。</param>
 /// <param name="GlobalArgs">放在输入之前的参数（如 VAAPI 的 <c>-vaapi_device /dev/dri/renderD128</c>）。</param>
@@ -16,9 +16,13 @@ public sealed record FfmpegEncoderProfile(
     IReadOnlyList<string> GlobalArgs,
     string PixelFormat,
     string? UploadFilter,
-    IReadOnlyList<string> CodecArgs);
+    IReadOnlyList<string> CodecArgs)
+{
+    /// <summary>编码器输出的格式：名称以 <c>h264_</c> 开头为 H.264，其余按 H.265。</summary>
+    public VideoCodec Codec => FfmpegEncoderProfiles.CodecOfName(Name);
+}
 
-/// <summary>常见 H.265 硬件编码器的低延迟参数模板。平台实现按偏好顺序选取，可用 <c>with</c> 改写个别参数。</summary>
+/// <summary>常见 H.265 / H.264 硬件编码器的低延迟参数模板。平台实现按偏好顺序选取，可用 <c>with</c> 改写个别参数。</summary>
 public static class FfmpegEncoderProfiles
 {
     /// <summary>默认 VAAPI 渲染节点。</summary>
@@ -30,6 +34,11 @@ public static class FfmpegEncoderProfiles
     public static FfmpegEncoderProfile Nvenc { get; } = new(
         "hevc_nvenc", [], "yuv420p", null,
         ["-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-delay", "0", "-rc", "cbr", "-forced-idr", "1"]);
+
+    /// <summary>NVENC H.264（与 <see cref="Nvenc"/> 同一套低延迟参数，档次 high）。</summary>
+    public static FfmpegEncoderProfile H264Nvenc { get; } = new(
+        "h264_nvenc", [], "yuv420p", null,
+        ["-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-delay", "0", "-rc", "cbr", "-forced-idr", "1", "-profile:v", "high"]);
 
     /// <summary>NVENC 的 p1–p7 预设与 -tune 从这个 ffmpeg 版本（接入 NVENC SDK 10）开始提供。</summary>
     public static readonly Version NvencNewPresetsVersion = new(4, 3);
@@ -98,15 +107,43 @@ public static class FfmpegEncoderProfiles
         "hevc_vaapi", ["-vaapi_device", device], "nv12", "hwupload",
         ["-rc_mode", "CBR"]);
 
+    /// <summary>VAAPI H.264（Intel / AMD），档次 high。</summary>
+    public static FfmpegEncoderProfile H264Vaapi(string device = DefaultVaapiDevice) => new(
+        "h264_vaapi", ["-vaapi_device", device], "nv12", "hwupload",
+        ["-rc_mode", "CBR", "-profile:v", "high"]);
+
     /// <summary>Intel Quick Sync。</summary>
     public static FfmpegEncoderProfile Qsv { get; } = new(
         "hevc_qsv", [], "nv12", null,
         ["-preset", "veryfast", "-async_depth", "1", "-look_ahead", "0"]);
 
+    /// <summary>Intel Quick Sync H.264，档次 high。</summary>
+    public static FfmpegEncoderProfile H264Qsv { get; } = new(
+        "h264_qsv", [], "nv12", null,
+        ["-preset", "veryfast", "-async_depth", "1", "-look_ahead", "0", "-profile:v", "high"]);
+
     /// <summary>macOS VideoToolbox：<c>-allow_sw 0</c> 禁止退回软件编码。</summary>
     public static FfmpegEncoderProfile VideoToolbox { get; } = new(
         "hevc_videotoolbox", [], "nv12", null,
         ["-realtime", "1", "-allow_sw", "0"]);
+
+    /// <summary>macOS VideoToolbox H.264：<c>-allow_sw 0</c> 禁止退回软件编码，档次 high。</summary>
+    public static FfmpegEncoderProfile H264VideoToolbox { get; } = new(
+        "h264_videotoolbox", [], "nv12", null,
+        ["-realtime", "1", "-allow_sw", "0", "-profile:v", "high"]);
+
+    /// <summary>编码器名对应的输出格式：<c>h264_</c> 开头为 H.264，其余为 H.265。</summary>
+    public static VideoCodec CodecOfName(string name) =>
+        name.StartsWith("h264_", StringComparison.Ordinal) ? VideoCodec.H264 : VideoCodec.Hevc;
+
+    /// <summary>ffmpeg 裸码流封装名（-f）：hevc / h264。</summary>
+    public static string FormatName(VideoCodec codec) => codec == VideoCodec.H264 ? "h264" : "hevc";
+
+    /// <summary>ffmpeg 解码器名（-c:v 输入侧 / -decoders 列表）：hevc / h264。</summary>
+    public static string DecoderName(VideoCodec codec) => FormatName(codec);
+
+    /// <summary>某格式、某后端（nvenc / vaapi / qsv / videotoolbox）的编码器名，如 <c>h264_nvenc</c>。</summary>
+    public static string EncoderName(VideoCodec codec, string backend) => FormatName(codec) + "_" + backend;
 
     /// <summary>按编码器名取模板；未知名称按通用参数处理（yuv420p、无私有参数）。</summary>
     public static FfmpegEncoderProfile ForName(string name, string? vaapiDevice = null) => name switch
@@ -115,12 +152,16 @@ public static class FfmpegEncoderProfiles
         "hevc_vaapi" => Vaapi(vaapiDevice ?? DefaultVaapiDevice),
         "hevc_qsv" => Qsv,
         "hevc_videotoolbox" => VideoToolbox,
+        "h264_nvenc" => H264Nvenc,
+        "h264_vaapi" => H264Vaapi(vaapiDevice ?? DefaultVaapiDevice),
+        "h264_qsv" => H264Qsv,
+        "h264_videotoolbox" => H264VideoToolbox,
         _ => new FfmpegEncoderProfile(name, [], "yuv420p", null, [])
     };
 }
 
 /// <summary>
-/// 一种 H.265 硬件解码方式。解码时强制输出硬件帧（<c>-hwaccel_output_format</c>），再用 <c>hwdownload</c> 取回内存：
+/// 一种 H.265 / H.264 硬件解码方式。解码时强制输出硬件帧（<c>-hwaccel_output_format</c>），再用 <c>hwdownload</c> 取回内存：
 /// 硬件解码初始化失败时 ffmpeg 会退回软件解码，而软件帧过不了 hwdownload，进程随即出错退出——从而杜绝 ffmpeg 层面的静默软解。
 /// 例外（macOS）：ffmpeg 为 H.265 创建 VideoToolbox 会话时只“启用”（EnableHardwareAcceleratedVideoDecoder）而不是“要求”硬件解码，
 /// 硬件不支持当前分辨率 / 档次时 VideoToolbox 可能在内部改用自己的软件解码器，输出的仍是 videotoolbox_vld 帧，hwdownload 拦不住；
@@ -129,7 +170,7 @@ public static class FfmpegEncoderProfiles
 /// <param name="Name">诊断用名称，如 <c>vaapi:/dev/dri/renderD128</c>、<c>cuda</c>、<c>videotoolbox</c>。</param>
 /// <param name="Args">输入之前的硬件加速参数（不含 -hwaccel_output_format），如 <c>-hwaccel vaapi -hwaccel_device /dev/dri/renderD128</c>。</param>
 /// <param name="HardwareFormat">-hwaccel_output_format 的值：vaapi / cuda / videotoolbox_vld。</param>
-/// <param name="DownloadFormat">hwdownload 之后的像素格式（8 位 H.265 Main 为 nv12）。</param>
+/// <param name="DownloadFormat">hwdownload 之后的像素格式（8 位 H.265 Main / H.264 High 为 nv12）。</param>
 public sealed record FfmpegHardwareDecoder(string Name, IReadOnlyList<string> Args, string HardwareFormat, string DownloadFormat = "nv12");
 
 /// <summary>编码命令的输入：平台给出的采集设备参数与尺寸，以及本次共享的参数。</summary>
@@ -160,7 +201,7 @@ public static class FfmpegArgs
 
     /// <summary>
     /// 采集 + 编码：<c>[全局] [采集输入] -vf scale,pad,format[,hwupload] [fps 模式] -c:v … -b:v … -g … -bf 0 -flush_packets 1 -f hevc pipe:1</c>。
-    /// 输出为 H.265 Annex B 裸码流；码率写在命令行里，运行中改码率需要重启子进程（见 <see cref="FfmpegVideoStreamer"/>）；缩放与填黑和 Windows 版 <see cref="ColorConvert.ComputeLetterboxFit"/> 完全一致，远控坐标换算因此相同。
+    /// 输出为 H.265 / H.264 Annex B 裸码流（-f hevc / h264，按编码器）；码率写在命令行里，运行中改码率需要重启子进程（见 <see cref="FfmpegVideoStreamer"/>）；缩放与填黑和 Windows 版 <see cref="ColorConvert.ComputeLetterboxFit"/> 完全一致，远控坐标换算因此相同。
     /// </summary>
     public static List<string> BuildEncode(FfmpegEncodeRequest request)
     {
@@ -188,7 +229,7 @@ public static class FfmpegArgs
             "-bf", "0",
             "-force_key_frames", "expr:gte(t,n_forced*" + FormatSeconds(request.KeyFrameIntervalSeconds) + ")",
             "-flush_packets", "1",
-            "-f", "hevc",
+            "-f", FfmpegEncoderProfiles.FormatName(encoder.Codec),
             "pipe:1"
         ]);
         return args;
@@ -226,14 +267,15 @@ public static class FfmpegArgs
     ///   <item>写入端在每个访问单元之后补一个访问单元分隔符（见 <see cref="FfmpegVideoDecoder"/>）：
     ///   裸码流解析器看到下一个访问单元的开头才会交出当前帧。</item>
     /// </list>
-    /// 注意不能加 -fflags nobuffer：裸 H.265 输入下它会丢掉探测阶段读到的数据，ffmpeg 8 上甚至一帧都解不出。
+    /// 注意不能加 -fflags nobuffer：裸 H.265 / H.264 输入下它会丢掉探测阶段读到的数据，ffmpeg 8 上甚至一帧都解不出。
     /// <para>
     /// 只用硬件解码：<c>[硬件加速参数] -hwaccel_output_format &lt;硬件格式&gt;</c> 强制解码器输出硬件帧，滤镜链以
     /// <c>hwdownload,format=nv12</c> 开头取回内存再缩放、转 BGRA。硬件解码不可用时 ffmpeg 退回软件解码，软件帧过不了 hwdownload，
     /// 进程出错退出（观看端判定解码器故障），不会静默软解。macOS 的 VideoToolbox 内部软件回退除外（见 <see cref="FfmpegHardwareDecoder"/>）。
+    /// <paramref name="codec"/> 选择输入封装（-f hevc / h264）；硬件加速参数与 H.265 相同。
     /// </para>
     /// </summary>
-    public static List<string> BuildDecode(int outputWidth, int outputHeight, FfmpegHardwareDecoder hardware, Version? ffmpegVersion)
+    public static List<string> BuildDecode(int outputWidth, int outputHeight, FfmpegHardwareDecoder hardware, Version? ffmpegVersion, VideoCodec codec = VideoCodec.Hevc)
     {
         ArgumentNullException.ThrowIfNull(hardware);
         var args = new List<string>(CommonPrefix)
@@ -245,7 +287,7 @@ public static class FfmpegArgs
         args.AddRange(hardware.Args);
         args.AddRange(["-hwaccel_output_format", hardware.HardwareFormat]);
         args.AddRange([
-            "-f", "hevc",
+            "-f", FfmpegEncoderProfiles.FormatName(codec),
             "-i", "pipe:0",
             "-an", "-sn", "-dn",
             "-vf", BuildHardwareDownloadFilter(outputWidth, outputHeight, hardware.DownloadFormat)

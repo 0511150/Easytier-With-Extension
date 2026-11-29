@@ -70,6 +70,17 @@ public sealed class ScreenShareClient : IAsyncDisposable
     private bool _waitingForKeyFrame;
 
     private string _displayLabel = string.Empty;
+    private VideoCodec _streamCodec = VideoCodec.Hevc;
+    private IReadOnlyList<VideoCodec> _decodable = [VideoCodec.Hevc];
+    private VideoCodec _noticeCodec = VideoCodec.Hevc; // CodecNotice 所说的格式
+
+    /// <summary>当前码流的格式。</summary>
+    public VideoCodec StreamCodec => _streamCodec;
+
+    /// <summary>
+    /// 格式相关的提示（如“观看者 X 不支持 H.265 硬件解码，整场改用 H.264”或“已恢复 H.265”）；连接时与格式变化时更新，没有时为 null。
+    /// </summary>
+    public string? CodecNotice { get; private set; }
     private int _streamWidth = 1920;
     private int _streamHeight = 1080;
     private int _streamFps;
@@ -119,33 +130,26 @@ public sealed class ScreenShareClient : IAsyncDisposable
     /// <summary>
     /// 连接并握手。本机不能硬解 H.265、对方版本过旧、对方拒绝或网络不通时抛出 <see cref="ScreenShareConnectException"/>（消息为中文说明）。
     /// </summary>
-    /// <param name="verifyHardwareDecoding">连接前检查 <see cref="IVideoViewer.SupportsHardwareDecoding"/>；调用方刚检查过时可传 false。</param>
+    /// <param name="decodeCodecs">
+    /// 本机能硬件解码的格式（调用方刚检查过时传入）；为 null 时连接前逐个检查 <see cref="IVideoViewer.SupportsHardwareDecoding(VideoCodec)"/>。
+    /// 一个都没有时不连接。
+    /// </param>
     public async Task ConnectAsync(
         string targetVirtualIp,
         int port,
         string? localBindIp,
         string displayLabel,
         bool autoRequestControl = false,
-        bool verifyHardwareDecoding = true)
+        IReadOnlyList<VideoCodec>? decodeCodecs = null)
     {
         await DisconnectAsync();
 
-        if (verifyHardwareDecoding)
+        var decodable = decodeCodecs ?? ProbeDecodable(_viewer);
+        if (decodable.Count == 0)
         {
-            bool hardware;
-            try
-            {
-                hardware = _viewer.SupportsHardwareDecoding();
-            }
-            catch
-            {
-                hardware = false;
-            }
-            if (!hardware)
-            {
-                throw new ScreenShareConnectException(ScreenShareProtocol.NoHardwareDecoderMessage);
-            }
+            throw new ScreenShareConnectException(ScreenShareProtocol.NoHardwareDecoderMessage);
         }
+        _decodable = decodable;
 
         var cts = new CancellationTokenSource();
         int session;
@@ -158,6 +162,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
         var ct = cts.Token;
 
         ControlMsg welcome;
+        VideoCodec welcomeCodec;
         BoundedLineReader reader;
         IPAddress sharerAddress;
         try
@@ -191,12 +196,14 @@ public sealed class ScreenShareClient : IAsyncDisposable
                 Type = ScreenShareProtocol.Types.Hello,
                 ViewerName = Environment.MachineName,
                 UdpPort = localUdpPort,
-                Proto = ScreenShareProtocol.Version
+                Proto = ScreenShareProtocol.Version,
+                Decoders = VideoCodecs.ToWireList(decodable)
             });
 
             var welcomeLine = await reader.ReadLineAsync(handshake.Token)
                 ?? throw new ScreenShareConnectException("对方没有响应握手，请稍后重试。");
             welcome = ParseWelcome(welcomeLine);
+            welcomeCodec = ResolveCodec(welcome.Codec, decodable);
         }
         catch (Exception ex)
         {
@@ -211,7 +218,12 @@ public sealed class ScreenShareClient : IAsyncDisposable
             _decodeFailed = false;
             _decoderFailures = 0;
             _waitingForKeyFrame = false;
+            _streamCodec = welcomeCodec;
         }
+        _noticeCodec = welcomeCodec;
+        CodecNotice = welcomeCodec == VideoCodecs.Preference[0]
+            ? null
+            : welcome.CodecNote ?? $"对方使用 {VideoCodecs.DisplayName(welcomeCodec)}（同码率下画质略低）。";
         ApplyStreamConfig(welcome.Width, welcome.Height, welcome.Fps);
         BitrateMbps = welcome.BitrateMbps is { } mbps && VideoBitrates.IsValid(mbps) ? mbps : VideoBitrates.Default;
         IsMuted = false;
@@ -229,6 +241,37 @@ public sealed class ScreenShareClient : IAsyncDisposable
         {
             await ToggleControlAsync(true);
         }
+    }
+
+    /// <summary>本机能硬件解码的格式（按优先顺序）；检查出错按不支持。</summary>
+    public static IReadOnlyList<VideoCodec> ProbeDecodable(IVideoViewer viewer)
+    {
+        var list = new List<VideoCodec>();
+        foreach (var codec in VideoCodecs.Preference)
+        {
+            try
+            {
+                if (viewer.SupportsHardwareDecoding(codec)) list.Add(codec);
+            }
+            catch
+            {
+            }
+        }
+        return list;
+    }
+
+    /// <summary>welcome / video_config 的 codec 转格式；不认识或本机不能硬解时抛出 <see cref="ScreenShareConnectException"/>。</summary>
+    internal static VideoCodec ResolveCodec(string? wire, IReadOnlyList<VideoCodec> decodable)
+    {
+        if (!VideoCodecs.TryParseWire(wire, out var codec))
+        {
+            throw new ScreenShareConnectException($"对方使用了本机不认识的视频格式（{wire}），请升级屏幕共享插件。");
+        }
+        if (!decodable.Contains(codec))
+        {
+            throw new ScreenShareConnectException(ScreenShareProtocol.SharerCodecUnsupportedMessage(codec));
+        }
+        return codec;
     }
 
     /// <summary>
@@ -339,6 +382,34 @@ public sealed class ScreenShareClient : IAsyncDisposable
                         StateChanged?.Invoke();
                         break;
                     case ScreenShareProtocol.Types.VideoConfig when msg.Width >= 64 && msg.Height >= 64:
+                        if (msg.Codec is not null)
+                        {
+                            VideoCodec codec;
+                            try
+                            {
+                                codec = ResolveCodec(msg.Codec, _decodable);
+                            }
+                            catch (ScreenShareConnectException ex)
+                            {
+                                reason = ex.Message;
+                                return;
+                            }
+                            // 格式变了：换解码器（新格式的帧可能先于这条消息到达，解码时已按包类型换过），并提示原因。
+                            // 共享端只在换格式时带 codec_note；提示跟随消息而不是跟随“本端是否刚换了解码器”
+                            SwitchStreamCodec(codec);
+                            if (msg.CodecNote is { Length: > 0 } note)
+                            {
+                                CodecNotice = note;
+                                _noticeCodec = codec;
+                            }
+                            else if (codec != _noticeCodec)
+                            {
+                                CodecNotice = codec == VideoCodecs.Preference[0]
+                                    ? VideoCodecNegotiation.RestoredNote(codec)
+                                    : $"对方已改用 {VideoCodecs.DisplayName(codec)}（同码率下画质略低）。";
+                                _noticeCodec = codec;
+                            }
+                        }
                         ApplyStreamConfig(msg.Width, msg.Height, msg.Fps);
                         StateChanged?.Invoke();
                         break;
@@ -388,6 +459,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
         if (udp is null) return;
 
         uint currentFrameId = 0;
+        VideoCodec frameCodec = VideoCodec.Hevc;
         int expectedSlices = 0;
         byte[]?[]? slices = null;
         int receivedCount = 0;
@@ -410,8 +482,9 @@ public sealed class ScreenShareClient : IAsyncDisposable
                     continue;
                 }
 
-                // 只认 H.265 视频包（0x03），旧版的 H.264 包等其他类型忽略
-                if (buf[2] != VideoCodecs.HevcPacketType || buf.Length <= 19) continue;
+                // 视频包：0x03 H.265 / 0x04 H.264；本机不能硬解的格式与其他类型忽略
+                if (!VideoCodecs.TryFromPacketType(buf[2], out var packetCodec) || buf.Length <= 19) continue;
+                if (!_decodable.Contains(packetCodec)) continue;
 
                 uint frameId = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(3, 4));
                 ushort sliceIdx = BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(7, 2));
@@ -429,6 +502,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
                         _ = SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.Pli });
                     }
                     currentFrameId = frameId;
+                    frameCodec = packetCodec;
                     expectedSlices = sliceCnt;
                     slices = new byte[]?[sliceCnt];
                     receivedCount = 0;
@@ -457,7 +531,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
                         pos += slices[i]!.Length;
                     }
                     slices = null;
-                    DecodeAndPresent(frameData, ptsUs * 10, session);
+                    DecodeAndPresent(frameData, ptsUs * 10, session, frameCodec);
                 }
             }
             catch (OperationCanceledException)
@@ -489,9 +563,10 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
     private void UpdateRemoteLabel()
     {
-        string suffix = _decoding ? $" · {VideoCodecs.DecoderDescription}" : string.Empty;
+        string suffix = _decoding ? $" · {VideoCodecs.DecoderDescriptionOf(_streamCodec)}" : string.Empty;
         if (_waitingForKeyFrame) suffix += $" · {ScreenShareProtocol.WaitingForKeyFrameHint}";
-        RemoteLabel = $"正在观看: {_displayLabel} ({_streamWidth}x{_streamHeight}@{_streamFps}fps{suffix})";
+        RemoteLabel = $"正在观看: {_displayLabel} ({_streamWidth}x{_streamHeight}@{_streamFps}fps{suffix})" +
+                      (string.IsNullOrWhiteSpace(CodecNotice) ? string.Empty : "\n" + CodecNotice);
     }
 
     /// <summary>
@@ -500,7 +575,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
     /// 新解码器要从关键帧开始解码：收到完整的关键帧之前的帧不送入、不算失败（丢包严重时关键帧可能迟迟收不全，这不是解码器故障），
     /// 期间定期重新请求关键帧，等得久了在状态栏提示网络丢包。显卡不支持当前码流（如分辨率超出硬解上限）时直接断开并说明原因。
     /// </summary>
-    private void DecodeAndPresent(byte[] annexB, long ptsHns, int session)
+    private void DecodeAndPresent(byte[] annexB, long ptsHns, int session, VideoCodec codec)
     {
         bool needKeyFrame = false;
         bool labelChanged = false;
@@ -509,6 +584,13 @@ public sealed class ScreenShareClient : IAsyncDisposable
         lock (_decoderLock)
         {
             if (_decodeFailed) return;
+
+            // 共享端换了格式：以帧的包类型为准换解码器（video_config 可能晚于新格式的第一帧到达）
+            if (codec != _streamCodec)
+            {
+                SwitchStreamCodecLocked(codec);
+                labelChanged = true;
+            }
 
             if (_decoder is { IsFaulted: true })
             {
@@ -547,7 +629,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
             if (!fatal && _decoder is not null)
             {
-                bool keyFrame = VideoCodecs.ContainsKeyFrame(annexB);
+                bool keyFrame = VideoCodecs.ContainsKeyFrame(codec, annexB);
                 if (!_keyFrameFed && !keyFrame)
                 {
                     // 还没收到完整的关键帧：这一帧解不出画面，丢弃（不算解码器故障），定期再请求关键帧
@@ -604,7 +686,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
         if (fatal)
         {
-            string reason = fatalMessage ?? ScreenShareProtocol.HardwareDecodeFailedMessage;
+            string reason = fatalMessage ?? ScreenShareProtocol.HardwareDecodeFailedMessageFor(codec);
             _ = Task.Run(() => EndSessionAsync(session, reason));
             return;
         }
@@ -617,6 +699,31 @@ public sealed class ScreenShareClient : IAsyncDisposable
             UpdateRemoteLabel();
             StateChanged?.Invoke();
         }
+    }
+
+    /// <summary>切换码流格式；格式确实变了时返回 true。</summary>
+    private bool SwitchStreamCodec(VideoCodec codec)
+    {
+        bool changed;
+        lock (_decoderLock)
+        {
+            changed = codec != _streamCodec;
+            if (changed) SwitchStreamCodecLocked(codec);
+        }
+        if (changed) UpdateRemoteLabel();
+        return changed;
+    }
+
+    /// <summary>（持有 _decoderLock）换格式：丢弃旧解码器，下一帧按新格式重建并从关键帧开始（不算解码器故障）。</summary>
+    private void SwitchStreamCodecLocked(VideoCodec codec)
+    {
+        _streamCodec = codec;
+        _decoder?.Dispose();
+        _decoder = null;
+        _decoderFailures = 0;
+        _decoderRetryAfter = 0;
+        _keyFrameAfterRecreate = true;
+        _decoding = false;
     }
 
     /// <summary>记一次解码器失败，安排稍后重建；超过重建次数时返回 true（应断开）。</summary>
@@ -636,11 +743,11 @@ public sealed class ScreenShareClient : IAsyncDisposable
         int h = Math.Max(64, _streamHeight);
         try
         {
-            return _viewer.CreateDecoder(w, h);
+            return _viewer.CreateDecoder(_streamCodec, w, h);
         }
         catch (VideoDecoderUnsupportedException ex)
         {
-            unsupported = string.IsNullOrWhiteSpace(ex.Message) ? ScreenShareProtocol.HardwareDecodeFailedMessage : ex.Message;
+            unsupported = string.IsNullOrWhiteSpace(ex.Message) ? ScreenShareProtocol.HardwareDecodeFailedMessageFor(_streamCodec) : ex.Message;
             return null;
         }
         catch

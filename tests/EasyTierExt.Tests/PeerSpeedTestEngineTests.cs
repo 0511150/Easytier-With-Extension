@@ -193,7 +193,7 @@ public class PeerSpeedTestEngineTests
         var manifest = System.Text.Json.JsonSerializer.Deserialize<PluginManifest>(File.ReadAllText(sourceManifest))!;
 
         Assert.Equal("peer-speedtest", manifest.Id);
-        Assert.Equal("1.2.0", manifest.MinHostVersion);
+        Assert.Equal("2.0.0", manifest.MinHostVersion);
         Assert.Equal(PluginPlatforms.Official.OrderBy(p => p, StringComparer.Ordinal), manifest.Platforms!.OrderBy(p => p, StringComparer.Ordinal));
         Assert.Equal(typeof(SpeedProtocol).Assembly.GetName().Version?.ToString(3), manifest.Version);
         Assert.Equal("PeerSpeedTest.exe", PluginPlatforms.ResolveEntryFileName(manifest.Entry, PluginPlatforms.WinX64));

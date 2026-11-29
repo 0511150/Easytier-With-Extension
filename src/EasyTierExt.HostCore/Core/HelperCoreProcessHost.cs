@@ -32,7 +32,10 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
     private Task<HelperSession>? _connecting;
     private bool _disposed;
 
-    public HelperCoreProcessHost(string coreDirectory, string dataRootDirectory, ICoreHelperLauncher? launcher = null, TimeSpan? authorizationTimeout = null)
+    /// <param name="daemonSocketPath">非 null 时优先连接 macOS 常驻特权助手（LaunchDaemon）的 socket，无需提权；连接失败时退回一次性助手。</param>
+    /// <param name="expectedDaemonVersion">常驻助手必须报告的版本；不一致视为连接失败。</param>
+    public HelperCoreProcessHost(string coreDirectory, string dataRootDirectory, ICoreHelperLauncher? launcher = null, TimeSpan? authorizationTimeout = null,
+        string? daemonSocketPath = null, string? expectedDaemonVersion = null)
     {
         ArgumentNullException.ThrowIfNull(coreDirectory);
         ArgumentNullException.ThrowIfNull(dataRootDirectory);
@@ -41,13 +44,35 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
         _dataRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataRootDirectory));
         _launcher = launcher ?? CoreHelperLaunchers.CreateForCurrentPlatform();
         _authorizationTimeout = authorizationTimeout ?? DefaultAuthorizationTimeout;
-        Description = CoreProcessHosts.HelperDescription(_launcher.Name);
+        _daemonSocketPath = daemonSocketPath;
+        _expectedDaemonVersion = expectedDaemonVersion;
+        _description = daemonSocketPath is null
+            ? CoreProcessHosts.HelperDescription(_launcher.Name)
+            : CoreProcessHosts.DaemonDescription;
     }
+
+    private readonly string? _daemonSocketPath;
+    private readonly string? _expectedDaemonVersion;
+    private string _description;
+    private string? _daemonFailure;
 
     public string CoreExePath { get; }
     public string CliExePath { get; }
     public bool IsCoreAvailable => File.Exists(CoreExePath) && File.Exists(CliExePath);
-    public string Description { get; }
+    public string Description => Volatile.Read(ref _description);
+
+    /// <summary>最近一次连接常驻助手失败的原因（随后退回了一次性助手）；没有失败时为 null。</summary>
+    public string? DaemonFailure => Volatile.Read(ref _daemonFailure);
+
+    /// <summary>下一次连接会弹出管理员授权（未连接，且不是可直接连上的常驻助手）。</summary>
+    public bool RequiresElevationPrompt => !IsConnected && (_daemonSocketPath is null || DaemonFailure is not null);
+
+    /// <summary>
+    /// 提前建立助手连接（必要时此刻弹出管理员授权），使网络启动时不再等待授权。
+    /// 授权被拒绝或失败时抛出异常；之后启动网络仍会重新尝试。
+    /// </summary>
+    public async Task PrepareAsync(CancellationToken ct = default) =>
+        await GetSessionAsync(ct).ConfigureAwait(false);
 
     /// <summary>已与助手建立并通过鉴权的连接；为 false 时下一次启动会请求管理员授权。</summary>
     public bool IsConnected
@@ -160,8 +185,57 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
         }
     }
 
+    /// <summary>连接常驻特权助手：不弹授权；版本与 <see cref="_expectedDaemonVersion"/> 不一致时抛出 <see cref="CoreDaemonVersionMismatchException"/>。</summary>
+    private async Task<HelperSession> ConnectDaemonAsync(string socketPath, CancellationToken ct)
+    {
+        var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        try
+        {
+            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            connectCts.CancelAfter(HelloTimeout);
+            await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), connectCts.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+        var session = new HelperSession(this, socket, [], null, new CancellationTokenSource(), null, null);
+        try
+        {
+            await session.AuthenticateAsDaemonAsync(_expectedDaemonVersion, HelloTimeout, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await session.CloseAsync(sendShutdown: false).ConfigureAwait(false);
+            throw;
+        }
+        return session;
+    }
+
     private async Task<HelperSession> ConnectAsync(CancellationToken ct)
     {
+        if (_daemonSocketPath is not null)
+        {
+            try
+            {
+                var daemonSession = await ConnectDaemonAsync(_daemonSocketPath, ct).ConfigureAwait(false);
+                Volatile.Write(ref _daemonFailure, null);
+                Volatile.Write(ref _description, CoreProcessHosts.DaemonDescription);
+                return daemonSession;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // 常驻助手没有安装 / 没在运行 / 版本过旧：退回一次性助手（会弹出授权）
+                Volatile.Write(ref _daemonFailure, ex.Message);
+                Volatile.Write(ref _description, CoreProcessHosts.HelperDescription(_launcher.Name));
+            }
+        }
+
         var runDir = CoreHelperProtocol.GetRunDirectory(_dataRoot);
         CorePrivateFiles.CreateDirectory(runDir, enforceMode: true);
 
@@ -338,7 +412,7 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
         private readonly byte[] _token;
         private readonly Task<CoreHelperLaunchResult>? _launcherTask;
         private readonly CancellationTokenSource _launchCts;
-        private readonly string _tokenPath;
+        private readonly string? _tokenPath;
         private readonly string? _fallbackDirectory;
         private readonly TaskCompletionSource<int> _hello = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -359,7 +433,7 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
         private int _closed;
 
         public HelperSession(HelperCoreProcessHost owner, Socket socket, byte[] token, Task<CoreHelperLaunchResult>? launcherTask,
-            CancellationTokenSource launchCts, string tokenPath, string? fallbackDirectory)
+            CancellationTokenSource launchCts, string? tokenPath, string? fallbackDirectory)
         {
             _owner = owner;
             _socket = socket;
@@ -387,6 +461,36 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
             {
                 throw new InvalidOperationException("特权助手未在规定时间内完成鉴权，已断开连接。");
             }
+        }
+
+        /// <summary>
+        /// 常驻助手的握手：主程序是客户端，发 <c>daemon.hello</c> 取得版本；对端身份由守护进程按 uid 校验，这里没有令牌。
+        /// </summary>
+        public async Task AuthenticateAsDaemonAsync(string? expectedVersion, TimeSpan timeout, CancellationToken ct)
+        {
+            _connection.Disconnected += OnDisconnected;
+            _dispatchLoop = Task.Run(DispatchLoopAsync);
+            _connection.Start(HandleRequestAsync, HandleNotificationAsync);
+            DaemonHelloResult? hello;
+            try
+            {
+                hello = await _connection.SendRequestAsync<DaemonHelloResult>(CoreHelperProtocol.DaemonHello, null, ct)
+                    .WaitAsync(timeout, ct).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                throw new InvalidOperationException("常驻特权助手未在规定时间内应答。");
+            }
+            if (hello?.Ok != true)
+            {
+                throw new InvalidOperationException("常驻特权助手拒绝了连接。");
+            }
+            if (expectedVersion is not null && !CoreDaemonVersion.IsSame(hello.Version, expectedVersion))
+            {
+                throw new CoreDaemonVersionMismatchException(hello.Version, expectedVersion);
+            }
+            _authenticated = true;
+            _hello.TrySetResult(0);
         }
 
         /// <summary>读取配置文件内容（主程序自己写的文件）；不存在、过大或读取失败时返回 null，由助手按路径校验并给出说明。</summary>
@@ -557,7 +661,10 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
                     ObserveQuietly(_launcherTask);
                 }
             }
-            CorePrivateFiles.TryDelete(_tokenPath);
+            if (_tokenPath is not null)
+            {
+                CorePrivateFiles.TryDelete(_tokenPath);
+            }
             if (_fallbackDirectory is not null)
             {
                 CorePrivateFiles.TryDeleteDirectory(_fallbackDirectory);

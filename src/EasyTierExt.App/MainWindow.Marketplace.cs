@@ -446,7 +446,7 @@ public sealed partial class MainWindow
         {
             info.Children.Add(new TextBlock
             {
-                Text = $"ⓘ 该插件暂无 {MarketPlatformLabel(_marketplace.Rid)}版，本机使用 {MarketPlatformLabel(usedRid!)}（x64）版，以 x64 仿真运行",
+                Text = $"ⓘ 该插件暂无 {MarketPlatformLabel(_marketplace.Rid)} 版，本机使用 {MarketPlatformLabel(usedRid!)} 版，以 x64 仿真运行",
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = MarketBrush(156, 163, 175),
@@ -1214,15 +1214,16 @@ public sealed partial class MainWindow
     internal static string MarketPlatformLabel(string rid)
     {
         var key = (rid ?? string.Empty).Trim();
-        if (key.Equals(PluginPlatforms.WinX64, StringComparison.OrdinalIgnoreCase)) return "Windows";
-        if (key.Equals(PluginPlatforms.WinArm64, StringComparison.OrdinalIgnoreCase)) return "Windows（ARM64）";
-        if (key.Equals(PluginPlatforms.LinuxX64, StringComparison.OrdinalIgnoreCase)) return "Linux";
-        if (key.Equals(PluginPlatforms.OsxArm64, StringComparison.OrdinalIgnoreCase)) return "macOS（Apple 芯片）";
-        if (key.Equals(PluginPlatforms.OsxX64, StringComparison.OrdinalIgnoreCase)) return "macOS（Intel）";
+        if (key.Equals(PluginPlatforms.WinX64, StringComparison.OrdinalIgnoreCase)) return "Win(x64)";
+        if (key.Equals(PluginPlatforms.WinArm64, StringComparison.OrdinalIgnoreCase)) return "Win(arm64)";
+        if (key.Equals(PluginPlatforms.LinuxX64, StringComparison.OrdinalIgnoreCase)) return "Linux(x64)";
+        if (key.Equals(PluginPlatforms.LinuxArm64, StringComparison.OrdinalIgnoreCase)) return "Linux(arm64)";
+        if (key.Equals(PluginPlatforms.OsxX64, StringComparison.OrdinalIgnoreCase)) return "Mac(x64)";
+        if (key.Equals(PluginPlatforms.OsxArm64, StringComparison.OrdinalIgnoreCase)) return "Mac(arm64)";
         return key;
     }
 
-    /// <summary>去重（忽略大小写与首尾空白）并按 Windows、Windows（ARM64）、Linux、macOS（Apple 芯片）、macOS（Intel）、其他平台排序。</summary>
+    /// <summary>去重（忽略大小写与首尾空白）并按 Win(x64)、Win(arm64)、Linux(x64)、Linux(arm64)、Mac(x64)、Mac(arm64)、其他平台排序。</summary>
     internal static IReadOnlyList<string> MarketOrderPlatforms(IEnumerable<string>? rids)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

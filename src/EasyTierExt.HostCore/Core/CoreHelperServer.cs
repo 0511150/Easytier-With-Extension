@@ -33,6 +33,15 @@ public sealed class CoreHelperServerOptions
     public TimeSpan HelloTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
     /// <summary>
+    /// 常驻守护进程模式（macOS LaunchDaemon）下的版本号：非 null 时本服务处理 <c>daemon.hello</c> 并在应答里带上该版本。
+    /// 仅由 <see cref="CoreDaemon"/> 设置。
+    /// </summary>
+    public string? DaemonVersion { get; init; }
+
+    /// <summary>守护进程服务的用户 uid（<c>daemon.hello</c> 应答里回报）。</summary>
+    public uint DaemonUid { get; init; }
+
+    /// <summary>
     /// 私有配置目录的父目录。非 null 时，助手启动后在其下新建 0700 目录，core.start 时把主程序随请求发来的配置内容
     /// （<see cref="CoreStartParams.ConfigText"/>）写入该目录，再让核心读取这份副本，而不是让以 root 运行的核心
     /// 按用户可控的路径打开文件（校验与打开之间路径可能被换成指向 root 专属文件的符号链接，核心的解析错误会带出文件内容）。
@@ -81,8 +90,8 @@ public sealed class CoreHelperServer
 
     private static readonly TimeSpan StopAllTimeout = TimeSpan.FromSeconds(3);
 
-    private readonly CoreHelperArguments _args;
-    private readonly string _token;
+    private readonly CoreHelperArguments? _args;
+    private readonly string? _token;
     private readonly CoreHelperServerOptions _options;
     private readonly object _lock = new();
     private readonly Dictionary<string, CoreInstance> _instances = new(StringComparer.Ordinal);
@@ -102,6 +111,16 @@ public sealed class CoreHelperServer
         _args = arguments ?? throw new ArgumentNullException(nameof(arguments));
         _token = token ?? throw new ArgumentNullException(nameof(token));
         _options = options ?? new CoreHelperServerOptions();
+    }
+
+    /// <summary>
+    /// 守护进程模式：服务一个已连接的 socket（对端身份已由 <see cref="CoreDaemon"/> 校验），不做令牌握手、不监视父进程。
+    /// 用 <see cref="ServeAsync"/> 运行。核心配置只接受请求里的 <c>config_text</c>（写入私有目录），不按路径读取用户文件。
+    /// </summary>
+    public CoreHelperServer(CoreHelperServerOptions options)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _helloAccepted.TrySetResult(true);
     }
 
     /// <summary>结束原因：disconnected / shutdown / parent-exited / signal / rejected。</summary>
@@ -126,6 +145,27 @@ public sealed class CoreHelperServer
         try
         {
             return await RunCoreAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (_privateDirectory is not null)
+            {
+                CorePrivateFiles.TryDeleteDirectory(_privateDirectory);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 守护进程模式：在已连接的 <paramref name="socket"/> 上提供服务，直到对端断开、收到 helper.shutdown 或 <paramref name="ct"/> 取消；
+    /// 结束时停止本连接启动的全部核心并释放 socket。返回 <see cref="ExitOk"/>。
+    /// </summary>
+    public async Task<int> ServeAsync(Socket socket, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(socket);
+        _privateDirectory = CreatePrivateDirectory(_options.PrivateDirectoryRoot);
+        try
+        {
+            return await RunSessionAsync(socket, daemonMode: true, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -182,7 +222,11 @@ public sealed class CoreHelperServer
             WriteError($"无法连接主程序：{ex.Message}");
             return ExitConnectFailed;
         }
+        return await RunSessionAsync(socket, daemonMode: false, ct).ConfigureAwait(false);
+    }
 
+    private async Task<int> RunSessionAsync(Socket socket, bool daemonMode, CancellationToken ct)
+    {
         bool ownsGuard = _options.ChildProcessGuard is null;
         _guard = _options.ChildProcessGuard ?? ChildProcessGuard.CreateForCurrentPlatform();
         var stream = new NetworkStream(socket, ownsSocket: false);
@@ -197,11 +241,18 @@ public sealed class CoreHelperServer
         try
         {
             bool accepted;
+            if (daemonMode)
+            {
+                // 对端已由守护进程按 uid 校验：直接服务，直到断开 / 关闭 / 取消
+                using var daemonReg = ct.Register(() => RequestStop("signal"));
+                await _stop.Task.ConfigureAwait(false);
+                return exitCode;
+            }
             try
             {
                 var hello = await connection.SendRequestAsync<HelperOkResult>(CoreHelperProtocol.HelperHello, new HelperHelloParams
                 {
-                    Token = _token,
+                    Token = _token!,
                     Pid = Environment.ProcessId
                 }, ct).WaitAsync(_options.HelloTimeout, ct).ConfigureAwait(false);
                 accepted = hello?.Ok == true;
@@ -251,7 +302,7 @@ public sealed class CoreHelperServer
 
     private async Task<Socket> ConnectWithRetryAsync(CancellationToken ct)
     {
-        var endpoint = new UnixDomainSocketEndPoint(_args.SocketPath);
+        var endpoint = new UnixDomainSocketEndPoint(_args!.SocketPath);
         for (int attempt = 1; ; attempt++)
         {
             var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -297,7 +348,7 @@ public sealed class CoreHelperServer
                 bool alive;
                 try
                 {
-                    alive = _options.IsParentAlive(_args.ParentPid);
+                    alive = _options.IsParentAlive(_args!.ParentPid);
                 }
                 catch
                 {
@@ -334,6 +385,8 @@ public sealed class CoreHelperServer
 
         switch (method)
         {
+            case CoreHelperProtocol.DaemonHello when _options.DaemonVersion is not null:
+                return new DaemonHelloResult { Ok = true, Version = _options.DaemonVersion, Uid = _options.DaemonUid };
             case CoreHelperProtocol.CoreStart:
                 return StartCore(CoreHelperProtocol.ParseParams<CoreStartParams>(@params));
             case CoreHelperProtocol.CoreStop:
@@ -378,11 +431,20 @@ public sealed class CoreHelperServer
         {
             throw new InvalidOperationException(devError);
         }
-        if (CoreHelperValidation.ValidateConfigPath(request.ConfigPath, _args.DataRoot, out var configPath) is { } pathError)
-        {
-            throw new InvalidOperationException(pathError);
-        }
+        var configPath = string.Empty;
         var privateDirectory = _privateDirectory;
+        if (_args is not null)
+        {
+            if (CoreHelperValidation.ValidateConfigPath(request.ConfigPath, _args.DataRoot, out configPath) is { } pathError)
+            {
+                throw new InvalidOperationException(pathError);
+            }
+        }
+        else if (privateDirectory is null)
+        {
+            // 守护进程模式不按用户给的路径读取文件：没有私有目录就不能启动
+            throw new InvalidOperationException("常驻特权助手没有可用的私有配置目录，无法启动核心");
+        }
         if (privateDirectory is not null && CoreHelperValidation.ValidateConfigText(request.ConfigText) is { } textError)
         {
             throw new InvalidOperationException(textError);

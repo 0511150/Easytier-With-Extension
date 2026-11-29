@@ -26,9 +26,11 @@ public sealed class WindowsScreenSharePlatform : IScreenSharePlatform
     /// <summary>进程是否为 Per-Monitor DPI 感知（诊断用）。</summary>
     public bool IsPerMonitorDpiAware { get; }
 
-    /// <summary>能否共享 = 有可用的 H.265 硬件编码器；能否观看 = 显卡支持 HEVC Main D3D11 硬件解码（见 <see cref="WindowsMediaCapabilities"/>）。</summary>
+    /// <summary>能否共享 = 有可用的 H.265 或 H.264 硬件编码器；能否观看 = 显卡支持 HEVC Main 或 H.264 D3D11 硬件解码（见 <see cref="WindowsMediaCapabilities"/>）。</summary>
     public ScreenShareCapabilities GetCapabilities() =>
-        WindowsMediaCapabilities.Build(WindowsMediaCapabilities.ProbeHevcEncoder(), WindowsMediaCapabilities.ProbeHevcDecoder());
+        WindowsMediaCapabilities.Build(
+            WindowsMediaCapabilities.ProbeHevcEncoder(), WindowsMediaCapabilities.ProbeHevcDecoder(),
+            WindowsMediaCapabilities.ProbeH264Encoder(), WindowsMediaCapabilities.ProbeH264Decoder());
 
     public IScreenSourceProvider Sources { get; } = new WindowsScreenSourceProvider();
 

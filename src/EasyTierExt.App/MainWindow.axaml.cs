@@ -264,6 +264,8 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             _trayIcon?.UpdateAutoStartState();
         }
 
+        await SyncPersistentPrivilegeAtStartupAsync();
+
         _discovery.Start();
 
         // 插件管道创建失败（例如 Linux 上套接字路径被占用）时不能让整个初始化静默中止：
@@ -649,6 +651,44 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         // 插件停止 / 退出：关闭它的独立窗口（不再通知插件）；主程序退出时控制器已释放，调用为空操作
         Dispatcher.UIThread.Post(() => _viewportController.OnPluginStopped(pluginId));
     }
+
+    private static readonly string[] ShellFeatures = [HostFeatures.PickFiles, HostFeatures.PickFolder];
+
+    /// <summary>同一时间只允许一个插件请求的文件选择框（只在界面线程读写）。</summary>
+    private bool _pluginPickerOpen;
+
+    public IReadOnlyList<string> HostFeatureList => ShellFeatures;
+
+    public Task<string[]> PickFilesAsync(string pluginId, string menuId, string? title, bool allowMultiple) =>
+        RunPluginPickerAsync(pluginId, menuId, () => PlatformShell.PickFilesAsync(this, title ?? "选择文件", allowMultiple));
+
+    public Task<string?> PickFolderAsync(string pluginId, string menuId, string? title) =>
+        RunPluginPickerAsync(pluginId, menuId, () => PlatformShell.PickFolderAsync(this, title ?? "选择文件夹"));
+
+    /// <summary>
+    /// 插件请求的文件 / 文件夹选择框：只在该插件页面正在显示时打开（避免后台插件随意弹框），同一时间只开一个。
+    /// </summary>
+    private Task<T> RunPluginPickerAsync<T>(string pluginId, string menuId, Func<Task<T>> pick) =>
+        Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            if (_activeRoute != $"plugin:{pluginId}:{menuId}")
+            {
+                throw new InvalidOperationException("请在插件页面上操作后再选择文件。");
+            }
+            if (_pluginPickerOpen)
+            {
+                throw new InvalidOperationException("已有文件选择框打开。");
+            }
+            _pluginPickerOpen = true;
+            try
+            {
+                return await pick();
+            }
+            finally
+            {
+                _pluginPickerOpen = false;
+            }
+        });
 
     #endregion
 }

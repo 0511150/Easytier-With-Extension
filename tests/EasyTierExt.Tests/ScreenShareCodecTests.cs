@@ -16,7 +16,7 @@ namespace EasyTierExt.Tests;
 public class ScreenShareCodecPolicyTests
 {
     [Fact]
-    public void Wire_And_Ui_Text_AreHevcHardwareOnly()
+    public void Wire_And_Ui_Text_AreHardwareOnly()
     {
         Assert.Equal("hevc", VideoCodecs.HevcWire);
         Assert.Equal(0x03, VideoCodecs.HevcPacketType);
@@ -24,7 +24,7 @@ public class ScreenShareCodecPolicyTests
         Assert.Equal("H.265 硬件编码", VideoCodecs.EncoderDescription);
         Assert.Equal("H.265 硬解", VideoCodecs.DecoderDescription);
         Assert.Equal("H.265", VideoCodecs.DisplayName(VideoCodec.Hevc));
-        Assert.Equal([VideoCodec.Hevc], Enum.GetValues<VideoCodec>());
+        Assert.Equal([VideoCodec.Hevc, VideoCodec.H264], Enum.GetValues<VideoCodec>());
         Assert.Equal("H.265 硬件编码", new VideoEncoderInfo(1920, 1080).Description);
         Assert.Contains("H.265 硬件编码器", VideoEncoderPolicy.NoHardwareEncoderMessage);
         Assert.Contains("仍可观看", VideoEncoderPolicy.NoHardwareEncoderMessage);
@@ -99,10 +99,10 @@ public class ScreenShareCodecTests(Xunit.Abstractions.ITestOutputHelper output)
         // 没有可以选择编码格式或软件编码的入口
         foreach (var method in typeof(MfVideoEncoder).GetMethods().Where(m => m.Name == nameof(MfVideoEncoder.TryCreate)))
         {
-            Assert.DoesNotContain(method.GetParameters(), p => p.ParameterType == typeof(bool) || p.ParameterType == typeof(VideoCodec));
+            Assert.DoesNotContain(method.GetParameters(), p => p.ParameterType == typeof(bool)); // 只有“格式”可选，没有软件编码开关
         }
         Assert.Null(typeof(MfVideoEncoder).GetProperty("IsHardware"));
-        Assert.Null(typeof(MfVideoEncoder).GetProperty("Codec"));
+        Assert.Equal(VideoCodec.Hevc, typeof(MfVideoEncoder).GetMethod(nameof(MfVideoEncoder.TryCreate))!.GetParameters()[^1].DefaultValue);
 
         Assert.Equal(8_000_000u, MfVideoEncoder.ToBitsPerSecond(8));
         Assert.Equal(20_000_000u, MfVideoEncoder.ToBitsPerSecond(20));

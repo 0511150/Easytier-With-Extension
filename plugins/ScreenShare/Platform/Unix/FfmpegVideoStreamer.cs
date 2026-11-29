@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using ScreenShare.Media;
 using ScreenShare.Streaming;
 
 namespace ScreenShare.Platform.Unix;
@@ -54,15 +55,26 @@ public interface IFfmpegCaptureBackend
     IReadOnlyList<FfmpegEncoderProfile> GetHardwareEncoders(FfmpegInfo ffmpeg);
 
     /// <summary>
+    /// 指定格式的硬件编码器偏好。默认：H.265 取 <see cref="GetHardwareEncoders(FfmpegInfo)"/>，其他格式没有。
+    /// 平台实现应覆盖本成员以提供 H.264 编码器（如 Linux <c>[h264_vaapi, h264_nvenc, h264_qsv]</c>、macOS <c>[h264_videotoolbox]</c>）。
+    /// </summary>
+    IReadOnlyList<FfmpegEncoderProfile> GetHardwareEncoders(FfmpegInfo ffmpeg, VideoCodec codec) =>
+        codec == VideoCodec.Hevc ? GetHardwareEncoders(ffmpeg) : [];
+
+    /// <summary>
     /// 没有可用的 H.265 硬件编码器时补充在 <see cref="VideoEncoderPolicy.NoHardwareEncoderMessage"/> 之后的原因
     /// （如“未找到 VAAPI 渲染节点，请安装显卡驱动”）；没有补充时返回 null。
     /// </summary>
     string? DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg) => null;
+
+    /// <summary>指定格式没有可用硬件编码器时补充的原因。默认：H.265 取 <see cref="DescribeMissingHardwareEncoder(FfmpegInfo)"/>，其他格式没有。</summary>
+    string? DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg, VideoCodec codec) =>
+        codec == VideoCodec.Hevc ? DescribeMissingHardwareEncoder(ffmpeg) : null;
 }
 
 /// <summary>
 /// 基于 ffmpeg 子进程的共享端视频管线（Linux / macOS 共用）：
-/// 有观众时启动“采集 + 缩放填黑 + H.265 硬件编码”进程，编码器故障时换下一个硬件编码器，采集尺寸变化时重启；没有观众时停止进程。
+/// 有观众时启动“采集 + 缩放填黑 + 硬件编码（H.265 或 H.264，按 <see cref="VideoStreamOptions.Codec"/>）”进程，编码器故障时换下一个硬件编码器，采集尺寸变化时重启；没有观众时停止进程。
 /// <list type="bullet">
 ///   <item>码率：观看端改码率后（<see cref="IVideoStreamHost.ConsumeBitrateChanged"/>）重启编码子进程，新进程从 IDR 开始；不计入编码器失败、不断开观众。</item>
 ///   <item>关键帧：ffmpeg 子进程无法按请求插入关键帧，平时每 <see cref="KeyFrameIntervalSeconds"/> 秒一个关键帧；
@@ -294,7 +306,7 @@ public sealed class FfmpegVideoStreamer : IVideoStreamer
     }
 
     /// <summary>
-    /// 依次尝试 H.265 硬件编码器，直到某个进程输出第一帧。成功返回 null；否则返回结束原因（窗口关闭 / 不可用）。
+    /// 依次尝试 <see cref="VideoStreamOptions.Codec"/> 格式的硬件编码器，直到某个进程输出第一帧。成功返回 null；否则返回结束原因（窗口关闭 / 不可用）。
     /// <paramref name="onlyProfile"/> 不为 null 时只试这一个编码器，失败也不计入编码器失败（非故障重启的重试）。
     /// 每次启动前先登记为当前编码器并广播 video_config，保证观众先拿到新尺寸再收到新码流的第一个关键帧。
     /// </summary>
@@ -386,11 +398,11 @@ public sealed class FfmpegVideoStreamer : IVideoStreamer
             if (countFailures) _failedEncoders.Add(profile.Name);
         }
 
-        string message = VideoEncoderPolicy.NoHardwareEncoderMessage;
+        string message = VideoEncoderPolicy.NoHardwareEncoderMessageFor(_options.Codec);
         string? detail = null;
         try
         {
-            detail = _backend.DescribeMissingHardwareEncoder(ffmpeg);
+            detail = _backend.DescribeMissingHardwareEncoder(ffmpeg, _options.Codec);
         }
         catch
         {
@@ -406,13 +418,13 @@ public sealed class FfmpegVideoStreamer : IVideoStreamer
         return VideoStreamResult.Unavailable(message);
     }
 
-    /// <summary>要尝试的 H.265 硬件编码器（跳过 ffmpeg 没有的与本次共享中失败过的）。</summary>
+    /// <summary>要尝试的硬件编码器（只含 <see cref="VideoStreamOptions.Codec"/> 格式；跳过 ffmpeg 没有的与本次共享中失败过的）。</summary>
     internal IEnumerable<FfmpegEncoderProfile> CandidateProfiles(FfmpegInfo ffmpeg)
     {
         IReadOnlyList<FfmpegEncoderProfile> profiles;
         try
         {
-            profiles = _backend.GetHardwareEncoders(ffmpeg);
+            profiles = _backend.GetHardwareEncoders(ffmpeg, _options.Codec);
         }
         catch
         {
@@ -420,7 +432,7 @@ public sealed class FfmpegVideoStreamer : IVideoStreamer
         }
         foreach (var profile in profiles)
         {
-            if (_failedEncoders.Contains(profile.Name) || !ffmpeg.HasEncoder(profile.Name)) continue;
+            if (profile.Codec != _options.Codec || _failedEncoders.Contains(profile.Name) || !ffmpeg.HasEncoder(profile.Name)) continue;
             yield return profile;
         }
     }

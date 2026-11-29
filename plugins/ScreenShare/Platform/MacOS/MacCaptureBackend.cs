@@ -93,12 +93,18 @@ public sealed class MacCaptureBackend : IFfmpegCaptureBackend
     /// <summary>H.265 硬件编码器：hevc_videotoolbox（后台试编码失败时为空，见 <see cref="MacMediaDevices.GetHardwareEncoders"/>）。</summary>
     public IReadOnlyList<FfmpegEncoderProfile> GetHardwareEncoders(FfmpegInfo ffmpeg) => MacMediaDevices.GetHardwareEncoders(ffmpeg);
 
+    /// <summary>指定格式的硬件编码器：hevc_videotoolbox / h264_videotoolbox。</summary>
+    public IReadOnlyList<FfmpegEncoderProfile> GetHardwareEncoders(FfmpegInfo ffmpeg, VideoCodec codec) => MacMediaDevices.GetHardwareEncoders(ffmpeg, codec);
+
     /// <summary>没有可用编码器时的原因：ffmpeg 没有 hevc_videotoolbox → 重装 ffmpeg；否则本机不支持 H.265 硬件编码。</summary>
-    public string? DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg)
+    public string? DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg) => DescribeMissingHardwareEncoder(ffmpeg, VideoCodec.Hevc);
+
+    /// <summary>指定格式没有可用编码器时的原因。</summary>
+    public string? DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg, VideoCodec codec)
     {
         try
         {
-            return MacMediaDevices.DescribeMissingHardwareEncoder(ffmpeg);
+            return MacMediaDevices.DescribeMissingHardwareEncoder(ffmpeg, codec);
         }
         catch
         {

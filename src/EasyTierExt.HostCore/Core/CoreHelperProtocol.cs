@@ -24,6 +24,9 @@ public static class CoreHelperProtocol
     /// <summary>主程序 → 助手（请求）：结束核心进程树。</summary>
     public const string CoreStop = "core.stop";
 
+    /// <summary>主程序 → 常驻守护进程（请求）：握手，应答里带守护进程版本（见 <see cref="DaemonHelloResult"/>）。</summary>
+    public const string DaemonHello = "daemon.hello";
+
     /// <summary>助手 → 主程序（通知）：核心输出的一行。</summary>
     public const string CoreOutput = "core.output";
 
@@ -354,6 +357,19 @@ public sealed class HelperOkResult
 {
     [JsonPropertyName("ok")]
     public bool Ok { get; set; }
+}
+
+/// <summary>常驻守护进程对 <c>daemon.hello</c> 的应答：版本用于判断是否需要重装。</summary>
+public sealed class DaemonHelloResult
+{
+    [JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    [JsonPropertyName("version")]
+    public string Version { get; set; } = string.Empty;
+
+    [JsonPropertyName("uid")]
+    public uint Uid { get; set; }
 }
 
 public sealed class CoreStartParams

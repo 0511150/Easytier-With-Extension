@@ -612,7 +612,7 @@ public class ScreenShareMacTests(Xunit.Abstractions.ITestOutputHelper output)
 
         // 设置页“本机能力”分别说明能否共享（H.265 硬件编码）与能否观看（H.265 硬件解码）
         var entries = ScreenShare.Streaming.ScreenShareUi.CapabilityEntries(caps);
-        Assert.Equal(["可以共享", "可以观看"], entries.Select(e => e["value"]));
+        Assert.Empty(entries);
     }
 
     [Fact]
@@ -686,13 +686,13 @@ public class ScreenShareMacTests(Xunit.Abstractions.ITestOutputHelper output)
     [Fact]
     public void MacCapabilities_SharingNeedsHevcHardwareEncoder()
     {
-        string noEncoderMessage = VideoEncoderPolicy.NoHardwareEncoderMessage;
+        string noEncoderMessage = VideoEncoderPolicy.NoAnyHardwareEncoderMessage;
 
         // ffmpeg 没有 hevc_videotoolbox：不能共享，顶部提示重装 ffmpeg（仍可观看）
         var noEncoder = MacCapabilities.Build(ReadyMac() with { HasHevcVideoToolboxEncoder = false });
         Assert.False(noEncoder.CanShareScreen);
-        Assert.Equal(noEncoderMessage + MacHints.FfmpegNoHardwareEncoder, noEncoder.ScreenShareHint);
-        Assert.Contains(noEncoder.Notices, n => n.Title == MacHints.FfmpegNoHardwareEncoderTitle);
+        Assert.Equal(noEncoderMessage + MacHints.FfmpegNoAnyHardwareEncoder, noEncoder.ScreenShareHint);
+        Assert.Contains(noEncoder.Notices, n => n.Title == MacHints.FfmpegNoAnyHardwareEncoderTitle);
         Assert.False(noEncoder.CanBeControlled);
         Assert.True(noEncoder.CanView);
 
@@ -703,8 +703,7 @@ public class ScreenShareMacTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Empty(probeFailed.Notices);
         Assert.True(probeFailed.CanView);
         var entries = ScreenShare.Streaming.ScreenShareUi.CapabilityEntries(probeFailed);
-        Assert.Equal("无法共享：" + noEncoderMessage + MacHints.HardwareEncodeUnsupported, entries[0]["value"]);
-        Assert.Equal("可以观看", entries[1]["value"]);
+        Assert.Equal("无法共享：" + ScreenShare.Streaming.ScreenShareUi.OneLine(noEncoderMessage + MacHints.HardwareEncodeUnsupported), Assert.Single(entries)["value"]);
     }
 
     [Fact]
@@ -737,7 +736,7 @@ public class ScreenShareMacTests(Xunit.Abstractions.ITestOutputHelper output)
     }
 
     [Fact]
-    public void MacHints_MentionOnlyHevcHardware_NoH264OrSoftware()
+    public void MacHints_MentionOnlyHardware_NoSoftwareCodecs()
     {
         var texts = typeof(MacHints).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
             .Where(f => f.FieldType == typeof(string))
@@ -752,7 +751,6 @@ public class ScreenShareMacTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.True(texts.Count > 15);
         foreach (var text in texts)
         {
-            Assert.DoesNotContain("264", text);
             Assert.DoesNotContain("x264", text);
             Assert.DoesNotContain("软件解码", text);
             Assert.DoesNotContain("软解", text);

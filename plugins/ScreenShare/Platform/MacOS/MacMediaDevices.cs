@@ -1,5 +1,5 @@
 // ============================================================================================
-// macOS 声音设备与 H.265 硬件编解码：
+// macOS 声音设备与 H.265 / H.264 硬件编解码（H.265 优先，H.264 备用）：
 //   - 系统声音采集：macOS 没有系统回环。只有装了 BlackHole 等虚拟声卡（并把系统输出设为它或包含它的多输出设备）时，
 //     用 avfoundation 从该设备采集：-f avfoundation -i ":<音频序号>"；否则不支持（能力描述里说明）。
 //     注意：从音频输入设备采集需要主程序 Info.plist 带 NSMicrophoneUsageDescription，首次采集时系统会询问“麦克风”权限。
@@ -17,6 +17,8 @@
 //             hwdownload 拦不住，样本解码成功也不能证明观看时的码流走的是硬件。要严格只用硬件，需要自己创建设置了
 //             RequireHardwareAcceleratedVideoDecoder 的 VTDecompressionSession（不再经 ffmpeg 解码），目前没有这样做。
 //       编码：hevc_videotoolbox（-realtime 1 -allow_sw 0）用与正式共享完全相同的命令行编 0.5 秒黑场，失败即不能共享。
+//       H.264 同样处理：h264_videotoolbox 编码（-allow_sw 0）、VTIsHardwareDecodeSupported(avc1) + 强制硬件帧试解码，
+//       样本是 H264ProbeSample 生成的 I_PCM 单帧。
 //     探测在子进程中进行，失败只会让对应功能不可用。
 // 参数构建为纯函数；设备列表与实测结果缓存，所有方法不抛异常。
 // ============================================================================================
@@ -24,6 +26,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using ScreenShare.Media;
 using ScreenShare.Platform.Unix;
 
 namespace ScreenShare.Platform.MacOS;
@@ -33,7 +36,7 @@ namespace ScreenShare.Platform.MacOS;
 public sealed record PcmPlaybackCommand(string Name, string FileName, IReadOnlyList<string> Arguments);
 
 /// <summary>
-/// 一次后台硬件实测（<see cref="MacMediaDevices.StartHardwareProbe"/>）：H.265 硬件解码与 H.265 硬件编码两项并行进行，各自完成后即可取用。
+/// 一次后台硬件实测（<see cref="MacMediaDevices.StartHardwareProbe"/>）：H.265 / H.264 硬件解码与硬件编码两项并行进行，各自完成后即可取用。
 /// 两个任务都不会以异常结束（失败时分别为 <see cref="FfmpegDecoderOptions.None"/> 与空列表）。
 /// </summary>
 public sealed class MacHardwareProbe
@@ -44,15 +47,29 @@ public sealed class MacHardwareProbe
         Encoders = encoders;
     }
 
-    /// <summary>可用的 H.265 硬件解码方式（强制硬件帧）；不能硬解时为 <see cref="FfmpegDecoderOptions.None"/>。</summary>
+    /// <summary>可用的硬件解码方式（H.265 与 H.264 各一项，强制硬件帧）；都不能硬解时为 <see cref="FfmpegDecoderOptions.None"/>。</summary>
     public Task<FfmpegDecoderOptions> Decoder { get; }
 
-    /// <summary>确认可用的 H.265 硬件编码器（hevc_videotoolbox），不可用时为空。</summary>
+    /// <summary>确认可用的硬件编码器（hevc_videotoolbox、h264_videotoolbox；先 H.265 后 H.264），不可用时为空。</summary>
     public Task<IReadOnlyList<FfmpegEncoderProfile>> Encoders { get; }
 
-    public MacProbeState DecoderState => StateOf(Decoder, d => d.SupportsHardware);
+    /// <summary>H.265 解码实测状态。</summary>
+    public MacProbeState DecoderState => DecoderStateOf(VideoCodec.Hevc);
 
-    public MacProbeState EncoderState => StateOf(Encoders, e => e.Count > 0);
+    /// <summary>H.265 编码实测状态。</summary>
+    public MacProbeState EncoderState => EncoderStateOf(VideoCodec.Hevc);
+
+    /// <summary>指定格式的解码实测状态。</summary>
+    public MacProbeState DecoderStateOf(VideoCodec codec) => StateOf(Decoder, d => d.Supports(codec));
+
+    /// <summary>指定格式的编码实测状态（<see cref="Encoders"/> 里有该格式的编码器即为成功）。</summary>
+    public MacProbeState EncoderStateOf(VideoCodec codec) => StateOf(Encoders, e => e.Any(p => p.Codec == codec));
+
+    /// <summary>任一格式能硬解即为成功（用于决定是否重新实测）。</summary>
+    public MacProbeState DecoderAnyState => StateOf(Decoder, d => d.Hevc is not null || d.H264 is not null);
+
+    /// <summary>任一格式有可用硬件编码器即为成功。</summary>
+    public MacProbeState EncoderAnyState => StateOf(Encoders, e => e.Count > 0);
 
     /// <summary>等待两项实测都完成，最多 <paramref name="timeout"/>；都完成时返回 true。</summary>
     public bool Wait(TimeSpan timeout)
@@ -91,6 +108,9 @@ public static class MacMediaDevices
     /// <summary>CMVideoCodecType 'hvc1'（kCMVideoCodecType_HEVC）。</summary>
     public const uint CodecTypeHevc = 0x68766331;
 
+    /// <summary>CMVideoCodecType avc1（kCMVideoCodecType_H264）。</summary>
+    public const uint CodecTypeH264 = 0x61766331;
+
     /// <summary>探测样本尺寸。</summary>
     public const int ProbeSampleWidth = 320;
     public const int ProbeSampleHeight = 240;
@@ -117,7 +137,12 @@ public static class MacMediaDevices
     /// <summary>VideoToolbox 的 H.265 硬件解码方式（强制硬件帧）。</summary>
     public static FfmpegHardwareDecoder VideoToolboxHevcDecoder { get; } = new("videotoolbox", ["-hwaccel", "videotoolbox"], "videotoolbox_vld");
 
-    private static readonly Lazy<bool?> HevcHardwareDecodeQuery = new(QueryHevcHardwareDecode, LazyThreadSafetyMode.ExecutionAndPublication);
+    /// <summary>VideoToolbox 的 H.264 硬件解码方式（强制硬件帧，参数与 H.265 相同）。</summary>
+    public static FfmpegHardwareDecoder VideoToolboxH264Decoder { get; } = new("videotoolbox", ["-hwaccel", "videotoolbox"], "videotoolbox_vld");
+
+    private static readonly Lazy<bool?> HevcHardwareDecodeQuery = new(() => QueryHardwareDecode(CodecTypeHevc), LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private static readonly Lazy<bool?> H264HardwareDecodeQuery = new(() => QueryHardwareDecode(CodecTypeH264), LazyThreadSafetyMode.ExecutionAndPublication);
 
     private static readonly object ProbeLock = new();
     private static string? _probeKey;
@@ -217,6 +242,9 @@ public static class MacMediaDevices
     /// <summary>VTIsHardwareDecodeSupported('hvc1') 的结果（缓存）；非 macOS 或无法查询时为 null。</summary>
     public static bool? HevcHardwareDecodeSupported => OperatingSystem.IsMacOS() ? HevcHardwareDecodeQuery.Value : null;
 
+    /// <summary>VTIsHardwareDecodeSupported(avc1) 的结果（缓存）；非 macOS 或无法查询时为 null。</summary>
+    public static bool? H264HardwareDecodeSupported => OperatingSystem.IsMacOS() ? H264HardwareDecodeQuery.Value : null;
+
     private static bool IsArm64 => RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
 
     /// <summary>
@@ -241,10 +269,18 @@ public static class MacMediaDevices
     /// 静态条件（纯函数）：ffmpeg 有 videotoolbox 与 hevc 解码器，且系统确认能硬解（无法查询时只认 Apple 芯片）时给出
     /// <see cref="VideoToolboxHevcDecoder"/>，否则 <see cref="FfmpegDecoderOptions.None"/>。最终是否可用还要看强制硬件帧的试解码。
     /// </summary>
-    public static FfmpegDecoderOptions BuildDecoderOptions(bool hasVideoToolboxHwAccel, bool hasHevcDecoder, bool? hevcHardware, bool isArm64)
+    public static FfmpegDecoderOptions BuildDecoderOptions(bool hasVideoToolboxHwAccel, bool hasHevcDecoder, bool? hevcHardware, bool isArm64) =>
+        BuildDecoderOptions(hasVideoToolboxHwAccel, hasHevcDecoder, hevcHardware, hasH264Decoder: false, h264Hardware: null, isArm64);
+
+    /// <summary>静态条件（纯函数）：H.265 与 H.264 各自判断（ffmpeg 有该格式解码器、系统确认能硬解，无法查询时只认 Apple 芯片）。</summary>
+    public static FfmpegDecoderOptions BuildDecoderOptions(
+        bool hasVideoToolboxHwAccel, bool hasHevcDecoder, bool? hevcHardware, bool hasH264Decoder, bool? h264Hardware, bool isArm64)
     {
         bool hevcOk = hasVideoToolboxHwAccel && hasHevcDecoder && (hevcHardware ?? isArm64);
-        return hevcOk ? new FfmpegDecoderOptions(VideoToolboxHevcDecoder) : FfmpegDecoderOptions.None;
+        bool h264Ok = hasVideoToolboxHwAccel && hasH264Decoder && (h264Hardware ?? isArm64);
+        return hevcOk || h264Ok
+            ? new FfmpegDecoderOptions(hevcOk ? VideoToolboxHevcDecoder : null, h264Ok ? VideoToolboxH264Decoder : null)
+            : FfmpegDecoderOptions.None;
     }
 
     /// <summary>
@@ -252,14 +288,14 @@ public static class MacMediaDevices
     /// ffmpeg 自己的软件解码帧过不了 hwdownload，因此输出完整一帧即表示 VideoToolbox 解码可用
     /// （VideoToolbox 内部的软件回退除外，见文件头）。
     /// </summary>
-    public static List<string> BuildDecodeProbeArgs(FfmpegHardwareDecoder decoder, string sampleFile)
+    public static List<string> BuildDecodeProbeArgs(FfmpegHardwareDecoder decoder, string sampleFile, VideoCodec codec = VideoCodec.Hevc)
     {
         ArgumentNullException.ThrowIfNull(decoder);
         var args = new List<string>(FfmpegArgs.CommonPrefix);
         args.AddRange(decoder.Args);
         args.AddRange([
             "-hwaccel_output_format", decoder.HardwareFormat,
-            "-f", "hevc",
+            "-f", FfmpegEncoderProfiles.FormatName(codec),
             "-i", sampleFile,
             "-frames:v", "1",
             "-an", "-sn", "-dn",
@@ -273,11 +309,15 @@ public static class MacMediaDevices
     /// <summary>内置的 H.265 探测样本（Annex B 单帧，320×240）。</summary>
     public static byte[] ProbeSample() => Convert.FromBase64String(HevcSampleBase64);
 
+    /// <summary>指定格式的探测样本（Annex B 单帧，320×240）：H.264 为 <see cref="H264ProbeSample"/> 生成的 I_PCM 单帧。</summary>
+    public static byte[] ProbeSample(VideoCodec codec) =>
+        codec == VideoCodec.H264 ? H264ProbeSample.Create(ProbeSampleWidth, ProbeSampleHeight) : ProbeSample();
+
     /// <summary>用 <paramref name="decoder"/> 解一帧样本；进程正常结束且输出了完整的 nv12 帧（确认是硬件帧）时返回 true。</summary>
-    public static bool ProbeDecoder(string ffmpegPath, FfmpegHardwareDecoder decoder, string sampleFile)
+    public static bool ProbeDecoder(string ffmpegPath, FfmpegHardwareDecoder decoder, string sampleFile, VideoCodec codec = VideoCodec.Hevc)
     {
         int frameBytes = ProbeSampleWidth * ProbeSampleHeight * 3 / 2;
-        var result = FfmpegProcess.RunAsync(ffmpegPath, BuildDecodeProbeArgs(decoder, sampleFile), DecodeProbeTimeout, maxOutputBytes: frameBytes * 2)
+        var result = FfmpegProcess.RunAsync(ffmpegPath, BuildDecodeProbeArgs(decoder, sampleFile, codec), DecodeProbeTimeout, maxOutputBytes: frameBytes * 2)
             .GetAwaiter().GetResult();
         return !result.TimedOut && result.ExitCode == 0 && result.StandardOutput.Length >= frameBytes;
     }
@@ -286,19 +326,33 @@ public static class MacMediaDevices
     /// 实测 H.265 硬件解码（同步，通常一秒内）：静态条件不满足时直接返回 <see cref="FfmpegDecoderOptions.None"/>（不运行 ffmpeg）；
     /// 否则用内置样本强制硬件帧试解码，成功才返回 VideoToolbox 解码方式。
     /// </summary>
-    public static FfmpegDecoderOptions ProbeHardwareDecoder(FfmpegInfo ffmpeg, bool? hevcHardware, bool isArm64)
+    public static FfmpegDecoderOptions ProbeHardwareDecoder(FfmpegInfo ffmpeg, bool? hevcHardware, bool isArm64) =>
+        ProbeHardwareDecoder(ffmpeg, hevcHardware, hevcHardware, isArm64);
+
+    /// <summary>同 <see cref="ProbeHardwareDecoder(FfmpegInfo, bool?, bool)"/>，H.265 与 H.264 各自判断静态条件并试解码，任一成功即可观看。</summary>
+    public static FfmpegDecoderOptions ProbeHardwareDecoder(FfmpegInfo ffmpeg, bool? hevcHardware, bool? h264Hardware, bool isArm64)
     {
-        var options = BuildDecoderOptions(ffmpeg.HasHwAccel("videotoolbox"), ffmpeg.HasDecoder("hevc"), hevcHardware, isArm64);
-        if (options.Hevc is not { } decoder) return FfmpegDecoderOptions.None;
+        var options = BuildDecoderOptions(
+            ffmpeg.HasHwAccel("videotoolbox"), ffmpeg.HasDecoder("hevc"), hevcHardware, ffmpeg.HasDecoder("h264"), h264Hardware, isArm64);
+        if (!options.Supports(VideoCodec.Hevc) && !options.Supports(VideoCodec.H264)) return FfmpegDecoderOptions.None;
 
         // 每次实测用独立目录：与其他实例并行时互不删除对方的样本
         string dir = Path.Combine(Path.GetTempPath(), $"easytier-screenshare-probe-{Environment.ProcessId}-{Guid.NewGuid():N}");
         try
         {
             Directory.CreateDirectory(dir);
-            string file = Path.Combine(dir, "sample.hevc");
-            File.WriteAllBytes(file, ProbeSample());
-            return ProbeDecoder(ffmpeg.Path, decoder, file) ? options : FfmpegDecoderOptions.None;
+            FfmpegHardwareDecoder? hevc = null;
+            FfmpegHardwareDecoder? h264 = null;
+            foreach (var codec in VideoCodecs.Preference)
+            {
+                if (options.For(codec) is not { } decoder) continue;
+                string file = Path.Combine(dir, "sample." + FfmpegEncoderProfiles.FormatName(codec));
+                File.WriteAllBytes(file, ProbeSample(codec));
+                if (!ProbeDecoder(ffmpeg.Path, decoder, file, codec)) continue;
+                if (codec == VideoCodec.H264) h264 = decoder;
+                else hevc = decoder;
+            }
+            return hevc is not null || h264 is not null ? new FfmpegDecoderOptions(hevc, h264) : FfmpegDecoderOptions.None;
         }
         catch
         {
@@ -316,12 +370,12 @@ public static class MacMediaDevices
         }
     }
 
-    private static bool? QueryHevcHardwareDecode()
+    private static bool? QueryHardwareDecode(uint codecType)
     {
         if (!OperatingSystem.IsMacOS()) return null;
         try
         {
-            return MacNative.IsHardwareDecodeSupported(CodecTypeHevc);
+            return MacNative.IsHardwareDecodeSupported(codecType);
         }
         catch
         {
@@ -336,37 +390,51 @@ public static class MacMediaDevices
     /// 实测还没结束（最多等 <see cref="EncoderProbeWait"/>）或非 macOS 时给未经确认的 hevc_videotoolbox
     /// （FfmpegVideoStreamer 会跳过 ffmpeg 没有或启动失败的编码器）。
     /// </summary>
-    public static IReadOnlyList<FfmpegEncoderProfile> GetHardwareEncoders(FfmpegInfo ffmpeg)
+    public static IReadOnlyList<FfmpegEncoderProfile> GetHardwareEncoders(FfmpegInfo ffmpeg) => GetHardwareEncoders(ffmpeg, VideoCodec.Hevc);
+
+    /// <summary>指定格式的硬件编码器（规则同 <see cref="GetHardwareEncoders(FfmpegInfo)"/>，hevc_videotoolbox / h264_videotoolbox）。</summary>
+    public static IReadOnlyList<FfmpegEncoderProfile> GetHardwareEncoders(FfmpegInfo ffmpeg, VideoCodec codec)
     {
-        if (!OperatingSystem.IsMacOS() || ffmpeg is null) return [FfmpegEncoderProfiles.VideoToolbox];
+        FfmpegEncoderProfile[] unconfirmed = [VideoToolboxProfile(codec)];
+        if (!OperatingSystem.IsMacOS() || ffmpeg is null) return unconfirmed;
         try
         {
             var task = StartHardwareProbe(ffmpeg).Encoders;
-            return task.Wait(EncoderProbeWait) ? task.Result : [FfmpegEncoderProfiles.VideoToolbox];
+            return task.Wait(EncoderProbeWait) ? [.. task.Result.Where(p => p.Codec == codec)] : unconfirmed;
         }
         catch
         {
-            return [FfmpegEncoderProfiles.VideoToolbox];
+            return unconfirmed;
         }
     }
 
+    /// <summary>指定格式的 VideoToolbox 编码器模板。</summary>
+    public static FfmpegEncoderProfile VideoToolboxProfile(VideoCodec codec) =>
+        codec == VideoCodec.H264 ? FfmpegEncoderProfiles.H264VideoToolbox : FfmpegEncoderProfiles.VideoToolbox;
+
     /// <summary>没有可用 H.265 硬件编码器时补充的原因（接在 <see cref="VideoEncoderPolicy.NoHardwareEncoderMessage"/> 之后）。</summary>
-    public static string DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg) =>
-        MacHints.HardwareEncoderProblem(ffmpeg is not null && ffmpeg.HasEncoder(FfmpegEncoderProfiles.VideoToolbox.Name));
+    public static string DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg) => DescribeMissingHardwareEncoder(ffmpeg, VideoCodec.Hevc);
+
+    /// <summary>指定格式没有可用硬件编码器时补充的原因（接在 <see cref="VideoEncoderPolicy.NoHardwareEncoderMessageFor"/> 之后）。</summary>
+    public static string DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg, VideoCodec codec) =>
+        MacHints.HardwareEncoderProblem(ffmpeg is not null && ffmpeg.HasEncoder(VideoToolboxProfile(codec).Name), codec);
 
     /// <summary>编码探测命令（纯函数）：与正式共享相同的编码参数（hevc_videotoolbox，-allow_sw 0），输入换成 0.5 秒 640×360 的黑场。</summary>
-    public static List<string> BuildEncodeProbeArgs(Version? ffmpegVersion) =>
+    public static List<string> BuildEncodeProbeArgs(Version? ffmpegVersion) => BuildEncodeProbeArgs(ffmpegVersion, VideoCodec.Hevc);
+
+    /// <summary>指定格式的编码探测命令（纯函数，hevc_videotoolbox / h264_videotoolbox）。</summary>
+    public static List<string> BuildEncodeProbeArgs(Version? ffmpegVersion, VideoCodec codec) =>
         FfmpegArgs.BuildEncode(new FfmpegEncodeRequest(
-            FfmpegEncoderProfiles.VideoToolbox,
+            VideoToolboxProfile(codec),
             ["-f", "lavfi", "-i", "color=c=black:s=640x360:r=30:d=0.5"],
             640, 360, 640, 360, 30, 2,
             FfmpegVideoStreamer.KeyFrameIntervalSeconds,
             ffmpegVersion));
 
     /// <summary>用正式参数试编 0.5 秒；进程正常结束且输出了 Annex B 码流时返回 true。</summary>
-    public static bool ProbeEncoder(string ffmpegPath, Version? ffmpegVersion)
+    public static bool ProbeEncoder(string ffmpegPath, Version? ffmpegVersion, VideoCodec codec = VideoCodec.Hevc)
     {
-        var result = FfmpegProcess.RunAsync(ffmpegPath, BuildEncodeProbeArgs(ffmpegVersion), EncodeProbeTimeout, maxOutputBytes: 4 * 1024 * 1024)
+        var result = FfmpegProcess.RunAsync(ffmpegPath, BuildEncodeProbeArgs(ffmpegVersion, codec), EncodeProbeTimeout, maxOutputBytes: 4 * 1024 * 1024)
             .GetAwaiter().GetResult();
         return !result.TimedOut && result.ExitCode == 0 && ContainsStartCode(result.StandardOutput);
     }
@@ -375,13 +443,20 @@ public static class MacMediaDevices
     /// 实测 H.265 硬件编码器（同步，约半秒）：ffmpeg 没有 hevc_videotoolbox 时为空；没有 lavfi（无法生成试编画面）时不实测，
     /// 给出未经确认的 hevc_videotoolbox；否则试编成功才给出。
     /// </summary>
-    public static IReadOnlyList<FfmpegEncoderProfile> ProbeHardwareEncoders(FfmpegInfo ffmpeg)
+    public static IReadOnlyList<FfmpegEncoderProfile> ProbeHardwareEncoders(FfmpegInfo ffmpeg) => ProbeHardwareEncoders(ffmpeg, VideoCodec.Hevc);
+
+    /// <summary>实测指定格式的硬件编码器（规则同 <see cref="ProbeHardwareEncoders(FfmpegInfo)"/>）。</summary>
+    public static IReadOnlyList<FfmpegEncoderProfile> ProbeHardwareEncoders(FfmpegInfo ffmpeg, VideoCodec codec)
     {
-        var profile = FfmpegEncoderProfiles.VideoToolbox;
+        var profile = VideoToolboxProfile(codec);
         if (!ffmpeg.HasEncoder(profile.Name)) return [];
         if (!ffmpeg.HasInputDevice("lavfi")) return [profile];
-        return ProbeEncoder(ffmpeg.Path, ffmpeg.Version) ? [profile] : [];
+        return ProbeEncoder(ffmpeg.Path, ffmpeg.Version, codec) ? [profile] : [];
     }
+
+    /// <summary>实测 H.265 与 H.264 硬件编码器：先 H.265 后 H.264（用 <see cref="FfmpegEncoderProfile.Codec"/> 区分）。</summary>
+    public static IReadOnlyList<FfmpegEncoderProfile> ProbeAllHardwareEncoders(FfmpegInfo ffmpeg) =>
+        [.. VideoCodecs.Preference.SelectMany(c => ProbeHardwareEncoders(ffmpeg, c))];
 
     private static bool ContainsStartCode(byte[] data)
     {
@@ -406,8 +481,8 @@ public static class MacMediaDevices
                 {
                     return _probe;
                 }
-                bool retryDecoder = _probe.DecoderState == MacProbeState.Failed;
-                bool retryEncoder = _probe.EncoderState == MacProbeState.Failed;
+                bool retryDecoder = _probe.DecoderAnyState == MacProbeState.Failed;
+                bool retryEncoder = _probe.EncoderAnyState == MacProbeState.Failed;
                 if (!retryDecoder && !retryEncoder)
                 {
                     return _probe;
@@ -430,7 +505,7 @@ public static class MacMediaDevices
     {
         try
         {
-            return ProbeHardwareDecoder(ffmpeg, HevcHardwareDecodeSupported, IsArm64);
+            return ProbeHardwareDecoder(ffmpeg, HevcHardwareDecodeSupported, H264HardwareDecodeSupported, IsArm64);
         }
         catch
         {
@@ -442,7 +517,7 @@ public static class MacMediaDevices
     {
         try
         {
-            return ProbeHardwareEncoders(ffmpeg);
+            return ProbeAllHardwareEncoders(ffmpeg);
         }
         catch
         {

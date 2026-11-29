@@ -26,12 +26,12 @@ public sealed record FfmpegInfo(
 
     public bool HasOutputDevice(string name) => OutputDevices.Contains(name);
 
-    /// <summary>不探测、只知道路径的实例（测试或探测失败时的保守假设：版本未知、没有硬件编码器、只有 hevc 解码器）。</summary>
+    /// <summary>不探测、只知道路径的实例（测试或探测失败时的保守假设：版本未知、没有硬件编码器、只有 hevc / h264 解码器）。</summary>
     public static FfmpegInfo Minimal(string path) => new(
         path,
         null,
         new HashSet<string>(StringComparer.Ordinal),
-        new HashSet<string>(["hevc"], StringComparer.Ordinal),
+        new HashSet<string>(["hevc", "h264"], StringComparer.Ordinal),
         new HashSet<string>(StringComparer.Ordinal),
         new HashSet<string>(StringComparer.Ordinal),
         new HashSet<string>(StringComparer.Ordinal));

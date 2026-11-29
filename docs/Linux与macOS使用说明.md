@@ -6,8 +6,8 @@
 
 | 平台 | 要求 |
 | --- | --- |
-| Linux | x64（`linux-x64`），主流发行版；推荐 X11 会话；需要 polkit（`pkexec`）或对核心执行 `setcap`；系统需有 **libicu** |
-| macOS | macOS 12 及以上；Apple 芯片用 `osx-arm64` 包，Intel 用 `osx-x64` 包 |
+| Linux | x64（`linux-x64`）或 ARM64（`linux-arm64`），主流发行版；推荐 X11 会话；需要 polkit（`pkexec`）或对核心执行 `setcap`；系统需有 **libicu** |
+| macOS | macOS 12 及以上；Intel 用 `osx-x64` 包，Apple 芯片用 `osx-arm64` 包 |
 
 > Linux 版是自包含程序（不需要安装 .NET），但仍然依赖系统的 ICU 库。若启动时报 “Couldn't find a valid ICU package”，请安装：
 > Debian / Ubuntu：`sudo apt install libicu-dev`（或 `libicu7x` 等对应版本的运行库）；Fedora：`sudo dnf install libicu`；Arch：`sudo pacman -S icu`；openSUSE：`sudo zypper install libicu`。
@@ -17,8 +17,8 @@
 ### Linux
 
 ```bash
-tar xzf EasyTier-with-Extension-linux-x64-v<版本>.tar.gz
-cd EasyTier-with-Extension-linux-x64
+tar xzf EasyTier-with-Extension-linux-<x64 或 arm64>-v<版本>.tar.gz
+cd EasyTier-with-Extension-linux-<x64 或 arm64>
 ./install.sh                 # 装到 ~/.local/opt/easytier-with-extension，创建菜单项与命令
 # sudo ./install.sh --system # 装到 /opt/easytier-with-extension（所有用户）
 # ./install.sh --setcap      # 同时对核心执行 setcap（见第 3 节）
@@ -34,7 +34,7 @@ cd EasyTier-with-Extension-linux-x64
 
 ### macOS
 
-1. 下载与芯片对应的 `EasyTier-with-Extension-osx-arm64-v<版本>.zip` 或 `...-osx-x64-v<版本>.zip`，用 Finder 双击或 `unzip` 解压（它们会保留可执行权限）。
+1. 下载与芯片对应的 `EasyTier-with-Extension-osx-x64-v<版本>.zip` 或 `...-osx-arm64-v<版本>.zip`，用 Finder 双击或 `unzip` 解压（它们会保留可执行权限）。
 2. 把 `EasyTier with Extension.app` 拖到“应用程序”。
 3. 首次打开如果被 Gatekeeper 拦截（程序没有 Apple 公证）：在 Finder 里右键 → “打开” → 再点“打开”；或在终端执行：
 
@@ -46,25 +46,60 @@ cd EasyTier-with-Extension-linux-x64
 
 ## 3. 提权：为什么、怎么选
 
-EasyTier 要创建 TUN 虚拟网卡，需要管理员权限。Linux / macOS 的客户端**界面以普通用户运行**，只有核心进程需要提权：
+EasyTier 要创建 TUN 虚拟网卡，需要管理员权限。Linux / macOS 的客户端**界面以普通用户运行**，只有核心进程需要提权。
+
+**授权在启动客户端时就会询问**（而不是等到第一次连接网络）。客户端还提供“免重复授权”选项（默认开启）：授权一次，以后启动不再询问。如果你拒绝授权，客户端照常可用，等到启动网络时会再询问一次。
 
 | 情况 | 行为 |
 | --- | --- |
 | 已用 root 运行客户端 | 直接启动核心 |
 | Linux：`core/easytier-core` 带有 `cap_net_admin` 文件能力 | 直接启动核心，无任何弹窗 |
-| 其他情况 | 第一次启动网络时提权一次：Linux 通过 `pkexec`（弹出系统授权窗口，需要 polkit），macOS 通过 `osascript` 弹出管理员密码窗口。同一个可执行文件以 `--core-helper` 参数作为特权助手运行，负责启动 / 停止核心并转发日志 |
+| Linux：免重复授权开启，核心还没有文件能力 | 启动时弹一次 `pkexec` 授权窗口，对核心执行 `setcap`（见下），之后不再询问 |
+| macOS：免重复授权开启 | 启动时弹一次管理员密码窗口，安装**常驻特权助手**（见下），之后不再询问 |
+| 其他情况（关闭了免重复授权、缺少 setcap / pkexec、nosuid 挂载等） | 每次运行启动时提权一次：Linux 通过 `pkexec`（需要 polkit），macOS 通过 `osascript` 弹出管理员密码窗口。同一个可执行文件以 `--core-helper` 参数作为特权助手运行，负责启动 / 停止核心并转发日志 |
 
 特权助手通过数据目录 `run/` 下的 Unix Domain Socket（权限 0700 目录，令牌鉴权）与界面通信；界面退出或断开时助手会结束全部核心并退出。`easytier-cli` 的状态查询和配置校验不需要特权，由界面直接执行。
 
-### 可选：对核心执行 setcap（Linux）
+### Linux：一次性 setcap（免重复授权）
+
+免重复授权开启时，客户端在核心缺少文件能力的情况下，会通过 `pkexec` 执行一次：
 
 ```bash
-sudo setcap cap_net_admin,cap_net_raw+ep <安装目录>/core/easytier-core
+pkexec /usr/sbin/setcap cap_net_admin,cap_net_raw+ep <安装目录>/core/easytier-core
 ```
 
-含义：`cap_net_admin` 允许管理网络接口（创建 TUN 网卡、设置地址与路由），`cap_net_raw` 允许使用原始套接字。授权后普通用户可以直接启动核心，不再弹授权窗口；代价是本机任何能执行该文件的用户都可以用它创建网卡。**更新客户端会替换核心文件，能力标记会丢失**，需要重新执行。
+含义：`cap_net_admin` 允许管理网络接口（创建 TUN 网卡、设置地址与路由），`cap_net_raw` 允许使用原始套接字。成功后核心直接以普通用户启动，之后的运行不再弹窗。注意：
 
-没有 polkit 的最小化系统请使用 setcap，或直接用 `sudo ./EasyTierClient` 运行（不推荐长期这样）。可用环境变量 `EASYTIER_EXT_CORE_MODE=local|helper` 强制指定“直接启动 / 经助手启动”。
+- **更新客户端会替换核心文件，文件能力随之丢失**，更新后第一次启动会再询问一次。
+- 能力是加在核心文件上的：本机任何能执行该文件的用户都可以用它创建网卡。
+- 以下情况不会执行 setcap，自动改用特权助手：找不到 `setcap`（`libcap2-bin` / `libcap`）或 `pkexec`（polkit）；核心所在的文件系统以 **nosuid** 挂载（文件能力在该挂载点上被内核忽略，可把程序装到普通磁盘位置）；核心是符号链接；授权被取消。
+- 撤销：在设置里关闭免重复授权并点撤销，或手动执行 `sudo setcap -r <安装目录>/core/easytier-core`。
+- 也可以自己执行 `sudo setcap cap_net_admin,cap_net_raw+ep <安装目录>/core/easytier-core`，或用 `./install.sh --setcap`。
+
+没有 polkit 的最小化系统请使用 setcap，或直接用 `sudo ./EasyTierClient` 运行（不推荐长期这样）。可用环境变量 `EASYTIER_EXT_CORE_MODE=local|helper` 强制指定“直接启动 / 经助手启动”（它优先于以上所有自动选择，也会跳过启动时的授权安装）。
+
+### macOS：常驻特权助手（LaunchDaemon）
+
+免重复授权开启时，客户端启动时弹一次管理员密码窗口，完成以下安装：
+
+- 把程序目录（`EasyTier with Extension.app/Contents/MacOS`，含 `EasyTierClient` 与 `core/`）复制到 `/Library/PrivilegedHelperTools/com.easytier-ext.corehelper/`，属主 root:wheel、普通用户不可写，并删除其中所有符号链接；
+- 写入 `/Library/LaunchDaemons/com.easytier-ext.corehelper.plist`（开机自启、异常退出自动重启）并用 `launchctl bootstrap` 加载。
+
+常驻助手以 root 运行，**只执行上面那份 root 专属副本里的核心**，在 `/var/run/com.easytier-ext.corehelper/<uid>.sock` 监听，只接受你的账户（以及 root）的连接，请求校验与一次性助手相同；客户端断开时会结束该连接启动的全部核心。以后每次启动客户端只连接这个 socket，不再询问密码。
+
+- **客户端更新后**，版本号与常驻助手不一致，启动时会自动重装一次（再询问一次密码）。
+- 安全提示：任何以你的账户运行的程序都可以请求这个助手以 root 启动核心（与一次性授权后的特权助手同级的信任范围）。不接受这一点请关闭免重复授权。
+- 需要从 `.app` 包里的 `EasyTierClient` 运行才能安装；用 `dotnet` 直接运行或开发构建时会自动退回一次性助手。
+- 关闭开关**不会**静默卸载（卸载本身需要管理员授权）。在设置里点“撤销 / 卸载常驻助手”，或在终端手动执行：
+
+```bash
+sudo launchctl bootout system/com.easytier-ext.corehelper
+sudo rm -f /Library/LaunchDaemons/com.easytier-ext.corehelper.plist
+sudo rm -rf /Library/PrivilegedHelperTools/com.easytier-ext.corehelper /var/run/com.easytier-ext.corehelper
+sudo rm -f /var/log/com.easytier-ext.corehelper.log
+```
+
+  （较旧的 macOS 没有 `bootout` 时用 `sudo launchctl unload -w /Library/LaunchDaemons/com.easytier-ext.corehelper.plist`。）常驻助手的日志在 `/var/log/com.easytier-ext.corehelper.log`。
 
 ## 4. 网卡名与数据目录
 
@@ -141,7 +176,8 @@ Wayland 会话出于安全设计，不允许普通程序全局采集屏幕和注
 | 现象 | 处理 |
 | --- | --- |
 | Linux 启动即报 ICU 相关错误 | 安装 libicu（见第 1 节） |
-| 第一次连接网络没有出现授权窗口 / 提示未找到 pkexec | 安装 polkit 与一个授权代理（如 `policykit-1`、`polkit-gnome`），或对核心执行 setcap（第 3 节） |
+| 启动时没有出现授权窗口 / 提示未找到 pkexec | 安装 polkit 与一个授权代理（如 `policykit-1`、`polkit-gnome`），或对核心执行 setcap（第 3 节） |
+| 每次启动都在询问管理员密码 | 确认已开启免重复授权；Linux 上检查 setcap / nosuid（第 3 节），更新客户端后会再询问一次；macOS 上用 `sudo launchctl print system/com.easytier-ext.corehelper` 检查常驻助手，或查看 `/var/log/com.easytier-ext.corehelper.log` |
 | macOS 提示“已损坏，无法打开” | 去除隔离标记：`xattr -dr com.apple.quarantine "<.app 路径>"` |
 | macOS 解压后双击没反应 | 解压工具丢失了可执行权限：`chmod +x "<.app>/Contents/MacOS/EasyTierClient" "<.app>/Contents/MacOS/core/"*`，或改用 Finder / `unzip` 解压 |
 | 屏幕共享提示找不到 ffmpeg | 安装 ffmpeg（第 6 节）；macOS 若装在非常规位置设置 `EASYTIER_FFMPEG` |

@@ -17,6 +17,10 @@ public static class IpcMethods
     public const string UiAttachViewportSurface = "ui.attachViewportSurface";
     /// <summary>把 viewport 画面弹出到独立窗口或收回到页面（宿主 features 含 <c>popout</c> 时可用）。</summary>
     public const string UiSetViewportPopout = "ui.setViewportPopout";
+    /// <summary>由宿主弹出系统“打开文件”对话框，返回所选文件的本地路径（plugin.hello 的 features 含 <c>pick_files</c> 时可用，主程序 2.0.1 起）。</summary>
+    public const string UiPickFiles = "ui.pickFiles";
+    /// <summary>由宿主弹出系统“选择文件夹”对话框，返回所选文件夹的本地路径（features 含 <c>pick_folder</c> 时可用，主程序 2.0.1 起）。</summary>
+    public const string UiPickFolder = "ui.pickFolder";
 
     // Plugin -> Host Notifications
     /// <summary>shared_memory 模式：一帧已写入共享内存（主程序 2.0.0 起；通知，无需响应）。</summary>

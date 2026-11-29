@@ -170,6 +170,31 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     // 每次 Start 加一：光标线程只给同一次共享的观众发送（shape_id 只在一次共享内唯一）
     private int _generation;
 
+    // 整场视频格式（见 VideoCodecNegotiation）：观众进出、编码器无法启动时在锁内重新选择并重建采集管线
+    private readonly object _codecLock = new();
+    private readonly HashSet<VideoCodec> _failedCodecs = [];
+    private VideoCodec _sessionCodec = VideoCodec.Hevc;
+    private string? _codecNote;
+    private CancellationTokenSource? _captureCts;
+
+    /// <summary>本机能硬件编码的格式（按优先顺序；由界面按本机能力设置，默认只有 H.265）。下次 <see cref="Start"/> 起生效。</summary>
+    public IReadOnlyList<VideoCodec> EncodeCodecs { get; set; } = [VideoCodec.Hevc];
+
+    /// <summary>整场当前的视频格式。</summary>
+    public VideoCodec SessionCodec
+    {
+        get { lock (_codecLock) return _sessionCodec; }
+    }
+
+    /// <summary>整场不是 H.265 时的原因（给用户看），是 H.265 时为 null。</summary>
+    public string? CodecNote
+    {
+        get { lock (_codecLock) return _codecNote; }
+    }
+
+    /// <summary>整场格式变化（改用 H.264 或恢复 H.265）时触发，参数为给用户看的说明。</summary>
+    public event Action<string>? CodecChanged;
+
     public int ActiveViewerCount => _viewers.Count;
 
     /// <summary>当前编码器，如“H.265 硬件编码”；还没开始编码时为 null。</summary>
@@ -247,8 +272,14 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             }
         }
 
-        var options = new VideoStreamOptions(_settings.ToCaptureTarget(), _settings.Resolution, _settings.Fps);
-        _captureTask = Task.Run(() => CaptureLoopAsync(options, ct));
+        lock (_codecLock)
+        {
+            _failedCodecs.Clear();
+            var encodable = AvailableEncodersLocked();
+            _sessionCodec = VideoCodecNegotiation.Choose(encodable, []) ?? VideoCodec.Hevc;
+            _codecNote = VideoCodecNegotiation.Note(_sessionCodec, encodable, []);
+            StartCaptureLocked(ct);
+        }
 
         var wake = new AutoResetEvent(false);
         _cursorWake = wake;
@@ -465,9 +496,36 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             }
 
             int viewerUdpPort = hello.UdpPort > 0 ? hello.UdpPort : MediaUdpPort;
-            var session = new ViewerSession(sessionId, generation, tcp, writer, new IPEndPoint(remoteIp, viewerUdpPort));
-            _viewers[sessionId] = session;
-            registered = true;
+            var decoders = VideoCodecs.ParseWireList(hello.Decoders);
+            string viewerName = string.IsNullOrWhiteSpace(hello.ViewerName) ? remoteIp.ToString() : hello.ViewerName.Trim();
+            var session = new ViewerSession(sessionId, generation, tcp, writer, new IPEndPoint(remoteIp, viewerUdpPort), viewerName, decoders);
+
+            // 选择整场格式：新观众与在场观众、共享端没有共同格式时拒绝新观众；格式变了就重建编码器并通知在场观众
+            string? reject = null;
+            VideoCodec welcomeCodec;
+            string? welcomeNote;
+            lock (_codecLock)
+            {
+                var encodable = AvailableEncodersLocked();
+                var target = VideoCodecNegotiation.Choose(encodable, [.. _viewers.Values.Select(v => v.Decoders), decoders]);
+                if (target is not { } chosen)
+                {
+                    reject = VideoCodecNegotiation.RejectMessage(encodable, decoders, _viewers.IsEmpty ? null : _sessionCodec);
+                }
+                else
+                {
+                    _viewers[sessionId] = session;
+                    registered = true;
+                    if (chosen != _sessionCodec) SwitchCodecLocked(chosen, encodable, encoderFailed: false);
+                }
+                welcomeCodec = _sessionCodec;
+                welcomeNote = _codecNote;
+            }
+            if (reject is not null)
+            {
+                await writer.WriteLineAsync(JsonSerializer.Serialize(new ControlMsg { Type = ScreenShareProtocol.Types.Error, Message = reject }));
+                return;
+            }
             StateChanged?.Invoke();
 
             int welcomeBitrate = BitrateMbps;
@@ -480,7 +538,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 Width = enc?.Width ?? 1920,
                 Height = enc?.Height ?? 1080,
                 Fps = _settings.Fps,
-                Codec = VideoCodecs.HevcWire,
+                Codec = VideoCodecs.WireName(welcomeCodec),
+                CodecNote = welcomeNote,
                 AllowControl = _settings.AllowRemoteControl,
                 ControllerBusy = _controllerSessionId is not null,
                 Proto = ScreenShareProtocol.Version,
@@ -492,7 +551,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             var current = _streamer?.CurrentEncoder;
             if (current is { } now && (enc is not { } sent || sent.Width != now.Width || sent.Height != now.Height))
             {
-                await session.SendAsync(VideoConfigMessage(now.Width, now.Height, _settings.Fps));
+                await session.SendAsync(VideoConfigMessage(now.Width, now.Height, _settings.Fps, note: null));
             }
             // 同理补发码率：握手期间有人改了码率时广播跳过了这位观众。在码率锁内比较并排队，
             // 与 bitrate_state 广播的先后一致（之后的广播都会包含这位观众）
@@ -570,6 +629,19 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             if (registered)
             {
                 _viewers.TryRemove(sessionId, out _);
+                // 不能解首选格式的观众离开后，若剩下的观众都能解，恢复首选格式
+                lock (_codecLock)
+                {
+                    if (_cts is { IsCancellationRequested: false })
+                    {
+                        var encodable = AvailableEncodersLocked();
+                        if (VideoCodecNegotiation.Choose(encodable, [.. _viewers.Values.Select(v => v.Decoders)]) is { } better &&
+                            better != _sessionCodec && IsPreferred(better, _sessionCodec))
+                        {
+                            SwitchCodecLocked(better, encodable, encoderFailed: false);
+                        }
+                    }
+                }
             }
             lock (_controlLock)
             {
@@ -634,6 +706,74 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
 
     private static ControlMsg BitrateStateMessage(int mbps) => new() { Type = ScreenShareProtocol.Types.BitrateState, BitrateMbps = mbps };
 
+    // ---------------- 整场格式 ----------------
+
+    private List<VideoCodec> AvailableEncodersLocked() => [.. EncodeCodecs.Where(c => !_failedCodecs.Contains(c))];
+
+    private static bool IsPreferred(VideoCodec a, VideoCodec b)
+    {
+        var order = VideoCodecs.Preference;
+        int ia = -1, ib = -1;
+        for (int i = 0; i < order.Count; i++)
+        {
+            if (order[i] == a) ia = i;
+            if (order[i] == b) ib = i;
+        }
+        return ia >= 0 && (ib < 0 || ia < ib);
+    }
+
+    /// <summary>（持有 _codecLock）用当前整场格式重建采集管线；旧管线取消后发出的帧被丢弃。</summary>
+    private void StartCaptureLocked(CancellationToken serverCt)
+    {
+        _captureCts?.Cancel();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
+        _captureCts = cts;
+        var options = new VideoStreamOptions(_settings.ToCaptureTarget(), _settings.Resolution, _settings.Fps, _sessionCodec);
+        var token = cts.Token;
+        _captureTask = Task.Run(() => CaptureLoopAsync(options, token));
+    }
+
+    /// <summary>（持有 _codecLock）切换整场格式：重建编码器、向已握手的观众广播带 codec / codec_note 的 video_config，并通知界面。</summary>
+    private void SwitchCodecLocked(VideoCodec codec, IReadOnlyCollection<VideoCodec> encodable, bool encoderFailed)
+    {
+        var previous = _sessionCodec;
+        _sessionCodec = codec;
+        _codecNote = VideoCodecNegotiation.Note(codec, encodable, [.. _viewers.Values.Select(v => new VideoCodecNegotiation.Viewer(v.Name, v.Decoders))], encoderFailed);
+        string note = _codecNote ?? VideoCodecNegotiation.RestoredNote(codec);
+        if (_cts is { IsCancellationRequested: false } serverCts)
+        {
+            StartCaptureLocked(serverCts.Token);
+        }
+        var size = _streamer?.CurrentEncoder;
+        var msg = VideoConfigMessage(size?.Width ?? 1920, size?.Height ?? 1080, _settings.Fps, note);
+        foreach (var session in _viewers.Values)
+        {
+            if (session.Welcomed) _ = SendQuietlyAsync(session, msg);
+        }
+        if (previous != codec)
+        {
+            _ = Task.Run(() =>
+            {
+                CodecChanged?.Invoke(note);
+                StateChanged?.Invoke();
+            });
+        }
+    }
+
+    /// <summary>当前格式的编码器无法启动：换下一个全部观众都能解的格式重来；没有可换的格式时返回 false。</summary>
+    private bool TrySwitchAfterEncoderFailure(VideoCodec failed)
+    {
+        lock (_codecLock)
+        {
+            if (_cts is not { IsCancellationRequested: false } || _sessionCodec != failed) return false;
+            _failedCodecs.Add(failed);
+            var encodable = AvailableEncodersLocked();
+            if (VideoCodecNegotiation.Choose(encodable, [.. _viewers.Values.Select(v => v.Decoders)]) is not { } next) return false;
+            SwitchCodecLocked(next, encodable, encoderFailed: true);
+            return true;
+        }
+    }
+
     private async Task CaptureLoopAsync(VideoStreamOptions options, CancellationToken ct)
     {
         VideoStreamResult result = VideoStreamResult.Stopped;
@@ -642,7 +782,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         {
             streamer = _platform.CreateVideoStreamer(options);
             _streamer = streamer;
-            result = await streamer.RunAsync(this, ct);
+            result = await streamer.RunAsync(new CaptureHost(this, options.Codec, ct), ct);
         }
         catch
         {
@@ -665,6 +805,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 });
                 break;
             case VideoStreamEndReason.Unavailable:
+                // 例如本机 H.265 编码器无法启动：全部观众都能解 H.264 时改用 H.264 继续共享
+                if (TrySwitchAfterEncoderFailure(options.Codec)) break;
                 string message = string.IsNullOrWhiteSpace(result.Message) ? "当前系统无法开始屏幕采集。" : result.Message;
                 _ = Task.Run(() =>
                 {
@@ -855,7 +997,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         if (reverted) StateChanged?.Invoke();
     }
 
-    void IVideoStreamHost.OnEncodedFrame(byte[] annexB, long ptsUs) => FanoutVideoFrame(annexB, ptsUs);
+    void IVideoStreamHost.OnEncodedFrame(byte[] annexB, long ptsUs) => FanoutVideoFrame(annexB, ptsUs, SessionCodec);
 
     void IVideoStreamHost.BroadcastVideoConfig(int width, int height, int fps) => BroadcastVideoConfig(width, height, fps);
 
@@ -864,18 +1006,20 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
 
     void IVideoStreamHost.NotifyStateChanged() => StateChanged?.Invoke();
 
-    private static ControlMsg VideoConfigMessage(int width, int height, int fps) => new()
+    /// <param name="note">格式刚变化时的说明；只是尺寸变化时为 null（观看端只在格式变化时提示）。</param>
+    private ControlMsg VideoConfigMessage(int width, int height, int fps, string? note) => new()
     {
         Type = ScreenShareProtocol.Types.VideoConfig,
         Width = width,
         Height = height,
         Fps = fps,
-        Codec = VideoCodecs.HevcWire
+        Codec = VideoCodecs.WireName(SessionCodec),
+        CodecNote = note
     };
 
     private void BroadcastVideoConfig(int width, int height, int fps)
     {
-        var msg = VideoConfigMessage(width, height, fps);
+        var msg = VideoConfigMessage(width, height, fps, note: null);
         foreach (var session in _viewers.Values)
         {
             // 尚未收到 welcome 的观众由握手流程补发，避免 video_config 抢在 welcome 之前
@@ -895,7 +1039,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         }
     }
 
-    private void FanoutVideoFrame(byte[] annexB, long ptsUs)
+    private void FanoutVideoFrame(byte[] annexB, long ptsUs, VideoCodec codec)
     {
         uint frameId = Interlocked.Increment(ref _frameCounter);
         int sliceCount = (annexB.Length + MaxSlicePayload - 1) / MaxSlicePayload;
@@ -904,7 +1048,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         var packet = new byte[19 + MaxSlicePayload];
         packet[0] = 0x45; // 'E'
         packet[1] = 0x54; // 'T'
-        packet[2] = VideoCodecs.HevcPacketType;
+        packet[2] = VideoCodecs.PacketType(codec);
 
         for (int i = 0; i < sliceCount; i++)
         {
@@ -986,8 +1130,52 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     /// <summary>采集源尺寸与编码输出尺寸（远控与光标坐标换算用）。</summary>
     private sealed record StreamGeometry(int SourceWidth, int SourceHeight, int OutputWidth, int OutputHeight);
 
-    private sealed class ViewerSession(string id, int generation, TcpClient tcp, StreamWriter writer, IPEndPoint udpEndPoint) : IDisposable
+    /// <summary>
+    /// 一条采集管线看到的服务端：帧按这条管线的格式打 UDP 包类型；管线被取消（换格式、停止共享）后发出的帧与 video_config 一律丢弃，
+    /// 新旧编码器交接时观众不会收到格式与包类型不符的帧。
+    /// </summary>
+    private sealed class CaptureHost(ScreenShareServer server, VideoCodec codec, CancellationToken ct) : IVideoStreamHost
     {
+        private IVideoStreamHost Server => server;
+
+        public bool HasViewers => Server.HasViewers;
+
+        public int BitrateMbps => Server.BitrateMbps;
+
+        public bool ConsumeBitrateChanged() => Server.ConsumeBitrateChanged();
+
+        public void ReportEffectiveBitrate(int requestedMbps, int effectiveMbps)
+        {
+            if (!ct.IsCancellationRequested) Server.ReportEffectiveBitrate(requestedMbps, effectiveMbps);
+        }
+
+        public void OnEncodedFrame(byte[] annexB, long ptsUs)
+        {
+            if (!ct.IsCancellationRequested) server.FanoutVideoFrame(annexB, ptsUs, codec);
+        }
+
+        public void BroadcastVideoConfig(int width, int height, int fps)
+        {
+            if (!ct.IsCancellationRequested) server.BroadcastVideoConfig(width, height, fps);
+        }
+
+        public void UpdateGeometry(int sourceWidth, int sourceHeight, int outputWidth, int outputHeight)
+        {
+            if (!ct.IsCancellationRequested) Server.UpdateGeometry(sourceWidth, sourceHeight, outputWidth, outputHeight);
+        }
+
+        public void NotifyStateChanged() => Server.NotifyStateChanged();
+    }
+
+    private sealed class ViewerSession(
+        string id, int generation, TcpClient tcp, StreamWriter writer, IPEndPoint udpEndPoint, string name, IReadOnlyList<VideoCodec> decoders) : IDisposable
+    {
+        /// <summary>观众名（hello 的 viewer_name），用于格式切换的提示。</summary>
+        public string Name { get; } = name;
+
+        /// <summary>观众能硬件解码的格式（hello 的 decoders）。</summary>
+        public IReadOnlyList<VideoCodec> Decoders { get; } = decoders;
+
         /// <summary>每位观众记住的已发形状数上限；超过时清空（之后的形状重新发送，观看端按 id 覆盖）。</summary>
         private const int MaxTrackedShapes = 1024;
 

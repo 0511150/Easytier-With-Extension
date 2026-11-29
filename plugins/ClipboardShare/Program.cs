@@ -12,7 +12,7 @@ using EasyTierExt.PluginKit.Imaging;
 
 namespace ClipboardShare;
 
-internal static class Program
+internal static partial class Program
 {
     private const string MenuId = "main";
     private const int PreviewChars = 300;
@@ -49,6 +49,13 @@ internal static class Program
 
     /// <summary>系统剪贴板当前内容的复制时间。插件启动前就在剪贴板里的内容按启动时刻算，重连合并时不会被更早的记录覆盖。</summary>
     private static DateTime _currentClipTimeUtc = DateTime.UtcNow;
+    /// <summary>
+    /// 系统剪贴板当前内容是本机复制的时为该记录（插件启动前就有的内容按启动时刻），写入了其他设备的内容后为 null。
+    /// 配对后第一次连接时把它补发给对方，使共享开始前复制的内容也能同步（受 StateLock 保护）。
+    /// </summary>
+    private static ClipEntry? _currentLocalClip;
+    /// <summary>“共享设备”表：默认收起，只在顶部显示一行状态；还没有共享任何设备时默认展开。</summary>
+    private static readonly CollapsiblePanel DevicesPanel = new("btn_devices");
     private static string _activity = string.Empty;
     private static readonly ConsentPrompt<PairRequestInfo> Consent = new(
         RebuildSchemaAsync,
@@ -88,6 +95,7 @@ internal static class Program
         });
         await _host.ConnectAsync();
         _networks = await _host.GetNetworksAsync();
+        _deps = await Task.Run(CheckDependencies);
 
         _history = new ClipHistory(_settings.Ttl);
         _history.Changed += ScheduleHistoryRefresh;
@@ -96,6 +104,8 @@ internal static class Program
             IncomingFilter = e => e.Kind != ClipKind.Image || _settings.SyncImages
         };
         _node.StateChanged += ScheduleDevicesRefresh;
+        _node.CurrentClipboard = CurrentClipForSync;
+        DevicesPanel.SetExpanded(!_node.GetPeers().Any(p => p.Pairing is { Revoked: false }));
         _node.ClipsReceived += e => _ = Quietly.RunAsync(() => OnClipsReceivedAsync(e));
         _node.SetSyncEnabled(_settings.SyncEnabled);
         ApplyBindings();
@@ -107,6 +117,7 @@ internal static class Program
 
         var clipboard = StartClipboard();
         if (!clipboard.IsRunning) SetActivity("无法监听系统剪贴板，复制的内容不会同步");
+        else await Quietly.RunAsync(() => CaptureInitialClipboardAsync(clipboard));
 
         // 缺少剪贴板工具等问题在页面顶部的“系统支持”中说明（Windows 上没有这一节，页面与 1.0 一致）
         if (clipboard.Capabilities.HasAttention) await RebuildSchemaAsync();
@@ -141,6 +152,11 @@ internal static class Program
     private static async Task HandleUiActionAsync(EventUiActionParams ev)
     {
         if (Consent.TryHandleAction(ev.Key)) return;
+        if (DevicesPanel.TryHandleAction(ev.Key))
+        {
+            await Quietly.RunAsync(RebuildSchemaAsync);
+            return;
+        }
         var node = _node;
         if (node is null) return;
 
@@ -201,7 +217,11 @@ internal static class Program
                 _store.Save("settings.json", _settings);
                 break;
             case "btn_clipboard_retry":
+                _deps = await Task.Run(CheckDependencies);
                 await RetryClipboardAsync();
+                break;
+            case DepsInstallKey:
+                _ = Task.Run(InstallDependenciesAsync);
                 break;
         }
     }
@@ -264,34 +284,67 @@ internal static class Program
     private static void OnLocalCopy(ClipboardContent content)
     {
         var now = DateTime.UtcNow;
-        ClipEntry entry;
+        if (ToEntry(content, now, out string? skipped) is not { } entry)
+        {
+            if (skipped is not null) SetActivity(skipped);
+            return;
+        }
+        RecordAndPublishLocal(entry, now);
+    }
+
+    /// <summary>把剪贴板内容转成本机记录；空白文字、无可同步内容或超过大小限制时返回 null（超限时 <paramref name="skipped"/> 为原因）。</summary>
+    private static ClipEntry? ToEntry(ClipboardContent content, DateTime timeUtc, out string? skipped)
+    {
+        skipped = null;
         if (content.Text is { } text)
         {
-            if (string.IsNullOrWhiteSpace(text)) return;
+            if (string.IsNullOrWhiteSpace(text)) return null;
             if (Encoding.UTF8.GetByteCount(text) > ClipProtocol.MaxClipBytes)
             {
-                SetActivity(ClipboardMessages.TextTooLarge);
-                return;
+                skipped = ClipboardMessages.TextTooLarge;
+                return null;
             }
-            entry = ClipEntry.FromText(text, now, _deviceId, LocalName());
+            return ClipEntry.FromText(text, timeUtc, _deviceId, LocalName());
         }
-        else if (content.Png is { } png)
+        if (content.Png is { } png)
         {
             // 各平台实现统一交出 PNG（Windows 的 CF_DIB 已在实现内转换）
             if (png.Length > ClipProtocol.MaxClipBytes)
             {
-                SetActivity(ClipboardMessages.ImageTooLarge);
-                return;
+                skipped = ClipboardMessages.ImageTooLarge;
+                return null;
             }
             var (width, height) = PngCodec.ReadSize(png);
-            entry = ClipEntry.FromImage(png, width, height, now, _deviceId, LocalName());
+            return ClipEntry.FromImage(png, width, height, timeUtc, _deviceId, LocalName());
         }
-        else
-        {
-            return;
-        }
+        return null;
+    }
 
-        RecordAndPublishLocal(entry, now);
+    /// <summary>
+    /// 记下插件启动时剪贴板里已有的内容（不写入历史、不立即发送），配对后第一次连接时补发给对方。
+    /// 时间取启动时刻；读取期间用户又复制了新内容时以新内容为准。
+    /// </summary>
+    private static async Task CaptureInitialClipboardAsync(IClipboardBackend clipboard)
+    {
+        DateTime since;
+        lock (StateLock) since = _currentClipTimeUtc;
+        var content = await clipboard.ReadAsync();
+        if (content is null || ToEntry(content, since, out _) is not { } entry) return;
+        bool localOnly = !_settings.SyncEnabled || (entry.Kind == ClipKind.Image && !_settings.SyncImages);
+        lock (StateLock)
+        {
+            if (_currentLocalClip is not null || _currentClipTimeUtc != since) return;
+            _currentLocalClip = entry with { LocalOnly = localOnly };
+        }
+    }
+
+    /// <summary>供连接补发使用的本机剪贴板当前内容；关闭图片同步时不发图片。</summary>
+    private static ClipEntry? CurrentClipForSync()
+    {
+        ClipEntry? current;
+        lock (StateLock) current = _currentLocalClip;
+        if (current is null || (current.Kind == ClipKind.Image && !_settings.SyncImages)) return null;
+        return current;
     }
 
     /// <summary>本机复制（含从历史再次复制）：写入历史并发送给已连接的设备。</summary>
@@ -306,7 +359,11 @@ internal static class Program
             Merged = false,
             LocalOnly = localOnly
         };
-        lock (StateLock) _currentClipTimeUtc = nowUtc;
+        lock (StateLock)
+        {
+            _currentClipTimeUtc = nowUtc;
+            _currentLocalClip = entry;
+        }
         _history.RecordLocal(entry);
         _node?.Publish(entry);
 
@@ -329,6 +386,8 @@ internal static class Program
             // 合并来的记录只有比本机剪贴板当前内容更新时才写入
             if (e.Merge && newest.TimeUtc <= _currentClipTimeUtc) return;
             _currentClipTimeUtc = newest.TimeUtc;
+            // 剪贴板换成了其他设备的内容：不再作为本机内容补发，避免两端来回覆盖
+            _currentLocalClip = null;
         }
         try
         {
@@ -693,43 +752,53 @@ internal static class Program
             sections.Add(new UiSection { Id = "platform", Title = "系统支持", Items = platformItems });
         }
 
+        // 顶部一行状态；共享设备表默认收起（配对后长期使用，平时不需要），由“管理设备”展开
         sections.Add(new UiSection
         {
-            Id = "devices",
-            Title = "共享设备",
+            Id = "overview",
+            Compact = true,
             Items =
             [
-                new UiItem { Key = "status", Type = "status", Label = "本机", Value = J(string.Empty) },
-                new UiItem
-                {
-                    Key = "devices_table",
-                    Type = "table",
-                    Placeholder = "暂无发现组网内运行剪贴板共享的设备（双方都需要安装并启用本插件）",
-                    Columns =
-                    [
-                        new() { Key = "name", Label = "设备" },
-                        new() { Key = "ipv4", Label = "虚拟 IP" },
-                        new() { Key = "network", Label = "所属网络" },
-                        new() { Key = "state", Label = "状态" }
-                    ],
-                    RowActions =
-                    [
-                        new() { Id = "share", Label = "共享", WhenKey = "can_share", WhenEquals = J(true) },
-                        new() { Id = "pause", Label = "暂停", WhenKey = "can_pause", WhenEquals = J(true) },
-                        new() { Id = "unpair", Label = "取消共享", WhenKey = "can_unpair", WhenEquals = J(true) }
-                    ],
-                    Rows = []
-                },
-                new UiItem { Key = "activity", Type = "status", Label = "最近动态", Value = J(string.Empty) }
+                new UiItem { Key = "status", Type = "status", Value = J(string.Empty) },
+                new UiItem { Key = "activity", Type = "status", Value = J(string.Empty) },
+                DevicesPanel.ToggleButton()
             ]
         });
 
-        sections.Add(new UiSection
+        if (DevicesPanel.Expanded)
         {
-            Id = "settings",
-            Title = "同步设置",
-            Items =
-            [
+            sections.Add(new UiSection
+            {
+                Id = "devices",
+                Title = "共享设备",
+                Items =
+                [
+                    new UiItem
+                    {
+                        Key = "devices_table",
+                        Type = "table",
+                        Placeholder = "暂无发现组网内运行剪贴板共享的设备（双方都需要安装并启用本插件）",
+                        Columns =
+                        [
+                            new() { Key = "name", Label = "设备" },
+                            new() { Key = "ipv4", Label = "虚拟 IP" },
+                            new() { Key = "network", Label = "所属网络" },
+                            new() { Key = "state", Label = "状态" }
+                        ],
+                        RowActions =
+                        [
+                            new() { Id = "share", Label = "共享", WhenKey = "can_share", WhenEquals = J(true) },
+                            new() { Id = "pause", Label = "暂停", WhenKey = "can_pause", WhenEquals = J(true) },
+                            new() { Id = "unpair", Label = "取消共享", WhenKey = "can_unpair", WhenEquals = J(true) }
+                        ],
+                        Rows = []
+                    }
+                ]
+            });
+        }
+
+        var settingsItems = new List<UiItem>
+        {
                 new UiItem
                 {
                     Key = "sync_enabled", Type = "switch", Label = "同步剪贴板",
@@ -755,8 +824,9 @@ internal static class Program
                     Subtitle = "收到其他设备复制的内容后直接替换本机剪贴板；关闭后只加入历史，需要时点“复制”",
                     Value = J(_settings.AutoWrite)
                 }
-            ]
-        });
+        };
+        AddDependencyItems(settingsItems);
+        sections.Add(new UiSection { Id = "settings", Title = "同步设置", Items = settingsItems });
 
         sections.Add(new UiSection
         {

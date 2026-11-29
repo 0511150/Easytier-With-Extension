@@ -34,6 +34,20 @@ public interface IHostUiBridge
     {
     }
 
+    /// <summary>宿主支持的通用扩展能力（<see cref="HostFeatures"/>），随 plugin.hello 的结果发给插件；缺省为都不支持。</summary>
+    IReadOnlyList<string> HostFeatureList => [];
+
+    /// <summary>
+    /// ui.pickFiles：弹出“打开文件”对话框，返回所选文件的本地路径，取消时返回空数组。
+    /// <paramref name="title"/> 已由 PluginManager 清洗，可能为 null。插件页面未显示或已有对话框打开时应抛出异常。
+    /// </summary>
+    Task<string[]> PickFilesAsync(string pluginId, string menuId, string? title, bool allowMultiple) =>
+        Task.FromException<string[]>(new NotSupportedException("当前宿主不支持选择文件。"));
+
+    /// <summary>ui.pickFolder：弹出“选择文件夹”对话框，返回本地路径，取消时返回 null。约定同 <see cref="PickFilesAsync"/>。</summary>
+    Task<string?> PickFolderAsync(string pluginId, string menuId, string? title) =>
+        Task.FromException<string?>(new NotSupportedException("当前宿主不支持选择文件夹。"));
+
     /// <summary>插件已停止或退出（可能被调用多次）：界面层应关闭该插件的独立窗口等资源，不必再通知插件。</summary>
     void OnPluginStopped(string pluginId)
     {

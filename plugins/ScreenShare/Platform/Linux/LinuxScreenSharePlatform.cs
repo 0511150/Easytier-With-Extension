@@ -12,11 +12,12 @@
 
 using System.Diagnostics;
 using System.Runtime.Versioning;
+using ScreenShare.Media;
 using ScreenShare.Platform.Unix;
 
 namespace ScreenShare.Platform.Linux;
 
-/// <summary>Linux（X11）屏幕共享：x11grab 采集、ffmpeg H.265 硬件编解码、XTest 注入、XFixes 光标、PulseAudio / PipeWire 声音、shared_memory 观看。</summary>
+/// <summary>Linux（X11）屏幕共享：x11grab 采集、ffmpeg H.265 / H.264 硬件编解码、XTest 注入、XFixes 光标、PulseAudio / PipeWire 声音、shared_memory 观看。</summary>
 public sealed class LinuxScreenSharePlatform : FfmpegScreenSharePlatform
 {
     /// <summary>检测 X 服务器连接的超时。</summary>
@@ -70,8 +71,8 @@ public sealed class LinuxScreenSharePlatform : FfmpegScreenSharePlatform
         OperatingSystem.IsLinux() ? LinuxMediaDevices.GetAudioPlaybackOutputArgs(ffmpeg) : null;
 
     /// <summary>
-    /// H.265 硬件解码方式（实测确认的 VAAPI 渲染节点或 CUDA，强制硬件帧）；实测失败（或超时）返回 <see cref="FfmpegDecoderOptions.None"/>，
-    /// 观看端随即提示“本机不支持 H.265 硬件解码，无法观看。”。
+    /// H.265 / H.264 硬件解码方式（实测确认的 VAAPI 渲染节点或 CUDA，强制硬件帧）；实测失败（或超时）返回 <see cref="FfmpegDecoderOptions.None"/>，
+    /// 观看端随即提示“本机不支持 H.265 / H.264 硬件解码，无法观看。”。
     /// </summary>
     protected override FfmpegDecoderOptions GetDecoderOptions(FfmpegInfo ffmpeg) =>
         OperatingSystem.IsLinux() ? LinuxMediaDevices.GetDecoderOptions(ffmpeg) : FfmpegDecoderOptions.None;
@@ -90,12 +91,18 @@ public sealed class LinuxScreenSharePlatform : FfmpegScreenSharePlatform
             HasHevcNvencEncoder = ffmpeg?.HasEncoder(FfmpegEncoderProfiles.Nvenc.Name) == true,
             HasHevcQsvEncoder = ffmpeg?.HasEncoder(FfmpegEncoderProfiles.Qsv.Name) == true,
             HasHevcDecoder = ffmpeg?.HasDecoder("hevc") == true,
+            HasH264VaapiEncoder = ffmpeg?.HasEncoder(FfmpegEncoderProfiles.H264Vaapi().Name) == true,
+            HasH264NvencEncoder = ffmpeg?.HasEncoder(FfmpegEncoderProfiles.H264Nvenc.Name) == true,
+            HasH264QsvEncoder = ffmpeg?.HasEncoder(FfmpegEncoderProfiles.H264Qsv.Name) == true,
+            HasH264Decoder = ffmpeg?.HasDecoder("h264") == true,
             HasVaapiHwAccel = ffmpeg?.HasHwAccel("vaapi") == true,
             HasCudaHwAccel = ffmpeg?.HasHwAccel("cuda") == true,
             HasPulseInput = ffmpeg?.HasInputDevice("pulse") == true,
             // 非 Linux（单元测试）不实测
             EncoderProbe = LinuxProbeState.Failed,
             DecoderProbe = LinuxProbeState.Failed,
+            H264EncoderProbe = LinuxProbeState.Failed,
+            H264DecoderProbe = LinuxProbeState.Failed,
             Session = LinuxSession.Current,
             Display = LinuxSession.DisplayVariable
         };
@@ -132,11 +139,15 @@ public sealed class LinuxScreenSharePlatform : FfmpegScreenSharePlatform
 
         var encoderProbe = LinuxProbeState.Failed;
         var decoderProbe = LinuxProbeState.Failed;
+        var h264EncoderProbe = LinuxProbeState.Failed;
+        var h264DecoderProbe = LinuxProbeState.Failed;
         if (probe is not null)
         {
             probe.Wait(CapabilityProbeWait - Stopwatch.GetElapsedTime(started));
             encoderProbe = probe.EncoderState;
             decoderProbe = probe.DecoderState;
+            h264EncoderProbe = probe.EncoderStateOf(VideoCodec.H264);
+            h264DecoderProbe = probe.DecoderStateOf(VideoCodec.H264);
         }
 
         return inputs with
@@ -144,6 +155,8 @@ public sealed class LinuxScreenSharePlatform : FfmpegScreenSharePlatform
             RenderNodeCount = renderNodes,
             EncoderProbe = encoderProbe,
             DecoderProbe = decoderProbe,
+            H264EncoderProbe = h264EncoderProbe,
+            H264DecoderProbe = h264DecoderProbe,
             X11 = x11,
             HasXTest = hasXTest,
             PulseServerAvailable = pulseServer

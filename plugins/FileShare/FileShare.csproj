@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!--
+      三平台同一份代码，只用 .NET 跨平台 API（TCP 套接字、文件流；命名管道在 Linux / macOS 上由 .NET 映射为 Unix Domain Socket）。
+      文件选择框由宿主提供（ui.pickFiles / ui.pickFolder），插件本身没有窗口。
+      不写死 RuntimeIdentifier：发布时用 -r win-x64 / win-arm64 / linux-x64 / linux-arm64 / osx-x64 / osx-arm64 指定平台。
+      WinExe 在 Windows 上不弹控制台窗口，在 Linux / macOS 上等同 Exe。
+      根命名空间为 FileSharePlugin：命名为 FileShare 会遮住 System.IO.FileShare。
+    -->
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>FileShare</AssemblyName>
+    <RootNamespace>FileSharePlugin</RootNamespace>
+    <Version>2.0.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\EasyTierExt.Contracts\EasyTierExt.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\EasyTierExt.PluginKit\EasyTierExt.PluginKit.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="manifest.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+</Project>

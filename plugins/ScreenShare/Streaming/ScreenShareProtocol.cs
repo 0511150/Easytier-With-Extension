@@ -5,18 +5,22 @@ namespace ScreenShare.Streaming;
 /// <summary>
 /// 屏幕共享网络协议 v2（TCP 39600 按行 JSON，UDP 39601 视频 / 音频分片），三平台一致：
 /// <list type="bullet">
-///   <item>观→共 <c>hello { viewer_name, udp_port, proto = 2 }</c>；共享端收到不带 proto ≥ 2 的 hello 时先回 <c>error</c> 再断开。</item>
-///   <item>共→观 <c>welcome { session_id, width, height, fps, codec = "hevc", allow_control, controller_busy, proto = 2, bitrate_mbps }</c>；
-///   观看端收到不带 proto ≥ 2 的 welcome 时断开并提示。</item>
+///   <item>观→共 <c>hello { viewer_name, udp_port, proto = 2, decoders }</c>；共享端收到不带 proto ≥ 2 的 hello 时先回 <c>error</c> 再断开。
+///   decoders（2.0.1 起）为观看端能硬件解码的格式（"hevc" / "h264"），缺失时按只能解 H.265。</item>
+///   <item>共→观 <c>welcome { session_id, width, height, fps, codec, codec_note, allow_control, controller_busy, proto = 2, bitrate_mbps }</c>；
+///   观看端收到不带 proto ≥ 2 的 welcome 时断开并提示。codec 为整场当前的格式，codec_note 为改用 H.264 等的原因（给用户看）。</item>
+///   <item>格式协商：共享端只有一路编码，整场使用同一格式——按 H.265、H.264 的顺序取共享端能硬件编码、且全部观众都能硬件解码的第一个；
+///   观众进出或编码器无法启动时重新选择，变化时重建编码器并向全部观众广播带 codec / codec_note 的 video_config。
+///   新观众与在场观众没有共同格式时，共享端回 error 拒绝这位新观众。</item>
 ///   <item>共→观 <c>error { message }</c>：拒绝连接或致命错误，随后断开。</item>
 ///   <item>观→共 <c>set_bitrate { bitrate_mbps }</c>（2/4/8/12/16/20）；共→观 <c>bitrate_state { bitrate_mbps }</c> 广播给全部观众。</item>
 ///   <item>共→观 <c>cursor_shape { shape_id, width, height, hotspot_x, hotspot_y, png }</c>（每个形状对每位观众只发一次；
 ///   位图为编码画面像素：共享端已按“采集源 → 编码画面”的比例缩放，观看端再按“显示宽度 / 编码宽度”缩放）与
 ///   <c>cursor { x, y, visible, shape_id }</c>（相对编码画面含黑边，仅在变化时发送，最多 60 次/秒）。</item>
 ///   <item>其余 <c>pli</c>、<c>mute</c>、<c>acquire_control</c>、<c>release_control</c>、<c>mouse</c>、<c>key</c>、<c>video_config</c>、
-///   <c>control_policy</c>、<c>control_result</c> 与 1.x 相同（video_config.codec 恒为 "hevc"）。</item>
+///   <c>control_policy</c>、<c>control_result</c> 与 1.x 相同（video_config 另带 codec / codec_note）。</item>
 /// </list>
-/// UDP 视频包只用类型 0x03（H.265），头 19 字节：魔数 'E''T'、类型、frameId(u32)、sliceIdx(u16)、sliceCnt(u16)、ptsUs(i64)，均为小端。
+/// UDP 视频包类型 0x03（H.265）或 0x04（H.264），头 19 字节：魔数 'E''T'、类型、frameId(u32)、sliceIdx(u16)、sliceCnt(u16)、ptsUs(i64)，均为小端。
 /// </summary>
 public static class ScreenShareProtocol
 {
@@ -29,11 +33,19 @@ public static class ScreenShareProtocol
     /// <summary>观看端连上旧版共享端时的提示。</summary>
     public const string SharerTooOldMessage = "对方的屏幕共享插件版本过旧（需要 2.0 或更高版本）。";
 
-    /// <summary>本机不能硬解 H.265 时的提示（连接前检查，不连接）。</summary>
-    public const string NoHardwareDecoderMessage = "本机不支持 H.265 硬件解码，无法观看。";
+    /// <summary>本机 H.265 与 H.264 都不能硬解时的提示（连接前检查，不连接）。</summary>
+    public const string NoHardwareDecoderMessage = "本机不支持 H.265 / H.264 硬件解码，无法观看。";
 
-    /// <summary>观看中硬件解码器反复故障、重建 3 次仍失败时的提示。</summary>
+    /// <summary>观看中硬件解码器反复故障、重建 3 次仍失败时的提示（H.265）。</summary>
     public const string HardwareDecodeFailedMessage = "H.265 硬件解码失败，已断开。";
+
+    /// <summary>观看中硬件解码器反复故障时的提示。</summary>
+    public static string HardwareDecodeFailedMessageFor(Media.VideoCodec codec) => $"{Media.VideoCodecs.DisplayName(codec)} 硬件解码失败，已断开。";
+
+    /// <summary>对方发送的格式本机不能硬解（如 2.0.0 共享端只发 H.265，而本机只能硬解 H.264）。</summary>
+    public static string SharerCodecUnsupportedMessage(Media.VideoCodec codec) =>
+        $"对方使用 {Media.VideoCodecs.DisplayName(codec)}，本机不支持 {Media.VideoCodecs.DisplayName(codec)} 硬件解码，无法观看。" +
+        (codec == Media.VideoCodec.Hevc ? "对方升级屏幕共享插件到 2.0.1 或更高版本后可改用 H.264。" : string.Empty);
 
     /// <summary>观看中迟迟收不全关键帧（丢包严重）时状态栏的提示（不断开，收到关键帧后恢复）。</summary>
     public const string WaitingForKeyFrameHint = "网络丢包较多，正在等待关键帧";
@@ -111,9 +123,17 @@ internal sealed class ControlMsg
     [JsonPropertyName("extended")] public bool Extended { get; set; }
     [JsonPropertyName("key_up")] public bool KeyUp { get; set; }
 
-    /// <summary>welcome / video_config：当前发送的格式，恒为 "hevc"。</summary>
+    /// <summary>welcome / video_config：整场当前的格式（"hevc" / "h264"）。</summary>
     [JsonPropertyName("codec"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Codec { get; set; }
+
+    /// <summary>welcome / video_config：选用当前格式的原因（如“观看者 X 不支持 H.265 硬件解码，整场改用 H.264”），没有时为 null。</summary>
+    [JsonPropertyName("codec_note"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CodecNote { get; set; }
+
+    /// <summary>hello：观看端能硬件解码的格式（2.0.1 起；缺失表示只能解 H.265）。</summary>
+    [JsonPropertyName("decoders"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Decoders { get; set; }
 
     /// <summary>hello / welcome：协议版本（2.0 起为 2；旧版不带）。</summary>
     [JsonPropertyName("proto"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

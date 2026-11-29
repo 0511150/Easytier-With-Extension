@@ -56,6 +56,80 @@ public sealed class PluginHelloResult
 {
     [JsonPropertyName("host_version")]
     public string HostVersion { get; set; } = "1.0.0";
+
+    /// <summary>
+    /// 宿主支持的通用扩展能力（<see cref="HostFeatures"/>，主程序 2.0.1 起），可缺省：旧宿主不返回，视为都不支持。
+    /// 与 viewport 相关的能力仍在 <see cref="UiGetViewportHostResult.Features"/> 中声明。
+    /// </summary>
+    [JsonPropertyName("features")]
+    public string[]? Features { get; set; }
+
+    /// <summary>宿主是否声明了某项能力（大小写敏感，缺省视为不支持）。</summary>
+    public bool HasFeature(string feature) =>
+        Features is { } features && Array.IndexOf(features, feature) >= 0;
+
+    /// <summary>
+    /// 宿主声明式界面渲染器支持的扩展能力（<see cref="EasyTierExt.Contracts.Models.UiFeatures"/>），可缺省：旧宿主不返回，视为都不支持。
+    /// </summary>
+    [JsonPropertyName("ui_features")]
+    public string[]? UiFeatures { get; set; }
+
+    /// <summary>宿主是否声明了某项界面能力（大小写敏感，缺省视为不支持）。</summary>
+    public bool HasUiFeature(string feature) =>
+        UiFeatures is { } features && Array.IndexOf(features, feature) >= 0;
+}
+
+/// <summary><see cref="PluginHelloResult.Features"/> 的取值。</summary>
+public static class HostFeatures
+{
+    /// <summary>支持 <c>ui.pickFiles</c>（宿主弹出“打开文件”对话框）。</summary>
+    public const string PickFiles = "pick_files";
+
+    /// <summary>支持 <c>ui.pickFolder</c>（宿主弹出“选择文件夹”对话框）。</summary>
+    public const string PickFolder = "pick_folder";
+}
+
+/// <summary>插件 → 宿主请求 <c>ui.pickFiles</c>：弹出系统“打开文件”对话框。</summary>
+public sealed class UiPickFilesParams
+{
+    /// <summary>对话框标题的最大长度（字符）；超出部分由宿主截断。</summary>
+    public const int MaxTitleLength = 120;
+
+    /// <summary>发起请求的菜单（必须是本插件清单声明的菜单，且该页面正在显示）。</summary>
+    [JsonPropertyName("menu_id")]
+    public string MenuId { get; set; } = string.Empty;
+
+    /// <summary>对话框标题，可缺省；宿主去掉控制字符并截断到 <see cref="MaxTitleLength"/> 字。</summary>
+    [JsonPropertyName("title")]
+    public string? Title { get; set; }
+
+    /// <summary>是否允许多选。</summary>
+    [JsonPropertyName("allow_multiple")]
+    public bool AllowMultiple { get; set; }
+}
+
+public sealed class UiPickFilesResult
+{
+    /// <summary>所选文件的本地绝对路径；用户取消时为空数组（不是错误）。</summary>
+    [JsonPropertyName("paths")]
+    public string[] Paths { get; set; } = [];
+}
+
+/// <summary>插件 → 宿主请求 <c>ui.pickFolder</c>：弹出系统“选择文件夹”对话框。</summary>
+public sealed class UiPickFolderParams
+{
+    [JsonPropertyName("menu_id")]
+    public string MenuId { get; set; } = string.Empty;
+
+    [JsonPropertyName("title")]
+    public string? Title { get; set; }
+}
+
+public sealed class UiPickFolderResult
+{
+    /// <summary>所选文件夹的本地绝对路径；用户取消时为 null。</summary>
+    [JsonPropertyName("path")]
+    public string? Path { get; set; }
 }
 
 public sealed class GetPeersParams

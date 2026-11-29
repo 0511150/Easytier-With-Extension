@@ -28,6 +28,7 @@ public class PluginPlatformsTests
     [InlineData("win", Architecture.Arm64, "win-arm64")]
     [InlineData("osx", Architecture.Arm64, "osx-arm64")]
     [InlineData(" Linux ", Architecture.X64, "linux-x64")]
+    [InlineData("linux", Architecture.Arm64, "linux-arm64")]
     public void Compose_BuildsRidFromOsAndArchitecture(string os, Architecture arch, string expected)
     {
         Assert.Equal(expected, PluginPlatforms.Compose(os, arch));
@@ -39,6 +40,7 @@ public class PluginPlatformsTests
     [InlineData("win-arm64", HostOs.Windows)]
     [InlineData("WIN-arm64", HostOs.Windows)]
     [InlineData("linux-x64", HostOs.Linux)]
+    [InlineData("linux-arm64", HostOs.Linux)]
     [InlineData("osx-arm64", HostOs.MacOS)]
     [InlineData(" osx-x64 ", HostOs.MacOS)]
     public void HostOsFromRid(string rid, HostOs expected)
@@ -67,7 +69,7 @@ public class PluginPlatformsTests
         Assert.Equal("win-x64、linux-x64", PluginPlatforms.DescribeDeclared(["win-x64", " linux-x64 "]));
         Assert.True(PluginPlatforms.Supports([" Linux-X64 "], "linux-x64"));
         Assert.False(PluginPlatforms.Supports(["osx-x64"], "osx-arm64"));
-        Assert.Equal(["win-x64", "win-arm64", "linux-x64", "osx-arm64", "osx-x64"], PluginPlatforms.Official);
+        Assert.Equal(["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"], PluginPlatforms.Official);
         Assert.Equal("win-arm64", PluginPlatforms.WinArm64);
         Assert.True(PluginPlatforms.IsWindowsRid("win-x64"));
         Assert.True(PluginPlatforms.IsWindowsRid("win-arm64"));
@@ -81,6 +83,7 @@ public class PluginPlatformsTests
         Assert.Equal(["win-arm64", "win-x64"], PluginPlatforms.CompatibleRids(" WIN-ARM64 "));
         Assert.Equal(["win-x64"], PluginPlatforms.CompatibleRids("win-x64"));
         Assert.Equal(["linux-x64"], PluginPlatforms.CompatibleRids("linux-x64"));
+        Assert.Equal(["linux-arm64"], PluginPlatforms.CompatibleRids("linux-arm64"));
         Assert.Equal(["osx-arm64"], PluginPlatforms.CompatibleRids("osx-arm64"));
         Assert.Equal(["osx-x64"], PluginPlatforms.CompatibleRids("osx-x64"));
     }
@@ -106,6 +109,10 @@ public class PluginPlatformsTests
         Assert.False(PluginPlatforms.Supports(["win-arm64"], "win-x64"));
         Assert.Null(PluginPlatforms.ResolvePackageRid(["osx-x64"], "osx-arm64"));
         Assert.Null(PluginPlatforms.ResolvePackageRid(["win-x64"], "linux-x64"));
+        Assert.Null(PluginPlatforms.ResolvePackageRid(["linux-x64"], "linux-arm64"));
+        Assert.Null(PluginPlatforms.ResolvePackageRid(["win-x64", "win-arm64"], "linux-arm64"));
+        Assert.Equal("linux-arm64", PluginPlatforms.ResolvePackageRid([" Linux-ARM64 "], "linux-arm64"));
+        Assert.Equal(PluginPlatforms.LinuxArm64, "linux-arm64");
         Assert.Null(PluginPlatforms.ResolvePackageRid(["linux-x64", "osx-arm64"], "win-arm64"));
         Assert.Null(PluginPlatforms.ResolvePackageRid(null, "win-x64"));
         Assert.False(PluginPlatforms.IsEmulatedFallback("win-x64", "win-x64"));

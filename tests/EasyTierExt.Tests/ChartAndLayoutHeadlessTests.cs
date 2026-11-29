@@ -540,10 +540,65 @@ public sealed class ChartAndLayoutHeadlessTests
             Layout(h.Window);
             Assert.Equal(("select", "\"pc|D2\""), h.Raised[^1]);
 
-            // 右键不响应
+            // 右键：选中并回传 context（不回传 select，不开始拖动）
+            p = h.Center("nb|D1");
             h.Window.MouseDown(p, MouseButton.Right);
-            h.Window.MouseUp(p, MouseButton.Right);
-            Assert.Equal(2, h.Raised.Count);
+            h.Window.MouseMove(p + new Point(30, 0));
+            h.Window.MouseUp(p + new Point(30, 0), MouseButton.Right);
+            Layout(h.Window);
+            Assert.Equal(3, h.Raised.Count);
+            Assert.Equal(("context", "\"nb|D1\""), h.Raised[^1]);
+            Assert.Equal("nb|D1", h.View.SelectedId);
+            Assert.False(h.View.IsDragging);
+            Assert.Equal(((double)-1920, (double)360), h.View.GetScreenPosition("nb|D1"));
+        }
+        finally
+        {
+            h.Window.Close();
+        }
+    }
+
+    [Fact]
+    public void ScreenLayout_ParsePointer_ClampsAndRejectsInvalid()
+    {
+        Assert.Equal(new ScreenLayoutPointer("a|1", 0.25, 1), ScreenLayoutView.ParsePointer(J(new { pointer = new { id = "a|1", x = 0.25, y = 1.7 } })));
+        Assert.Equal(new ScreenLayoutPointer("a|1", 0, 0.5), ScreenLayoutView.ParsePointer(J(new { pointer = new { id = "a|1", x = -3, y = 0.5 } })));
+        Assert.Null(ScreenLayoutView.ParsePointer(J(new { screens = Array.Empty<object>() })));
+        Assert.Null(ScreenLayoutView.ParsePointer(J(new { pointer = (object?)null })));
+        Assert.Null(ScreenLayoutView.ParsePointer(J(new { pointer = new { id = "", x = 0.1, y = 0.1 } })));
+        Assert.Null(ScreenLayoutView.ParsePointer(J(new { pointer = new { id = "a|1", x = "0.1", y = 0.1 } })));
+        Assert.Null(ScreenLayoutView.ParsePointer(J(new { pointer = new { id = "a|1", x = 0.1 } })));
+    }
+
+    [AvaloniaFact]
+    public void ScreenLayout_Pointer_DrawnAtExactPosition_AndMovesWithoutRebuild()
+    {
+        var raw = J(ScreenValue("pc|D1"));
+        var value = new { selected = raw.GetProperty("selected").GetString(), screens = raw.GetProperty("screens") };
+        var h = ShowLayout(new { value.selected, value.screens, pointer = new { id = "pc|D1", x = 0.5, y = 0.25 } });
+        try
+        {
+            var t = h.View.Transform;
+            var at = h.View.PointerCanvasPosition;
+            Assert.NotNull(at);
+            var expected = t.ToCanvas(0 + 0.5 * 2560, 0 + 0.25 * 1440);
+            Assert.Equal(expected.X, at!.Value.X, 3);
+            Assert.Equal(expected.Y, at.Value.Y, 3);
+
+            // 只有指针变化：矩形不重建，只移动指针
+            var tile = h.View.GetTile("pc|D1");
+            h.View.Update(J(new { value.selected, value.screens, pointer = new { id = "nb|D1", x = 1, y = 1 } }));
+            Assert.Same(tile, h.View.GetTile("pc|D1"));
+            expected = t.ToCanvas(-1920 + 1920, 360 + 1080);
+            Assert.Equal(expected.X, h.View.PointerCanvasPosition!.Value.X, 3);
+            Assert.Equal(expected.Y, h.View.PointerCanvasPosition!.Value.Y, 3);
+
+            // 指针所在显示器不存在或去掉指针：不显示
+            h.View.Update(J(new { value.selected, value.screens, pointer = new { id = "zz|1", x = 0.5, y = 0.5 } }));
+            Assert.Null(h.View.PointerCanvasPosition);
+            h.View.Update(J(value));
+            Assert.Null(h.View.Pointer);
+            Assert.Null(h.View.PointerCanvasPosition);
         }
         finally
         {

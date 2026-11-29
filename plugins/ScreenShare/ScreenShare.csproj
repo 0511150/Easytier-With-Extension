@@ -8,7 +8,7 @@
     Platform/Linux/**、Platform/MacOS/** 也在两种目标里编译，便于在 Windows 上单元测试其中的纯函数。
 
     发布时只需 -r 指定平台、无需 -f：win-*（win-x64 / win-arm64）自动选 Windows 目标，其余 RID 选 net10.0。
-      dotnet publish ScreenShare.csproj -c Release -r (win-x64 | win-arm64 | linux-x64 | osx-arm64 | osx-x64)，另加自包含参数
+      dotnet publish ScreenShare.csproj -c Release -r (win-x64 | win-arm64 | linux-x64 | linux-arm64 | osx-x64 | osx-arm64)，另加自包含参数
     WinExe 在 Windows 上不弹控制台窗口，在 Linux / macOS 上等同 Exe。
   -->
   <PropertyGroup Condition="'$(RuntimeIdentifier)' == ''">
@@ -28,7 +28,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- 允许在 Linux / macOS 主机上还原、构建 Windows 目标（交叉发布 win-x64 / win-arm64 与整体构建解决方案），否则报 NETSDK1100；Windows 主机上不起作用 -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <Version>2.0.0</Version>
+    <Version>2.0.1</Version>
     <ScreenShareWindowsTarget>false</ScreenShareWindowsTarget>
     <ScreenShareWindowsTarget Condition="'$([MSBuild]::GetTargetPlatformIdentifier($(TargetFramework)))' == 'windows'">true</ScreenShareWindowsTarget>
   </PropertyGroup>

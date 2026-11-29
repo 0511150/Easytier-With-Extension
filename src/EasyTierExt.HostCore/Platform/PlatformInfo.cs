@@ -7,7 +7,7 @@ public static class PlatformInfo
 {
     public const string ClientExecutableBaseName = "EasyTierClient";
 
-    /// <summary>当前平台标识：win-x64 / win-arm64 / linux-x64 / osx-arm64 / osx-x64（按进程架构，Windows on ARM 上的 x64 仿真进程为 win-x64）。</summary>
+    /// <summary>当前平台标识：win-x64 / win-arm64 / linux-x64 / linux-arm64 / osx-x64 / osx-arm64（按进程架构，Windows on ARM 上的 x64 仿真进程为 win-x64）。</summary>
     public static string Rid => PluginPlatforms.CurrentRid;
 
     /// <summary>

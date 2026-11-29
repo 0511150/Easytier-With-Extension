@@ -50,6 +50,22 @@ public static class UnixDependencyHints
     public const string LinuxSystemAudioUnavailable =
         "未找到可用的系统声音监听源（需要 PulseAudio 或 PipeWire 的 pipewire-pulse），暂时无法共享声音。";
 
+    public const string H264ShareTitle = "将使用 H.264 共享";
+
+    /// <summary>本机只能硬件编码 H.264（Linux / macOS 共用）：共享时自动改用 H.264。</summary>
+    public const string H264ShareInfo =
+        "将使用 H.264 共享：本机没有可用的 H.265 硬件编码器，同码率下画质略低。";
+
+    public static PlatformNotice H264ShareNotice { get; } = new(NoticeSeverity.Info, H264ShareTitle, H264ShareInfo);
+
+    public const string H264ViewTitle = "将使用 H.264 观看";
+
+    /// <summary>本机只能硬件解码 H.264（Linux / macOS 共用）：观看时请共享端改用 H.264。</summary>
+    public const string H264ViewInfo =
+        "将使用 H.264 观看：本机没有可用的 H.265 硬件解码，同码率下画质略低。";
+
+    public static PlatformNotice H264ViewNotice { get; } = new(NoticeSeverity.Info, H264ViewTitle, H264ViewInfo);
+
     /// <summary>平台实现尚未完成时的统一提示。</summary>
     public static string NotImplemented(string platformName) => $"{platformName} 版屏幕共享正在适配中，暂不支持。";
 }

@@ -94,6 +94,53 @@ public class ClipboardShareHistoryTests
         var toSend = history.SelectForPeer(self, T0.AddMinutes(1), remoteHas);
         Assert.Equal([own.Id, ownNewer.Id], toSend.Select(e => e.Id));
     }
+
+    [Fact]
+    public void CurrentClipboard_CopiedBeforePairing_IsSentOnce_First()
+    {
+        var now = T0.AddMinutes(30);
+        var history = new ClipHistory(TimeSpan.FromHours(1), () => now);
+        const string self = "dev-aaaaaaaa";
+        var paired = T0.AddMinutes(10);
+        var current = ClipEntry.FromText("配对前复制", T0.AddMinutes(2), self, "A");
+        var own = ClipEntry.FromText("配对后复制", T0.AddMinutes(12), self, "A");
+        history.RecordLocal(own);
+        var none = new Dictionary<string, DateTime>();
+
+        // 排在最前（比其他补发记录都早），不在历史里也发送
+        Assert.Equal([current.Id, own.Id], history.SelectForPeer(self, paired, none, current, paired).Select(e => e.Id));
+        // 当前内容已在历史里（启动后、配对前复制）：不重复
+        history.RecordLocal(current);
+        Assert.Equal([current.Id, own.Id], history.SelectForPeer(self, paired, none, current, paired).Select(e => e.Id));
+        // 对方已有同一内容：不发
+        var has = new Dictionary<string, DateTime> { [current.Id] = current.TimeUtc };
+        Assert.Equal([own.Id], history.SelectForPeer(self, paired, has, current, paired).Select(e => e.Id));
+        // 超过保留时长：不发
+        now = T0.AddHours(2);
+        Assert.Equal([own.Id], history.SelectForPeer(self, paired, none, current, paired).Select(e => e.Id));
+    }
+
+    [Fact]
+    public void ShouldSendCurrentClipboard_Rules()
+    {
+        const string self = "dev-aaaaaaaa";
+        var paired = T0.AddMinutes(10);
+        var none = new Dictionary<string, DateTime>();
+        var before = ClipEntry.FromText("x", T0, self, "A");
+
+        Assert.True(ClipHistory.ShouldSendCurrentClipboard(before, self, paired, paired, none));
+        // 配对后复制的由常规补发处理
+        Assert.False(ClipHistory.ShouldSendCurrentClipboard(before with { TimeUtc = paired.AddSeconds(1) }, self, paired, paired, none));
+        // 其他设备的内容（写入了收到的内容）不转发
+        Assert.False(ClipHistory.ShouldSendCurrentClipboard(before with { OriginDeviceId = "dev-bbbbbbbb" }, self, paired, paired, none));
+        // 复制时同步已关闭：不补发
+        Assert.False(ClipHistory.ShouldSendCurrentClipboard(before with { LocalOnly = true }, self, paired, paired, none));
+        // 暂停后重新开启：只同步开启之后复制的内容
+        Assert.False(ClipHistory.ShouldSendCurrentClipboard(before, self, paired, paired.AddMinutes(5), none));
+        // 对方的同一内容更旧：发送更新的时间
+        var older = new Dictionary<string, DateTime> { [before.Id] = T0.AddMinutes(-5) };
+        Assert.True(ClipHistory.ShouldSendCurrentClipboard(before, self, paired, paired, older));
+    }
 }
 
 /// <summary>两个同步节点在回环地址上互相连接，验证配对、实时同步与重连合并。</summary>
@@ -110,6 +157,7 @@ public class ClipboardShareNodeTests
             Pairs = new PairingStore(null);
             Node = new ClipSyncNode(Id, () => Name, Pairs, History, (r, ct) => Consent(r, ct), port: 0);
             Node.ClipsReceived += Received.Enqueue;
+            Node.CurrentClipboard = () => Current;
             Node.SetBindAddresses([IPAddress.Loopback]);
             Port = Node.GetBoundPort(IPAddress.Loopback);
             Assert.True(Port > 0, Node.LastBindError);
@@ -124,6 +172,9 @@ public class ClipboardShareNodeTests
         public ConcurrentQueue<ClipsReceivedEventArgs> Received { get; } = new();
         public ConcurrentQueue<PairRequestInfo> Asked { get; } = new();
         public bool Accept { get; set; } = true;
+
+        /// <summary>模拟系统剪贴板当前内容（本机复制的）。</summary>
+        public ClipEntry? Current { get; set; }
 
         public PeerEndpoint Endpoint => new(Id, Name, IPAddress.Loopback, Port, null, "test-net");
 
@@ -269,6 +320,30 @@ public class ClipboardShareNodeTests
         await WaitUntil(() => b.History.Get(after.Id) is not null, "恢复后的内容送达");
         Assert.Null(b.History.Get(paused.Id));
         Assert.Null(b.History.Get(beforePairing.Id));
+    }
+
+    [Fact]
+    public async Task Pairing_SendsClipboardCopiedBeforeSharing_BothWays()
+    {
+        await using var a = new TestNode("PC-A");
+        await using var b = new TestNode("PC-B");
+        // 共享开始前双方剪贴板里已有内容（未写入历史，例如插件启动前复制的）
+        a.Current = ClipEntry.FromText("A 共享前复制的", DateTime.UtcNow.AddSeconds(-20), a.Id, a.Name);
+        b.Current = ClipEntry.FromText("B 共享前复制的", DateTime.UtcNow.AddSeconds(-10), b.Id, b.Name);
+        SeeEachOther(a, b);
+        await PairAsync(a, b);
+
+        await WaitUntil(() => b.History.Get(a.Current.Id) is not null && a.History.Get(b.Current.Id) is not null, "共享前的内容互相送达");
+        // 作为补发送达，带原复制时间：插件据此只让较新的一方写入对方剪贴板，两端不会来回覆盖
+        var atB = b.History.Get(a.Current.Id)!;
+        Assert.True(atB.Merged);
+        Assert.Equal(a.Current.TimeUtc, atB.TimeUtc, TimeSpan.FromSeconds(1));
+        Assert.Contains(b.Received, r => r.Merge && r.Entries.Any(e => e.Id == a.Current.Id));
+
+        // 收到的内容不会被转发回去
+        await Task.Delay(300);
+        Assert.Equal(1, a.History.Count);
+        Assert.Equal(1, b.History.Count);
     }
 
     [Fact]

@@ -22,7 +22,7 @@
   win-arm64 不复制 WinDivert64.sys（WinDivert 不支持 ARM64，官方 ARM64 核心包里只有占位文本）。
 
 .PARAMETER Rids
-  目标平台，默认 win-x64,win-arm64,linux-x64,osx-arm64,osx-x64。
+  目标平台，默认 win-x64,win-arm64,linux-x64,linux-arm64,osx-x64,osx-arm64。
 
 .PARAMETER ExtractRids
   打包后额外解压到 artifacts 下同名目录的平台，默认 win-arm64（只在本次 -Rids 包含该平台时生效）；传 @() 不解压。
@@ -41,7 +41,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string[]]$Rids = @('win-x64', 'win-arm64', 'linux-x64', 'osx-arm64', 'osx-x64'),
+    [string[]]$Rids = @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64'),
     [string[]]$ExtractRids = @('win-arm64'),
     [switch]$SkipTests,
     [switch]$SkipPlugins,
@@ -54,7 +54,7 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 # 本机离线缓存（.NET SDK 与 EasyTier 核心）：就是 -CoreCacheDir，存在 <缓存目录>\dotnet\dotnet.exe 时优先使用这个 SDK
 $LocalOffline = $CoreCacheDir
-$SupportedRids = @('win-x64', 'win-arm64', 'linux-x64', 'osx-arm64', 'osx-x64')
+$SupportedRids = @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64')
 $MacAppName = 'EasyTier with Extension'
 
 # -Rids / -ExtractRids 可能以 "win-x64,linux-x64" 单个字符串传入（pwsh -File）
@@ -74,7 +74,7 @@ function Get-HostRid {
     switch ($Os) {
         'windows' { if ($arm64) { return 'win-arm64' } else { return 'win-x64' } }
         'macos' { if ($arm64) { return 'osx-arm64' } else { return 'osx-x64' } }
-        default { return 'linux-x64' }
+        default { if ($arm64) { return 'linux-arm64' } else { return 'linux-x64' } }
     }
 }
 
@@ -159,7 +159,7 @@ New-Item -ItemType Directory -Path $Artifacts, $PluginArtifacts -Force | Out-Nul
 
 # artifacts 只放本次打包的产物：先删掉以前留下的客户端包（含旧版本与旧的 EasyTierWithExtension 命名）、
 # 解压出来的客户端目录（如 EasyTier-with-Extension-win-arm64-v<版本>/）与插件包（打包插件时），
-# 免得手动上传 Release 时混进过期的包。Release 只应上传 release.yml 列出的五个客户端包。
+# 免得手动上传 Release 时混进过期的包。Release 只应上传 release.yml 列出的六个客户端包。
 $StalePackages = @(Get-ChildItem -Path $Artifacts -File -ErrorAction SilentlyContinue | Where-Object {
         ($_.Name -like 'EasyTierWithExtension-*' -or $_.Name -like 'EasyTier-with-Extension-*') -and
         ($_.Name -like '*.zip' -or $_.Name -like '*.tar.gz')
@@ -394,7 +394,8 @@ try {
             @{ Id = 'screen-share'; Dir = 'ScreenShare' },
             @{ Id = 'peer-speedtest'; Dir = 'PeerSpeedTest' },
             @{ Id = 'clipboard-share'; Dir = 'ClipboardShare' },
-            @{ Id = 'mouse-share'; Dir = 'MouseShare' }
+            @{ Id = 'mouse-share'; Dir = 'MouseShare' },
+            @{ Id = 'file-share'; Dir = 'FileShare' }
         )
         $PluginFailures = @()
         foreach ($Rid in $Rids) {

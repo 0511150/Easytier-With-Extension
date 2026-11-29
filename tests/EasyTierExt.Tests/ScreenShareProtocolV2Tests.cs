@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using ScreenShare.Media;
 using ScreenShare.Platform;
 using ScreenShare.Streaming;
 using Xunit;
@@ -383,19 +384,28 @@ public class ScreenShareProtocolV2Tests
     [Fact]
     public void Ui_CapabilityEntries_ExplainSharingAndViewingSeparately()
     {
-        var full = ScreenShareUi.CapabilityEntries(ScreenShareCapabilities.Full);
-        Assert.Equal(["共享（H.265 硬件编码）", "观看（H.265 硬件解码）"], full.Select(e => e["label"]));
-        Assert.Equal(["可以共享", "可以观看"], full.Select(e => e["value"]));
+        // 都正常时不显示“本机能力”
+        Assert.Empty(ScreenShareUi.CapabilityEntries(ScreenShareCapabilities.Full));
 
+        // 有问题时每项一行：取原因第一句，去掉重复的结论
         var none = ScreenShareUi.CapabilityEntries(new ScreenShareCapabilities
         {
             CanView = false,
-            ScreenShareHint = VideoEncoderPolicy.NoHardwareEncoderMessage,
-            ViewHint = ScreenShareProtocol.NoHardwareDecoderMessage
+            ScreenShareHint = VideoEncoderPolicy.NoAnyHardwareEncoderMessage + "未找到显卡的硬件编码器。",
+            ViewHint = ScreenShareProtocol.NoHardwareDecoderMessage + "\n请安装显卡驱动。"
         });
-        Assert.Equal("无法共享：" + VideoEncoderPolicy.NoHardwareEncoderMessage, none[0]["value"]);
-        Assert.Equal("无法观看：" + ScreenShareProtocol.NoHardwareDecoderMessage, none[1]["value"]);
-        Assert.Contains("无法观看", ScreenShareUi.CapabilityEntries(new ScreenShareCapabilities { CanShareScreen = true })[1]["value"]);
+        Assert.Equal(["共享", "观看"], none.Select(e => e["label"]));
+        Assert.Equal("无法共享：本机没有可用的 H.265 / H.264 硬件编码器", none[0]["value"]);
+        Assert.Equal("无法观看：本机不支持 H.265 / H.264 硬件解码", none[1]["value"]);
+        Assert.All(none, e => Assert.DoesNotContain('\n', e["value"]));
+
+        // 只能用 H.264 时注明
+        var h264Only = ScreenShareUi.CapabilityEntries(ScreenShareCapabilities.Full with
+        {
+            EncodeCodecs = [VideoCodec.H264],
+            DecodeCodecs = [VideoCodec.H264]
+        });
+        Assert.Equal(["仅支持 H.264 硬件编码（画质略低）", "仅支持 H.264 硬件解码"], h264Only.Select(e => e["value"]));
     }
 
     // ---------------- 辅助 ----------------

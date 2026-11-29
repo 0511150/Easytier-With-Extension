@@ -36,7 +36,7 @@ public sealed class PluginManifest
     public string Entry { get; set; } = string.Empty;
 
     /// <summary>
-    /// 插件包支持的平台（必填）：win-x64 / win-arm64 / linux-x64 / osx-arm64 / osx-x64。
+    /// 插件包支持的平台（必填）：win-x64 / win-arm64 / linux-x64 / linux-arm64 / osx-x64 / osx-arm64。
     /// 省略时插件不支持任何平台、不能安装；每个平台的插件包都应带上完整列表。
     /// 只声明 win-x64 的插件在 win-arm64 主程序上也可用（以 x64 仿真运行，见 <see cref="PluginPlatforms.ResolvePackageRid"/>）。
     /// </summary>

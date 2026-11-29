@@ -67,6 +67,14 @@ public sealed class ClientConfig
     [JsonPropertyName("run_on_startup")]
     public bool RunOnStartup { get; set; }
 
+    /// <summary>
+    /// 免重复授权（默认开启）：管理员权限只在第一次授权，之后启动不再询问。
+    /// Windows 登记“免 UAC 启动”计划任务；Linux 给核心设置 cap_net_admin 文件能力；macOS 安装常驻的特权助手（LaunchDaemon）。
+    /// 关闭时撤销这些设置（之后每次启动都在开始时询问一次）。
+    /// </summary>
+    [JsonPropertyName("persistent_privilege")]
+    public bool PersistentPrivilege { get; set; } = true;
+
     [JsonPropertyName("networks")]
     public List<NetworkProfile> Networks { get; set; } = [];
 

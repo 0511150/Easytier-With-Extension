@@ -543,7 +543,7 @@ public class ScreenShareLinuxTests(Xunit.Abstractions.ITestOutputHelper output)
         var noEncoder = LinuxCapabilities.Build(ReadyX11() with { EncoderProbe = LinuxProbeState.Failed });
         Assert.False(noEncoder.CanShare);
         Assert.True(noEncoder.CanView);
-        Assert.StartsWith(VideoEncoderPolicy.NoHardwareEncoderMessage, noEncoder.ScreenShareHint);
+        Assert.StartsWith(VideoEncoderPolicy.NoAnyHardwareEncoderMessage, noEncoder.ScreenShareHint);
         Assert.Contains("已尝试 VAAPI / NVENC 硬件编码", noEncoder.ScreenShareHint);
         Assert.Equal(noEncoder.ScreenShareHint, noEncoder.WindowShareHint);
         Assert.Contains(LinuxHints.HardwareDriverNotice, noEncoder.Notices);
@@ -578,7 +578,7 @@ public class ScreenShareLinuxTests(Xunit.Abstractions.ITestOutputHelper output)
         var noNodes = LinuxCapabilities.Build(pending with { HasHevcNvencEncoder = false, HasCudaHwAccel = false, RenderNodeCount = 0 });
         Assert.False(noNodes.CanShare);
         Assert.False(noNodes.CanView);
-        Assert.Equal(VideoEncoderPolicy.NoHardwareEncoderMessage + LinuxHints.NoRenderNode, noNodes.ScreenShareHint);
+        Assert.Equal(VideoEncoderPolicy.NoAnyHardwareEncoderMessage + LinuxHints.NoRenderNode, noNodes.ScreenShareHint);
         Assert.Equal(ScreenShare.Streaming.ScreenShareProtocol.NoHardwareDecoderMessage + LinuxHints.NoRenderNode, noNodes.ViewHint);
         Assert.Equal([LinuxHints.HardwareDriverTitle], noNodes.Notices.Select(n => n.Title));
 
@@ -599,7 +599,7 @@ public class ScreenShareLinuxTests(Xunit.Abstractions.ITestOutputHelper output)
             HasHevcDecoder = false,
             DecoderProbe = LinuxProbeState.Failed
         });
-        Assert.Equal(VideoEncoderPolicy.NoHardwareEncoderMessage + LinuxHints.FfmpegNoHardwareEncoder, ffmpegLacks.ScreenShareHint);
+        Assert.Equal(VideoEncoderPolicy.NoAnyHardwareEncoderMessage + LinuxHints.FfmpegNoAnyHardwareEncoder, ffmpegLacks.ScreenShareHint);
         Assert.Equal(ScreenShare.Streaming.ScreenShareProtocol.NoHardwareDecoderMessage + LinuxHints.FfmpegNoHevcDecoder, ffmpegLacks.ViewHint);
         Assert.DoesNotContain(LinuxHints.HardwareDriverNotice, ffmpegLacks.Notices);
         Assert.Empty(ffmpegLacks.Notices);
@@ -623,8 +623,8 @@ public class ScreenShareLinuxTests(Xunit.Abstractions.ITestOutputHelper output)
 
         // 能力入口（设置页“本机能力”）直接读这些字段
         var entries = ScreenShare.Streaming.ScreenShareUi.CapabilityEntries(noNodes);
-        Assert.Equal("无法共享：" + noNodes.ScreenShareHint, entries[0]["value"]);
-        Assert.Equal("无法观看：" + noNodes.ViewHint, entries[1]["value"]);
+        Assert.Equal("无法共享：" + ScreenShare.Streaming.ScreenShareUi.OneLine(noNodes.ScreenShareHint!), entries[0]["value"]);
+        Assert.Equal("无法观看：" + ScreenShare.Streaming.ScreenShareUi.OneLine(noNodes.ViewHint!), entries[1]["value"]);
     }
 
     [Fact]
@@ -655,7 +655,7 @@ public class ScreenShareLinuxTests(Xunit.Abstractions.ITestOutputHelper output)
         }
         Assert.Equal(NoticeSeverity.Warning, LinuxHints.HardwareDriverNotice.Severity);
 
-        // 所有 Linux 提示文字都不再提 H.264 / libx264 / 软件编解码
+        // 所有 Linux 提示文字都不提 libx264 / 软件编解码（H.264 只作为硬件备用格式出现）
         var texts = typeof(LinuxHints).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
             .Where(f => f.FieldType == typeof(string))
             .Select(f => (string)f.GetValue(null)!)
@@ -671,7 +671,7 @@ public class ScreenShareLinuxTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.True(texts.Count > 20);
         foreach (var text in texts)
         {
-            foreach (var banned in new[] { "H.264", "h264", "libx264", "openh264", "软解", "软件编码", "软件解码" })
+            foreach (var banned in new[] { "libx264", "openh264", "软解", "软件编码", "软件解码" })
             {
                 Assert.DoesNotContain(banned, text, StringComparison.OrdinalIgnoreCase);
             }

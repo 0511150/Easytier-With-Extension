@@ -21,7 +21,7 @@ public static class HostOsInfo
         : OperatingSystem.IsLinux() ? HostOs.Linux
         : HostOs.MacOS;
 
-    /// <summary>由平台标识（win-x64 / win-arm64 / linux-x64 / osx-arm64 / osx-x64）得到操作系统种类。</summary>
+    /// <summary>由平台标识（win-x64 / win-arm64 / linux-x64 / linux-arm64 / osx-x64 / osx-arm64）得到操作系统种类。</summary>
     public static HostOs FromRid(string rid)
     {
         ArgumentNullException.ThrowIfNull(rid);

@@ -711,7 +711,7 @@ public class ClipboardShareManifestTests
         var path = Path.GetFullPath(Path.Combine(SourceDirectory(), "..", "..", "plugins", "ClipboardShare", "manifest.json"));
         var manifest = System.Text.Json.JsonSerializer.Deserialize<PluginManifest>(File.ReadAllText(path))!;
         Assert.Equal("clipboard-share", manifest.Id);
-        Assert.Equal("1.4.0", manifest.MinHostVersion);
+        Assert.Equal("2.0.0", manifest.MinHostVersion);
         Assert.Equal(PluginPlatforms.Official.OrderBy(p => p, StringComparer.Ordinal), manifest.Platforms!.OrderBy(p => p, StringComparer.Ordinal));
         Assert.Equal(typeof(global::ClipboardShare.Engine.ClipHistory).Assembly.GetName().Version?.ToString(3), manifest.Version);
         Assert.Equal("ClipboardShare.exe", PluginPlatforms.ResolveEntryFileName(manifest.Entry, PluginPlatforms.WinX64));

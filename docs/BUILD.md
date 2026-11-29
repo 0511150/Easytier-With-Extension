@@ -41,7 +41,7 @@ dotnet test tests/EasyTierExt.Tests/EasyTierExt.Tests.csproj -c Release -p:Platf
 ## 3. 打包脚本
 
 ```powershell
-pwsh -NoProfile -File scripts/build-dist.ps1                       # 全部平台：win-x64、win-arm64、linux-x64、osx-arm64、osx-x64
+pwsh -NoProfile -File scripts/build-dist.ps1                       # 全部平台：win-x64、win-arm64、linux-x64、linux-arm64、osx-x64、osx-arm64
 pwsh -NoProfile -File scripts/build-dist.ps1 -Rids linux-x64       # 只打指定平台
 pwsh -NoProfile -File scripts/build-dist.ps1 -SkipTests            # 跳过测试
 pwsh -NoProfile -File scripts/build-dist.ps1 -SkipPlugins          # 不打包官方插件
@@ -51,7 +51,7 @@ pwsh -NoProfile -File scripts/build-dist.ps1 -ExtractRids win-arm64,win-x64   # 
 流程：
 
 1. （Windows 主机）运行单元测试与核心集成测试；
-2. 对每个 RID 发布主程序到 `dist/<rid>/`（`dotnet publish -r <rid> --self-contained true -p:PublishReadyToRun=true`，可在 Windows 上交叉发布五个平台），复制该平台的核心到 `core/`，macOS 再组装 `.app`；Windows 发布目录（含 `core/`）用 `DistPackager verify-arch` 检查所有 PE 文件都是目标架构；
+2. 对每个 RID 发布主程序到 `dist/<rid>/`（`dotnet publish -r <rid> --self-contained true -p:PublishReadyToRun=true`，可在 Windows 上交叉发布六个平台），复制该平台的核心到 `core/`，macOS 再组装 `.app`；Windows 发布目录（含 `core/`）用 `DistPackager verify-arch` 检查所有 PE 文件都是目标架构；
 3. 生成 `artifacts/EasyTier-with-Extension-<rid>-v<版本>.zip`（Windows、macOS）或 `.tar.gz`（Linux，附带 `install.sh` / `uninstall.sh` / `.desktop` 模板）。可执行文件（ELF / Mach-O、`*.sh`、`EasyTierClient`、核心程序）带 `0755` 权限，其余 `0644`。包名与 `ClientUpdateService.GetPackageFileName` 一致；`-ExtractRids` 中的平台再把包解压到 `artifacts/<包名去掉扩展名>/`；
 4. 把四个官方插件按 RID 发布并打包到 `artifacts/plugins/<id>-<版本>-<rid>.zip`（只打包 `manifest.platforms` 包含该 RID 的插件；Windows 插件同样做 `verify-arch` 检查）；
 5. （Windows 主机）用当前平台的插件发布产物运行含 `Published*` 冒烟测试的完整测试。
@@ -60,7 +60,7 @@ pwsh -NoProfile -File scripts/build-dist.ps1 -ExtractRids win-arm64,win-x64   # 
 
 **.NET SDK**：优先使用 `-CoreCacheDir` 同级缓存里的离线 SDK（`<缓存目录>\dotnet\dotnet.exe`），否则用 PATH 上的 `dotnet`。
 
-**EasyTier 核心来源**：每个 RID 先看环境变量 `EASYTIER_CORE_SRC_<RID 大写下划线>`（`EASYTIER_CORE_SRC_WIN_X64`、`..._WIN_ARM64`、`..._LINUX_X64`、`..._OSX_ARM64`、`..._OSX_X64`），再看 `-CoreCacheDir` 下的 `xcore\core-*`（win-arm64 为 `xcore\core-windows-arm64`）与 `core-unpack\easytier-windows-x86_64`。只复制 `easytier-core`、`easytier-cli`，Windows 另含 `wintun.dll`、`Packet.dll`，win-x64 还有 `WinDivert64.sys`（官方 win-arm64 核心包里的 `WinDivert64.sys` 只是占位文本，WinDivert 不支持 ARM64，不复制）。官方核心 v2.6.4 下载地址：`https://github.com/EasyTier/EasyTier/releases/download/v2.6.4/easytier-<windows-x86_64|windows-arm64|linux-x86_64|macos-aarch64|macos-x86_64>-v2.6.4.zip`。
+**EasyTier 核心来源**：每个 RID 先看环境变量 `EASYTIER_CORE_SRC_<RID 大写下划线>`（`EASYTIER_CORE_SRC_WIN_X64`、`..._WIN_ARM64`、`..._LINUX_X64`、`..._LINUX_ARM64`、`..._OSX_X64`、`..._OSX_ARM64`），再看 `-CoreCacheDir` 下的 `xcore\core-*`（win-arm64 为 `xcorere-windows-arm64`，linux-arm64 为 `xcorere-linux-aarch64`）与 `core-unpack\easytier-windows-x86_64`。只复制 `easytier-core`、`easytier-cli`，Windows 另含 `wintun.dll`、`Packet.dll`，win-x64 还有 `WinDivert64.sys`（官方 win-arm64 核心包里的 `WinDivert64.sys` 只是占位文本，WinDivert 不支持 ARM64，不复制）。官方核心 v2.6.4 下载地址：`https://github.com/EasyTier/EasyTier/releases/download/v2.6.4/easytier-<windows-x86_64|windows-arm64|linux-x86_64|linux-aarch64|macos-x86_64|macos-aarch64>-v2.6.4.zip`。
 
 **换行**：`install.sh`、`uninstall.sh`、`.desktop` 必须是 LF 换行。`.gitattributes` 规定 `*.sh`、`*.desktop`、`*.py` 以 LF 检出，DistPackager 写包时也会把这些文件里的 CRLF 换成 LF，`release.yml` 发布前还会检查。
 
@@ -74,7 +74,7 @@ dist/win-x64/                       # Windows（win-arm64 同理，core 下没�
     ├── easytier-cli.exe
     └── wintun.dll / Packet.dll / WinDivert64.sys
 
-dist/linux-x64/                     # Linux（打成 tar.gz，包内根目录 EasyTier-with-Extension-linux-x64/）
+dist/linux-x64/                     # Linux（打成 tar.gz，包内根目录 EasyTier-with-Extension-linux-x64/；linux-arm64 同理）
 ├── EasyTierClient
 └── core/{easytier-core, easytier-cli}
 
@@ -90,7 +90,7 @@ dist/osx-arm64/EasyTier with Extension.app/   # macOS（osx-x64 同理）
 
 ## 4. 发布
 
-推送 `v*` 标签（或手动触发）后，`.github/workflows/release.yml` 在 `windows-latest` 上下载五个平台的核心、运行 `build-dist.ps1` 全部 RID，检查五个客户端包齐全、Linux 包脚本为 LF 换行，再上传到 GitHub Release。插件包由插件源仓库 `Easytier_Extension_v2_Registry` 构建（`registry/` 是它的副本），作为该仓库 `packages` Release 的附件发布，不上传到本仓库的 Release。
+推送 `v*` 标签（或手动触发）后，`.github/workflows/release.yml` 在 `windows-latest` 上下载六个平台的核心、运行 `build-dist.ps1` 全部 RID，检查六个客户端包齐全、Linux 包脚本为 LF 换行，再上传到 GitHub Release。插件包由插件源仓库 `Easytier_Extension_v2_Registry` 构建（`registry/` 是它的副本），作为该仓库 `packages` Release 的附件发布，不上传到本仓库的 Release。
 
 客户端更新只认本平台的包：`EasyTier-with-Extension-<rid>-v<版本>.zip`（Linux 为 `.tar.gz`）。Windows on ARM 上以 x64 仿真运行的客户端优先更新到 win-arm64 包（Release 里没有时仍用 win-x64 包），见 `PlatformInfo.ClientUpdateRids`。
 

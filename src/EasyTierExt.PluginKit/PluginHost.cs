@@ -79,11 +79,54 @@ public sealed class PluginHost : IAsyncDisposable
         _ipc = ipc;
         ipc.Start(requestHandler: null, notificationHandler: DispatchAsync, orderedNotifications: _orderedNotifications);
 
-        await ipc.SendRequestAsync<PluginHelloResult>(IpcMethods.PluginHello, new PluginHelloParams
+        var hello = await ipc.SendRequestAsync<PluginHelloResult>(IpcMethods.PluginHello, new PluginHelloParams
         {
             PluginId = Launch.PluginId,
             Token = Launch.Token
         }).ConfigureAwait(false);
+        _hostFeatures = hello?.Features ?? [];
+        _uiFeatures = hello?.UiFeatures ?? [];
+    }
+
+    private string[] _hostFeatures = [];
+    private string[] _uiFeatures = [];
+
+    /// <summary>
+    /// 宿主界面渲染器是否支持某项扩展能力（<see cref="UiFeatures"/>，来自 <c>plugin.hello</c> 应答的 <c>ui_features</c>）。
+    /// 旧宿主不返回，视为都不支持。
+    /// </summary>
+    public bool HasUiFeature(string feature) => Array.IndexOf(_uiFeatures, feature) >= 0;
+
+    /// <summary>
+    /// 宿主是否支持某项通用扩展能力（<see cref="HostFeatures"/>，来自 <c>plugin.hello</c> 应答的 <c>features</c>）。
+    /// 旧宿主不返回，视为都不支持；插件按它决定是否降级，不要按版本号猜测。
+    /// </summary>
+    public bool HasHostFeature(string feature) => Array.IndexOf(_hostFeatures, feature) >= 0;
+
+    /// <summary>
+    /// 请宿主弹出“打开文件”对话框（需要 <see cref="HostFeatures.PickFiles"/>），返回所选文件的本地路径，取消时为空。
+    /// 只能在 <paramref name="menuId"/> 页面正在显示时调用（通常是用户点了按钮之后），否则宿主返回错误。
+    /// </summary>
+    public async Task<string[]> PickFilesAsync(string menuId, string? title = null, bool allowMultiple = true)
+    {
+        var result = await Ipc.SendRequestAsync<UiPickFilesResult>(IpcMethods.UiPickFiles, new UiPickFilesParams
+        {
+            MenuId = menuId,
+            Title = title,
+            AllowMultiple = allowMultiple
+        }).ConfigureAwait(false);
+        return result?.Paths ?? [];
+    }
+
+    /// <summary>请宿主弹出“选择文件夹”对话框（需要 <see cref="HostFeatures.PickFolder"/>），取消时返回 null。约定同 <see cref="PickFilesAsync"/>。</summary>
+    public async Task<string?> PickFolderAsync(string menuId, string? title = null)
+    {
+        var result = await Ipc.SendRequestAsync<UiPickFolderResult>(IpcMethods.UiPickFolder, new UiPickFolderParams
+        {
+            MenuId = menuId,
+            Title = title
+        }).ConfigureAwait(false);
+        return result?.Path;
     }
 
     // ---------------- 请求 ----------------

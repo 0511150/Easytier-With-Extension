@@ -30,6 +30,7 @@
     <ProjectReference Include="..\..\plugins\PeerSpeedTest\PeerSpeedTest.csproj" />
     <ProjectReference Include="..\..\plugins\ClipboardShare\ClipboardShare.csproj" />
     <ProjectReference Include="..\..\plugins\MouseShare\MouseShare.csproj" />
+    <ProjectReference Include="..\..\plugins\FileShare\FileShare.csproj" />
   </ItemGroup>
 
   <!-- 打包工具（tar / zip 权限位、macOS .app 与 Info.plist 隐私用途说明）的测试：DistPackagerTests.cs -->
