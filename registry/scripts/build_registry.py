@@ -8,6 +8,10 @@ Registry schema v3 (EasyTier with Extension 2.0.0+):
   * there are no top-level ``download_url`` / ``sha256`` / ``size_bytes`` fields (schema v2 is no longer produced);
   * every plugin manifest must declare ``platforms``.
 
+Packages built from source go to ``<output>/packages/``. With ``release_assets: {"repo": "owner/name", "tag": "..."}``
+in registry.config.json their download_url points at that GitHub Release instead, and publish_release_assets.py uploads
+them there (the Pages site keeps only registry.json / index.html, staying far below the 1 GB Pages limit).
+
 Supported RIDs: win-x64, win-arm64, linux-x64, osx-arm64, osx-x64.
 （插件没有 win-arm64 包时，主程序在 win-arm64 上安装 win-x64 包、以 x64 仿真运行；这个回退由客户端完成，插件源不需要处理。）
 Uses only Python 3 standard library.
@@ -30,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from typing import Any, Iterable, Iterator
@@ -295,6 +300,29 @@ def site_size_warning(total_bytes: int) -> str | None:
 # ---------------------------------------------------------------------------
 # Manifest helpers
 # ---------------------------------------------------------------------------
+
+def release_assets_config(config: dict[str, Any]) -> tuple[str, str] | None:
+    """registry.config.json 的 ``release_assets``：源码构建的插件包作为该仓库 Release（tag）的附件发布。"""
+    spec = config.get("release_assets")
+    if not spec:
+        return None
+    repo = str(spec.get("repo") or "").strip()
+    tag = str(spec.get("tag") or "").strip()
+    if repo.count("/") != 1 or not all(repo.split("/")) or not tag:
+        raise ValueError('release_assets must be {"repo": "owner/name", "tag": "<release tag>"}.')
+    return repo, tag
+
+
+def release_asset_url(repo: str, tag: str, filename: str) -> str:
+    return f"https://github.com/{repo}/releases/download/{urllib.parse.quote(tag)}/{urllib.parse.quote(filename)}"
+
+
+def hosted_package_url(base_url: str, release_assets: tuple[str, str] | None, filename: str) -> str:
+    """源码构建的插件包的下载地址：配置了 release_assets 时为 Release 附件，否则为 Pages 上的 packages/。"""
+    if release_assets:
+        return release_asset_url(release_assets[0], release_assets[1], filename)
+    return f"{base_url}/packages/{filename}" if base_url else f"packages/{filename}"
+
 
 def manifest_platforms(manifest: dict[str, Any]) -> list[str]:
     """manifest.platforms (required: the client does not install plugins whose manifest omits it)."""
@@ -708,6 +736,7 @@ def main(argv: list[str] | None = None) -> int:
 
     config = json.loads(pathlib.Path(args.config).read_text(encoding="utf-8-sig"))
     base_url = (config.get("base_url") or "").strip().rstrip("/")
+    release_assets = release_assets_config(config)
     plugins_dir = pathlib.Path(args.plugins_dir)
     github_token = os.environ.get("GITHUB_TOKEN") or None
 
@@ -765,7 +794,7 @@ def main(argv: list[str] | None = None) -> int:
                 if hosted_in_pages:
                     pkg_filename = f"{m['id']}-{m['version']}-{rid}.zip"
                     staged_packages.append((zip_path, pkg_filename))
-                    download_url = f"{base_url}/packages/{pkg_filename}" if base_url else f"packages/{pkg_filename}"
+                    download_url = hosted_package_url(base_url, release_assets, pkg_filename)
                 packages[rid] = {"download_url": download_url, "sha256": sha256_hex, "size_bytes": size_bytes}
                 print(f"[{plugin_id}] Validated v{m['version']} {rid} (sha256={sha256_hex[:12]}..., {size_bytes} bytes)")
 
@@ -833,6 +862,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Wrote {out_dir / 'registry.json'} and {out_dir / 'index.html'}")
 
         site_bytes = directory_size(out_dir)
+        pkg_dir = out_dir / "packages"
+        if release_assets and pkg_dir.exists():
+            release_bytes = directory_size(pkg_dir)
+            site_bytes -= release_bytes
+            print(
+                f"packages/ ({release_bytes / (1024 * 1024):.1f} MB) is uploaded to the {release_assets[1]} release of "
+                f"{release_assets[0]} by publish_release_assets.py and removed from the Pages site."
+            )
         print(f"Pages site size: {site_bytes / (1024 * 1024):.1f} MB (GitHub Pages limit: 1 GB per site, ~100 GB bandwidth per month)")
         warning = site_size_warning(site_bytes)
         if warning:

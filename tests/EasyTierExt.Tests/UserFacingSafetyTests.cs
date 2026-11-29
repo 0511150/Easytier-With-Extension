@@ -49,6 +49,38 @@ public class UserFacingSafetyTests
         }
     }
 
+    // ---------------- 官方插件源：1.x 与 2.x 分开 ----------------
+
+    [Fact]
+    public void OfficialSource_V1UrlFromUpgradedConfig_MovesToV2()
+    {
+        Assert.EndsWith("/Easytier_Extension_Registry/v2/registry.json", ClientConfig.OfficialStoreUrl);
+
+        var cfg = new ClientConfig
+        {
+            MarketplaceUrl = ClientConfig.LegacyV1OfficialStoreUrl,
+            MarketplaceSources =
+            [
+                new MarketplaceSourceConfig { Id = "official", Url = ClientConfig.LegacyV1OfficialStoreUrl, IsOfficial = true },
+                new MarketplaceSourceConfig { Id = "x", Url = "https://example.com/registry.json", Enabled = true }
+            ]
+        };
+        cfg.EnsureSourcesNormalized();
+
+        Assert.Equal(ClientConfig.OfficialStoreUrl, cfg.MarketplaceSources[0].Url);
+        // 旧的 marketplace_url 是 1.x 官方源：不变成“自定义插件源”
+        Assert.Equal(2, cfg.MarketplaceSources.Count);
+        Assert.Equal("https://example.com/registry.json", cfg.MarketplaceSources[1].Url);
+
+        // 用户自己改过的官方源地址不动
+        var custom = new ClientConfig
+        {
+            MarketplaceSources = [new MarketplaceSourceConfig { Id = "official", Url = "https://mirror.example.com/v2/registry.json", IsOfficial = true }]
+        };
+        custom.EnsureSourcesNormalized();
+        Assert.Equal("https://mirror.example.com/v2/registry.json", custom.MarketplaceSources[0].Url);
+    }
+
     // ---------------- 更新脚本失败说明 ----------------
 
     [Fact]

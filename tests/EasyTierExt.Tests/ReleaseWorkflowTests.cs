@@ -436,8 +436,10 @@ public class ReleaseWorkflowTests
     public static TheoryData<string> WorkflowFiles()
     {
         var data = new TheoryData<string>();
+        // registry/ 是插件源仓库 v2/ 目录的副本，工作流只在插件源仓库根目录；这里保留目录以防以后再放回副本
         foreach (var dir in new[] { Path.Combine(Root, ".github", "workflows"), Path.Combine(Root, "registry", ".github", "workflows") })
         {
+            if (!Directory.Exists(dir)) continue;
             foreach (var file in Directory.GetFiles(dir, "*.yml").Order(StringComparer.Ordinal))
             {
                 data.Add(Path.GetRelativePath(Root, file));

@@ -1,18 +1,26 @@
 # EasyTier with Extension 官方插件源（开源插件商店模板）
 
-本仓库采用**纯 GitHub 零服务器架构**（GitHub Pages + GitHub Actions），同时承担两项职责：
+> [!NOTE]
+> 插件源仓库 [`Easytier_Extension_Registry`](https://github.com/0511150/Easytier_Extension_Registry) 同时服务两代客户端：
+> - **1.x**（[`Easytier_Extension`](https://github.com/0511150/Easytier_Extension)，仅 Windows）：仓库根目录，schema v2，`registry.json` 与插件包都在 Pages 根目录，保持不变；
+> - **2.x**（[`Easytier_Extension_v2`](https://github.com/0511150/Easytier_Extension_v2)，Windows / Linux / macOS）：仓库的 `v2/` 目录，schema v3，`registry.json` 在 Pages 的 `v2/` 下，插件包放在该仓库的 `v2-packages` Release。
+>
+> 主仓库的 `registry/` 目录是插件源仓库 `v2/` 目录的副本（构建脚本、插件描述与配置）；两代共用的 GitHub Actions 工作流只在插件源仓库根目录。
 
-1. **官方插件商店源**：由 GitHub Actions 从主仓库源码自动构建官方插件并直接托管于 GitHub Pages 静态目录（`packages/<id>-<version>-<rid>.zip` + `registry.json`，schema v3，按平台分别构建），不占用主仓库 GitHub Releases 附件，官方插件**仅限通过客户端「插件中心」（软件中心）下载安装**。
+本插件源采用**纯 GitHub 零服务器架构**（GitHub Pages + GitHub Releases + GitHub Actions），同时承担两项职责：
+
+1. **官方插件商店源**：由 GitHub Actions 从主仓库源码按平台自动构建官方插件（schema v3），`registry.json` 托管在 GitHub Pages，插件包（`<id>-<version>-<rid>.zip`）作为插件源仓库 Release 的附件发布，官方插件**仅限通过客户端「插件中心」（软件中心）下载安装**。
 2. **第三方厂商开源建源模板**：任何厂商或社区开发者均可点击右上角 **`Use this template`**（或 Fork）一键搭建自己的独立插件源，在客户端「插件中心 -> ⚙ 来源管理」中订阅使用。
 
 ---
 
 ## 一、客户端订阅地址
 
-- **官方插件源订阅地址**：
+- **官方插件源订阅地址**（2.x 客户端内置，无需手动添加）：
   ```text
-  https://0511150.github.io/Easytier_Extension_Registry/registry.json
+  https://0511150.github.io/Easytier_Extension_Registry/v2/registry.json
   ```
+  1.x 客户端使用 `https://0511150.github.io/Easytier_Extension_Registry/registry.json`（schema v2），从 1.x 升级的配置读取时自动换成上面的地址。
 - 打开客户端左侧 **插件中心** → 点击右上角 **⚙ 来源管理** → **+ 添加来源**，即可添加任意第三方厂商的 `registry.json` 订阅地址。
 
 ---
@@ -34,8 +42,8 @@
 
 支持 **GitHub 源码自动构建托管到 Pages（官方采用）**、**GitHub Release 直链自动解析** 与 **任意外部 HTTPS 直链** 三种模式：
 
-### 模式 A：GitHub 源码自动构建并托管至 GitHub Pages（官方推荐）
-无需发布插件 Release，每次同步时由 GitHub Actions 拉取源码执行 `dotnet publish` 并打包到 Pages `packages/` 目录：
+### 模式 A：GitHub 源码自动构建（官方推荐）
+插件仓库无需发布 Release，每次同步时由 GitHub Actions 拉取源码执行 `dotnet publish` 并打包。包默认放在 Pages 的 `packages/` 目录；`registry.config.json` 写了 `release_assets` 时改为插件源仓库 Release 的附件（官方插件源采用，见“容量限制”）：
 ```json
 {
   "id": "screen-share",
@@ -119,9 +127,9 @@
       "version": "1.3.0",
       "platforms": ["win-x64", "win-arm64", "linux-x64", "osx-arm64", "osx-x64"],
       "packages": {
-        "win-x64":   { "download_url": ".../packages/screen-share-1.3.0-win-x64.zip",   "sha256": "...", "size_bytes": 1234567 },
-        "win-arm64": { "download_url": ".../packages/screen-share-1.3.0-win-arm64.zip", "sha256": "...", "size_bytes": 1234567 },
-        "linux-x64": { "download_url": ".../packages/screen-share-1.3.0-linux-x64.zip", "sha256": "...", "size_bytes": 1234567 }
+        "win-x64":   { "download_url": "https://github.com/0511150/Easytier_Extension_Registry/releases/download/v2-packages/screen-share-1.3.0-win-x64.zip",   "sha256": "...", "size_bytes": 1234567 },
+        "win-arm64": { "download_url": "https://github.com/0511150/Easytier_Extension_Registry/releases/download/v2-packages/screen-share-1.3.0-win-arm64.zip", "sha256": "...", "size_bytes": 1234567 },
+        "linux-x64": { "download_url": "https://github.com/0511150/Easytier_Extension_Registry/releases/download/v2-packages/screen-share-1.3.0-linux-x64.zip", "sha256": "...", "size_bytes": 1234567 }
       }
     }
   ]
@@ -132,17 +140,25 @@
 - 客户端按当前平台从 `packages` 里选择包（`RegistryPluginEntry.ResolvePackage(rid)`）；当前平台不在 `packages` 里的插件显示为“不支持当前系统”，不能安装。唯一的回退：win-arm64 客户端在没有 `win-arm64` 包时使用 `win-x64` 包（以 x64 仿真运行），所以只提供 win-x64 包的插件在 Windows ARM64 上也能安装；其他平台不回退。
 - 每个平台的包独立计算 `sha256`，安装时强制校验。
 
-### 容量限制（GitHub Pages）
+### 容量限制与 Release 托管
 
-模式 A 的插件包全部放在 Pages 站点里。GitHub Pages 的站点上限为 **1 GB**，带宽软上限约为**每月 100 GB**。四个官方插件按四个平台自包含发布后，站点约 635 MB（每个包 35–55 MB）；加上 win-arm64 包后约增加 160–200 MB，接近 800 MB 的提醒值。构建日志会打印站点大小，超过 800 MB 时给出警告（`::warning::`），接近 1 GB 时请把较大的插件包改为 GitHub Release 资产托管（见下文）。
+GitHub Pages 的站点上限为 **1 GB**，带宽软上限约为**每月 100 GB**。四个官方插件按五个平台自包含发布后约 20 个包、800 MB 以上（每个包 35–55 MB），再加上 1.x 插件源留在 Pages 上的包，会超过 1 GB。所以官方插件源在 `registry.config.json` 里配置了：
 
-- 站点超过 1 GB 时部署可能失败，整个插件源停止更新；按每次下载 35–55 MB 计，每月约两千次安装就会接近带宽软上限。
-- 插件较多或较大时，请改用模式 B / C：把插件包作为 GitHub Release 资产（或放在对象存储 / CDN）发布，Pages 只托管 `registry.json`。第三方用本模板建源时同样如此。
+```json
+"release_assets": { "repo": "0511150/Easytier_Extension_Registry", "tag": "v2-packages" }
+```
+
+- `build_registry.py` 照常把包写到 `<output>/packages/`，但 `download_url` 写成 `https://github.com/<repo>/releases/download/<tag>/<文件名>`；
+- `publish_release_assets.py upload` 在部署 Pages 之前上传这些包（Release 不存在时创建；同名附件的 sha256 相同则跳过，不同则替换），成功后删除 `<output>/packages/`，Pages 只托管 `registry.json` 与 `index.html`；
+- 部署完成后 `publish_release_assets.py prune` 删除新 `registry.json` 不再引用的旧版本附件。顺序是先上传、再部署、最后清理，线上 `registry.json` 引用的包始终存在；
+- Release 附件单个文件上限 2 GB，总量与带宽不受 Pages 限制，客户端设置的 GitHub 加速前缀对它同样生效。
+
+没有配置 `release_assets` 时包仍放在 Pages 站点里：构建日志会打印站点大小，超过 800 MB 时给出警告（`::warning::`）。第三方用本模板建源时，插件较多或较大也应配置 `release_assets`（工作流需要 `contents: write` 权限），或改用模式 B / C。
 
 ---
 
 ## 四、向官方插件源投稿
 
-1. Fork 本仓库并在 `plugins/` 下新增 `<your-plugin-id>.json`；
-2. 提交 Pull Request，`validate-pr.yml` 将自动构建/下载您的插件包校验 `manifest.json`、菜单命名规范与入口文件；
+1. Fork 插件源仓库，在 `v2/plugins/` 下新增 `<your-plugin-id>.json`（2.x 插件；仓库根目录的 `plugins/` 是 1.x 插件源）；
+2. 提交 Pull Request，`validate-pr-v2.yml` 将按 `manifest.platforms` 为每个平台构建/下载插件包，校验 `manifest.json`、菜单命名规范与入口文件；
 3. 审核合并后自动发布至官方插件商店。
