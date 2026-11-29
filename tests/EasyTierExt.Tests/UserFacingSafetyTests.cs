@@ -54,7 +54,15 @@ public class UserFacingSafetyTests
     [Fact]
     public void OfficialSource_V1UrlFromUpgradedConfig_MovesToV2()
     {
-        Assert.EndsWith("/Easytier_Extension_Registry/v2/registry.json", ClientConfig.OfficialStoreUrl);
+        Assert.Equal("https://0511150.github.io/Easytier_Extension_v2_Registry/registry.json", ClientConfig.OfficialStoreUrl);
+
+        // 开发期间用过的 1.x 仓库 v2/ 地址也换过来
+        var interim = new ClientConfig
+        {
+            MarketplaceSources = [new MarketplaceSourceConfig { Id = "official", Url = "https://0511150.github.io/Easytier_Extension_Registry/v2/registry.json", IsOfficial = true }]
+        };
+        interim.EnsureSourcesNormalized();
+        Assert.Equal(ClientConfig.OfficialStoreUrl, interim.MarketplaceSources[0].Url);
 
         var cfg = new ClientConfig
         {

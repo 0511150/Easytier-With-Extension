@@ -1,11 +1,9 @@
 # EasyTier with Extension 官方插件源（开源插件商店模板）
 
 > [!NOTE]
-> 插件源仓库 [`Easytier_Extension_Registry`](https://github.com/0511150/Easytier_Extension_Registry) 同时服务两代客户端：
-> - **1.x**（[`Easytier_Extension`](https://github.com/0511150/Easytier_Extension)，仅 Windows）：仓库根目录，schema v2，`registry.json` 与插件包都在 Pages 根目录，保持不变；
-> - **2.x**（[`Easytier_Extension_v2`](https://github.com/0511150/Easytier_Extension_v2)，Windows / Linux / macOS）：仓库的 `v2/` 目录，schema v3，`registry.json` 在 Pages 的 `v2/` 下，插件包放在该仓库的 `v2-packages` Release。
+> 本仓库 [`Easytier_Extension_v2_Registry`](https://github.com/0511150/Easytier_Extension_v2_Registry) 是 **2.x 客户端**（[`Easytier_Extension_v2`](https://github.com/0511150/Easytier_Extension_v2)，Windows / Linux / macOS）的官方插件源：schema v3，`registry.json` 在 GitHub Pages，插件包是本仓库 [`packages`](https://github.com/0511150/Easytier_Extension_v2_Registry/releases/tag/packages) Release 的附件。
 >
-> 主仓库的 `registry/` 目录是插件源仓库 `v2/` 目录的副本（构建脚本、插件描述与配置）；两代共用的 GitHub Actions 工作流只在插件源仓库根目录。
+> **1.x 客户端**（[`Easytier_Extension`](https://github.com/0511150/Easytier_Extension)，仅 Windows）继续使用独立的 [`Easytier_Extension_Registry`](https://github.com/0511150/Easytier_Extension_Registry)（schema v2），两者互不影响。主仓库的 `registry/` 目录是本仓库的副本。
 
 本插件源采用**纯 GitHub 零服务器架构**（GitHub Pages + GitHub Releases + GitHub Actions），同时承担两项职责：
 
@@ -18,9 +16,9 @@
 
 - **官方插件源订阅地址**（2.x 客户端内置，无需手动添加）：
   ```text
-  https://0511150.github.io/Easytier_Extension_Registry/v2/registry.json
+  https://0511150.github.io/Easytier_Extension_v2_Registry/registry.json
   ```
-  1.x 客户端使用 `https://0511150.github.io/Easytier_Extension_Registry/registry.json`（schema v2），从 1.x 升级的配置读取时自动换成上面的地址。
+  1.x 客户端使用 `https://0511150.github.io/Easytier_Extension_Registry/registry.json`（schema v2）；从 1.x 升级的配置读取时自动换成上面的地址。
 - 打开客户端左侧 **插件中心** → 点击右上角 **⚙ 来源管理** → **+ 添加来源**，即可添加任意第三方厂商的 `registry.json` 订阅地址。
 
 ---
@@ -127,9 +125,9 @@
       "version": "1.3.0",
       "platforms": ["win-x64", "win-arm64", "linux-x64", "osx-arm64", "osx-x64"],
       "packages": {
-        "win-x64":   { "download_url": "https://github.com/0511150/Easytier_Extension_Registry/releases/download/v2-packages/screen-share-1.3.0-win-x64.zip",   "sha256": "...", "size_bytes": 1234567 },
-        "win-arm64": { "download_url": "https://github.com/0511150/Easytier_Extension_Registry/releases/download/v2-packages/screen-share-1.3.0-win-arm64.zip", "sha256": "...", "size_bytes": 1234567 },
-        "linux-x64": { "download_url": "https://github.com/0511150/Easytier_Extension_Registry/releases/download/v2-packages/screen-share-1.3.0-linux-x64.zip", "sha256": "...", "size_bytes": 1234567 }
+        "win-x64":   { "download_url": "https://github.com/0511150/Easytier_Extension_v2_Registry/releases/download/packages/screen-share-1.3.0-win-x64.zip",   "sha256": "...", "size_bytes": 1234567 },
+        "win-arm64": { "download_url": "https://github.com/0511150/Easytier_Extension_v2_Registry/releases/download/packages/screen-share-1.3.0-win-arm64.zip", "sha256": "...", "size_bytes": 1234567 },
+        "linux-x64": { "download_url": "https://github.com/0511150/Easytier_Extension_v2_Registry/releases/download/packages/screen-share-1.3.0-linux-x64.zip", "sha256": "...", "size_bytes": 1234567 }
       }
     }
   ]
@@ -142,10 +140,10 @@
 
 ### 容量限制与 Release 托管
 
-GitHub Pages 的站点上限为 **1 GB**，带宽软上限约为**每月 100 GB**。四个官方插件按五个平台自包含发布后约 20 个包、800 MB 以上（每个包 35–55 MB），再加上 1.x 插件源留在 Pages 上的包，会超过 1 GB。所以官方插件源在 `registry.config.json` 里配置了：
+GitHub Pages 的站点上限为 **1 GB**，带宽软上限约为**每月 100 GB**。四个官方插件按五个平台自包含发布后约 20 个包、800 MB 以上（每个包 35–55 MB），已接近 Pages 的 800 MB 提醒值，插件或平台再多就会超过 1 GB。所以官方插件源在 `registry.config.json` 里配置了：
 
 ```json
-"release_assets": { "repo": "0511150/Easytier_Extension_Registry", "tag": "v2-packages" }
+"release_assets": { "repo": "0511150/Easytier_Extension_v2_Registry", "tag": "packages" }
 ```
 
 - `build_registry.py` 照常把包写到 `<output>/packages/`，但 `download_url` 写成 `https://github.com/<repo>/releases/download/<tag>/<文件名>`；
@@ -159,6 +157,6 @@ GitHub Pages 的站点上限为 **1 GB**，带宽软上限约为**每月 100 GB*
 
 ## 四、向官方插件源投稿
 
-1. Fork 插件源仓库，在 `v2/plugins/` 下新增 `<your-plugin-id>.json`（2.x 插件；仓库根目录的 `plugins/` 是 1.x 插件源）；
-2. 提交 Pull Request，`validate-pr-v2.yml` 将按 `manifest.platforms` 为每个平台构建/下载插件包，校验 `manifest.json`、菜单命名规范与入口文件；
+1. Fork 本仓库并在 `plugins/` 下新增 `<your-plugin-id>.json`；
+2. 提交 Pull Request，`validate-pr.yml` 将按 `manifest.platforms` 为每个平台构建/下载插件包，校验 `manifest.json`、菜单命名规范与入口文件；
 3. 审核合并后自动发布至官方插件商店。

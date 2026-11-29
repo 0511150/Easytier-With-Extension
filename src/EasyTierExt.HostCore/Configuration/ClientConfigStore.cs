@@ -31,16 +31,20 @@ public sealed class MarketplaceSourceConfig
 
 public sealed class ClientConfig
 {
-    /// <summary>2.x 的官方插件源（schema v3，插件仓库的 v2/ 目录）。</summary>
-    public const string OfficialStoreUrl = "https://0511150.github.io/Easytier_Extension_Registry/v2/registry.json";
+    /// <summary>2.x 的官方插件源（独立仓库 Easytier_Extension_v2_Registry，schema v3）。</summary>
+    public const string OfficialStoreUrl = "https://0511150.github.io/Easytier_Extension_v2_Registry/registry.json";
 
     /// <summary>1.x 的官方插件源（schema v2，只有 Windows 包）。1.x 客户端继续使用；从 1.x 升级的配置读取时换成 <see cref="OfficialStoreUrl"/>。</summary>
     public const string LegacyV1OfficialStoreUrl = "https://0511150.github.io/Easytier_Extension_Registry/registry.json";
 
+    /// <summary>2.0 开发期间短暂使用过的地址（1.x 插件源仓库的 v2/ 目录），同样换成 <see cref="OfficialStoreUrl"/>。</summary>
+    internal const string InterimV2OfficialStoreUrl = "https://0511150.github.io/Easytier_Extension_Registry/v2/registry.json";
+
     private static bool IsLegacyOfficialUrl(string? url) =>
         string.IsNullOrWhiteSpace(url) ||
         url.Contains("github-owner", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(url.Trim(), LegacyV1OfficialStoreUrl, StringComparison.OrdinalIgnoreCase);
+        string.Equals(url.Trim(), LegacyV1OfficialStoreUrl, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(url.Trim(), InterimV2OfficialStoreUrl, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>配置格式版本：2 起新建网络默认不监听端口，并迁移旧版默认监听。</summary>
     public const int CurrentConfigVersion = 2;

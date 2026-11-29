@@ -68,9 +68,9 @@
 - **插件中心与多源订阅**：
   - 支持 **官方商店** 与 **第三方商店** 双标签浏览、关键词搜索与分类筛选，内置 **来源管理** 弹窗可增删改查、启停多个第三方厂商插件源，并支持配置可选的 GitHub 下载加速前缀。插件源采用 **schema v3**：每个插件按平台（`win-x64` / `win-arm64` / `linux-x64` / `osx-arm64` / `osx-x64`）提供独立的包，不支持当前系统的插件会标记为不可安装。Windows ARM64 主程序上，没有 ARM64 包、只有 x64 包的插件仍可安装，以 x64 仿真运行。
   - **主程序与插件完全分离**：GitHub Releases 仅分发各平台的主程序包，不预装也不附带任何插件包；官方插件由插件源仓库的 GitHub Actions 自动构建，`registry.json` 托管于 GitHub Pages，插件包作为插件源仓库 Release 的附件发布，**仅限通过客户端内置「插件中心」（软件中心）下载安装**（同时保留客户端内「本地导入 .zip」供开发调试），安装时强制校验 `SHA256`：
-    - 官方插件源订阅地址：`https://0511150.github.io/Easytier_Extension_Registry/v2/registry.json`（1.x 客户端继续使用同一仓库根目录的 `registry.json`，两代互不影响）
-    - 官方插件源开源模板仓库：https://github.com/0511150/Easytier_Extension_Registry（本仓库 [`registry/`](registry/) 目录是它 `v2/` 目录的副本，含 schema v3 构建与发布脚本）
-  - 第三方厂商可使用开源模板仓库 `Easytier_Extension_Registry` 一键搭建自己的纯 GitHub 插件源。
+    - 官方插件源订阅地址：`https://0511150.github.io/Easytier_Extension_v2_Registry/registry.json`（1.x 客户端继续使用独立的 `Easytier_Extension_Registry`，两代互不影响）
+    - 官方插件源开源模板仓库：https://github.com/0511150/Easytier_Extension_v2_Registry（本仓库 [`registry/`](registry/) 目录是它的副本，含 schema v3 构建与发布脚本）
+  - 第三方厂商可使用开源模板仓库 `Easytier_Extension_v2_Registry` 一键搭建自己的纯 GitHub 插件源。
 - **独立进程与服务发现**：插件以独立可执行文件运行，通过命名管道（JSON-RPC 2.0；Linux / macOS 上为 Unix Domain Socket）与宿主通信，借助宿主组网服务发现中心（默认 `UDP 39527`）在各已连接虚拟网上自动发现同插件在线节点。`manifest.json` 必须用 `platforms` 声明插件支持的平台，`entry` 写 `X.exe` 即可（非 Windows 自动去掉 `.exe`）。
 - **画面嵌入**：Windows 上 `viewport` 以原生子窗口（HWND）嵌入；Linux / macOS 上使用共享内存帧（`shared_memory`），键鼠操作由宿主回传给插件。
 
@@ -83,7 +83,7 @@
 | 对端测速（`peer-speedtest`） | 经对方同意后测试到组网内节点的延迟、抖动与上下行带宽，带实时速率曲线与测速记录 | [查看](plugins/PeerSpeedTest/README.md) |
 | 剪贴板共享（`clipboard-share`） | 复制后立即同步到选择的设备（首次需对方同意），内存剪贴板历史按时间分色、掉线重连自动合并、到时自动清除 | [查看](plugins/ClipboardShare/README.md) |
 | 共享鼠标（`mouse-share`） | 一套键盘鼠标控制组网内多台电脑：拖动排列各台设备的显示器，光标移过相接的屏幕边缘即切换，可按缩放或屏幕尺寸换算 | [查看](plugins/MouseShare/README.md) |
-| *更多官方插件* | *敬请期待* | [官方插件源](https://github.com/0511150/Easytier_Extension_Registry) |
+| *更多官方插件* | *敬请期待* | [官方插件源](https://github.com/0511150/Easytier_Extension_v2_Registry) |
 
 <!-- 新增官方插件：在「更多官方插件」上方追加一行，链接指向 plugins/<插件目录>/README.md -->
 

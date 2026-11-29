@@ -90,7 +90,7 @@ dist/osx-arm64/EasyTier with Extension.app/   # macOS（osx-x64 同理）
 
 ## 4. 发布
 
-推送 `v*` 标签（或手动触发）后，`.github/workflows/release.yml` 在 `windows-latest` 上下载五个平台的核心、运行 `build-dist.ps1` 全部 RID，检查五个客户端包齐全、Linux 包脚本为 LF 换行，再上传到 GitHub Release。插件包由插件源仓库 `Easytier_Extension_Registry` 构建（`registry/` 是它 `v2/` 目录的副本），作为该仓库 `v2-packages` Release 的附件发布，不上传到本仓库的 Release。
+推送 `v*` 标签（或手动触发）后，`.github/workflows/release.yml` 在 `windows-latest` 上下载五个平台的核心、运行 `build-dist.ps1` 全部 RID，检查五个客户端包齐全、Linux 包脚本为 LF 换行，再上传到 GitHub Release。插件包由插件源仓库 `Easytier_Extension_v2_Registry` 构建（`registry/` 是它的副本），作为该仓库 `packages` Release 的附件发布，不上传到本仓库的 Release。
 
 客户端更新只认本平台的包：`EasyTier-with-Extension-<rid>-v<版本>.zip`（Linux 为 `.tar.gz`）。Windows on ARM 上以 x64 仿真运行的客户端优先更新到 win-arm64 包（Release 里没有时仍用 win-x64 包），见 `PlatformInfo.ClientUpdateRids`。
 
