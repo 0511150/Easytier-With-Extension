@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=EasyTier with Extension
+Name[zh_CN]=EasyTier with Extension
+GenericName=Virtual LAN Client
+GenericName[zh_CN]=虚拟局域网客户端
+Comment=EasyTier graphical client with plugin extensions
+Comment[zh_CN]=EasyTier 图形客户端（支持插件扩展）
+Exec="@INSTALL_DIR@/EasyTierClient" %U
+Path=@INSTALL_DIR@
+Icon=@ICON@
+Terminal=false
+Categories=Network;
+Keywords=EasyTier;VPN;LAN;EasyTier;虚拟局域网;组网;
+StartupNotify=true
+StartupWMClass=EasyTierClient

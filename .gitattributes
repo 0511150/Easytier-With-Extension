@@ -1,0 +1,7 @@
+# 在 Linux 上执行或解析的文本文件必须保持 LF 换行。
+# Windows 上的 Git（包括 GitHub 的 windows-latest 运行器）默认 core.autocrlf=true，检出时会把 LF 改成 CRLF：
+# install.sh / uninstall.sh 会报 “/usr/bin/env: 'bash\r'”，release.yml 的打包测试也会失败。
+# 这里的规则优先于 core.autocrlf，任何系统上检出都是 LF。
+*.sh      text eol=lf
+*.desktop text eol=lf
+*.py      text eol=lf

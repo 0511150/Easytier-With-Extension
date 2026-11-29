@@ -1,0 +1,324 @@
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using ScreenShare.Platform;
+using ScreenShare.Streaming;
+using Xunit;
+
+namespace EasyTierExt.Tests;
+
+public class ScreenShareControlPolicyTests
+{
+    [Fact]
+    public async Task RemoteControl_RequiresExplicitOptIn_And_RevokesWhenDisabled()
+    {
+        var settings = new ShareSettings { AllowRemoteControl = false };
+        // 远控权限是平台无关的服务端逻辑，用桩平台：真实平台在默认设置（程序窗口、未选窗口）下会立即报告“窗口已关闭”
+        // 并异步停止共享，与本测试的握手 / 远控流程赛跑，导致偶发的连接重置。端口由系统分配，避免与其他测试冲突
+        await using var server = new ScreenShareServer(settings, new StubScreenSharePlatform(), controlPort: 0);
+        server.Start(["127.0.0.1"]);
+
+        await using var viewer = await TestViewer.ConnectAsync(server);
+        using var welcomeDoc = JsonDocument.Parse(await viewer.ReadAsync("welcome"));
+        Assert.False(welcomeDoc.RootElement.GetProperty("allow_control").GetBoolean());
+
+        // 1. Cannot acquire control while AllowRemoteControl == false
+        await viewer.SendAsync(new { type = "acquire_control" });
+        using var res1Doc = JsonDocument.Parse(await viewer.ReadAsync("control_result"));
+        Assert.False(res1Doc.RootElement.GetProperty("granted").GetBoolean());
+
+        // 2. Enable opt-in ("开启被控") -> viewer receives policy update and can acquire control
+        settings.AllowRemoteControl = true;
+        await server.UpdateControlPolicyAsync();
+        using var pol1Doc = JsonDocument.Parse(await viewer.ReadAsync("control_policy"));
+        Assert.True(pol1Doc.RootElement.GetProperty("allow_control").GetBoolean());
+
+        await viewer.SendAsync(new { type = "acquire_control" });
+        using var res2Doc = JsonDocument.Parse(await viewer.ReadAsync("control_result"));
+        Assert.True(res2Doc.RootElement.GetProperty("granted").GetBoolean());
+
+        // 3. Disable opt-in -> server pushes control_policy(false) and revokes control_result(false)
+        settings.AllowRemoteControl = false;
+        await server.UpdateControlPolicyAsync();
+        using var pol2Doc = JsonDocument.Parse(await viewer.ReadAsync("control_policy"));
+        using var revDoc = JsonDocument.Parse(await viewer.ReadAsync("control_result"));
+        Assert.False(pol2Doc.RootElement.GetProperty("allow_control").GetBoolean());
+        Assert.False(revDoc.RootElement.GetProperty("granted").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Server_SendsVideoConfigAfterWelcome_AndMapsRemoteMouseThroughLetterbox()
+    {
+        var platform = new StubScreenSharePlatform();
+        var settings = new ShareSettings { AllowRemoteControl = true, CaptureSource = "fullscreen", TargetMonitorId = 5, ShareAudio = false };
+        await using var server = new ScreenShareServer(settings, platform, controlPort: 0);
+        server.Start(["127.0.0.1"]);
+
+        await using var viewer = await TestViewer.ConnectAsync(server);
+        // 第一行必须是 welcome（编码器在观众加入后才启动，video_config 不能抢在前面）
+        var first = await viewer.ReadLineAsync();
+        bool welcomeHasEncoder;
+        using (var doc = JsonDocument.Parse(first))
+        {
+            Assert.Equal("welcome", doc.RootElement.GetProperty("type").GetString());
+            Assert.Equal("hevc", doc.RootElement.GetProperty("codec").GetString());
+            Assert.Equal(ScreenShareProtocol.Version, doc.RootElement.GetProperty("proto").GetInt32());
+            Assert.Equal(VideoBitrates.Default, doc.RootElement.GetProperty("bitrate_mbps").GetInt32());
+            welcomeHasEncoder = doc.RootElement.GetProperty("height").GetInt32() == 1200;
+        }
+
+        // 桩管线按 1920x1200 开始编码。编码器若在 welcome 之后才启动，服务端必须补发 video_config（广播会跳过尚未握手的观众）
+        if (!welcomeHasEncoder)
+        {
+            using var doc = JsonDocument.Parse(await viewer.ReadAsync("video_config"));
+            Assert.Equal(1920, doc.RootElement.GetProperty("width").GetInt32());
+            Assert.Equal(1200, doc.RootElement.GetProperty("height").GetInt32());
+            Assert.Equal("hevc", doc.RootElement.GetProperty("codec").GetString());
+        }
+        Assert.True(await TestWait.UntilAsync(() => server.EncoderDescription is not null, TimeSpan.FromSeconds(5)));
+        Assert.Equal("H.265 硬件编码", server.EncoderDescription);
+
+        await viewer.SendAsync(new { type = "acquire_control" });
+        using (var doc = JsonDocument.Parse(await viewer.ReadAsync("control_result")))
+        {
+            Assert.True(doc.RootElement.GetProperty("granted").GetBoolean());
+        }
+
+        // 源 1920x1080 放进 1920x1200：上下各 60 像素黑边。画面 (0.5, 60/1200) 对应源顶部中点
+        await viewer.SendAsync(new { type = "mouse", x = 0.5, y = 60.0 / 1200, flags = 0x0001u, mouse_data = 0 });
+        await viewer.SendAsync(new { type = "key", scan_code = 0x1C, extended = true, key_up = false });
+        Assert.True(await TestWait.UntilAsync(() => platform.Injector.Keys.Count > 0, TimeSpan.FromSeconds(5)));
+
+        var mouse = Assert.Single(platform.Injector.Mice);
+        Assert.Equal(0.5, mouse.X, 3);
+        Assert.Equal(0.0, mouse.Y, 3);
+        Assert.Equal(RemoteMouseFlags.Move, mouse.Flags);
+        Assert.False(mouse.Target.IsWindow);
+        Assert.Equal(5, mouse.Target.MonitorId);
+        Assert.Equal(((ushort)0x1C, true, false), Assert.Single(platform.Injector.Keys));
+
+        // 观看端丢包请求关键帧（加入时的那次请求取决于采集管线是否已创建，这里只看 pli 带来的增量）
+        var stubStreamer = platform.Streamer;
+        Assert.NotNull(stubStreamer);
+        int before = stubStreamer!.KeyFrameRequests;
+        await viewer.SendAsync(new { type = "pli" });
+        Assert.True(await TestWait.UntilAsync(() => stubStreamer.KeyFrameRequests > before, TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task Server_StopsAndReportsMessage_WhenPlatformCannotCapture()
+    {
+        var platform = new StubScreenSharePlatform { UnavailableMessage = "未找到 ffmpeg" };
+        await using var server = new ScreenShareServer(new ShareSettings(), platform, controlPort: 0);
+        var reported = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.CaptureUnavailable += message => reported.TrySetResult(message);
+
+        server.Start(["127.0.0.1"]);
+        Assert.Equal("未找到 ffmpeg", await reported.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(server.IsRunning);
+    }
+
+    [Fact]
+    public void MapViewerToSource_RemovesLetterboxBars()
+    {
+        // 16:10 源放进 16:9 画面：左右黑边
+        var (x, y) = ScreenShareServer.MapViewerToSource(0.5, 0.5, 2560, 1600, 1920, 1080);
+        Assert.Equal(0.5, x, 3);
+        Assert.Equal(0.5, y, 3);
+        var (left, _) = ScreenShareServer.MapViewerToSource(0.0, 0.5, 2560, 1600, 1920, 1080);
+        Assert.Equal(0.0, left, 3);
+        var (edge, _) = ScreenShareServer.MapViewerToSource(96.0 / 1920 + 0.0001, 0.5, 2560, 1600, 1920, 1080);
+        Assert.InRange(edge, 0.0, 0.01);
+    }
+}
+
+/// <summary>测试用的观众端：按协议 v2 握手（hello 带 proto = 2），按行读写 JSON。</summary>
+internal sealed class TestViewer : IAsyncDisposable
+{
+    private readonly TcpClient _tcp;
+    private readonly StreamReader _reader;
+    private readonly StreamWriter _writer;
+
+    private TestViewer(TcpClient tcp)
+    {
+        _tcp = tcp;
+        var stream = tcp.GetStream();
+        _reader = new StreamReader(stream, new UTF8Encoding(false), leaveOpen: true);
+        _writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+    }
+
+    /// <summary>连接服务端实际监听的端口；<paramref name="hello"/> 为 null 时发送 v2 hello。</summary>
+    public static async Task<TestViewer> ConnectAsync(ScreenShareServer server, object? hello = null, string name = "test")
+    {
+        Assert.True(await TestWait.UntilAsync(() => server.BoundControlPort is not null, TimeSpan.FromSeconds(5)), "服务端没有开始监听");
+        var tcp = new TcpClient();
+        await tcp.ConnectAsync("127.0.0.1", server.BoundControlPort!.Value);
+        var viewer = new TestViewer(tcp);
+        await viewer.SendAsync(hello ?? new { type = "hello", viewer_name = name, udp_port = 49999, proto = ScreenShareProtocol.Version });
+        return viewer;
+    }
+
+    public Task SendAsync(object message) => _writer.WriteLineAsync(JsonSerializer.Serialize(message));
+
+    /// <summary>读下一行（10 秒超时，连接已关闭时返回 null）。</summary>
+    public async Task<string?> TryReadLineAsync(TimeSpan? timeout = null)
+    {
+        using var cts = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(10));
+        return await _reader.ReadLineAsync(cts.Token);
+    }
+
+    public async Task<string> ReadLineAsync()
+    {
+        var line = await TryReadLineAsync();
+        Assert.NotNull(line);
+        return line!;
+    }
+
+    /// <summary>读到指定类型的消息为止（跳过其他消息，如 video_config、cursor）。</summary>
+    public async Task<string> ReadAsync(string type, List<string>? skipped = null)
+    {
+        while (true)
+        {
+            var line = await ReadLineAsync();
+            using var doc = JsonDocument.Parse(line);
+            if (doc.RootElement.GetProperty("type").GetString() == type)
+            {
+                return line;
+            }
+            skipped?.Add(line);
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _tcp.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>测试用平台：不采集真实屏幕，“编码”假的访问单元，记录远控注入与码率变化；光标来源可设置。</summary>
+internal sealed class StubScreenSharePlatform : IScreenSharePlatform
+{
+    public string? UnavailableMessage { get; init; }
+
+    public RecordingInjector Injector { get; } = new();
+
+    public StubStreamer? Streamer { get; private set; }
+
+    public ICursorSource CursorSource { get; init; } = NullCursorSource.Instance;
+
+    /// <summary>模拟“编码器换不了码率、重建也失败”：码率变化时保留原码率，并向服务端回报实际码率。</summary>
+    public bool KeepBitrateOnChange { get; init; }
+
+    public string DisplayName => "Stub";
+
+    public ScreenShareCapabilities GetCapabilities() => ScreenShareCapabilities.Full;
+
+    public IScreenSourceProvider Sources => EmptyScreenSourceProvider.Instance;
+
+    public IRemoteInputInjector InputInjector => Injector;
+
+    public IVideoStreamer CreateVideoStreamer(VideoStreamOptions options)
+    {
+        if (UnavailableMessage is not null) return new UnavailableVideoStreamer(UnavailableMessage);
+        Streamer = new StubStreamer { KeepBitrateOnChange = KeepBitrateOnChange };
+        return Streamer;
+    }
+
+    public ISystemAudioCapturer? CreateAudioCapturer(Action<byte[]> onOpusPacket) => null;
+
+    public IAudioPlayer CreateAudioPlayer() => new NullAudioPlayer();
+
+    public IVideoViewer? CreateViewer(ViewerHostInfo host, IViewportChannel channel) => null;
+
+    internal sealed class StubStreamer : IVideoStreamer
+    {
+        private volatile object? _encoder;
+        private int _keyFrameRequests;
+        private readonly List<int> _bitrates = [];
+
+        public int KeyFrameRequests => Volatile.Read(ref _keyFrameRequests);
+
+        /// <summary>每次（重新）创建编码器时使用的码率。</summary>
+        public IReadOnlyList<int> Bitrates
+        {
+            get
+            {
+                lock (_bitrates) return [.. _bitrates];
+            }
+        }
+
+        /// <summary>每次读取 <see cref="CurrentEncoder"/> 时调用（测试用它在新观众握手的中途插入操作）。</summary>
+        public Action? OnCurrentEncoderRead { get; set; }
+
+        public VideoEncoderInfo? CurrentEncoder
+        {
+            get
+            {
+                OnCurrentEncoderRead?.Invoke();
+                return (VideoEncoderInfo?)_encoder;
+            }
+        }
+
+        public bool KeepBitrateOnChange { get; init; }
+
+        public void RequestKeyFrame() => Interlocked.Increment(ref _keyFrameRequests);
+
+        public async Task<VideoStreamResult> RunAsync(IVideoStreamHost host, CancellationToken ct)
+        {
+            int currentBitrate = 0;
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    if (!host.HasViewers)
+                    {
+                        await Task.Delay(20, ct);
+                        continue;
+                    }
+                    if (_encoder is not null && KeepBitrateOnChange && host.ConsumeBitrateChanged())
+                    {
+                        // 换不了码率：保留原编码器，回报实际码率
+                        host.ReportEffectiveBitrate(host.BitrateMbps, currentBitrate);
+                        host.NotifyStateChanged();
+                    }
+                    else if (_encoder is null || host.ConsumeBitrateChanged())
+                    {
+                        currentBitrate = host.BitrateMbps;
+                        lock (_bitrates) _bitrates.Add(host.BitrateMbps);
+                        _encoder = new VideoEncoderInfo(1920, 1200, "stub");
+                        host.UpdateGeometry(1920, 1080, 1920, 1200);
+                        host.BroadcastVideoConfig(1920, 1200, 30);
+                        host.NotifyStateChanged();
+                    }
+                    host.OnEncodedFrame([0, 0, 0, 1, 0x26, 0x01, 0xAF], 0);
+                    await Task.Delay(30, ct);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            return VideoStreamResult.Stopped;
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    internal sealed class RecordingInjector : IRemoteInputInjector
+    {
+        public List<(VideoCaptureTarget Target, double X, double Y, uint Flags, int Data)> Mice { get; } = [];
+        public List<(ushort Scan, bool Extended, bool Up)> Keys { get; } = [];
+
+        public void InjectMouse(VideoCaptureTarget target, double sourceX, double sourceY, uint flags, int mouseData)
+        {
+            lock (Mice) Mice.Add((target, sourceX, sourceY, flags, mouseData));
+        }
+
+        public void InjectKey(ushort scanCode, bool extended, bool keyUp)
+        {
+            lock (Keys) Keys.Add((scanCode, extended, keyUp));
+        }
+    }
+}

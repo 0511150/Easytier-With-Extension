@@ -1,0 +1,40 @@
+namespace EasyTierExt.Contracts.Ipc;
+
+public static class IpcMethods
+{
+    // Plugin -> Host Requests
+    public const string PluginHello = "plugin.hello";
+    public const string HostGetNetworks = "host.getNetworks";
+    public const string HostGetPeers = "host.getPeers";
+    public const string DiscoveryRegister = "discovery.register";
+    public const string DiscoveryUpdateMeta = "discovery.updateMeta";
+    public const string DiscoveryGetServicePeers = "discovery.getServicePeers";
+    public const string UiSetSchema = "ui.setSchema";
+    public const string UiUpdateValues = "ui.updateValues";
+    public const string UiNavigateTo = "ui.navigateTo";
+    public const string UiGetViewportHost = "ui.getViewportHost";
+    /// <summary>shared_memory 模式：插件登记共享内存帧文件（主程序 2.0.0 起）。</summary>
+    public const string UiAttachViewportSurface = "ui.attachViewportSurface";
+    /// <summary>把 viewport 画面弹出到独立窗口或收回到页面（宿主 features 含 <c>popout</c> 时可用）。</summary>
+    public const string UiSetViewportPopout = "ui.setViewportPopout";
+
+    // Plugin -> Host Notifications
+    /// <summary>shared_memory 模式：一帧已写入共享内存（主程序 2.0.0 起；通知，无需响应）。</summary>
+    public const string UiViewportFrame = "ui.viewportFrame";
+    /// <summary>shared_memory 模式：viewport 上的光标模式、位置与形状（宿主 features 含 <c>cursor</c> 时可用；通知，无需响应）。</summary>
+    public const string UiViewportCursor = "ui.viewportCursor";
+
+    // Host -> Plugin Notifications
+    public const string EventNetworksChanged = "event.networksChanged";
+    public const string EventPeersUpdated = "event.peersUpdated";
+    public const string EventDiscoveryUpdated = "event.discoveryUpdated";
+    public const string EventUiAction = "event.uiAction";
+    public const string EventViewportChanged = "event.viewportChanged";
+    /// <summary>shared_memory 模式：viewport 上的键鼠输入（主程序 2.0.0 起）。</summary>
+    public const string EventViewportInput = "event.viewportInput";
+    /// <summary>viewport 画面弹出 / 收回的状态变化（每次变化都发送，插件按幂等处理）。</summary>
+    public const string EventViewportPopoutChanged = "event.viewportPopoutChanged";
+    /// <summary>用户每次从侧栏进入插件页面时发送（1.4.1 起）。</summary>
+    public const string EventPageOpened = "event.pageOpened";
+    public const string EventShutdown = "event.shutdown";
+}

@@ -1,0 +1,730 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Text.Json;
+using EasyTierExt.Contracts.Ipc;
+using EasyTierExt.Contracts.Models;
+using EasyTierExt.HostCore.Discovery;
+using EasyTierExt.HostCore.Platform;
+
+namespace EasyTierExt.HostCore.Plugins;
+
+public sealed class PluginManager : IAsyncDisposable
+{
+    private readonly string _pipeName;
+    private readonly string _dataRootDirectory;
+    private readonly EasyTierExt.HostCore.Platform.IChildProcessGuard _jobObject;
+    private readonly Func<List<HostNetworkStatus>> _networksProvider;
+    private readonly Func<string?, List<HostPeerInfo>> _peersProvider;
+    private readonly DiscoveryService _discovery;
+    private readonly IHostUiBridge _uiBridge;
+
+    private readonly ConcurrentDictionary<string, InstalledPluginInfo> _installed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ActivePluginRuntime> _running = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, string> _expectedTokens = new(StringComparer.OrdinalIgnoreCase);
+    private readonly CancellationTokenSource _cts = new();
+
+    private Task? _pipeAcceptLoop;
+    private bool _disposed;
+
+    public PluginManager(
+        EasyTierExt.HostCore.Platform.IChildProcessGuard jobObject,
+        Func<List<HostNetworkStatus>> networksProvider,
+        Func<string?, List<HostPeerInfo>> peersProvider,
+        DiscoveryService discovery,
+        IHostUiBridge uiBridge,
+        string? pipeNameOverride = null,
+        string? dataRootDirectory = null)
+    {
+        _jobObject = jobObject;
+        _networksProvider = networksProvider;
+        _peersProvider = peersProvider;
+        _discovery = discovery;
+        _uiBridge = uiBridge;
+        // Linux / macOS 上名称带随机后缀（见 PipeEndpoint.CreateHostPipeName），Windows 与 1.x 相同
+        _pipeName = pipeNameOverride ?? PipeEndpoint.CreateHostPipeName(Environment.ProcessId, OperatingSystem.IsWindows());
+        _dataRootDirectory = dataRootDirectory ?? EasyTierExt.HostCore.Configuration.ClientConfigStore.GetDefaultAppDataRoot();
+
+        _discovery.DiscoveryUpdated += OnDiscoveryUpdated;
+    }
+
+    /// <summary>传给插件的 <c>--pipe</c> 参数（所有平台都是 <c>\\.\pipe\&lt;name&gt;</c>，见 <see cref="PipeEndpoint"/>）。</summary>
+    public string PipeFullName => PipeEndpoint.ToArgument(_pipeName);
+
+    public void StartServer()
+    {
+        if (_pipeAcceptLoop is not null) return;
+        var initialServer = CreateServerPipeInstance();
+        _pipeAcceptLoop = Task.Run(() => AcceptPipeClientsLoopAsync(initialServer));
+    }
+
+    /// <summary>
+    /// Linux / macOS 上 NamedPipe 是临时目录里的 Unix Domain Socket：加 CurrentUserOnly，
+    /// 套接字文件仅本人可访问，并拒绝其他用户的连接。Windows 保持 1.x 的选项。
+    /// </summary>
+    private NamedPipeServerStream CreateServerPipeInstance()
+    {
+        var options = PipeOptions.Asynchronous;
+        if (!OperatingSystem.IsWindows())
+        {
+            options |= PipeOptions.CurrentUserOnly;
+        }
+        return new(_pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, options);
+    }
+
+    public void SetInstalledPlugins(IEnumerable<InstalledPluginInfo> plugins)
+    {
+        _installed.Clear();
+        foreach (var p in plugins)
+        {
+            p.Running = _running.ContainsKey(p.Manifest.Id);
+            _installed[p.Manifest.Id] = p;
+        }
+        _uiBridge.OnPluginMenusChanged();
+    }
+
+    public IReadOnlyList<InstalledPluginInfo> GetInstalledPlugins()
+    {
+        foreach (var p in _installed.Values)
+        {
+            p.Running = _running.ContainsKey(p.Manifest.Id);
+        }
+        return [.. _installed.Values.OrderBy(x => x.Manifest.Name, StringComparer.Ordinal)];
+    }
+
+    public IReadOnlyList<(string PluginId, PluginMenuSpec Menu)> GetActivePluginMenus()
+    {
+        var menus = new List<(string, PluginMenuSpec)>();
+        foreach (var plugin in _installed.Values.Where(x => x.Enabled).OrderBy(x => x.Manifest.Name, StringComparer.Ordinal))
+        {
+            foreach (var menu in plugin.Manifest.Menus)
+            {
+                menus.Add((plugin.Manifest.Id, menu));
+            }
+        }
+        return menus;
+    }
+
+    public UiPageSchema? GetMenuSchema(string pluginId, string menuId)
+    {
+        if (_running.TryGetValue(pluginId, out var rt) && rt.Schemas.TryGetValue(menuId, out var schema))
+        {
+            return schema;
+        }
+        return null;
+    }
+
+    public Dictionary<string, JsonElement>? GetMenuValues(string pluginId, string menuId)
+    {
+        if (_running.TryGetValue(pluginId, out var rt) && rt.Values.TryGetValue(menuId, out var vals))
+        {
+            return vals;
+        }
+        return null;
+    }
+
+    public async Task StartPluginAsync(string pluginId)
+    {
+        if (!_installed.TryGetValue(pluginId, out var info))
+        {
+            throw new KeyNotFoundException($"插件 {pluginId} 未安装。");
+        }
+
+        if (_running.ContainsKey(pluginId))
+        {
+            return;
+        }
+
+        var rid = PlatformInfo.Rid;
+        if (!PluginPlatforms.Supports(info.Manifest.Platforms, rid))
+        {
+            var declared = PluginPlatforms.DescribeDeclared(info.Manifest.Platforms);
+            throw new PlatformNotSupportedException($"插件“{info.Manifest.Name}”暂不支持当前平台（{rid}），插件声明支持：{declared}。");
+        }
+
+        // entry 是文件名，可写 X.exe：非 Windows 平台启动插件目录内的 X
+        var entryExe = PluginEntryResolver.ResolveFullPath(info.DirectoryPath, info.Manifest.Entry, rid);
+        if (!File.Exists(entryExe))
+        {
+            throw new FileNotFoundException($"插件入口程序不存在: {entryExe}");
+        }
+        try
+        {
+            PlatformInfo.EnsureExecutable(entryExe);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 不是本人所有的文件无法修改权限；若确实缺少可执行位，下面的 Process.Start 会给出明确错误
+        }
+
+        var token = Guid.NewGuid().ToString("N");
+        _expectedTokens[pluginId] = token;
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = entryExe,
+            WorkingDirectory = info.DirectoryPath,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        var pluginDataDir = AppDataPaths.PluginDataDirectory(_dataRootDirectory, pluginId);
+        Directory.CreateDirectory(pluginDataDir);
+
+        psi.ArgumentList.Add("--pipe");
+        psi.ArgumentList.Add(PipeFullName);
+        psi.ArgumentList.Add("--plugin-id");
+        psi.ArgumentList.Add(pluginId);
+        psi.ArgumentList.Add("--token");
+        psi.ArgumentList.Add(token);
+        psi.ArgumentList.Add("--data-dir");
+        psi.ArgumentList.Add(pluginDataDir);
+
+        var proc = Process.Start(psi) ?? throw new InvalidOperationException($"无法启动插件 {pluginId}");
+        _jobObject.AssignProcess(proc);
+
+        var runtime = new ActivePluginRuntime(pluginId, proc);
+        _running[pluginId] = runtime;
+        info.Enabled = true;
+        info.Running = true;
+
+        proc.EnableRaisingEvents = true;
+        proc.Exited += (_, _) =>
+        {
+            // 只移除本次启动的运行时：插件已被停止（或停止后又重新启动）时旧进程的退出事件不能影响新实例
+            if (!_running.TryRemove(new KeyValuePair<string, ActivePluginRuntime>(pluginId, runtime)))
+            {
+                return;
+            }
+            _discovery.UnregisterPlugin(pluginId);
+            if (_installed.TryGetValue(pluginId, out var p))
+            {
+                p.Running = false;
+            }
+            NotifyPluginStopped(pluginId);
+        };
+
+        _uiBridge.OnPluginMenusChanged();
+        await Task.CompletedTask;
+    }
+
+    public async Task StopPluginAsync(string pluginId)
+    {
+        _expectedTokens.TryRemove(pluginId, out _);
+        _discovery.UnregisterPlugin(pluginId);
+
+        if (_running.TryRemove(pluginId, out var rt))
+        {
+            if (rt.Connection is not null)
+            {
+                try
+                {
+                    await rt.Connection.SendNotificationAsync(IpcMethods.EventShutdown);
+                }
+                catch
+                {
+                }
+            }
+
+            if (rt.Process is not null && !rt.Process.HasExited)
+            {
+                try
+                {
+                    await rt.Process.WaitForExitAsync().WaitAsync(TimeSpan.FromMilliseconds(1500));
+                }
+                catch
+                {
+                }
+
+                if (!rt.Process.HasExited)
+                {
+                    try { rt.Process.Kill(entireProcessTree: true); } catch { }
+                }
+                rt.Process.Dispose();
+            }
+
+            if (rt.Connection is not null)
+            {
+                await rt.Connection.DisposeAsync();
+            }
+        }
+
+        if (_installed.TryGetValue(pluginId, out var info))
+        {
+            info.Running = false;
+        }
+        NotifyPluginStopped(pluginId);
+        _uiBridge.OnPluginMenusChanged();
+    }
+
+    /// <summary>通知界面层插件已停止（关闭它的独立窗口等）；界面层的异常不影响停止流程。</summary>
+    private void NotifyPluginStopped(string pluginId)
+    {
+        try
+        {
+            _uiBridge.OnPluginStopped(pluginId);
+        }
+        catch
+        {
+        }
+    }
+
+    public void RegisterExpectedTokenForExternalClient(string pluginId, string token)
+    {
+        _expectedTokens[pluginId] = token;
+    }
+
+    public async Task SendUiActionAsync(string pluginId, EventUiActionParams action)
+    {
+        if (_running.TryGetValue(pluginId, out var rt) && rt.Connection is not null)
+        {
+            await rt.Connection.SendNotificationAsync(IpcMethods.EventUiAction, action);
+        }
+    }
+
+    public async Task SendPageOpenedAsync(string pluginId, string menuId)
+    {
+        if (_running.TryGetValue(pluginId, out var rt) && rt.Connection is not null)
+        {
+            try
+            {
+                await rt.Connection.SendNotificationAsync(IpcMethods.EventPageOpened, new EventPageOpenedParams { MenuId = menuId });
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public async Task SendViewportChangedAsync(string pluginId, EventViewportChangedParams vp)
+    {
+        if (_running.TryGetValue(pluginId, out var rt) && rt.Connection is not null)
+        {
+            await rt.Connection.SendNotificationAsync(IpcMethods.EventViewportChanged, vp);
+        }
+    }
+
+    /// <summary>shared_memory 模式：把 viewport 上的键鼠输入转发给插件（event.viewportInput）。</summary>
+    public async Task SendViewportInputAsync(string pluginId, EventViewportInputParams input)
+    {
+        if (_running.TryGetValue(pluginId, out var rt) && rt.Connection is not null)
+        {
+            await rt.Connection.SendNotificationAsync(IpcMethods.EventViewportInput, input);
+        }
+    }
+
+    /// <summary>viewport 画面弹出 / 收回的状态变化（event.viewportPopoutChanged）。</summary>
+    public async Task SendViewportPopoutChangedAsync(string pluginId, string menuId, bool poppedOut)
+    {
+        if (_running.TryGetValue(pluginId, out var rt) && rt.Connection is not null)
+        {
+            await rt.Connection.SendNotificationAsync(
+                IpcMethods.EventViewportPopoutChanged,
+                new EventViewportPopoutChangedParams { MenuId = menuId, PoppedOut = poppedOut });
+        }
+    }
+
+    public async Task BroadcastNetworksChangedAsync(List<HostNetworkStatus> networks)
+    {
+        var payload = new EventNetworksChangedParams { Networks = networks };
+        foreach (var rt in _running.Values)
+        {
+            if (rt.Connection is not null)
+            {
+                try { await rt.Connection.SendNotificationAsync(IpcMethods.EventNetworksChanged, payload); } catch { }
+            }
+        }
+    }
+
+    public async Task BroadcastPeersUpdatedAsync(string networkId, List<HostPeerInfo> peers)
+    {
+        var payload = new EventPeersUpdatedParams { NetworkId = networkId, Peers = peers };
+        foreach (var rt in _running.Values)
+        {
+            if (rt.Connection is not null)
+            {
+                try { await rt.Connection.SendNotificationAsync(IpcMethods.EventPeersUpdated, payload); } catch { }
+            }
+        }
+    }
+
+    private void OnDiscoveryUpdated(string pluginId, List<ServicePeerInfo> peers)
+    {
+        if (_running.TryGetValue(pluginId, out var rt) && rt.Connection is not null)
+        {
+            _ = rt.Connection.SendNotificationAsync(
+                IpcMethods.EventDiscoveryUpdated,
+                new EventDiscoveryUpdatedParams { ServicePeers = peers });
+        }
+    }
+
+    private async Task AcceptPipeClientsLoopAsync(NamedPipeServerStream? server)
+    {
+        while (!_cts.IsCancellationRequested)
+        {
+            try
+            {
+                server ??= CreateServerPipeInstance();
+                await server.WaitForConnectionAsync(_cts.Token);
+                var connectedStream = server;
+                server = CreateServerPipeInstance();
+                _ = Task.Run(() => HandlePipeClientAsync(connectedStream));
+            }
+            catch (OperationCanceledException)
+            {
+                server?.Dispose();
+                server = null;
+                break;
+            }
+            catch
+            {
+                server?.Dispose();
+                server = null;
+                await Task.Delay(200);
+            }
+        }
+        server?.Dispose();
+    }
+
+    private async Task HandlePipeClientAsync(NamedPipeServerStream stream)
+    {
+        var conn = new JsonRpcPipeConnection(stream);
+        string? authenticatedPluginId = null;
+
+        conn.Disconnected += () =>
+        {
+            if (authenticatedPluginId is { } disconnectedId &&
+                _running.TryGetValue(disconnectedId, out var rt) &&
+                ReferenceEquals(rt.Connection, conn))
+            {
+                rt.Connection = null;
+                // 管道断开后插件无法再更新画面（插件随后也会自行退出）：关闭它的独立窗口
+                NotifyPluginStopped(disconnectedId);
+            }
+            stream.Dispose();
+        };
+
+        conn.Start(async (method, @params) =>
+        {
+            if (method == IpcMethods.PluginHello)
+            {
+                var hello = @params?.Deserialize<PluginHelloParams>(IpcJsonContext.Options)
+                    ?? throw new ArgumentException("无效的握手参数。");
+
+                if (!_expectedTokens.TryGetValue(hello.PluginId, out var expected) ||
+                    !string.Equals(expected, hello.Token, StringComparison.Ordinal))
+                {
+                    throw new UnauthorizedAccessException("插件握手 Token 无效。");
+                }
+
+                authenticatedPluginId = hello.PluginId;
+                var rt = _running.GetOrAdd(hello.PluginId, id => new ActivePluginRuntime(id, null));
+                rt.Connection = conn;
+                return new PluginHelloResult { HostVersion = Update.ClientUpdateService.GetCurrentVersion() };
+            }
+
+            if (authenticatedPluginId is null)
+            {
+                throw new UnauthorizedAccessException("请先完成 plugin.hello 握手。");
+            }
+
+            switch (method)
+            {
+                case IpcMethods.HostGetNetworks:
+                    return _networksProvider();
+
+                case IpcMethods.HostGetPeers:
+                {
+                    var req = @params?.Deserialize<GetPeersParams>(IpcJsonContext.Options);
+                    return _peersProvider(req?.NetworkId);
+                }
+
+                case IpcMethods.DiscoveryRegister:
+                {
+                    var req = @params?.Deserialize<DiscoveryRegisterParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少注册参数。");
+                    _discovery.RegisterService(authenticatedPluginId, req.Port, req.Proto, req.Meta, req.NetworkIds);
+                    return new { ok = true };
+                }
+
+                case IpcMethods.DiscoveryUpdateMeta:
+                {
+                    var req = @params?.Deserialize<DiscoveryUpdateMetaParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少元数据参数。");
+                    _discovery.UpdateMeta(authenticatedPluginId, req.Meta, req.NetworkIds);
+                    return new { ok = true };
+                }
+
+                case IpcMethods.DiscoveryGetServicePeers:
+                {
+                    var req = @params?.Deserialize<GetPeersParams>(IpcJsonContext.Options);
+                    return _discovery.GetServicePeers(authenticatedPluginId, req?.NetworkId);
+                }
+
+                case IpcMethods.UiSetSchema:
+                {
+                    var req = @params?.Deserialize<UiSetSchemaParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少 Schema 参数。");
+                    if (_running.TryGetValue(authenticatedPluginId, out var rt))
+                    {
+                        rt.Schemas[req.MenuId] = req.Schema;
+                    }
+                    _uiBridge.OnPluginSchemaUpdated(authenticatedPluginId, req.MenuId, req.Schema);
+                    return new { ok = true };
+                }
+
+                case IpcMethods.UiUpdateValues:
+                {
+                    var req = @params?.Deserialize<UiUpdateValuesParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少 Values 参数。");
+                    if (_running.TryGetValue(authenticatedPluginId, out var rt))
+                    {
+                        var dict = rt.Values.GetOrAdd(req.MenuId, _ => new Dictionary<string, JsonElement>());
+                        lock (dict)
+                        {
+                            foreach (var (k, v) in req.Values)
+                            {
+                                dict[k] = v.Clone();
+                            }
+                        }
+                    }
+                    _uiBridge.OnPluginValuesUpdated(authenticatedPluginId, req.MenuId, req.Values);
+                    return new { ok = true };
+                }
+
+                case IpcMethods.UiNavigateTo:
+                {
+                    var req = @params?.Deserialize<UiNavigateToParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少目标菜单参数。");
+                    // 只能跳转到本插件清单声明的菜单（其他菜单没有页面，跳过去只会显示空白页）
+                    if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
+                    {
+                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                    }
+                    _uiBridge.OnPluginNavigateRequested(authenticatedPluginId, req.MenuId);
+                    return new { ok = true };
+                }
+
+                case IpcMethods.UiGetViewportHost:
+                {
+                    var req = @params?.Deserialize<UiGetViewportHostParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少菜单 ID。");
+                    // 与 attachViewportSurface 一致：只为本插件声明的菜单创建槽位（hwnd 模式下是原生子窗口）
+                    if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
+                    {
+                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                    }
+                    return await _uiBridge.GetViewportHostAsync(authenticatedPluginId, req.MenuId);
+                }
+
+                case IpcMethods.UiAttachViewportSurface:
+                {
+                    var req = @params?.Deserialize<UiAttachViewportSurfaceParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少 viewport 共享内存参数。");
+                    if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
+                    {
+                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                    }
+                    var path = ValidateViewportSurfacePath(req.Path);
+                    await _uiBridge.AttachViewportSurfaceAsync(authenticatedPluginId, req.MenuId, path);
+                    return new { ok = true };
+                }
+
+                case IpcMethods.UiSetViewportPopout:
+                {
+                    var req = @params?.Deserialize<UiSetViewportPopoutParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少独立窗口参数。");
+                    if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
+                    {
+                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                    }
+                    var title = SanitizeViewportPopoutTitle(req.Title);
+                    bool poppedOut = await _uiBridge.SetViewportPopoutAsync(authenticatedPluginId, req.MenuId, req.PoppedOut, title);
+                    return new UiSetViewportPopoutResult { PoppedOut = poppedOut };
+                }
+
+                default:
+                    throw new MissingMethodException($"未知的 IPC 方法: {method}");
+            }
+        },
+        notificationHandler: (method, @params) =>
+        {
+            // 通知没有响应：未握手、参数非法或菜单不属于该插件时直接忽略
+            if (authenticatedPluginId is not { } pluginId)
+            {
+                return Task.CompletedTask;
+            }
+
+            switch (method)
+            {
+                case IpcMethods.UiViewportFrame:
+                {
+                    var frame = TryDeserialize<UiViewportFrameParams>(@params);
+                    if (frame is not null && IsValidViewportFrame(frame) && PluginOwnsMenu(pluginId, frame.MenuId))
+                    {
+                        _uiBridge.OnViewportFrame(pluginId, frame.MenuId, frame);
+                    }
+                    break;
+                }
+
+                case IpcMethods.UiViewportCursor:
+                {
+                    var cursor = TryDeserialize<UiViewportCursorParams>(@params);
+                    if (cursor is not null && IsValidViewportCursor(cursor) && PluginOwnsMenu(pluginId, cursor.MenuId))
+                    {
+                        _uiBridge.OnViewportCursor(pluginId, cursor);
+                    }
+                    break;
+                }
+            }
+            return Task.CompletedTask;
+        },
+        // 帧与光标通知“以最后一条为准”，且光标只在变化时发送：按到达顺序处理，避免旧状态覆盖新状态
+        orderedNotifications: OrderedPluginNotifications);
+    }
+
+    private static readonly string[] OrderedPluginNotifications = [IpcMethods.UiViewportFrame, IpcMethods.UiViewportCursor];
+
+    private static T? TryDeserialize<T>(JsonElement? element) where T : class
+    {
+        try
+        {
+            return element?.Deserialize<T>(IpcJsonContext.Options);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>菜单是否由该插件的清单声明。</summary>
+    private bool PluginOwnsMenu(string pluginId, string? menuId) =>
+        !string.IsNullOrWhiteSpace(menuId) &&
+        _installed.TryGetValue(pluginId, out var info) &&
+        info.Manifest.Menus.Any(m => string.Equals(m.Id, menuId, StringComparison.Ordinal));
+
+    /// <summary>ui.viewportFrame 参数的基本校验（槽位、序号与尺寸）。</summary>
+    public static bool IsValidViewportFrame(UiViewportFrameParams frame) =>
+        !string.IsNullOrWhiteSpace(frame.MenuId) &&
+        frame.Slot >= 0 && frame.Slot < ViewportSharedBuffer.SlotCount &&
+        frame.Seq > 0 &&
+        frame.Width > 0 && frame.Height > 0;
+
+    /// <summary>
+    /// ui.viewportCursor 参数校验：模式合法、坐标为有限值、shape_id ≥ 0；附带形状时宽高 1–256、热点在位图范围内、
+    /// PNG（base64）非空且不超过 512 KB。不合法的通知整条忽略。
+    /// </summary>
+    public static bool IsValidViewportCursor(UiViewportCursorParams cursor)
+    {
+        if (string.IsNullOrWhiteSpace(cursor.MenuId) ||
+            !ViewportCursorModes.IsValid(cursor.Mode) ||
+            !double.IsFinite(cursor.X) || !double.IsFinite(cursor.Y) ||
+            cursor.ShapeId < 0)
+        {
+            return false;
+        }
+        if (cursor.Shape is not { } shape)
+        {
+            return true;
+        }
+        return shape.Width is >= 1 and <= ViewportCursorShape.MaxSize &&
+               shape.Height is >= 1 and <= ViewportCursorShape.MaxSize &&
+               shape.HotspotX >= 0 && shape.HotspotX < shape.Width &&
+               shape.HotspotY >= 0 && shape.HotspotY < shape.Height &&
+               !string.IsNullOrEmpty(shape.Png) &&
+               shape.Png.Length <= ViewportCursorShape.MaxPngBase64Length;
+    }
+
+    /// <summary>
+    /// ui.setViewportPopout 的标题：去掉控制字符（含双向文本控制符）、首尾空白，截断到 120 字（不拆开代理对）；
+    /// 结果为空时返回 null（宿主使用默认标题）。
+    /// </summary>
+    public static string? SanitizeViewportPopoutTitle(string? title)
+    {
+        if (string.IsNullOrEmpty(title))
+        {
+            return null;
+        }
+
+        var builder = new System.Text.StringBuilder(Math.Min(title.Length, UiSetViewportPopoutParams.MaxTitleLength * 2));
+        foreach (char c in title)
+        {
+            if (char.IsControl(c) || IsBidiControl(c))
+            {
+                // 换行、制表符等换成空格，其余控制字符直接去掉
+                if (c is '\r' or '\n' or '\t')
+                {
+                    builder.Append(' ');
+                }
+                continue;
+            }
+            builder.Append(c);
+        }
+
+        var text = builder.ToString().Trim();
+        if (text.Length > UiSetViewportPopoutParams.MaxTitleLength)
+        {
+            int length = UiSetViewportPopoutParams.MaxTitleLength;
+            if (char.IsHighSurrogate(text[length - 1]))
+            {
+                length--;
+            }
+            text = text[..length].TrimEnd();
+        }
+        return text.Length == 0 ? null : text;
+    }
+
+    /// <summary>双向文本控制符：LRE..RLO（U+202A–U+202E）、LRI..PDI（U+2066–U+2069）、LRM / RLM、阿拉伯字母标记（U+061C）。</summary>
+    private static bool IsBidiControl(char c) =>
+        c is >= '‪' and <= '‮' or >= '⁦' and <= '⁩' or '‎' or '‏' or '؜';
+
+    /// <summary>
+    /// ui.attachViewportSurface 的 path：必须是绝对路径、指向已存在的普通文件（不能是目录、符号链接或设备 / 管道），
+    /// 且至少有共享内存文件头大小。返回规范化后的完整路径。
+    /// </summary>
+    public static string ValidateViewportSurfacePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+        {
+            throw new ArgumentException("viewport 共享内存文件路径必须是绝对路径。");
+        }
+        var fullPath = Path.GetFullPath(path);
+        var info = new FileInfo(fullPath);
+        // 设备、管道与套接字的长度为 0；以文件头大小为下限，同时避免宿主打开 FIFO 时阻塞
+        if (!info.Exists ||
+            info.LinkTarget is not null ||
+            (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0 ||
+            info.Length < ViewportSharedBuffer.HeaderSize)
+        {
+            throw new ArgumentException($"viewport 共享内存文件不存在或不是普通文件：{fullPath}");
+        }
+        return fullPath;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _discovery.DiscoveryUpdated -= OnDiscoveryUpdated;
+        _cts.Cancel();
+
+        foreach (var id in _running.Keys.ToList())
+        {
+            await StopPluginAsync(id);
+        }
+
+        if (_pipeAcceptLoop is not null)
+        {
+            try { await _pipeAcceptLoop.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
+        }
+        _cts.Dispose();
+    }
+
+    private sealed class ActivePluginRuntime(string pluginId, Process? process)
+    {
+        public string PluginId { get; } = pluginId;
+        public Process? Process { get; } = process;
+        public JsonRpcPipeConnection? Connection { get; set; }
+        public ConcurrentDictionary<string, UiPageSchema> Schemas { get; } = new();
+        public ConcurrentDictionary<string, Dictionary<string, JsonElement>> Values { get; } = new();
+    }
+}

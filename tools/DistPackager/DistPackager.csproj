@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- 打包工具：生成保留 Unix 可执行位的 tar.gz / zip，组装 macOS .app，检查 Windows 包内 PE 文件的架构（verify-arch）。纯 .NET BCL，无第三方依赖。 -->
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>DistPackager</RootNamespace>
+    <AssemblyName>DistPackager</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="EasyTierExt.Tests" />
+  </ItemGroup>
+</Project>

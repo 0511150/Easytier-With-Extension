@@ -1,0 +1,17 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Version Condition="'$(Version)' == ''">2.0.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- 并行构建时用不同的 EtBuildTag（-p:EtBuildTag=xxx）隔离 obj/bin，互不干扰 -->
+    <EtBuildTag Condition="'$(EtBuildTag)' == ''">main</EtBuildTag>
+  </PropertyGroup>
+  <!-- 源码位于 OneDrive 目录：本地构建把 obj/bin 放到系统临时目录，避免同步占用文件 -->
+  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' != 'true'">
+    <EtBuildRoot>$([System.IO.Path]::Combine($([System.IO.Path]::GetTempPath()), 'EasytierExtXBuild', '$(EtBuildTag)'))</EtBuildRoot>
+    <BaseIntermediateOutputPath>$([System.IO.Path]::Combine('$(EtBuildRoot)', 'obj', '$(MSBuildProjectName)'))$([System.IO.Path]::DirectorySeparatorChar)</BaseIntermediateOutputPath>
+    <BaseOutputPath>$([System.IO.Path]::Combine('$(EtBuildRoot)', 'bin', '$(MSBuildProjectName)'))$([System.IO.Path]::DirectorySeparatorChar)</BaseOutputPath>
+  </PropertyGroup>
+</Project>

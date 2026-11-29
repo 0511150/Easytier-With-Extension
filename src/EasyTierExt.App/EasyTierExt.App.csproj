@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>EasyTierClient</AssemblyName>
+    <RootNamespace>EasyTierExt.App</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <!-- Windows：清单声明 requireAdministrator（创建 WinTUN 网卡需要管理员权限）；其他平台忽略 -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- 不要裁剪：插件接口与 System.Text.Json 反射序列化依赖完整程序集 -->
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.23" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.23" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EasyTierExt.Contracts\EasyTierExt.Contracts.csproj" />
+    <ProjectReference Include="..\EasyTierExt.HostCore\EasyTierExt.HostCore.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 图标等界面资源（如有）：Assets 目录下的文件以 avares://EasyTierClient/Assets/... 访问 -->
+    <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 无界面测试需要访问主窗口的测试构造选项（MainWindowOptions）与内部控件 -->
+    <InternalsVisibleTo Include="EasyTierExt.Tests" />
+  </ItemGroup>
+</Project>

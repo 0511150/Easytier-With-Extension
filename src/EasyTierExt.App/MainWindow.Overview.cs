@@ -1,0 +1,281 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using EasyTierExt.App.Controls;
+using EasyTierExt.Contracts.Models;
+using EasyTierExt.HostCore.Configuration;
+using EasyTierExt.HostCore.Core;
+using EasyTierExt.HostCore.Platform;
+
+namespace EasyTierExt.App;
+
+public sealed partial class MainWindow
+{
+    private string _peerFilterNetworkId = "__all__";
+    private ScrollViewer? _overviewScrollViewer;
+    private TextBlock? _overviewCoreInfoText;
+    private StackPanel? _overviewPeerRowsPanel;
+    private readonly Dictionary<string, ToggleSwitch> _overviewToggles = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _togglingNetworkIds = new(StringComparer.Ordinal);
+    private bool _suppressOverviewToggleEvents;
+
+    private void RenderOverviewPage()
+    {
+        var stack = new StackPanel { Spacing = 14 };
+        var statuses = _etManager.GetNetworkStatuses(_config.Networks);
+        UpdateStatusPill(statuses);
+
+        var headerBar = new Grid { ColumnSpacing = 12 };
+        headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var infoText = new TextBlock
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        _overviewCoreInfoText = infoText;
+        UpdateCoreInfoText();
+
+        var addBtn = new Button { Content = "+ 新建网络实例" };
+        addBtn.Click += (_, _) =>
+        {
+            var np = NetworkProfile.CreateNew($"网络 {_config.Networks.Count + 1}");
+            _config.Networks.Add(np);
+            _selectedNetworkId = np.NetworkId;
+            _configStore.Save(_config);
+            RenderActiveRoute();
+        };
+        Grid.SetColumn(infoText, 0);
+        Grid.SetColumn(addBtn, 1);
+        headerBar.Children.Add(infoText);
+        headerBar.Children.Add(addBtn);
+        stack.Children.Add(headerBar);
+
+        _overviewToggles.Clear();
+        foreach (var net in _config.Networks)
+        {
+            var st = statuses.FirstOrDefault(s => s.NetworkId == net.NetworkId) ?? new HostNetworkStatus();
+
+            var statusGrid = new Grid { ColumnSpacing = 12 };
+            statusGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            statusGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            statusGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var titleText = new TextBlock
+            {
+                Text = $"{net.DisplayName}  ({net.NetworkName})",
+                FontSize = 15,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = RgbBrush(243, 244, 246),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+
+            var toggle = new ToggleSwitch
+            {
+                IsChecked = st.Running,
+                OnContent = "已连接",
+                OffContent = "已断开",
+                MinWidth = 0,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _overviewToggles[net.NetworkId] = toggle;
+            toggle.IsCheckedChanged += async (_, _) =>
+            {
+                if (_suppressOverviewToggleEvents) return;
+                _togglingNetworkIds.Add(net.NetworkId);
+                toggle.IsEnabled = false;
+                try
+                {
+                    if (toggle.IsChecked == true)
+                        await _etManager.StartNetworkAsync(net, () => _config.Networks);
+                    else
+                        await _etManager.StopNetworkAsync(net.NetworkId, () => _config.Networks);
+                }
+                catch (Exception ex)
+                {
+                    await ShowMessageAsync("操作失败", ex.Message);
+                }
+                finally
+                {
+                    _togglingNetworkIds.Remove(net.NetworkId);
+                    toggle.IsEnabled = true;
+                    RefreshOverviewInPlace();
+                }
+            };
+
+            var delBtn = new Button
+            {
+                Content = "删除",
+                IsEnabled = _config.Networks.Count > 1,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            delBtn.Click += async (_, _) =>
+            {
+                if (!await AppDialogs.ShowConfirmAsync(this, "删除网络",
+                        $"删除网络“{net.DisplayName}”？它的配置（网络名称、密钥等）会一起删除，无法恢复。正在运行的话会先断开。",
+                        primaryText: "删除", danger: true))
+                {
+                    return;
+                }
+                if (!_config.Networks.Contains(net)) return;
+                await _etManager.StopNetworkAsync(net.NetworkId, () => _config.Networks);
+                _config.Networks.Remove(net);
+                if (_selectedNetworkId == net.NetworkId)
+                    _selectedNetworkId = _config.Networks[0].NetworkId;
+                _configStore.Save(_config);
+                RenderActiveRoute();
+            };
+
+            Grid.SetColumn(titleText, 0);
+            Grid.SetColumn(toggle, 1);
+            Grid.SetColumn(delBtn, 2);
+            statusGrid.Children.Add(titleText);
+            statusGrid.Children.Add(toggle);
+            statusGrid.Children.Add(delBtn);
+
+            var card = new Border
+            {
+                Background = RgbBrush(34, 34, 38),
+                BorderBrush = RgbBrush(46, 46, 53),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(18, 10, 18, 10),
+                Child = statusGrid
+            };
+            stack.Children.Add(card);
+        }
+
+        // Merged Peer Nodes Card
+        var peerCard = CreateCard("组网 Peer 节点列表");
+        var peerStack = (StackPanel)peerCard.Child!;
+
+        var filterBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        var filterCombo = new ComboBox { MinWidth = 220 };
+        filterCombo.Items.Add(new ComboBoxItem { Content = "全部在线网络", Tag = "__all__" });
+        foreach (var n in _config.Networks)
+        {
+            filterCombo.Items.Add(new ComboBoxItem { Content = $"{n.DisplayName} ({n.NetworkName})", Tag = n.NetworkId });
+        }
+        filterCombo.SelectedIndex = Math.Max(0, _config.Networks.FindIndex(n => n.NetworkId == _peerFilterNetworkId) + 1);
+        filterCombo.SelectionChanged += (_, _) =>
+        {
+            if (filterCombo.SelectedItem is ComboBoxItem item && item.Tag is string tag && tag != _peerFilterNetworkId)
+            {
+                _peerFilterNetworkId = tag;
+                RefreshOverviewPeersRows();
+            }
+        };
+        var refreshBtn = new Button { Content = "刷新节点" };
+        refreshBtn.Click += (_, _) => RefreshOverviewInPlace();
+        filterBar.Children.Add(filterCombo);
+        filterBar.Children.Add(refreshBtn);
+        peerStack.Children.Add(filterBar);
+
+        peerStack.Children.Add(CreatePeerRow("所属网络", "主机名", "虚拟 IP", "传输模式", "延迟 (RTT)", "丢包率", "NAT 类型", isHeader: true));
+        _overviewPeerRowsPanel = new StackPanel();
+        peerStack.Children.Add(_overviewPeerRowsPanel);
+        RefreshOverviewPeersRows();
+
+        stack.Children.Add(peerCard);
+
+        _overviewScrollViewer = new ScrollViewer { Content = stack };
+        ContentHost.Children.Clear();
+        ContentHost.Children.Add(_overviewScrollViewer);
+    }
+
+    /// <summary>
+    /// 概览页顶部的核心状态。Windows 文案与原版一致；Linux / macOS 另外显示核心启动方式（直接启动 / 特权助手）。
+    /// </summary>
+    private void UpdateCoreInfoText()
+    {
+        if (_overviewCoreInfoText is null) return;
+
+        bool available = _etManager.IsCoreAvailable;
+        string text;
+        if (!available)
+        {
+            text = $"警告: ./core/{PlatformInfo.CoreExeName} 缺失";
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            text = $"核心就绪 ({PlatformInfo.CoreExeName})";
+        }
+        else
+        {
+            text = $"核心就绪 ({PlatformInfo.CoreExeName}) · 启动方式: {_etManager.CoreLaunchDescription}";
+        }
+
+        _overviewCoreInfoText.Text = text;
+        _overviewCoreInfoText.Foreground = available ? RgbBrush(156, 163, 175) : RgbBrush(248, 113, 113);
+        ToolTip.SetTip(_overviewCoreInfoText, text);
+    }
+
+    private void RefreshOverviewInPlace(List<HostNetworkStatus>? statuses = null)
+    {
+        if (_activeRoute != "core:overview") return;
+        if (_overviewScrollViewer is null || _overviewToggles.Count != _config.Networks.Count ||
+            _config.Networks.Any(n => !_overviewToggles.ContainsKey(n.NetworkId)))
+        {
+            RenderOverviewPage();
+            return;
+        }
+
+        statuses ??= _etManager.GetNetworkStatuses(_config.Networks);
+        UpdateStatusPill(statuses);
+        UpdateCoreInfoText();
+
+        foreach (var net in _config.Networks)
+        {
+            if (_togglingNetworkIds.Contains(net.NetworkId)) continue;
+            if (!_overviewToggles.TryGetValue(net.NetworkId, out var toggle)) continue;
+
+            var running = statuses.FirstOrDefault(s => s.NetworkId == net.NetworkId)?.Running ?? false;
+            if (toggle.IsChecked != running)
+            {
+                _suppressOverviewToggleEvents = true;
+                try
+                {
+                    toggle.IsChecked = running;
+                }
+                finally
+                {
+                    _suppressOverviewToggleEvents = false;
+                }
+            }
+        }
+
+        RefreshOverviewPeersRows();
+    }
+
+    private void RefreshOverviewPeersRows()
+    {
+        if (_overviewPeerRowsPanel is null) return;
+
+        _overviewPeerRowsPanel.Children.Clear();
+        var peers = _etManager.GetPeers(_peerFilterNetworkId == "__all__" ? null : _peerFilterNetworkId, includeSelf: true)
+            .Where(EasyTierManager.IsVisiblePeer)
+            .ToList();
+        if (peers.Count == 0)
+        {
+            _overviewPeerRowsPanel.Children.Add(new TextBlock
+            {
+                Text = "当前暂无在线节点",
+                Foreground = RgbBrush(107, 114, 128),
+                Margin = new Thickness(8, 12, 8, 4)
+            });
+            return;
+        }
+
+        foreach (var p in peers)
+        {
+            var displayHost = p.Hostname;
+            var displayIp = string.IsNullOrWhiteSpace(p.Ipv4) ? "-" : p.Ipv4;
+            var displayMode = p.RouteType.ToUpperInvariant();
+            _overviewPeerRowsPanel.Children.Add(CreatePeerRow(
+                p.NetworkName, displayHost, displayIp, displayMode, p.LatencyMs, p.LossRate, p.NatType, isHeader: false, isSelf: p.IsSelf));
+        }
+    }
+}

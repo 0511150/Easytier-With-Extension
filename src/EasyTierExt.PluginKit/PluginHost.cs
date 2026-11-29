@@ -1,0 +1,169 @@
+using System.Text.Json;
+using EasyTierExt.Contracts.Ipc;
+using EasyTierExt.Contracts.Models;
+
+namespace EasyTierExt.PluginKit;
+
+/// <summary>
+/// 宿主通知的处理函数。只需设置用到的；没有设置的通知忽略。<c>event.shutdown</c> 由 <see cref="PluginHost"/> 自己处理（结束 <see cref="PluginHost.Exited"/>）。
+/// 宿主新增通知时在这里加一项，所有插件都能使用；还没有对应项的通知交给 <see cref="Other"/>。
+/// </summary>
+public sealed class PluginHostEvents
+{
+    public Func<EventNetworksChangedParams, Task>? NetworksChanged { get; init; }
+    public Func<EventPeersUpdatedParams, Task>? PeersUpdated { get; init; }
+    public Func<EventDiscoveryUpdatedParams, Task>? DiscoveryUpdated { get; init; }
+    public Func<EventUiActionParams, Task>? UiAction { get; init; }
+    public Func<EventPageOpenedParams, Task>? PageOpened { get; init; }
+    public Func<EventViewportChangedParams, Task>? ViewportChanged { get; init; }
+    public Func<EventViewportInputParams, Task>? ViewportInput { get; init; }
+    public Func<EventViewportPopoutChangedParams, Task>? ViewportPopoutChanged { get; init; }
+
+    /// <summary>以上没有覆盖的通知（方法名与原始参数）。</summary>
+    public Func<string, JsonElement?, Task>? Other { get; init; }
+
+    /// <summary>只处理发给 <paramref name="menuId"/> 页面的界面操作。</summary>
+    public static Func<EventUiActionParams, Task> ForMenu(string menuId, Func<EventUiActionParams, Task> handler) =>
+        ev => ev.MenuId == menuId ? handler(ev) : Task.CompletedTask;
+}
+
+/// <summary>
+/// 插件与宿主的连接：连接管道、<c>plugin.hello</c> 握手、按类型分发宿主通知，并封装常用请求。
+/// 宿主断开或发来 <c>event.shutdown</c> 时 <see cref="Exited"/> 完成，插件随后清理并退出。
+/// 先构造（可以先保存到静态字段，供通知处理函数使用），再 <see cref="ConnectAsync"/>。
+/// </summary>
+public sealed class PluginHost : IAsyncDisposable
+{
+    /// <summary>连接宿主管道的超时。</summary>
+    public const int ConnectTimeoutMs = 5000;
+
+    private readonly PluginHostEvents _events;
+    private readonly IReadOnlyCollection<string>? _orderedNotifications;
+    private readonly TaskCompletionSource _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private System.IO.Pipes.NamedPipeClientStream? _pipe;
+    private JsonRpcPipeConnection? _ipc;
+
+    /// <param name="launch">启动参数。</param>
+    /// <param name="events">宿主通知的处理函数。</param>
+    /// <param name="orderedNotifications">需要按到达顺序逐条处理的通知方法（见 <see cref="JsonRpcPipeConnection.Start"/>）。</param>
+    public PluginHost(PluginLaunchArgs launch, PluginHostEvents events, IReadOnlyCollection<string>? orderedNotifications = null)
+    {
+        Launch = launch ?? throw new ArgumentNullException(nameof(launch));
+        _events = events ?? throw new ArgumentNullException(nameof(events));
+        _orderedNotifications = orderedNotifications;
+    }
+
+    public PluginLaunchArgs Launch { get; }
+
+    /// <summary>底层 JSON-RPC 连接（<see cref="ConnectAsync"/> 之后可用），用于本类没有封装的请求。</summary>
+    public JsonRpcPipeConnection Ipc => _ipc ?? throw new InvalidOperationException("尚未连接宿主");
+
+    public bool IsConnected => _ipc is not null;
+
+    /// <summary>宿主断开或要求退出时完成。</summary>
+    public Task Exited => _exited.Task;
+
+    /// <summary>结束 <see cref="Exited"/>（插件主动退出）。</summary>
+    public void RequestExit() => _exited.TrySetResult();
+
+    /// <summary>连接宿主并握手。</summary>
+    public async Task ConnectAsync()
+    {
+        if (_ipc is not null) throw new InvalidOperationException("已经连接宿主");
+        // Linux / macOS 上带 CurrentUserOnly：只连接属于当前用户的宿主套接字（见 PipeEndpoint.ClientOptions）
+        _pipe = PipeEndpoint.CreateClient(Launch.PipeName);
+        await _pipe.ConnectAsync(ConnectTimeoutMs).ConfigureAwait(false);
+
+        var ipc = new JsonRpcPipeConnection(_pipe);
+        ipc.Disconnected += RequestExit;
+        _ipc = ipc;
+        ipc.Start(requestHandler: null, notificationHandler: DispatchAsync, orderedNotifications: _orderedNotifications);
+
+        await ipc.SendRequestAsync<PluginHelloResult>(IpcMethods.PluginHello, new PluginHelloParams
+        {
+            PluginId = Launch.PluginId,
+            Token = Launch.Token
+        }).ConfigureAwait(false);
+    }
+
+    // ---------------- 请求 ----------------
+
+    public async Task<List<HostNetworkStatus>> GetNetworksAsync() =>
+        await Ipc.SendRequestAsync<List<HostNetworkStatus>>(IpcMethods.HostGetNetworks).ConfigureAwait(false) ?? [];
+
+    public async Task<List<ServicePeerInfo>> GetServicePeersAsync() =>
+        await Ipc.SendRequestAsync<List<ServicePeerInfo>>(IpcMethods.DiscoveryGetServicePeers).ConfigureAwait(false) ?? [];
+
+    /// <summary>在发现服务中登记本插件的服务端口；<paramref name="meta"/> 随发现结果发给其他节点（见 <see cref="ServicePeerMeta"/>）。</summary>
+    public Task RegisterDiscoveryAsync(int port, object meta, string proto = "tcp") =>
+        Ipc.SendRequestAsync<object>(IpcMethods.DiscoveryRegister, new DiscoveryRegisterParams
+        {
+            Port = port,
+            Proto = proto,
+            Meta = AsElement(meta)
+        });
+
+    /// <summary>更新发现元数据；<paramref name="networkIds"/> 为 null 时更新所有网络。</summary>
+    public Task UpdateDiscoveryMetaAsync(object meta, List<string>? networkIds = null) =>
+        Ipc.SendRequestAsync<object>(IpcMethods.DiscoveryUpdateMeta, new DiscoveryUpdateMetaParams
+        {
+            Meta = AsElement(meta),
+            NetworkIds = networkIds
+        });
+
+    public Task SetSchemaAsync(string menuId, UiPageSchema schema) =>
+        Ipc.SendRequestAsync<object>(IpcMethods.UiSetSchema, new UiSetSchemaParams { MenuId = menuId, Schema = schema });
+
+    /// <summary>更新页面上的值（键为界面项的 key，值按 JSON 序列化）。未连接或没有值时不发送。</summary>
+    public async Task UpdateValuesAsync(string menuId, IReadOnlyDictionary<string, object?> values)
+    {
+        if (_ipc is null || values.Count == 0) return;
+        await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
+        {
+            MenuId = menuId,
+            Values = values.ToDictionary(kv => kv.Key, kv => JsonSerializer.SerializeToElement(kv.Value))
+        }).ConfigureAwait(false);
+    }
+
+    public Task NavigateToAsync(string menuId) =>
+        Ipc.SendRequestAsync<object>(IpcMethods.UiNavigateTo, new UiNavigateToParams { MenuId = menuId });
+
+    // ---------------- 通知分发 ----------------
+
+    private Task DispatchAsync(string method, JsonElement? @params)
+    {
+        if (method == IpcMethods.EventShutdown)
+        {
+            RequestExit();
+            return Task.CompletedTask;
+        }
+        return method switch
+        {
+            IpcMethods.EventNetworksChanged => Invoke(_events.NetworksChanged, @params),
+            IpcMethods.EventPeersUpdated => Invoke(_events.PeersUpdated, @params),
+            IpcMethods.EventDiscoveryUpdated => Invoke(_events.DiscoveryUpdated, @params),
+            IpcMethods.EventUiAction => Invoke(_events.UiAction, @params),
+            IpcMethods.EventPageOpened => Invoke(_events.PageOpened, @params),
+            IpcMethods.EventViewportChanged => Invoke(_events.ViewportChanged, @params),
+            IpcMethods.EventViewportInput => Invoke(_events.ViewportInput, @params),
+            IpcMethods.EventViewportPopoutChanged => Invoke(_events.ViewportPopoutChanged, @params),
+            _ => _events.Other?.Invoke(method, @params) ?? Task.CompletedTask
+        };
+    }
+
+    private static Task Invoke<T>(Func<T, Task>? handler, JsonElement? @params) where T : class
+    {
+        if (handler is null || @params is null) return Task.CompletedTask;
+        var ev = @params.Value.Deserialize<T>(IpcJsonContext.Options);
+        return ev is null ? Task.CompletedTask : handler(ev);
+    }
+
+    private static JsonElement AsElement(object meta) =>
+        meta is JsonElement e ? e : JsonSerializer.SerializeToElement(meta);
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_ipc is not null) await _ipc.DisposeAsync().ConfigureAwait(false);
+        if (_pipe is not null) await _pipe.DisposeAsync().ConfigureAwait(false);
+    }
+}

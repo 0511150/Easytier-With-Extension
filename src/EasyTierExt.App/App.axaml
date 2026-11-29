@@ -1,0 +1,20 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="EasyTierExt.App.App"
+             Name="EasyTier with Extension"
+             RequestedThemeVariant="Dark">
+  <Application.Resources>
+    <ResourceDictionary>
+      <SolidColorBrush x:Key="AppBackgroundBrush" Color="#141416" />
+      <SolidColorBrush x:Key="SidebarBackgroundBrush" Color="#1B1B1E" />
+      <SolidColorBrush x:Key="CardBackgroundBrush" Color="#222226" />
+      <SolidColorBrush x:Key="CardBorderBrush" Color="#2E2E35" />
+      <SolidColorBrush x:Key="AccentBrush" Color="#7C5CFF" />
+      <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F3F4F6" />
+      <SolidColorBrush x:Key="TextSecondaryBrush" Color="#9CA3AF" />
+    </ResourceDictionary>
+  </Application.Resources>
+  <Application.Styles>
+    <FluentTheme />
+  </Application.Styles>
+</Application>

@@ -1,0 +1,654 @@
+using System.Text.Json;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Threading;
+using EasyTierExt.App.Native;
+using EasyTierExt.Contracts.Ipc;
+using EasyTierExt.Contracts.Models;
+using EasyTierExt.HostCore.Configuration;
+using EasyTierExt.HostCore.Core;
+using EasyTierExt.HostCore.Discovery;
+using EasyTierExt.HostCore.Platform;
+using EasyTierExt.HostCore.Plugins;
+using EasyTierExt.HostCore.Update;
+
+namespace EasyTierExt.App;
+
+/// <summary>主窗口启动选项。</summary>
+internal sealed class MainWindowOptions
+{
+    /// <summary>开机自启：只驻留托盘，不主动显示窗口。</summary>
+    public bool StartMinimized { get; init; }
+
+    /// <summary>数据目录（配置、插件、运行时文件）；为 null 时使用平台默认数据目录。</summary>
+    public string? DataRootDirectory { get; init; }
+
+    /// <summary>
+    /// 是否启动后台服务：托盘、开机自启同步、插件管道、局域网发现、插件与网络自动启动、更新检查。
+    /// 无界面测试中设为 false——这些服务会创建系统托盘图标、监听命名管道与 UDP 端口、启动子进程并访问网络。
+    /// </summary>
+    public bool StartBackgroundServices { get; init; } = true;
+
+    /// <summary>插件中心选包与平台标签所用的平台标识；为 null 时为当前平台（无界面测试可模拟 win-arm64 等其他平台）。</summary>
+    public string? MarketplaceRid { get; init; }
+}
+
+public sealed partial class MainWindow : Window, IHostUiBridge
+{
+    private readonly MainWindowOptions _options;
+    private readonly string _baseDir;
+    private readonly ClientConfigStore _configStore;
+    private readonly string _updateFailureFile;
+    private readonly ClientConfig _config;
+    private readonly Dictionary<string, bool> _pluginStates;
+    private readonly IChildProcessGuard _guard;
+    private readonly EasyTierManager _etManager;
+    private readonly DiscoveryService _discovery;
+    private readonly MarketplaceService _marketplace;
+    private readonly PluginManager _pluginManager;
+    private readonly TrayIconService? _trayIcon;
+    private readonly ViewportHostController _viewportController;
+
+    private string _activeRoute = "core:overview";
+    private string _selectedNetworkId;
+    private bool _isExitingForReal;
+    private bool _servicesDisposed;
+    private bool _trayCheckPending;
+    private IClassicDesktopStyleApplicationLifetime? _desktopLifetime;
+
+    private readonly ClientUpdateService _updateService = new();
+    private ClientUpdateCheckResult? _latestUpdate;
+    private bool _checkingUpdate;
+    private bool _applyingUpdate;
+    private string _updateStatusSummary = string.Empty;
+
+    public MainWindow() : this(new MainWindowOptions())
+    {
+    }
+
+    public MainWindow(bool startMinimized) : this(new MainWindowOptions { StartMinimized = startMinimized })
+    {
+    }
+
+    internal MainWindow(MainWindowOptions options)
+    {
+        InitializeComponent();
+        FitInitialSizeToScreen();
+
+        _options = options;
+        _baseDir = AppContext.BaseDirectory;
+
+        try
+        {
+            Icon = TrayIconService.CreateAppIcon();
+        }
+        catch
+        {
+            // 图标资源缺失不影响使用
+        }
+
+        AppVersionSubText.Text = $"with Extension · v{ClientUpdateService.GetCurrentVersion()}";
+        UpdateBannerPill.PointerPressed += (_, _) => NavigateTo("core:quick");
+
+        var appDataDir = options.DataRootDirectory ?? ClientConfigStore.GetDefaultAppDataRoot();
+        _configStore = new ClientConfigStore(appDataDir, _baseDir);
+        _updateFailureFile = Path.Combine(appDataDir, "config", ClientUpdateService.UpdateFailureFileName);
+        _config = _configStore.Load();
+        _pluginStates = _configStore.LoadPluginStates();
+        _selectedNetworkId = _config.Networks[0].NetworkId;
+
+        _guard = ChildProcessGuard.CreateForCurrentPlatform(Path.Combine(appDataDir, "run"));
+        _etManager = new EasyTierManager(_baseDir, _guard, dataRootDirectory: appDataDir);
+        _discovery = new DiscoveryService(
+            () => _etManager.GetNetworkStatuses(_config.Networks),
+            netId => _etManager.GetPeers(netId));
+
+        _viewportController = new ViewportHostController(
+            this,
+            (pluginId, vp) => _pluginManager!.SendViewportChangedAsync(pluginId, vp),
+            (pluginId, input) => _pluginManager!.SendViewportInputAsync(pluginId, input),
+            (pluginId, popout) => _pluginManager!.SendViewportPopoutChangedAsync(pluginId, popout.MenuId, popout.PoppedOut));
+
+        _marketplace = new MarketplaceService(_baseDir, appDataDir, options.MarketplaceRid);
+        _pluginManager = new PluginManager(
+            _guard,
+            () => _etManager.GetNetworkStatuses(_config.Networks),
+            netId => _etManager.GetPeers(netId),
+            _discovery,
+            this,
+            dataRootDirectory: appDataDir);
+
+        if (options.StartBackgroundServices)
+        {
+            _trayIcon = new TrayIconService(
+                onShow: () => Dispatcher.UIThread.Post(RestoreFromTray),
+                isAutoStartEnabled: () => _config.RunOnStartup,
+                onToggleAutoStart: () => Dispatcher.UIThread.Post(() => _ = ApplyRunOnStartupAsync(!_config.RunOnStartup, showErrorDialog: false)),
+                onExit: () => Dispatcher.UIThread.Post(() => _ = ShutdownAndExitAsync()));
+
+            _desktopLifetime = Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime;
+            if (_desktopLifetime is not null)
+            {
+                _desktopLifetime.ShutdownRequested += OnShutdownRequested;
+                _desktopLifetime.Exit += OnLifetimeExit;
+            }
+
+            // macOS：窗口隐藏后点击 Dock 图标重新显示
+            if (Application.Current?.TryGetFeature(typeof(IActivatableLifetime)) is IActivatableLifetime activatable)
+            {
+                activatable.Activated += (_, e) =>
+                {
+                    if (e.Kind == ActivationKind.Reopen)
+                    {
+                        Dispatcher.UIThread.Post(RestoreFromTray);
+                    }
+                };
+            }
+        }
+
+        Closing += OnWindowClosing;
+
+        _etManager.NetworksChanged += networks => Dispatcher.UIThread.Post(() =>
+        {
+            UpdateStatusPill(networks);
+            _ = _pluginManager.BroadcastNetworksChangedAsync(networks);
+            if (_activeRoute == "core:overview")
+            {
+                RefreshOverviewInPlace(networks);
+            }
+        });
+
+        _etManager.PeersUpdated += (netId, peers) => Dispatcher.UIThread.Post(() =>
+        {
+            _ = _pluginManager.BroadcastPeersUpdatedAsync(netId, peers);
+            if (_activeRoute == "core:overview")
+            {
+                RefreshOverviewPeersRows();
+            }
+        });
+
+        _etManager.CoreExitedUnexpectedly += exit => Dispatcher.UIThread.Post(async () =>
+        {
+            var logs = exit.RecentLogs.Count > 0 ? "\n\n最近的日志：\n" + string.Join("\n", exit.RecentLogs) : string.Empty;
+            await ShowMessageAsync("网络已断开",
+                $"网络“{exit.DisplayName}”的核心进程意外退出（退出码 {exit.ExitCode}），连接已断开。{logs}");
+        });
+
+        _etManager.LogAppended += (netId, _) => Dispatcher.UIThread.Post(() =>
+        {
+            if (_activeRoute == "core:quick" && netId == _selectedNetworkId && _logTextBox is not null)
+            {
+                _logTextBox.Text = string.Join(Environment.NewLine, _etManager.GetLogs(netId));
+            }
+        });
+
+        BuildStaticMenus();
+        _ = InitializeServicesAsync();
+    }
+
+    /// <summary>
+    /// 关闭窗口时能否隐藏到托盘。部分 Linux 桌面没有系统托盘：此时开机自启也要显示窗口，关闭窗口直接退出。
+    /// 读取最近一次检测的结果，不阻塞（Linux 上关闭窗口时会先在后台重新检测，见 OnWindowClosing）。
+    /// </summary>
+    internal bool CanHideToTray => _trayIcon is { IsAvailable: true };
+
+    /// <summary>当前页面路由（core:overview / core:quick / market:main / plugin:&lt;id&gt;:&lt;menu&gt;）。</summary>
+    internal string ActiveRoute => _activeRoute;
+
+    /// <summary>初始尺寸之外为系统标题栏与边框预留的空间（DIP）。</summary>
+    internal static readonly Size WindowChromeAllowance = new(16, 48);
+
+    /// <summary>
+    /// 首次显示前按所在屏幕的工作区收紧初始尺寸。Width / Height 是客户区尺寸（DIP，不含标题栏）：
+    /// 1920×1080、150% 缩放这类屏幕的工作区只有约 1280×672 DIP，1140×740 的客户区加标题栏会超出工作区、底部被任务栏挡住。
+    /// 工作区足够大时（如 100% 缩放的 1080p 屏幕）尺寸不变。
+    /// </summary>
+    private void FitInitialSizeToScreen()
+    {
+        try
+        {
+            var screen = Screens.ScreenFromPoint(Position) ?? Screens.Primary;
+            if (screen is null || double.IsNaN(Width) || double.IsNaN(Height))
+            {
+                return;
+            }
+            var fitted = FitToWorkingArea(new Size(Width, Height), new Size(MinWidth, MinHeight), screen.WorkingArea, screen.Scaling);
+            Width = fitted.Width;
+            Height = fitted.Height;
+        }
+        catch
+        {
+            // 取不到屏幕信息时保持默认尺寸
+        }
+    }
+
+    /// <summary>
+    /// 把期望的客户区尺寸（DIP）收紧到工作区（物理像素，按 <paramref name="scaling"/> 换算为 DIP）减去标题栏与边框的预留之内，
+    /// 但不小于最小尺寸。工作区无效时原样返回。
+    /// </summary>
+    internal static Size FitToWorkingArea(Size desired, Size minimum, PixelRect workingArea, double scaling)
+    {
+        if (!(scaling > 0) || workingArea.Width <= 0 || workingArea.Height <= 0)
+        {
+            return desired;
+        }
+        double maxWidth = workingArea.Width / scaling - WindowChromeAllowance.Width;
+        double maxHeight = workingArea.Height / scaling - WindowChromeAllowance.Height;
+        return new Size(
+            Math.Max(minimum.Width, Math.Min(desired.Width, maxWidth)),
+            Math.Max(minimum.Height, Math.Min(desired.Height, maxHeight)));
+    }
+
+    private async Task InitializeServicesAsync()
+    {
+        if (!_options.StartBackgroundServices)
+        {
+            // 无界面测试：只加载已安装插件的菜单，不启动管道、发现服务、插件与网络
+            _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
+            RebuildPluginMenus();
+            NavigateTo("core:overview");
+            return;
+        }
+
+        if (_config.RunOnStartup)
+        {
+            try
+            {
+                AutoStartService.SetEnabled(true);
+            }
+            catch
+            {
+                _config.RunOnStartup = AutoStartService.IsEnabled();
+            }
+            _trayIcon?.UpdateAutoStartState();
+        }
+
+        _discovery.Start();
+
+        // 插件管道创建失败（例如 Linux 上套接字路径被占用）时不能让整个初始化静默中止：
+        // 跳过插件自启并提示，网络自启照常进行
+        Exception? pipeError = null;
+        try
+        {
+            _pluginManager.StartServer();
+        }
+        catch (Exception ex)
+        {
+            pipeError = ex;
+        }
+
+        var installed = _marketplace.ScanInstalledPlugins(_pluginStates);
+        _pluginManager.SetInstalledPlugins(installed);
+        RebuildPluginMenus();
+
+        var autoStartErrors = new List<string>();
+        if (pipeError is null)
+        {
+            foreach (var plugin in installed.Where(p => p.Enabled))
+            {
+                try { await _pluginManager.StartPluginAsync(plugin.Manifest.Id); }
+                catch (Exception ex)
+                {
+                    var name = string.IsNullOrWhiteSpace(plugin.Manifest.Name) ? plugin.Manifest.Id : plugin.Manifest.Name;
+                    autoStartErrors.Add($"插件“{name}”没有启动：{ex.Message}");
+                }
+            }
+        }
+
+        foreach (var net in _config.Networks.Where(n => n.AutoStart))
+        {
+            try { await _etManager.StartNetworkAsync(net, () => _config.Networks); }
+            catch (Exception ex) { autoStartErrors.Add(ex is NetworkStartConflictException ? ex.Message : $"网络“{net.DisplayName}”没有启动：{ex.Message}"); }
+        }
+
+        NavigateTo("core:overview");
+        _ = CheckForClientUpdateAsync(manual: false);
+
+        if (ClientUpdateService.TakeUpdateFailure(_updateFailureFile) is { } updateFailure)
+        {
+            await ShowMessageAsync("上次更新没有完成", updateFailure);
+        }
+
+        if (pipeError is not null)
+        {
+            await ShowMessageAsync("插件通信管道创建失败",
+                $"插件将无法运行（已跳过插件自动启动），请重新启动本程序后再试。\n{pipeError.Message}");
+        }
+
+        if (autoStartErrors.Count > 0)
+        {
+            await ShowMessageAsync("自动启动失败", string.Join("\n\n", autoStartErrors));
+        }
+    }
+
+    private void RestoreFromTray()
+    {
+        if (_isExitingForReal)
+        {
+            return;
+        }
+        Show();
+        WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    private async Task ApplyRunOnStartupAsync(bool enabled, bool showErrorDialog)
+    {
+        try
+        {
+            AutoStartService.SetEnabled(enabled);
+            _config.RunOnStartup = enabled;
+            _configStore.Save(_config);
+        }
+        catch (Exception ex)
+        {
+            _config.RunOnStartup = AutoStartService.IsEnabled();
+            if (showErrorDialog)
+            {
+                await ShowMessageAsync("开机自启动设置失败", ex.Message);
+            }
+        }
+        finally
+        {
+            if (_runOnStartupSwitch is not null && _runOnStartupSwitch.IsChecked != _config.RunOnStartup)
+            {
+                _suppressStartupSwitchEvents = true;
+                try
+                {
+                    _runOnStartupSwitch.IsChecked = _config.RunOnStartup;
+                }
+                finally
+                {
+                    _suppressStartupSwitchEvents = false;
+                }
+            }
+            _trayIcon?.UpdateAutoStartState();
+        }
+    }
+
+    #region Shutdown
+
+    private void OnWindowClosing(object? sender, WindowClosingEventArgs e)
+    {
+        if (_isExitingForReal)
+        {
+            return;
+        }
+
+        if (e.CloseReason is WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown)
+        {
+            // 系统注销 / 关机（三个平台都是放行 ShutdownRequested 之后到这里）：不阻止；
+            // 核心与插件由子进程托管在进程退出时结束（与原版一致）
+            _isExitingForReal = true;
+            return;
+        }
+
+        e.Cancel = true;
+        if (!_config.MinimizeToTray || _trayIcon is null)
+        {
+            _ = ShutdownAndExitAsync();
+            return;
+        }
+
+        // Linux 的托盘宿主可能在运行中消失或出现（面板崩溃、关闭 AppIndicator 扩展、面板晚于本程序启动）：
+        // 每次关闭时在后台线程重新检测，检测完再决定隐藏还是退出，避免隐藏到不存在的托盘后再也打不开主窗口。
+        // Windows / macOS 立即得到结果，与原版一样当场隐藏
+        var check = _trayIcon.CheckAvailabilityAsync();
+        if (check.IsCompleted)
+        {
+            HideToTrayOrExit();
+        }
+        else if (!_trayCheckPending)
+        {
+            _ = HideToTrayAfterCheckAsync(check);
+        }
+    }
+
+    private async Task HideToTrayAfterCheckAsync(Task<bool> check)
+    {
+        _trayCheckPending = true;
+        try
+        {
+            await check;
+        }
+        catch
+        {
+            // 检测失败按不可用处理（CanHideToTray 读到的缓存已更新）
+        }
+        finally
+        {
+            _trayCheckPending = false;
+        }
+        HideToTrayOrExit();
+    }
+
+    private void HideToTrayOrExit()
+    {
+        if (_isExitingForReal)
+        {
+            return;
+        }
+        if (CanHideToTray)
+        {
+            Hide();
+        }
+        else
+        {
+            _ = ShutdownAndExitAsync();
+        }
+    }
+
+    /// <summary>
+    /// 平台退出请求（ShutdownRequested）的处理方式（纯函数）。返回 true 表示取消这次请求、改走与托盘“退出”相同的完整退出流程
+    /// （先停止插件与网络再结束进程）；false 表示放行：窗口随之以 ApplicationShutdown 关闭，退出时结束托管的子进程，
+    /// 与原版在 Windows 注销 / 关机时的行为相同。
+    /// <list type="bullet">
+    ///   <item>已在退出流程中，或 Windows（只在注销 / 关机时触发）：放行。</item>
+    ///   <item>macOS：Cmd+Q、Dock“退出”取消并走完整退出；系统注销 / 重启 / 关机放行——此时取消会让 applicationShouldTerminate:
+    ///   返回 NSTerminateCancel，中止整个注销 / 重启。</item>
+    ///   <item>Linux 等：Avalonia 只在 X11 会话管理（XSMP）通知注销 / 关机时触发，放行；取消同样会中止注销。</item>
+    /// </list>
+    /// </summary>
+    internal static bool ShouldDeferShutdownRequest(bool exitingForReal, bool isWindows, bool isMacOS, Func<bool> isMacSessionEnding)
+    {
+        ArgumentNullException.ThrowIfNull(isMacSessionEnding);
+        if (exitingForReal || isWindows || !isMacOS)
+        {
+            return false;
+        }
+        return !isMacSessionEnding();
+    }
+
+    /// <summary>macOS 菜单“退出” / Dock“退出”：与托盘“退出”相同，先停止插件与网络再结束进程；系统结束会话时不阻止。</summary>
+    private void OnShutdownRequested(object? sender, ShutdownRequestedEventArgs e)
+    {
+        if (!ShouldDeferShutdownRequest(_isExitingForReal, OperatingSystem.IsWindows(), OperatingSystem.IsMacOS(), IsMacSessionEnding))
+        {
+            return;
+        }
+        e.Cancel = true;
+        Dispatcher.UIThread.Post(() => _ = ShutdownAndExitAsync());
+    }
+
+    private static bool IsMacSessionEnding() => OperatingSystem.IsMacOS() && MacSessionEnd.IsSystemSessionEnding();
+
+    private void OnLifetimeExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
+    {
+        if (!_servicesDisposed)
+        {
+            // 未经正常退出流程（如系统注销）：至少结束托管的子进程
+            try { _guard.Dispose(); } catch { }
+        }
+    }
+
+    /// <summary>真正退出：依次释放 viewport、插件、发现服务、网络、托盘与子进程托管，最后结束应用。</summary>
+    internal async Task ShutdownAndExitAsync()
+    {
+        if (_isExitingForReal && _servicesDisposed)
+        {
+            return;
+        }
+        _isExitingForReal = true;
+        await DisposeServicesAsync();
+        Close();
+        ExitApplication();
+    }
+
+    private async Task DisposeServicesAsync()
+    {
+        if (_servicesDisposed)
+        {
+            return;
+        }
+        _servicesDisposed = true;
+
+        try { _viewportController.Dispose(); } catch { }
+        try { await _pluginManager.DisposeAsync(); } catch { }
+        try { await _discovery.DisposeAsync(); } catch { }
+        try { await _etManager.DisposeAsync(); } catch { }
+        try { _trayIcon?.Dispose(); } catch { }
+        try { _guard.Dispose(); } catch { }
+    }
+
+    private void ExitApplication()
+    {
+        if (_desktopLifetime is not null)
+        {
+            _desktopLifetime.ShutdownRequested -= OnShutdownRequested;
+            _desktopLifetime.Shutdown();
+        }
+    }
+
+    #endregion
+
+    #region Client Update
+
+    private async Task CheckForClientUpdateAsync(bool manual)
+    {
+        if (_checkingUpdate) return;
+        _checkingUpdate = true;
+        RefreshGlobalSettingsCard();
+
+        try
+        {
+            var res = await _updateService.CheckForUpdateAsync();
+            _latestUpdate = res;
+            if (res.HasUpdate)
+            {
+                _updateStatusSummary = $"当前 v{res.CurrentVersion} · 发现新版本 v{res.LatestVersion}";
+                UpdateBannerText.Text = $"发现新版本 v{res.LatestVersion} · 点击更新";
+                UpdateBannerPill.IsVisible = true;
+            }
+            else
+            {
+                _updateStatusSummary = $"当前 v{res.CurrentVersion}（已是最新）";
+                UpdateBannerPill.IsVisible = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (manual)
+            {
+                _updateStatusSummary = $"当前 v{ClientUpdateService.GetCurrentVersion()} · 检查失败";
+                await ShowMessageAsync("检查更新失败", ex.Message);
+            }
+        }
+        finally
+        {
+            _checkingUpdate = false;
+            RefreshGlobalSettingsCard();
+        }
+    }
+
+    private async Task ApplyClientUpdateAndRestartAsync(Button triggerBtn)
+    {
+        if (_applyingUpdate || _latestUpdate is null || !_latestUpdate.HasUpdate) return;
+        _applyingUpdate = true;
+        triggerBtn.IsEnabled = false;
+        triggerBtn.Content = "准备下载...";
+
+        var progress = new Progress<double>(pct =>
+            Dispatcher.UIThread.Post(() => triggerBtn.Content = $"下载中 {(int)pct}%"));
+
+        try
+        {
+            var staged = await _updateService.DownloadAndStageUpdateAsync(
+                _latestUpdate,
+                _config.GithubMirrorPrefix,
+                progress);
+
+            triggerBtn.Content = "正在重启更新...";
+            _isExitingForReal = true;
+            await DisposeServicesAsync();
+
+            try { File.Delete(_updateFailureFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            _updateService.LaunchUpdaterScript(staged, _baseDir, Environment.ProcessId, _updateFailureFile);
+            Close();
+            ExitApplication();
+        }
+        catch (Exception ex)
+        {
+            _applyingUpdate = false;
+            triggerBtn.IsEnabled = true;
+            triggerBtn.Content = $"更新至 v{_latestUpdate.LatestVersion} 并重启";
+            await ShowMessageAsync("更新失败", ex.Message);
+        }
+    }
+
+    #endregion
+
+    #region IHostUiBridge
+
+    public void OnPluginMenusChanged() => Dispatcher.UIThread.Post(RebuildPluginMenus);
+
+    public void OnPluginSchemaUpdated(string pluginId, string menuId, UiPageSchema schema)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_activeRoute == $"plugin:{pluginId}:{menuId}")
+            {
+                RenderPluginPage(pluginId, menuId);
+            }
+        });
+    }
+
+    public void OnPluginValuesUpdated(string pluginId, string menuId, Dictionary<string, JsonElement> values)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_activeRoute == $"plugin:{pluginId}:{menuId}" && _activePluginRenderer is not null)
+            {
+                _activePluginRenderer.ApplyValues(values);
+            }
+        });
+    }
+
+    public void OnPluginNavigateRequested(string pluginId, string menuId)
+    {
+        Dispatcher.UIThread.Post(() => NavigateTo($"plugin:{pluginId}:{menuId}"));
+    }
+
+    public Task<UiGetViewportHostResult> GetViewportHostAsync(string pluginId, string menuId) =>
+        Dispatcher.UIThread.InvokeAsync(() => _viewportController.GetOrCreateHost(pluginId, menuId)).GetTask();
+
+    public Task AttachViewportSurfaceAsync(string pluginId, string menuId, string path) =>
+        Dispatcher.UIThread.InvokeAsync(() => _viewportController.AttachSurfaceAsync(pluginId, menuId, path));
+
+    public void OnViewportFrame(string pluginId, string menuId, UiViewportFrameParams frame) =>
+        _viewportController.OnFrame(pluginId, menuId, frame);
+
+    public Task<bool> SetViewportPopoutAsync(string pluginId, string menuId, bool poppedOut, string? title) =>
+        _viewportController.SetPopoutAsync(pluginId, menuId, poppedOut, title);
+
+    public void OnViewportCursor(string pluginId, UiViewportCursorParams cursor) =>
+        _viewportController.OnCursor(pluginId, cursor);
+
+    public void OnPluginStopped(string pluginId)
+    {
+        // 插件停止 / 退出：关闭它的独立窗口（不再通知插件）；主程序退出时控制器已释放，调用为空操作
+        Dispatcher.UIThread.Post(() => _viewportController.OnPluginStopped(pluginId));
+    }
+
+    #endregion
+}

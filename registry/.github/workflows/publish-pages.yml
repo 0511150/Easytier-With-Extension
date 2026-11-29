@@ -1,0 +1,91 @@
+name: Publish Plugin Registry to GitHub Pages
+
+on:
+  push:
+    branches: [ main ]
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+          include-prerelease: true
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 构建脚本的单元测试（只用标准库，不需要 dotnet / git / 网络）
+      - name: Test Registry Builder
+        run: python -m unittest discover -s scripts -p "test_*.py" -v
+
+      # schema v3：按各插件 manifest.platforms 为 win-x64 / win-arm64 / linux-x64 / osx-arm64 / osx-x64 分别 dotnet publish -r <rid>，
+      # 打包为 packages/<id>-<version>-<rid>.zip（写入 Unix 权限），registry.json 输出 platforms 与 packages 映射
+      - name: Build and Validate Registry (all platforms)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOTNET_NOLOGO: '1'
+        run: python scripts/build_registry.py --output site
+
+      # windows-latest 上 run 的默认 shell 是 pwsh，不支持 bash heredoc：用 shell: python 直接执行脚本内容
+      - name: Check Registry Schema v3
+        shell: python
+        run: |
+          import json
+          with open('site/registry.json', encoding='utf-8') as f:
+              reg = json.load(f)
+          assert reg['schema_version'] == 3, 'schema_version must be 3'
+          for p in reg['plugins']:
+              assert p.get('platforms') and p.get('packages'), f"{p['id']}: missing platforms/packages"
+              for rid, pkg in p['packages'].items():
+                  assert pkg['download_url'] and pkg['sha256'] and pkg['size_bytes'] > 0, f"{p['id']}/{rid}: incomplete package"
+              assert 'download_url' not in p, f"{p['id']}: schema v2 top-level download_url must not be emitted"
+              print(p['id'], p['version'], ', '.join(p['packages']))
+
+      - name: Upload Site Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pages-site
+          path: site/
+          include-hidden-files: true
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Download Site Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pages-site
+          path: site
+
+      - name: Upload Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

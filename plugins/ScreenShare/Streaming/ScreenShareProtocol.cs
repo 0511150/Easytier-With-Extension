@@ -1,0 +1,147 @@
+using System.Text.Json.Serialization;
+
+namespace ScreenShare.Streaming;
+
+/// <summary>
+/// 屏幕共享网络协议 v2（TCP 39600 按行 JSON，UDP 39601 视频 / 音频分片），三平台一致：
+/// <list type="bullet">
+///   <item>观→共 <c>hello { viewer_name, udp_port, proto = 2 }</c>；共享端收到不带 proto ≥ 2 的 hello 时先回 <c>error</c> 再断开。</item>
+///   <item>共→观 <c>welcome { session_id, width, height, fps, codec = "hevc", allow_control, controller_busy, proto = 2, bitrate_mbps }</c>；
+///   观看端收到不带 proto ≥ 2 的 welcome 时断开并提示。</item>
+///   <item>共→观 <c>error { message }</c>：拒绝连接或致命错误，随后断开。</item>
+///   <item>观→共 <c>set_bitrate { bitrate_mbps }</c>（2/4/8/12/16/20）；共→观 <c>bitrate_state { bitrate_mbps }</c> 广播给全部观众。</item>
+///   <item>共→观 <c>cursor_shape { shape_id, width, height, hotspot_x, hotspot_y, png }</c>（每个形状对每位观众只发一次；
+///   位图为编码画面像素：共享端已按“采集源 → 编码画面”的比例缩放，观看端再按“显示宽度 / 编码宽度”缩放）与
+///   <c>cursor { x, y, visible, shape_id }</c>（相对编码画面含黑边，仅在变化时发送，最多 60 次/秒）。</item>
+///   <item>其余 <c>pli</c>、<c>mute</c>、<c>acquire_control</c>、<c>release_control</c>、<c>mouse</c>、<c>key</c>、<c>video_config</c>、
+///   <c>control_policy</c>、<c>control_result</c> 与 1.x 相同（video_config.codec 恒为 "hevc"）。</item>
+/// </list>
+/// UDP 视频包只用类型 0x03（H.265），头 19 字节：魔数 'E''T'、类型、frameId(u32)、sliceIdx(u16)、sliceCnt(u16)、ptsUs(i64)，均为小端。
+/// </summary>
+public static class ScreenShareProtocol
+{
+    /// <summary>本版本的协议号（hello / welcome 的 proto）。</summary>
+    public const int Version = 2;
+
+    /// <summary>共享端拒绝旧版观众时发出的 error。</summary>
+    public const string ViewerTooOldMessage = "对方的屏幕共享插件版本过旧，请升级到 2.0 或更高版本。";
+
+    /// <summary>观看端连上旧版共享端时的提示。</summary>
+    public const string SharerTooOldMessage = "对方的屏幕共享插件版本过旧（需要 2.0 或更高版本）。";
+
+    /// <summary>本机不能硬解 H.265 时的提示（连接前检查，不连接）。</summary>
+    public const string NoHardwareDecoderMessage = "本机不支持 H.265 硬件解码，无法观看。";
+
+    /// <summary>观看中硬件解码器反复故障、重建 3 次仍失败时的提示。</summary>
+    public const string HardwareDecodeFailedMessage = "H.265 硬件解码失败，已断开。";
+
+    /// <summary>观看中迟迟收不全关键帧（丢包严重）时状态栏的提示（不断开，收到关键帧后恢复）。</summary>
+    public const string WaitingForKeyFrameHint = "网络丢包较多，正在等待关键帧";
+
+    /// <summary>远端关闭连接（停止共享、退出或网络中断）时的提示。</summary>
+    public const string RemoteClosedMessage = "与对方的连接已断开（对方可能已停止共享）。";
+
+    /// <summary>连不上对方时的提示。</summary>
+    public const string ConnectFailedMessage = "无法连接到对方的屏幕共享，请确认对方仍在共享且网络畅通后重试。";
+
+    /// <summary>光标消息的最高频率（次/秒）。</summary>
+    public const int MaxCursorRate = 60;
+
+    /// <summary>cursor_shape 宽高上限。</summary>
+    public const int MaxCursorShapeSize = 256;
+
+    /// <summary>cursor_shape 的 png（base64）长度上限。</summary>
+    public const int MaxCursorPngBase64Length = 512 * 1024;
+
+    /// <summary>共享端读取观众消息（hello、mouse、key 等）的单行上限，超过即断开。</summary>
+    public const int MaxViewerMessageBytes = 64 * 1024;
+
+    /// <summary>观看端读取共享端消息的单行上限（cursor_shape 的 png 最多 512 KB base64），超过即断开。</summary>
+    public const int MaxSharerMessageBytes = 1024 * 1024;
+
+    /// <summary>共享端等待观众 hello 的时间，超时即断开。</summary>
+    public static readonly TimeSpan HelloTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>共享端同时保持的 TCP 连接上限（观众与尚未握手的连接合计），超出的新连接直接关闭。</summary>
+    public const int MaxConcurrentConnections = 64;
+
+    /// <summary>同一来源 IP 尚未发 hello 的连接上限，超出的新连接直接关闭。</summary>
+    public const int MaxPendingConnectionsPerIp = 4;
+
+    public static class Types
+    {
+        public const string Hello = "hello";
+        public const string Welcome = "welcome";
+        public const string Error = "error";
+        public const string Pli = "pli";
+        public const string Mute = "mute";
+        public const string AcquireControl = "acquire_control";
+        public const string ReleaseControl = "release_control";
+        public const string Mouse = "mouse";
+        public const string Key = "key";
+        public const string VideoConfig = "video_config";
+        public const string ControlPolicy = "control_policy";
+        public const string ControlResult = "control_result";
+        public const string SetBitrate = "set_bitrate";
+        public const string BitrateState = "bitrate_state";
+        public const string CursorShape = "cursor_shape";
+        public const string Cursor = "cursor";
+    }
+}
+
+/// <summary>TCP 39600 上的一行控制消息：所有字段平铺，按 <see cref="Type"/> 取用；新增的可选字段为 null 时不序列化。</summary>
+internal sealed class ControlMsg
+{
+    [JsonPropertyName("type")] public string Type { get; set; } = string.Empty;
+    [JsonPropertyName("viewer_name")] public string? ViewerName { get; set; }
+    [JsonPropertyName("udp_port")] public int UdpPort { get; set; }
+    [JsonPropertyName("session_id")] public string? SessionId { get; set; }
+    [JsonPropertyName("width")] public int Width { get; set; }
+    [JsonPropertyName("height")] public int Height { get; set; }
+    [JsonPropertyName("fps")] public int Fps { get; set; }
+    [JsonPropertyName("allow_control")] public bool AllowControl { get; set; }
+    [JsonPropertyName("controller_busy")] public bool ControllerBusy { get; set; }
+    [JsonPropertyName("granted")] public bool Granted { get; set; }
+    [JsonPropertyName("muted")] public bool Muted { get; set; }
+    [JsonPropertyName("x")] public double X { get; set; }
+    [JsonPropertyName("y")] public double Y { get; set; }
+    [JsonPropertyName("flags")] public uint Flags { get; set; }
+    [JsonPropertyName("mouse_data")] public int MouseData { get; set; }
+    [JsonPropertyName("scan_code")] public ushort ScanCode { get; set; }
+    [JsonPropertyName("extended")] public bool Extended { get; set; }
+    [JsonPropertyName("key_up")] public bool KeyUp { get; set; }
+
+    /// <summary>welcome / video_config：当前发送的格式，恒为 "hevc"。</summary>
+    [JsonPropertyName("codec"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Codec { get; set; }
+
+    /// <summary>hello / welcome：协议版本（2.0 起为 2；旧版不带）。</summary>
+    [JsonPropertyName("proto"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Proto { get; set; }
+
+    /// <summary>error：给用户看的说明。</summary>
+    [JsonPropertyName("message"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Message { get; set; }
+
+    /// <summary>welcome / set_bitrate / bitrate_state：码率（Mbps）。</summary>
+    [JsonPropertyName("bitrate_mbps"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? BitrateMbps { get; set; }
+
+    /// <summary>cursor / cursor_shape：形状编号（0 = 观看端本机默认箭头）。</summary>
+    [JsonPropertyName("shape_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ShapeId { get; set; }
+
+    [JsonPropertyName("hotspot_x"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? HotspotX { get; set; }
+
+    [JsonPropertyName("hotspot_y"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? HotspotY { get; set; }
+
+    /// <summary>cursor_shape：RGBA PNG 的 base64。</summary>
+    [JsonPropertyName("png"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Png { get; set; }
+
+    /// <summary>cursor：远端光标是否可见。</summary>
+    [JsonPropertyName("visible"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Visible { get; set; }
+}

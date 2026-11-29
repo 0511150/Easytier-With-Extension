@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    三平台多目标：
+    - net10.0-windows：Windows 实现（剪贴板格式监听；CF_DIB 经经典 COM 的 WIC 解码，PNG 用托管 PngCodec），编译 Platform/Windows/**；
+      不用 WinRT，不写 Windows SDK 版本号（写成 net10.0-windows10.0.x 会引入 65 MB 的 WinRT 投影 Microsoft.Windows.SDK.NET.dll）；
+    - net10.0：Linux（wl-clipboard / xclip / xsel 命令行）与 macOS（NSPasteboard，objc 运行时 P/Invoke）实现，不编译 Platform/Windows/**。
+    Engine/**（同步协议、配对、历史）与 Clipboard/**（剪贴板抽象、变化去重、托管 PNG 编解码）两种目标都编译；
+    Platform/Linux/**、Platform/MacOS/** 也在两种目标里编译，便于在 Windows 上单元测试其中的纯函数（运行时由工厂按系统选择）。
+
+    发布时只需 -r 指定平台、无需 -f：win-*（win-x64 / win-arm64）自动选 Windows 目标，其余 RID 选 net10.0。
+      dotnet publish ClipboardShare.csproj -c Release -r (win-x64 | win-arm64 | linux-x64 | osx-arm64 | osx-x64)，另加自包含参数
+    也可以显式指定：-f net10.0-windows -r win-x64 / win-arm64，或 -f net10.0 -r linux-x64 / osx-arm64 / osx-x64。
+    WinExe 在 Windows 上不弹控制台窗口，在 Linux / macOS 上等同 Exe。
+  -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == ''">
+    <TargetFrameworks>net10.0-windows;net10.0</TargetFrameworks>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('win'))">
+    <TargetFramework>net10.0-windows</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != '' and !$(RuntimeIdentifier.StartsWith('win'))">
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>ClipboardShare</AssemblyName>
+    <RootNamespace>ClipboardShare</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- 允许在 Linux / macOS 主机上还原、构建 Windows 目标（交叉发布 win-x64 / win-arm64 与整体构建解决方案），否则报 NETSDK1100；Windows 主机上不起作用 -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Version>1.1.0</Version>
+    <ClipboardShareWindowsTarget>false</ClipboardShareWindowsTarget>
+    <ClipboardShareWindowsTarget Condition="'$([MSBuild]::GetTargetPlatformIdentifier($(TargetFramework)))' == 'windows'">true</ClipboardShareWindowsTarget>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(ClipboardShareWindowsTarget)' != 'true'">
+    <Compile Remove="Platform\Windows\**" />
+    <None Include="Platform\Windows\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\EasyTierExt.Contracts\EasyTierExt.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\EasyTierExt.PluginKit\EasyTierExt.PluginKit.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="manifest.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+</Project>

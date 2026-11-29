@@ -1,0 +1,144 @@
+using Avalonia.Controls;
+using Avalonia.Headless.XUnit;
+using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
+using Avalonia.Threading;
+using EasyTierExt.App;
+using EasyTierExt.HostCore.Configuration;
+using Xunit;
+
+namespace EasyTierExt.Tests;
+
+/// <summary>
+/// 主窗口无界面冒烟测试：在临时数据目录下构造 MainWindow（不启动托盘、插件管道、局域网发现、核心进程与更新检查），
+/// 依次打开各核心页面，确认渲染不抛异常且表单与 TOML 双向同步。
+/// </summary>
+public sealed class MainWindowHeadlessTests : IDisposable
+{
+    private readonly string _dataDir = Path.Combine(Path.GetTempPath(), $"et_mainwindow_test_{Guid.NewGuid():N}");
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_dataDir))
+            {
+                Directory.Delete(_dataDir, recursive: true);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private MainWindow CreateWindow() =>
+        new(new MainWindowOptions { DataRootDirectory = _dataDir, StartBackgroundServices = false });
+
+    [AvaloniaFact]
+    public async Task MainWindow_NavigatesEveryCorePageWithoutErrors()
+    {
+        var window = CreateWindow();
+        window.Show();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("core:overview", window.ActiveRoute);
+            AssertPageRendered(window, "网络概览");
+            Assert.Contains(Texts(window.ContentHost), t => t == "组网 Peer 节点列表");
+            Assert.Contains(Texts(window.ContentHost), t => t == "当前暂无在线节点");
+
+            window.NavigateTo("core:quick");
+            AssertPageRendered(window, "网络配置");
+            Assert.Contains(Texts(window.ContentHost), t => t == "普通设置");
+            Assert.Contains(Texts(window.ContentHost), t => t == "客户端全局设置");
+
+            // 插件未运行时显示等待提示，而不是抛出异常
+            window.NavigateTo("plugin:missing.plugin:main");
+            AssertPageRendered(window, "main");
+            Assert.Contains(Texts(window.ContentHost), t => t == "正在等待插件初始化界面...");
+
+            window.NavigateTo("core:overview");
+            AssertPageRendered(window, "网络概览");
+        }
+        finally
+        {
+            await window.ShutdownAndExitAsync();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task NetworkConfigPage_SyncsFormAndToml()
+    {
+        var window = CreateWindow();
+        window.Show();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            window.NavigateTo("core:quick");
+            Dispatcher.UIThread.RunJobs();
+
+            var nameBox = FindOptionControl<TextBox>(window.ContentHost, "网络名称");
+            var secretBox = FindOptionControl<TextBox>(window.ContentHost, "网络密钥");
+            var tomlBox = window.ContentHost.GetLogicalDescendants().OfType<TextBox>()
+                .Single(b => b.AcceptsReturn && !b.IsReadOnly);
+
+            // 普通设置 → TOML
+            nameBox.Text = "headless-net";
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("headless-net", NetworkConfigToml.Read(tomlBox.Text ?? string.Empty).NetworkName);
+
+            // TOML → 普通设置
+            var current = NetworkConfigToml.Read(tomlBox.Text ?? string.Empty);
+            tomlBox.Text = NetworkConfigToml.Apply(tomlBox.Text ?? string.Empty, current with { NetworkSecret = "headless-secret" });
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("headless-secret", secretBox.Text);
+            Assert.Equal("headless-net", nameBox.Text);
+        }
+        finally
+        {
+            await window.ShutdownAndExitAsync();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task OverviewPage_AddNetworkButtonPersistsNewProfile()
+    {
+        var window = CreateWindow();
+        window.Show();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            var addBtn = window.ContentHost.GetLogicalDescendants().OfType<Button>()
+                .Single(b => b.Content as string == "+ 新建网络实例");
+            addBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+
+            AssertPageRendered(window, "网络概览");
+            Assert.Contains(Texts(window.ContentHost), t => t.StartsWith("网络 2", StringComparison.Ordinal));
+            Assert.Equal(2, new ClientConfigStore(_dataDir).Load().Networks.Count);
+        }
+        finally
+        {
+            await window.ShutdownAndExitAsync();
+        }
+    }
+
+    private static void AssertPageRendered(MainWindow window, string expectedTitle)
+    {
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(expectedTitle, window.PageTitleText.Text);
+        Assert.Single(window.ContentHost.Children);
+        Assert.DoesNotContain(Texts(window.ContentHost), t => t.StartsWith("页面渲染异常", StringComparison.Ordinal));
+    }
+
+    private static List<string> Texts(Control root) =>
+        root.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text ?? string.Empty).ToList();
+
+    /// <summary>找到“标题 + 控件”设置行中标题为 <paramref name="label"/> 的控件。</summary>
+    private static T FindOptionControl<T>(Control root, string label) where T : Control =>
+        root.GetLogicalDescendants().OfType<Grid>()
+            .Where(g => g.Children.Count == 2 && g.Children[0] is TextBlock tb && tb.Text == label)
+            .Select(g => g.Children[1])
+            .OfType<T>()
+            .Single();
+}

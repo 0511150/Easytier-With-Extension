@@ -1,0 +1,87 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    三平台多目标：
+    - net10.0-windows10.0.22621.0：Windows 实现（WGC / DXGI 采集、Media Foundation 编解码、WASAPI、D3D11 子窗口渲染），
+      编译 Platform/Windows/** 并引用 Vortice；
+    - net10.0：Linux / macOS 实现（系统 ffmpeg 子进程 + 共享内存 viewport），不编译 Platform/Windows/**。
+    协议、分片、码率 / 分辨率策略、Concentus 音频与 Platform/Unix/**（ffmpeg 共享设施）两种目标都编译；
+    Platform/Linux/**、Platform/MacOS/** 也在两种目标里编译，便于在 Windows 上单元测试其中的纯函数。
+
+    发布时只需 -r 指定平台、无需 -f：win-*（win-x64 / win-arm64）自动选 Windows 目标，其余 RID 选 net10.0。
+      dotnet publish ScreenShare.csproj -c Release -r (win-x64 | win-arm64 | linux-x64 | osx-arm64 | osx-x64)，另加自包含参数
+    WinExe 在 Windows 上不弹控制台窗口，在 Linux / macOS 上等同 Exe。
+  -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == ''">
+    <TargetFrameworks>net10.0-windows10.0.22621.0;net10.0</TargetFrameworks>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('win'))">
+    <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != '' and !$(RuntimeIdentifier.StartsWith('win'))">
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>ScreenShare</AssemblyName>
+    <RootNamespace>ScreenShare</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- 允许在 Linux / macOS 主机上还原、构建 Windows 目标（交叉发布 win-x64 / win-arm64 与整体构建解决方案），否则报 NETSDK1100；Windows 主机上不起作用 -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Version>2.0.0</Version>
+    <ScreenShareWindowsTarget>false</ScreenShareWindowsTarget>
+    <ScreenShareWindowsTarget Condition="'$([MSBuild]::GetTargetPlatformIdentifier($(TargetFramework)))' == 'windows'">true</ScreenShareWindowsTarget>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Concentus" Version="2.2.2" />
+  </ItemGroup>
+
+  <!-- Vortice 只在 Windows 目标引用（D3D11 / DXGI / D3DCompiler） -->
+  <ItemGroup Condition="'$(ScreenShareWindowsTarget)' == 'true'">
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.D3DCompiler" Version="3.8.3" />
+  </ItemGroup>
+
+  <!--
+    Windows 目标要用 WinRT 的 Windows.Graphics.Capture（WGC），会带上 65 MB 的 WinRT 投影 Microsoft.Windows.SDK.NET.dll。
+    发布时只裁剪这一个程序集（只保留实际用到的类型），其余程序集（运行时、Vortice、Concentus、本插件）原样复制、不做任何裁剪；
+    PublishTrimmed 会顺带改掉的运行时默认值（内置 COM 互操作、System.Text.Json 反射序列化）在这里恢复成未裁剪时的值。
+  -->
+  <PropertyGroup Condition="'$(ScreenShareWindowsTarget)' == 'true'">
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <!-- 其余程序集不裁剪，它们的裁剪分析警告与本配置无关 -->
+    <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
+  </PropertyGroup>
+  <Target Name="TrimOnlyWindowsSdkProjection" AfterTargets="PrepareForILLink" Condition="'$(ScreenShareWindowsTarget)' == 'true'">
+    <ItemGroup>
+      <ManagedAssemblyToLink Condition="'%(Filename)' != 'Microsoft.Windows.SDK.NET'">
+        <TrimMode>copy</TrimMode>
+        <IsTrimmable>false</IsTrimmable>
+      </ManagedAssemblyToLink>
+      <ManagedAssemblyToLink Condition="'%(Filename)' == 'Microsoft.Windows.SDK.NET'">
+        <TrimMode>link</TrimMode>
+        <IsTrimmable>true</IsTrimmable>
+      </ManagedAssemblyToLink>
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup Condition="'$(ScreenShareWindowsTarget)' != 'true'">
+    <Compile Remove="Platform\Windows\**" />
+    <None Include="Platform\Windows\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\EasyTierExt.Contracts\EasyTierExt.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\EasyTierExt.PluginKit\EasyTierExt.PluginKit.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="manifest.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+</Project>

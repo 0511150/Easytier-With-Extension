@@ -1,0 +1,679 @@
+using System.Text.Json;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Shapes;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using EasyTierExt.Contracts.Models;
+using Path = Avalonia.Controls.Shapes.Path;
+
+namespace EasyTierExt.App.Controls;
+
+/// <summary>
+/// 声明式 UI 的 <c>screen_layout</c> 组件：多台设备的显示器排列画布（主程序 ≥ 1.4.0），格式见《插件开发规范》4.5 节。
+/// 同一 group 的显示器整体拖动；拖动时边缘轻微吸附且不允许重叠，松手时若不与其他组相邻则自动贴到最近的边。
+/// 点击回传 <c>select</c>（value 为显示器 id），拖动结束回传 <c>move</c>（value 为 <c>{ group, dx, dy }</c>，单位与 x/y 相同）。
+/// </summary>
+internal sealed class ScreenLayoutView
+{
+    private const double MinAutoHeight = 260;
+    private const double MaxAutoHeight = 460;
+    private const double AutoHeightRatio = 0.42;
+    private const double DragStartPixels = 4;
+    private const double DotSpacing = 22;
+
+    private static readonly Color CanvasBackground = Color.FromArgb(255, 30, 30, 34);
+    private static readonly Color CanvasBorder = Color.FromArgb(255, 46, 46, 53);
+    private static readonly Color DotColor = Color.FromArgb(255, 58, 58, 66);
+    private static readonly Color TextPrimary = Color.FromArgb(255, 243, 244, 246);
+    private static readonly Color TextSecondary = Color.FromArgb(255, 156, 163, 175);
+
+    private readonly Func<string, JsonElement, Task> _raise;
+    private readonly Grid _host;
+    private readonly Canvas _canvas;
+    private readonly Path _dots;
+    private readonly TextBlock _placeholder;
+    private readonly Dictionary<string, Control> _tiles = new(StringComparer.Ordinal);
+
+    private List<ScreenModel> _screens = [];
+    private string? _selected;
+    private string? _lastRaw;
+    private JsonElement? _pending;
+    private DragState? _drag;
+    private Cursor? _moveCursor;
+    private Cursor? _handCursor;
+
+    // 视图变换：画布坐标 = 偏移 + 布局坐标 × 比例
+    private ScreenLayoutTransform _transform = new(0.1, 0, 0);
+
+    public Control Root { get; }
+
+    public ScreenLayoutView(UiItem item, JsonElement? initial, Func<string, JsonElement, Task> raise)
+    {
+        _raise = raise;
+        _canvas = new Canvas();
+        _dots = new Path { Fill = new SolidColorBrush(DotColor), IsHitTestVisible = false };
+        _placeholder = new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(item.Placeholder) ? "暂无显示器" : item.Placeholder,
+            FontSize = 13,
+            Foreground = new SolidColorBrush(TextSecondary),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false
+        };
+
+        bool fixedHeight = item.Max is > 120;
+        _host = new Grid
+        {
+            Height = fixedHeight ? item.Max!.Value : MinAutoHeight,
+            ClipToBounds = true
+        };
+        _host.Children.Add(_dots);
+        _host.Children.Add(_canvas);
+        _host.Children.Add(_placeholder);
+        _host.SizeChanged += (_, _) =>
+        {
+            RebuildDots();
+            if (_drag is null)
+            {
+                Fit();
+                Redraw();
+            }
+        };
+
+        // 背景画在圆角 Border 上并按圆角裁剪，显示器靠近边缘时不会盖住圆角
+        var root = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(CanvasBackground),
+            BorderBrush = new SolidColorBrush(CanvasBorder),
+            BorderThickness = new Thickness(1),
+            ClipToBounds = true,
+            Child = _host
+        };
+        Root = root;
+        if (!fixedHeight)
+        {
+            // 未指定 max 时高度随宽度变化，宽窗口下排列不至于太小
+            root.SizeChanged += (_, e) =>
+            {
+                double h = Math.Clamp(e.NewSize.Width * AutoHeightRatio, MinAutoHeight, MaxAutoHeight);
+                if (Math.Abs(_host.Height - h) > 1) _host.Height = h;
+            };
+        }
+
+        if (initial is { } v) Update(v);
+    }
+
+    public void Update(JsonElement value)
+    {
+        // 拖动过程中先不刷新，松手后由插件按新位置重新下发
+        if (_drag is not null)
+        {
+            _pending = value.Clone();
+            return;
+        }
+
+        string raw = value.GetRawText();
+        if (raw == _lastRaw) return;
+        _lastRaw = raw;
+
+        (_screens, _selected) = Parse(value);
+        Fit();
+        Redraw();
+    }
+
+    /// <summary>当前的视图变换（测试用）。</summary>
+    internal ScreenLayoutTransform Transform => _transform;
+
+    /// <summary>当前选中的显示器 id（测试用）。</summary>
+    internal string? SelectedId => _selected;
+
+    /// <summary>显示器在画布上的矩形控件（测试用）。</summary>
+    internal Control? GetTile(string id) => _tiles.TryGetValue(id, out var tile) ? tile : null;
+
+    /// <summary>显示器当前的布局坐标（测试用）。</summary>
+    internal (double X, double Y)? GetScreenPosition(string id) =>
+        _screens.FirstOrDefault(s => s.Id == id) is { } s ? (s.X, s.Y) : null;
+
+    /// <summary>是否正在拖动（测试用）。</summary>
+    internal bool IsDragging => _drag is not null;
+
+    // ---------------- 解析 ----------------
+
+    private static (List<ScreenModel> Screens, string? Selected) Parse(JsonElement v)
+    {
+        var list = new List<ScreenModel>();
+        string? selected = null;
+        if (v.ValueKind != JsonValueKind.Object) return (list, selected);
+
+        if (v.TryGetProperty("selected", out var sel) && sel.ValueKind == JsonValueKind.String) selected = sel.GetString();
+        if (!v.TryGetProperty("screens", out var arr) || arr.ValueKind != JsonValueKind.Array) return (list, selected);
+
+        foreach (var s in arr.EnumerateArray())
+        {
+            if (s.ValueKind != JsonValueKind.Object) continue;
+            var m = new ScreenModel
+            {
+                Id = Str(s, "id"),
+                Number = Str(s, "number"),
+                Title = Str(s, "title"),
+                Subtitle = Str(s, "subtitle"),
+                Tone = Str(s, "tone"),
+                X = Num(s, "x"),
+                Y = Num(s, "y"),
+                W = Num(s, "w"),
+                H = Num(s, "h"),
+                Active = s.TryGetProperty("active", out var a) && a.ValueKind == JsonValueKind.True,
+                Locked = s.TryGetProperty("locked", out var l) && l.ValueKind == JsonValueKind.True
+            };
+            m.Group = s.TryGetProperty("group", out var g) && g.ValueKind == JsonValueKind.String ? g.GetString() ?? m.Id : m.Id;
+            if (string.IsNullOrEmpty(m.Id) || m.W <= 0 || m.H <= 0) continue;
+            list.Add(m);
+        }
+        return (list, selected);
+
+        static string Str(JsonElement o, string k) =>
+            o.TryGetProperty(k, out var p) ? p.ValueKind switch
+            {
+                JsonValueKind.String => p.GetString() ?? string.Empty,
+                JsonValueKind.Number => p.GetRawText(),
+                _ => string.Empty
+            } : string.Empty;
+
+        static double Num(JsonElement o, string k) =>
+            o.TryGetProperty(k, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out var d) && double.IsFinite(d) ? d : 0;
+    }
+
+    // ---------------- 绘制 ----------------
+
+    private void Fit()
+    {
+        if (ScreenLayoutMath.Fit(_screens.Select(s => s.Box).ToList(), _host.Bounds.Width, _host.Bounds.Height) is { } t)
+        {
+            _transform = t;
+        }
+    }
+
+    private void RebuildDots()
+    {
+        double w = _host.Bounds.Width, h = _host.Bounds.Height;
+        var geometry = new StreamGeometry();
+        using (var ctx = geometry.Open())
+        {
+            for (double y = DotSpacing / 2; y < h; y += DotSpacing)
+            {
+                for (double x = DotSpacing / 2; x < w; x += DotSpacing)
+                {
+                    ctx.BeginFigure(new Point(x - 1, y - 1), isFilled: true);
+                    ctx.LineTo(new Point(x + 1, y - 1));
+                    ctx.LineTo(new Point(x + 1, y + 1));
+                    ctx.LineTo(new Point(x - 1, y + 1));
+                    ctx.EndFigure(isClosed: true);
+                }
+            }
+        }
+        _dots.Data = geometry;
+    }
+
+    private void Redraw()
+    {
+        _canvas.Children.Clear();
+        _tiles.Clear();
+        _placeholder.IsVisible = _screens.Count == 0;
+
+        // 选中项最后绘制，保证粗边框不被相邻显示器遮住
+        foreach (var s in _screens.OrderBy(s => s.Id == _selected ? 1 : 0))
+        {
+            var tile = CreateTile(s);
+            _tiles[s.Id] = tile;
+            _canvas.Children.Add(tile);
+            PlaceTile(tile, s.X, s.Y);
+        }
+    }
+
+    private void PlaceTile(Control tile, double x, double y)
+    {
+        var p = _transform.ToCanvas(x, y);
+        Canvas.SetLeft(tile, p.X);
+        Canvas.SetTop(tile, p.Y);
+    }
+
+    private Control CreateTile(ScreenModel s)
+    {
+        bool selected = s.Id == _selected;
+        var (border, borderSelected, fill) = ToneColors(s.Tone);
+        double scale = _transform.Scale;
+        double w = Math.Max(s.W * scale, 6), h = Math.Max(s.H * scale, 6);
+        double size = Math.Min(w, h);
+
+        // 原版用带边框的 Grid；Avalonia 的 Grid 没有边框属性，改为 Border 包一层 Grid（子元素同样位于边框内侧）
+        var content = new Grid();
+        var tile = new Border
+        {
+            Width = w,
+            Height = h,
+            CornerRadius = new CornerRadius(Math.Min(6, size / 6)),
+            Background = new SolidColorBrush(fill),
+            BorderBrush = new SolidColorBrush(selected ? borderSelected : border),
+            BorderThickness = new Thickness(selected ? 3 : 1.5),
+            Cursor = s.Locked ? HandCursor : MoveCursor,
+            Child = content
+        };
+
+        var stack = new StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Spacing = 1,
+            IsHitTestVisible = false
+        };
+        double maxTextWidth = Math.Max(w - 12, 10);
+        if (!string.IsNullOrEmpty(s.Number) && size >= 22)
+        {
+            stack.Children.Add(Text(s.Number, Math.Clamp(size * 0.26, 11, 38), FontWeight.Bold, TextPrimary, maxTextWidth));
+        }
+        if (!string.IsNullOrEmpty(s.Title) && h >= 64 && w >= 70)
+        {
+            stack.Children.Add(Text(s.Title, Math.Clamp(size * 0.105, 10.5, 17), FontWeight.Normal, TextPrimary, maxTextWidth));
+        }
+        if (!string.IsNullOrEmpty(s.Subtitle) && h >= 92 && w >= 90)
+        {
+            stack.Children.Add(Text(s.Subtitle, Math.Clamp(size * 0.08, 9.5, 13), FontWeight.Normal, TextSecondary, maxTextWidth));
+        }
+        content.Children.Add(stack);
+
+        if (s.Active && size >= 48)
+        {
+            var cursor = CreateCursorGlyph(Math.Clamp(size * 0.13, 12, 26));
+            cursor.HorizontalAlignment = HorizontalAlignment.Left;
+            cursor.VerticalAlignment = VerticalAlignment.Top;
+            cursor.Margin = new Thickness(Math.Min(w * 0.7, w - 24), Math.Min(h * 0.72, h - 28), 0, 0);
+            content.Children.Add(cursor);
+        }
+
+        tile.PointerPressed += (_, e) => OnPointerPressed(tile, s, e);
+        tile.PointerMoved += (_, e) => OnPointerMoved(e);
+        tile.PointerReleased += (_, e) => OnPointerReleased(tile, e.Pointer, e);
+        tile.PointerCaptureLost += (_, e) => OnPointerReleased(tile, e.Pointer, e);
+        return tile;
+    }
+
+    private Cursor MoveCursor => _moveCursor ??= new Cursor(StandardCursorType.SizeAll);
+
+    private Cursor HandCursor => _handCursor ??= new Cursor(StandardCursorType.Hand);
+
+    private static TextBlock Text(string text, double size, FontWeight weight, Color color, double maxWidth) => new()
+    {
+        Text = text,
+        FontSize = size,
+        FontWeight = weight,
+        Foreground = new SolidColorBrush(color),
+        HorizontalAlignment = HorizontalAlignment.Center,
+        TextAlignment = TextAlignment.Center,
+        TextTrimming = TextTrimming.CharacterEllipsis,
+        MaxWidth = maxWidth,
+        IsHitTestVisible = false
+    };
+
+    private static Path CreateCursorGlyph(double height)
+    {
+        // 标准箭头光标轮廓（以 20 为高度绘制后缩放）
+        double k = height / 20;
+        var geometry = new StreamGeometry();
+        using (var ctx = geometry.Open())
+        {
+            ctx.BeginFigure(new Point(0, 0), isFilled: true);
+            foreach (var (x, y) in new[] { (0.0, 17.0), (4.6, 13.2), (7.6, 19.6), (10.4, 18.4), (7.5, 12.1), (13.0, 12.1) })
+            {
+                ctx.LineTo(new Point(x * k, y * k));
+            }
+            ctx.EndFigure(isClosed: true);
+        }
+        return new Path
+        {
+            Data = geometry,
+            Fill = new SolidColorBrush(Color.FromArgb(255, 245, 245, 245)),
+            Stroke = new SolidColorBrush(Color.FromArgb(255, 20, 20, 24)),
+            StrokeThickness = 1.2,
+            IsHitTestVisible = false
+        };
+    }
+
+    private static (Color Border, Color BorderSelected, Color Fill) ToneColors(string tone) => tone switch
+    {
+        "self" => (Color.FromArgb(255, 59, 130, 246), Color.FromArgb(255, 96, 165, 250), Color.FromArgb(255, 36, 48, 74)),
+        "offline" => (Color.FromArgb(255, 82, 86, 96), Color.FromArgb(255, 156, 163, 175), Color.FromArgb(255, 40, 41, 46)),
+        _ => (Color.FromArgb(255, 20, 160, 140), Color.FromArgb(255, 45, 212, 191), Color.FromArgb(255, 30, 56, 54))
+    };
+
+    // ---------------- 拖动 ----------------
+
+    private void OnPointerPressed(Control tile, ScreenModel s, PointerPressedEventArgs e)
+    {
+        var point = e.GetCurrentPoint(_host);
+        if (!point.Properties.IsLeftButtonPressed || _drag is not null) return;
+        e.Pointer.Capture(tile);
+        _drag = new DragState
+        {
+            ScreenId = s.Id,
+            Group = s.Group,
+            Start = point.Position,
+            Movable = !s.Locked
+        };
+        e.Handled = true;
+    }
+
+    private void OnPointerMoved(PointerEventArgs e)
+    {
+        if (_drag is null || !_drag.Movable) return;
+        var p = e.GetPosition(_host);
+        double px = p.X - _drag.Start.X, py = p.Y - _drag.Start.Y;
+        if (!_drag.Moving)
+        {
+            if (Math.Abs(px) < DragStartPixels && Math.Abs(py) < DragStartPixels) return;
+            _drag.Moving = true;
+        }
+
+        var (mine, others) = Split(_drag.Group);
+        var (ldx, ldy) = _transform.ToLayoutDelta(px, py);
+        var (dx, dy) = ScreenLayoutMath.Constrain(mine, others, ldx, ldy, _transform.Scale);
+        if (ScreenLayoutMath.Overlaps(mine, others, dx, dy))
+        {
+            (dx, dy) = (_drag.Dx, _drag.Dy);
+        }
+        _drag.Dx = dx;
+        _drag.Dy = dy;
+        foreach (var s in _screens.Where(s => s.Group == _drag.Group))
+        {
+            if (_tiles.TryGetValue(s.Id, out var tile)) PlaceTile(tile, s.X + dx, s.Y + dy);
+        }
+        e.Handled = true;
+    }
+
+    private void OnPointerReleased(Control tile, IPointer pointer, RoutedEventArgs e)
+    {
+        var drag = _drag;
+        if (drag is null) return;
+        _drag = null;
+        // 先清空拖动状态再释放捕获：释放触发的 PointerCaptureLost 会直接返回
+        if (ReferenceEquals(pointer.Captured, tile)) pointer.Capture(null);
+        _pending = null;
+        e.Handled = true;
+
+        if (!drag.Moving)
+        {
+            if (_selected != drag.ScreenId)
+            {
+                _selected = drag.ScreenId;
+                Redraw();
+            }
+            _ = _raise("select", JsonSerializer.SerializeToElement(drag.ScreenId));
+            return;
+        }
+
+        var (mine, others) = Split(drag.Group);
+        var (dx, dy) = ScreenLayoutMath.Attach(mine, others, drag.Dx, drag.Dy);
+        if (ScreenLayoutMath.Overlaps(mine, others, dx, dy)) (dx, dy) = (drag.Dx, drag.Dy);
+        foreach (var s in _screens.Where(s => s.Group == drag.Group))
+        {
+            s.X += dx;
+            s.Y += dy;
+        }
+        _selected = drag.ScreenId;
+        _lastRaw = null;
+        Fit();
+        Redraw();
+
+        if (Math.Abs(dx) > 0.01 || Math.Abs(dy) > 0.01)
+        {
+            _ = _raise("move", JsonSerializer.SerializeToElement(new { group = drag.Group, dx = Math.Round(dx, 2), dy = Math.Round(dy, 2) }));
+        }
+        else
+        {
+            _ = _raise("select", JsonSerializer.SerializeToElement(drag.ScreenId));
+        }
+    }
+
+    private (List<ScreenLayoutBox> Mine, List<ScreenLayoutBox> Others) Split(string group) =>
+        (_screens.Where(s => s.Group == group).Select(s => s.Box).ToList(),
+         _screens.Where(s => s.Group != group).Select(s => s.Box).ToList());
+
+    private sealed class ScreenModel
+    {
+        public string Id { get; set; } = string.Empty;
+        public string Group { get; set; } = string.Empty;
+        public string Number { get; set; } = string.Empty;
+        public string Title { get; set; } = string.Empty;
+        public string Subtitle { get; set; } = string.Empty;
+        public string Tone { get; set; } = string.Empty;
+        public double X { get; set; }
+        public double Y { get; set; }
+        public double W { get; set; }
+        public double H { get; set; }
+        public bool Active { get; set; }
+        public bool Locked { get; set; }
+
+        public ScreenLayoutBox Box => new(X, Y, W, H);
+    }
+
+    private sealed class DragState
+    {
+        public string ScreenId { get; init; } = string.Empty;
+        public string Group { get; init; } = string.Empty;
+        public Point Start { get; init; }
+        public bool Movable { get; init; }
+        public bool Moving { get; set; }
+        public double Dx { get; set; }
+        public double Dy { get; set; }
+    }
+}
+
+/// <summary>屏幕排列中的一个矩形（布局单位）。</summary>
+internal readonly record struct ScreenLayoutBox(double X, double Y, double W, double H);
+
+/// <summary>屏幕排列的视图变换：画布坐标 = 偏移 + 布局坐标 × 比例。</summary>
+internal readonly record struct ScreenLayoutTransform(double Scale, double OffsetX, double OffsetY)
+{
+    /// <summary>布局坐标 → 画布坐标（与设备无关的像素）。</summary>
+    public Point ToCanvas(double x, double y) => new(OffsetX + x * Scale, OffsetY + y * Scale);
+
+    /// <summary>画布坐标 → 布局坐标。</summary>
+    public (double X, double Y) ToLayout(Point canvas) => ((canvas.X - OffsetX) / Scale, (canvas.Y - OffsetY) / Scale);
+
+    /// <summary>画布上的位移（像素）→ 布局单位的位移。</summary>
+    public (double Dx, double Dy) ToLayoutDelta(double px, double py) => (px / Scale, py / Scale);
+}
+
+/// <summary>
+/// 屏幕排列的纯计算：适配缩放、拖动吸附与推开、松手贴边、重叠与相接判定。
+/// 参数里的 mine 为正在拖动的组，others 为其余矩形；dx / dy 为该组相对原位置的位移（布局单位）。
+/// </summary>
+internal static class ScreenLayoutMath
+{
+    /// <summary>拖动时的吸附距离（画布像素）。</summary>
+    public const double SnapPixels = 10;
+
+    /// <summary>判定两条边相接的容差（布局单位）。</summary>
+    public const double Touch = 0.5;
+
+    /// <summary>适配时四周留白（像素）。</summary>
+    public const double FitPadding = 24;
+
+    /// <summary>适配时内容占可用区域的比例。</summary>
+    public const double FitRatio = 0.86;
+
+    /// <summary>把全部矩形等比缩放并居中到 width × height 的画布；画布或矩形为空时返回 null（保持原变换）。</summary>
+    public static ScreenLayoutTransform? Fit(IReadOnlyList<ScreenLayoutBox> boxes, double width, double height)
+    {
+        if (width <= 0 || height <= 0 || boxes.Count == 0) return null;
+
+        double minX = boxes.Min(s => s.X), minY = boxes.Min(s => s.Y);
+        double maxX = boxes.Max(s => s.X + s.W), maxY = boxes.Max(s => s.Y + s.H);
+        double bw = Math.Max(maxX - minX, 1), bh = Math.Max(maxY - minY, 1);
+
+        double availW = Math.Max(width - 2 * FitPadding, 40) * FitRatio;
+        double availH = Math.Max(height - 2 * FitPadding, 40) * FitRatio;
+        double scale = Math.Min(availW / bw, availH / bh);
+        return new ScreenLayoutTransform(
+            scale,
+            (width - bw * scale) / 2 - minX * scale,
+            (height - bh * scale) / 2 - minY * scale);
+    }
+
+    /// <summary>拖动中的位置修正：先轻微吸附到附近的边，再把重叠部分推开。</summary>
+    public static (double Dx, double Dy) Constrain(IReadOnlyList<ScreenLayoutBox> mine, IReadOnlyList<ScreenLayoutBox> others, double dx, double dy, double scale)
+    {
+        if (others.Count == 0) return (dx, dy);
+
+        double thr = SnapPixels / scale;
+        double? snapX = null, snapY = null;
+        foreach (var a in mine)
+        {
+            double ax = a.X + dx, ay = a.Y + dy, ar = ax + a.W, ab = ay + a.H;
+            foreach (var b in others)
+            {
+                double br = b.X + b.W, bb = b.Y + b.H;
+                bool yOverlapNear = ay < bb + thr && b.Y < ab + thr;
+                bool xOverlapNear = ax < br + thr && b.X < ar + thr;
+                bool sideBySide = Math.Abs(ax - br) < thr || Math.Abs(ar - b.X) < thr;
+                bool stacked = Math.Abs(ay - bb) < thr || Math.Abs(ab - b.Y) < thr;
+
+                if (yOverlapNear)
+                {
+                    Consider(ref snapX, br - ax, thr);
+                    Consider(ref snapX, b.X - ar, thr);
+                }
+                if (xOverlapNear)
+                {
+                    Consider(ref snapY, bb - ay, thr);
+                    Consider(ref snapY, b.Y - ab, thr);
+                }
+                if (sideBySide && yOverlapNear)
+                {
+                    Consider(ref snapY, b.Y - ay, thr);
+                    Consider(ref snapY, bb - ab, thr);
+                }
+                if (stacked && xOverlapNear)
+                {
+                    Consider(ref snapX, b.X - ax, thr);
+                    Consider(ref snapX, br - ar, thr);
+                }
+            }
+        }
+        dx += snapX ?? 0;
+        dy += snapY ?? 0;
+
+        // 把重叠推开：每次沿穿透最浅的方向移出
+        for (int iter = 0; iter < 12; iter++)
+        {
+            bool pushed = false;
+            foreach (var a in mine)
+            {
+                double ax = a.X + dx, ay = a.Y + dy, ar = ax + a.W, ab = ay + a.H;
+                foreach (var b in others)
+                {
+                    double br = b.X + b.W, bb = b.Y + b.H;
+                    if (Math.Min(ar, br) - Math.Max(ax, b.X) <= Touch || Math.Min(ab, bb) - Math.Max(ay, b.Y) <= Touch) continue;
+
+                    double right = br - ax, left = ar - b.X, down = bb - ay, up = ab - b.Y;
+                    double min = Math.Min(Math.Min(right, left), Math.Min(down, up));
+                    if (min == right) dx += right;
+                    else if (min == left) dx -= left;
+                    else if (min == down) dy += down;
+                    else dy -= up;
+                    pushed = true;
+                    break;
+                }
+                if (pushed) break;
+            }
+            if (!pushed) break;
+        }
+        return (dx, dy);
+    }
+
+    /// <summary>松手时若与其他组都不相邻，贴到移动距离最短且不重叠的一条边上。</summary>
+    public static (double Dx, double Dy) Attach(IReadOnlyList<ScreenLayoutBox> mine, IReadOnlyList<ScreenLayoutBox> others, double dx, double dy)
+    {
+        if (others.Count == 0 || Touching(mine, others, dx, dy)) return (dx, dy);
+
+        double bestCost = double.MaxValue;
+        (double, double)? best = null;
+        foreach (var a in mine)
+        {
+            double ax = a.X + dx, ay = a.Y + dy;
+            foreach (var b in others)
+            {
+                double ty = AlignInto(ay, a.H, b.Y, b.H);
+                double tx = AlignInto(ax, a.W, b.X, b.W);
+                var candidates = new[]
+                {
+                    (b.X + b.W - ax, ty),   // 放在 b 右侧
+                    (b.X - (ax + a.W), ty), // 放在 b 左侧
+                    (tx, b.Y + b.H - ay),   // 放在 b 下方
+                    (tx, b.Y - (ay + a.H))  // 放在 b 上方
+                };
+                foreach (var (cx, cy) in candidates)
+                {
+                    double cost = Math.Sqrt(cx * cx + cy * cy);
+                    if (cost < bestCost && !Overlaps(mine, others, dx + cx, dy + cy))
+                    {
+                        bestCost = cost;
+                        best = (dx + cx, dy + cy);
+                    }
+                }
+            }
+        }
+        return best ?? (dx, dy);
+    }
+
+    /// <summary>沿一个轴平移多少，能让 [start, start+len] 与 [bStart, bStart+bLen] 至少重叠两者较短者的 30%。</summary>
+    public static double AlignInto(double start, double len, double bStart, double bLen)
+    {
+        double need = Math.Min(len, bLen) * 0.3;
+        if (start + len < bStart + need) return bStart + need - (start + len);
+        if (start > bStart + bLen - need) return bStart + bLen - need - start;
+        return 0;
+    }
+
+    /// <summary>移动后的组是否与任一其他矩形有一条边相接（且相接部分有实际长度）。</summary>
+    public static bool Touching(IReadOnlyList<ScreenLayoutBox> mine, IReadOnlyList<ScreenLayoutBox> others, double dx, double dy)
+    {
+        foreach (var a in mine)
+        {
+            double ax = a.X + dx, ay = a.Y + dy, ar = ax + a.W, ab = ay + a.H;
+            foreach (var b in others)
+            {
+                double br = b.X + b.W, bb = b.Y + b.H;
+                bool yOverlap = Math.Min(ab, bb) - Math.Max(ay, b.Y) > Touch;
+                bool xOverlap = Math.Min(ar, br) - Math.Max(ax, b.X) > Touch;
+                if (yOverlap && (Math.Abs(ar - b.X) <= Touch * 2 || Math.Abs(ax - br) <= Touch * 2)) return true;
+                if (xOverlap && (Math.Abs(ab - b.Y) <= Touch * 2 || Math.Abs(ay - bb) <= Touch * 2)) return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>移动后的组是否与任一其他矩形重叠（只相接不算重叠）。</summary>
+    public static bool Overlaps(IReadOnlyList<ScreenLayoutBox> mine, IReadOnlyList<ScreenLayoutBox> others, double dx, double dy)
+    {
+        foreach (var a in mine)
+        {
+            double ax = a.X + dx, ay = a.Y + dy;
+            foreach (var b in others)
+            {
+                if (Math.Min(ax + a.W, b.X + b.W) - Math.Max(ax, b.X) > Touch &&
+                    Math.Min(ay + a.H, b.Y + b.H) - Math.Max(ay, b.Y) > Touch) return true;
+            }
+        }
+        return false;
+    }
+
+    private static void Consider(ref double? best, double delta, double threshold)
+    {
+        if (Math.Abs(delta) <= threshold && (best is null || Math.Abs(delta) < Math.Abs(best.Value))) best = delta;
+    }
+}

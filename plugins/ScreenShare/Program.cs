@@ -1,0 +1,1225 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using EasyTierExt.Contracts.Ipc;
+using EasyTierExt.Contracts.Models;
+using EasyTierExt.PluginKit;
+using ScreenShare.Platform;
+using ScreenShare.Streaming;
+
+namespace ScreenShare;
+
+internal static class Program
+{
+    private const string MainMenuId = "main";
+    private const int ThumbnailWidth = 288;
+    private const int ThumbnailHeight = 162;
+
+    private static ShareSettings Settings = new();
+    private static JsonFileStore? _store;
+    private static readonly SemaphoreSlim RendererInitLock = new(1, 1);
+    private static readonly SemaphoreSlim ThumbnailRefreshLock = new(1, 1);
+    private static readonly SemaphoreSlim CapabilityRefreshLock = new(1, 1);
+    private static readonly object ViewportStateLock = new();
+    private static EventViewportChangedParams? _lastViewportState;
+    private static readonly ConcurrentDictionary<string, string?> ThumbnailCache = new(StringComparer.Ordinal);
+
+    private static IScreenSharePlatform _platform = null!;
+    private static ScreenShareCapabilities _caps = ScreenShareCapabilities.Full;
+    private static PluginHost? _host;
+    /// <summary>已连接宿主时的 JSON-RPC 连接（viewport 等 <see cref="PluginHost"/> 没有封装的请求直接用它）。</summary>
+    private static JsonRpcPipeConnection? _ipc => _host is { IsConnected: true } host ? host.Ipc : null;
+    private static ScreenShareServer? _server;
+    private static ScreenShareClient? _client;
+    private static IVideoViewer? _viewer;
+    private static List<HostNetworkStatus> _networks = [];
+    private static List<ServicePeerInfo> _servicePeers = [];
+    private static List<CapturableWindowInfo> _capturableWindows = [];
+    private static List<CapturableMonitorInfo> _capturableMonitors = [];
+    private static bool _sharingEnabled;
+    private static volatile bool _inViewerMode;
+    private static string? _statusOverride;
+    // 观看端：宿主 viewport 信息（含 features）、画面是否已弹出到独立窗口、对方名称、上次观看失败 / 断开的原因
+    private static ViewerHostInfo? _viewerHost;
+    private static string? _viewerUnavailableReason;
+    private static readonly ViewerPopoutState Popout = new(() => _ipc is not null && _viewerHost?.SupportsPopout == true, SendPopoutRequestAsync);
+    private static string _viewerTargetName = string.Empty;
+    private static string? _viewerNotice;
+    private static int _exitingViewer;
+
+    public static async Task Main(string[] args)
+    {
+        var launch = PluginLaunchArgs.Parse(args, "screen-share");
+        _store = new JsonFileStore(launch.DataDirectory);
+        LoadSettings();
+
+        // 平台能力探测（Linux / macOS 会运行 ffmpeg）与连接宿主并行
+        _platform = ScreenSharePlatform.Current;
+        var capsTask = Task.Run(ProbeCapabilities);
+
+        // 远控键鼠、画面尺寸 / 可见性与弹出 / 收回通知按到达顺序处理：键鼠乱序会让对方按键卡住，状态乱序会让较早的状态覆盖较新的状态
+        _host = new PluginHost(launch, CreateHostEvents(), ScreenShareHostEvents.Ordered);
+        await _host.ConnectAsync();
+
+        _caps = await capsTask;
+        ApplyCapabilityConstraints();
+
+        _networks = await _host.GetNetworksAsync();
+        RefreshSourceListsMetadata();
+
+        _server = new ScreenShareServer(Settings, _platform);
+        _server.StateChanged += () =>
+        {
+            _ = PushMetaUpdateAsync();
+            _ = RefreshShareStatusUiAsync();
+        };
+        _server.CaptureTargetClosed += () => _ = HandleCaptureTargetClosedAsync();
+        _server.CaptureUnavailable += message => _ = HandleCaptureUnavailableAsync(message);
+
+        await _host.SetSchemaAsync(MainMenuId, BuildSettingsPeersSchema());
+
+        // 在发现服务中登记（所有已连接的虚拟网络）
+        await _host.RegisterDiscoveryAsync(ScreenShareServer.ControlPort, BuildMetaElement());
+
+        _servicePeers = await _host.GetServicePeersAsync();
+        await RefreshPeersTableAsync();
+
+        // 缩略图在后台拍摄，启动不必等待
+        _ = RefreshThumbnailsAndPushUiAsync(forceRefresh: false);
+
+        await _host.Exited;
+
+        if (_client is not null) await _client.DisposeAsync();
+        if (_server is not null) await _server.DisposeAsync();
+        _viewer?.Dispose();
+        await _host.DisposeAsync();
+    }
+
+    private static PluginHostEvents CreateHostEvents() => new()
+    {
+        NetworksChanged = async ev =>
+        {
+            _networks = ev.Networks;
+            if (_sharingEnabled && _server is not null)
+            {
+                StartServerOnAllNetworks();
+            }
+            await RefreshShareStatusUiAsync();
+        },
+        DiscoveryUpdated = async ev =>
+        {
+            _servicePeers = ev.ServicePeers;
+            await RefreshPeersTableAsync();
+        },
+        ViewportChanged = ev =>
+        {
+            // 按序处理（见 ScreenShareHostEvents.Ordered）：这里不等待请求响应，渲染器还没建好时在后台创建后再按最新尺寸调整
+            if (ev.MenuId == MainMenuId)
+            {
+                ApplyViewportState(ev);
+                if (_inViewerMode && ev.Visible && _viewer is null)
+                {
+                    _ = InitializeRendererForViewportAsync(ev.Width, ev.Height);
+                }
+            }
+            return Task.CompletedTask;
+        },
+        ViewportInput = ev =>
+        {
+            // shared_memory 模式：宿主转发 viewport 上的键鼠（远控时转成 mouse / key 消息，未远控时双击切换独立窗口）。
+            // 按到达顺序逐条处理（见 ScreenShareHostEvents.Ordered），转成的远控消息按同样的顺序发给对方
+            if (ev.MenuId == MainMenuId && _inViewerMode && _viewer is IViewportInputSink sink)
+            {
+                sink.HandleViewportInput(ev);
+            }
+            return Task.CompletedTask;
+        },
+        ViewportPopoutChanged = ev =>
+        {
+            // 以宿主通知为准（插件请求、用户关闭独立窗口、点“收回到页面”都会发）；按序处理，不在这里等待其他请求的响应
+            if (ev.MenuId == MainMenuId)
+            {
+                if (Popout.OnHostChanged(ev.PoppedOut, _inViewerMode))
+                {
+                    // 已经退出观看后才弹出（弹出请求在途中时退出了观看）：收回，不留下没有画面的独立窗口
+                    _ = Popout.RetractAsync();
+                }
+                _ = RefreshViewerToolbarAsync();
+            }
+            return Task.CompletedTask;
+        },
+        UiAction = HandleUiActionAsync,
+        PageOpened = ev =>
+        {
+            // 每次进入页面都重新探测平台能力（用户可能刚装好 ffmpeg / 授权），并重新列出可共享的窗口与显示器、重拍缩略图
+            if (ev.MenuId == MainMenuId)
+            {
+                _ = OnPageOpenedAsync();
+            }
+            return Task.CompletedTask;
+        }
+    };
+
+    private static async Task OnPageOpenedAsync()
+    {
+        try
+        {
+            await RefreshCapabilitiesAsync();
+        }
+        catch
+        {
+        }
+        await RefreshThumbnailsAndPushUiAsync(forceRefresh: true);
+    }
+
+    private static async Task HandleUiActionAsync(EventUiActionParams ev)
+    {
+        if (ev.MenuId != MainMenuId) return;
+
+        if (!_inViewerMode)
+        {
+            switch (ev.Key)
+            {
+                case "peers_table" when (ev.Action == "watch" || ev.Action == "control_watch") && !string.IsNullOrWhiteSpace(ev.RowId):
+                {
+                    if (!_caps.CanView) break;
+                    var target = _servicePeers.FirstOrDefault(p => $"{p.NetworkId}|{p.Ipv4}" == ev.RowId);
+                    if (target is not null && _ipc is not null)
+                    {
+                        await StartWatchingAsync(target, ev.Action == "control_watch");
+                    }
+                    break;
+                }
+                case "source_picker":
+                    await HandleSourcePickerActionAsync(ev);
+                    break;
+                case "resolution":
+                    Settings.Resolution = ResolutionPresets.Normalize(ev.Value?.GetString());
+                    SaveSettings();
+                    if (_sharingEnabled && Settings.CaptureSource == "fullscreen") StartServerOnAllNetworks();
+                    await RefreshShareStatusUiAsync();
+                    await PushMetaUpdateAsync();
+                    break;
+                case "fps":
+                    if (ev.Value?.TryGetInt32(out int fps) == true)
+                    {
+                        Settings.Fps = ShareSettings.NormalizeFps(fps);
+                    }
+                    SaveSettings();
+                    if (_sharingEnabled) StartServerOnAllNetworks();
+                    await RefreshShareStatusUiAsync();
+                    await PushMetaUpdateAsync();
+                    break;
+                case "share_audio":
+                    if (!_caps.CanShareAudio) break;
+                    Settings.ShareAudio = ev.Value?.ValueKind == JsonValueKind.True;
+                    SaveSettings();
+                    if (_sharingEnabled) StartServerOnAllNetworks();
+                    await PushMetaUpdateAsync();
+                    break;
+                case "allow_control":
+                    if (!_caps.CanBeControlled) break;
+                    Settings.AllowRemoteControl = ev.Value?.ValueKind == JsonValueKind.True;
+                    SaveSettings();
+                    if (_server is not null)
+                    {
+                        await _server.UpdateControlPolicyAsync();
+                    }
+                    await PushMetaUpdateAsync();
+                    break;
+                case "btn_toggle_share":
+                    await ToggleSharingAsync();
+                    break;
+            }
+        }
+        else
+        {
+            switch (ev.Key)
+            {
+                case "btn_mute" when _client is not null:
+                    await _client.ToggleMuteAsync();
+                    break;
+                case "btn_control" when _client is not null:
+                    await _client.ToggleControlAsync();
+                    break;
+                case "bitrate" when _client is not null:
+                    // 不乐观改值：等共享端广播 bitrate_state 后工具栏才更新
+                    if (TryGetInt(ev.Value, out int mbps))
+                    {
+                        await _client.SetBitrateAsync(mbps);
+                    }
+                    break;
+                case "btn_popout":
+                    await TogglePopoutAsync();
+                    break;
+                case "btn_disconnect":
+                    await ExitViewerModeAsync();
+                    break;
+            }
+        }
+    }
+
+    private static bool TryGetInt(JsonElement? value, out int result)
+    {
+        result = 0;
+        if (value is not { } v) return false;
+        return v.ValueKind switch
+        {
+            JsonValueKind.Number => v.TryGetInt32(out result),
+            JsonValueKind.String => int.TryParse(v.GetString(), out result),
+            _ => false
+        };
+    }
+
+    /// <summary>
+    /// 开始观看：确认宿主提供了可嵌入的画面、本机能硬解 H.265 后切到观看页并连接；任何一步失败都留在列表页并在顶部说明原因。
+    /// </summary>
+    private static async Task StartWatchingAsync(ServicePeerInfo target, bool autoRequestControl)
+    {
+        if (_ipc is null) return;
+        _viewerNotice = null;
+        await EnsureRendererInitializedAsync(800, 600, true);
+        if (_client is null || _viewer is null)
+        {
+            // 宿主没有提供可嵌入的 viewport（或本平台无法观看）
+            _viewerNotice = _viewerUnavailableReason ?? _caps.ViewHint ?? "无法打开观看画面，请稍后重试。";
+            await RebuildMainSchemaAsync();
+            return;
+        }
+
+        bool hardware;
+        try
+        {
+            hardware = await Task.Run(_viewer.SupportsHardwareDecoding);
+        }
+        catch
+        {
+            hardware = false;
+        }
+        if (!hardware)
+        {
+            _viewerNotice = ScreenShareProtocol.NoHardwareDecoderMessage;
+            await RebuildMainSchemaAsync();
+            return;
+        }
+
+        // 上次观看留下的独立窗口（如收回请求失败）先收回，弹出状态以宿主为准而不是直接假定为未弹出
+        await Popout.RetractAsync();
+        _inViewerMode = true;
+        _viewerTargetName = string.IsNullOrWhiteSpace(target.Hostname) ? target.Ipv4 : target.Hostname;
+        await _host!.SetSchemaAsync(MainMenuId, BuildViewerSchema());
+
+        var localIp = _networks.FirstOrDefault(n => n.NetworkId == target.NetworkId)?.Ipv4;
+        try
+        {
+            await _client.ConnectAsync(
+                target.Ipv4,
+                target.Port > 0 ? target.Port : ScreenShareServer.ControlPort,
+                localIp,
+                $"{target.Hostname} ({target.Ipv4})",
+                autoRequestControl,
+                verifyHardwareDecoding: false);
+        }
+        catch (ScreenShareConnectException ex)
+        {
+            _viewerNotice = ex.Message;
+            await ExitViewerModeAsync();
+        }
+        catch
+        {
+            _viewerNotice = ScreenShareProtocol.ConnectFailedMessage;
+            await ExitViewerModeAsync();
+        }
+    }
+
+    /// <summary>
+    /// 切换独立窗口（工具栏按钮、未远控时双击画面）。宿主不支持 popout 时不做任何事。
+    /// 弹出状态以 event.viewportPopoutChanged 为准、请求期间没有通知时用响应校正（见 <see cref="ViewerPopoutState"/>）。
+    /// </summary>
+    private static async Task TogglePopoutAsync()
+    {
+        if (!_inViewerMode || !Popout.IsSupported) return;
+        await Popout.ToggleAsync($"屏幕共享 - {_viewerTargetName}");
+        await RefreshViewerToolbarAsync();
+    }
+
+    /// <summary>发送 ui.setViewportPopout，返回宿主处理后的弹出状态（<see cref="Popout"/> 使用）。</summary>
+    private static async Task<bool?> SendPopoutRequestAsync(bool poppedOut, string? title)
+    {
+        var ipc = _ipc ?? throw new InvalidOperationException("尚未连接主程序。");
+        var result = await ipc.SendRequestAsync<UiSetViewportPopoutResult>(IpcMethods.UiSetViewportPopout, new UiSetViewportPopoutParams
+        {
+            MenuId = MainMenuId,
+            PoppedOut = poppedOut,
+            Title = title
+        });
+        return result?.PoppedOut;
+    }
+
+    private static async Task HandleSourcePickerActionAsync(EventUiActionParams ev)
+    {
+        switch (ev.Action)
+        {
+            case "tab":
+            {
+                string nextTab = ev.Value?.GetString() == "fullscreen" ? "fullscreen" : "window";
+                if (Settings.CaptureSource == nextTab) return;
+                if (!IsTabAvailable(nextTab)) return;
+
+                Settings.CaptureSource = nextTab;
+                _statusOverride = null;
+                RefreshSourceListsMetadata();
+                SaveSettings();
+
+                if (_sharingEnabled)
+                {
+                    if (Settings.CaptureSource == "window" && !_platform.Sources.IsValidWindow(Settings.TargetWindowId))
+                    {
+                        _sharingEnabled = false;
+                        _server?.Stop();
+                    }
+                    else
+                    {
+                        StartServerOnAllNetworks();
+                    }
+                }
+
+                await RebuildMainSchemaAsync();
+                await PushMetaUpdateAsync();
+                _ = RefreshThumbnailsAndPushUiAsync(forceRefresh: false);
+                break;
+            }
+            case "select":
+            {
+                string? cardId = ev.Value?.GetString();
+                if (string.IsNullOrWhiteSpace(cardId)) return;
+
+                _statusOverride = null;
+                if (cardId.StartsWith("win:", StringComparison.OrdinalIgnoreCase) &&
+                    long.TryParse(cardId[4..], out long windowId) &&
+                    windowId > 0)
+                {
+                    Settings.CaptureSource = "window";
+                    Settings.TargetWindowId = windowId;
+                    var matched = _capturableWindows.FirstOrDefault(w => w.Id == windowId);
+                    if (matched is not null) Settings.LastWindowTitle = matched.Title;
+                }
+                else if (cardId.StartsWith("mon:", StringComparison.OrdinalIgnoreCase) &&
+                         long.TryParse(cardId[4..], out long monitorId) &&
+                         monitorId > 0)
+                {
+                    Settings.CaptureSource = "fullscreen";
+                    Settings.TargetMonitorId = monitorId;
+                    var matched = _capturableMonitors.FirstOrDefault(m => m.Id == monitorId);
+                    if (matched is not null) Settings.TargetMonitorDevice = matched.DeviceName;
+                }
+
+                SaveSettings();
+                if (_sharingEnabled)
+                {
+                    StartServerOnAllNetworks();
+                }
+                await RefreshShareStatusUiAsync();
+                await PushMetaUpdateAsync();
+                break;
+            }
+            case "refresh":
+                _statusOverride = null;
+                await RefreshThumbnailsAndPushUiAsync(forceRefresh: true);
+                break;
+        }
+    }
+
+    private static async Task ToggleSharingAsync()
+    {
+        _statusOverride = null;
+        if (!_sharingEnabled)
+        {
+            if (!IsTabAvailable(Settings.CaptureSource))
+            {
+                _statusOverride = (Settings.CaptureSource == "window" ? _caps.WindowShareHint : _caps.ScreenShareHint)
+                                  ?? "当前系统暂不支持屏幕共享";
+                await RefreshShareStatusUiAsync();
+                return;
+            }
+
+            if (Settings.CaptureSource == "window")
+            {
+                RefreshSourceListsMetadata();
+                if (!_platform.Sources.IsValidWindow(Settings.TargetWindowId))
+                {
+                    _sharingEnabled = false;
+                    _statusOverride = "请先在左侧选择要共享的程序窗口";
+                    await RefreshShareStatusUiAsync();
+                    _ = RefreshThumbnailsAndPushUiAsync(forceRefresh: true);
+                    return;
+                }
+            }
+
+            _sharingEnabled = true;
+            StartServerOnAllNetworks();
+        }
+        else
+        {
+            _sharingEnabled = false;
+            _server?.Stop();
+        }
+
+        await RefreshShareStatusUiAsync();
+        await PushMetaUpdateAsync();
+    }
+
+    private static async Task ExitViewerModeAsync()
+    {
+        if (!_inViewerMode || Interlocked.Exchange(ref _exitingViewer, 1) == 1) return;
+        try
+        {
+            // 退出观看前先把独立窗口里的画面收回到页面。不看本地状态：弹出请求可能还在途中（通知未到），
+            // 宿主对收回请求幂等（没弹出时直接返回、不发通知），所以总是发一次；收回期间宿主才处理完在途的弹出请求时再收回一次
+            await Popout.ExitAsync(() => _inViewerMode = false);
+
+            if (_client is not null)
+            {
+                await _client.DisconnectAsync();
+            }
+            _viewer?.Resize(1, 1, false);
+
+            if (_ipc is not null)
+            {
+                await _host!.SetSchemaAsync(MainMenuId, BuildSettingsPeersSchema());
+                await RefreshPeersTableAsync();
+                _ = RefreshThumbnailsAndPushUiAsync(forceRefresh: false);
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _exitingViewer, 0);
+        }
+    }
+
+    /// <summary>对方关闭连接或解码失败：回到列表页，顶部说明原因。</summary>
+    private static async Task OnClientDisconnectedAsync(string reason)
+    {
+        if (!_inViewerMode) return;
+        _viewerNotice = $"{DateTime.Now:HH:mm} {reason}";
+        await ExitViewerModeAsync();
+    }
+
+    /// <summary>
+    /// 记下宿主最近一次给出的画面尺寸 / 可见性并交给渲染器（<paramref name="ev"/> 为 null 时只重新应用最近一次的）。
+    /// 在锁内读取“最近一次”再应用：后台创建渲染器后的补应用不会用旧尺寸覆盖期间按序到达的新尺寸。
+    /// </summary>
+    private static void ApplyViewportState(EventViewportChangedParams? ev = null)
+    {
+        lock (ViewportStateLock)
+        {
+            if (ev is not null) _lastViewportState = ev;
+            if (_lastViewportState is not { } latest) return;
+            _viewer?.Resize(latest.Width, latest.Height, _inViewerMode && latest.Visible);
+        }
+    }
+
+    private static async Task InitializeRendererForViewportAsync(int width, int height)
+    {
+        await EnsureRendererInitializedAsync(width, height, true);
+        ApplyViewportState();
+    }
+
+    private static async Task EnsureRendererInitializedAsync(int width, int height, bool visible)
+    {
+        if (_viewer is not null || _ipc is null) return;
+        await RendererInitLock.WaitAsync();
+        try
+        {
+            if (_viewer is not null) return;
+            var vpHost = await _ipc.SendRequestAsync<UiGetViewportHostResult>(
+                IpcMethods.UiGetViewportHost,
+                new UiGetViewportHostParams { MenuId = MainMenuId });
+            if (vpHost is null) return;
+
+            // Windows 宿主为 hwnd 模式（D3D11 子窗口嵌入）；Linux / macOS 宿主为 shared_memory 模式（共享内存帧 + 宿主绘制）
+            var host = ViewerHostInfo.From(vpHost, width, height, visible);
+            _viewerHost = host;
+            var viewer = _platform.CreateViewer(host, new IpcViewportChannel(_ipc, MainMenuId));
+            if (viewer is null)
+            {
+                _viewerUnavailableReason = OperatingSystem.IsWindows() && host.IsSharedMemory
+                    ? "当前主程序以共享内存方式显示画面，Windows 版屏幕共享只支持嵌入窗口方式，无法观看。"
+                    : null;
+                return;
+            }
+
+            _viewer = viewer;
+            _client = new ScreenShareClient(viewer, _platform.CreateAudioPlayer());
+            _client.StateChanged += () => _ = RefreshViewerToolbarAsync();
+            _client.Disconnected += reason => _ = OnClientDisconnectedAsync(reason);
+            if (host.SupportsPopout)
+            {
+                // 呈现面只在未远控时触发（远控时双击照常发给对方）
+                viewer.DoubleClicked += () => _ = TogglePopoutAsync();
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            RendererInitLock.Release();
+        }
+    }
+
+    private static void StartServerOnAllNetworks()
+    {
+        if (_server is null) return;
+        var ips = _networks
+            .Where(n => n.Running && !string.IsNullOrWhiteSpace(n.Ipv4))
+            .Select(n => n.Ipv4)
+            .ToList();
+        _server.Start(ips);
+    }
+
+    private static async Task PushMetaUpdateAsync()
+    {
+        if (_host is not { IsConnected: true }) return;
+        await _host.UpdateDiscoveryMetaAsync(BuildMetaElement());
+    }
+
+    private static async Task HandleCaptureTargetClosedAsync()
+    {
+        _sharingEnabled = false;
+        _statusOverride = "共享窗口已关闭，已自动停止共享";
+        RefreshSourceListsMetadata();
+        await RebuildMainSchemaAsync();
+        await PushMetaUpdateAsync();
+        _ = RefreshThumbnailsAndPushUiAsync(forceRefresh: true);
+    }
+
+    /// <summary>平台无法采集 / 编码（如缺少 ffmpeg、显示服务器不允许采集）：停止共享并在状态里说明原因。</summary>
+    private static async Task HandleCaptureUnavailableAsync(string message)
+    {
+        _sharingEnabled = false;
+        _statusOverride = $"已停止共享：{message}";
+        await RebuildMainSchemaAsync();
+        await PushMetaUpdateAsync();
+    }
+
+    private static ScreenShareCapabilities ProbeCapabilities()
+    {
+        try
+        {
+            return _platform.GetCapabilities();
+        }
+        catch (Exception ex)
+        {
+            return ScreenShareCapabilities.Unsupported("屏幕共享不可用", $"检测系统能力失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>重新探测平台能力，有变化时重建界面并更新发现元数据。</summary>
+    private static async Task RefreshCapabilitiesAsync()
+    {
+        await CapabilityRefreshLock.WaitAsync();
+        try
+        {
+            var latest = await Task.Run(ProbeCapabilities);
+            if (latest.Equals(_caps)) return;
+            _caps = latest;
+            ApplyCapabilityConstraints();
+            RefreshSourceListsMetadata();
+            await RebuildMainSchemaAsync();
+            await PushMetaUpdateAsync();
+        }
+        finally
+        {
+            CapabilityRefreshLock.Release();
+        }
+    }
+
+    /// <summary>能力不足时修正设置：不能共享窗口就切到屏幕，不能被控就关闭“允许远控”。</summary>
+    private static void ApplyCapabilityConstraints()
+    {
+        if (Settings.CaptureSource == "window" && !_caps.CanShareWindow && _caps.CanShareScreen)
+        {
+            Settings.CaptureSource = "fullscreen";
+        }
+        else if (Settings.CaptureSource == "fullscreen" && !_caps.CanShareScreen && _caps.CanShareWindow)
+        {
+            Settings.CaptureSource = "window";
+        }
+
+        if (!_caps.CanBeControlled && Settings.AllowRemoteControl)
+        {
+            Settings.AllowRemoteControl = false;
+            _ = _server?.UpdateControlPolicyAsync();
+        }
+    }
+
+    /// <summary>页签对应的共享方式当前是否可用。两种都不可用时都算“可选”，只是无法开始共享。</summary>
+    private static bool IsTabAvailable(string tab)
+    {
+        if (!_caps.CanShare) return false;
+        return tab == "fullscreen" ? _caps.CanShareScreen : _caps.CanShareWindow;
+    }
+
+    /// <summary>实际共享声音：用户开启且平台支持。</summary>
+    private static bool EffectiveShareAudio => Settings.ShareAudio && _caps.CanShareAudio;
+
+    private static void RefreshSourceListsMetadata()
+    {
+        _capturableWindows = _caps.CanShareWindow ? [.. _platform.Sources.GetWindows()] : [];
+        if (_capturableWindows.Count == 0)
+        {
+            Settings.TargetWindowId = 0;
+        }
+        else
+        {
+            var byId = Settings.TargetWindowId != 0
+                ? _capturableWindows.FirstOrDefault(w => w.Id == Settings.TargetWindowId)
+                : null;
+            if (byId is not null)
+            {
+                Settings.LastWindowTitle = byId.Title;
+            }
+            else
+            {
+                var byTitle = !string.IsNullOrWhiteSpace(Settings.LastWindowTitle)
+                    ? _capturableWindows.FirstOrDefault(w => string.Equals(w.Title, Settings.LastWindowTitle, StringComparison.OrdinalIgnoreCase))
+                    : null;
+                var chosen = byTitle ?? _capturableWindows[0];
+                Settings.TargetWindowId = chosen.Id;
+                Settings.LastWindowTitle = chosen.Title;
+            }
+        }
+
+        _capturableMonitors = _caps.CanShareScreen ? [.. _platform.Sources.GetMonitors()] : [];
+        if (_capturableMonitors.Count == 0)
+        {
+            Settings.TargetMonitorId = 0;
+        }
+        else
+        {
+            var byHandle = Settings.TargetMonitorId != 0
+                ? _capturableMonitors.FirstOrDefault(m => m.Id == Settings.TargetMonitorId)
+                : null;
+            var byDevice = byHandle ?? (!string.IsNullOrWhiteSpace(Settings.TargetMonitorDevice)
+                ? _capturableMonitors.FirstOrDefault(m => string.Equals(m.DeviceName, Settings.TargetMonitorDevice, StringComparison.OrdinalIgnoreCase))
+                : null);
+            var chosenMon = byDevice ?? _capturableMonitors[0];
+            Settings.TargetMonitorId = chosenMon.Id;
+            Settings.TargetMonitorDevice = chosenMon.DeviceName;
+        }
+    }
+
+    private static async Task RefreshThumbnailsAndPushUiAsync(bool forceRefresh)
+    {
+        if (_ipc is null || _inViewerMode) return;
+        await ThumbnailRefreshLock.WaitAsync();
+        try
+        {
+            if (forceRefresh)
+            {
+                ThumbnailCache.Clear();
+            }
+
+            RefreshSourceListsMetadata();
+
+            if (Settings.CaptureSource == "window")
+            {
+                var snapshot = _capturableWindows.Take(16).ToList();
+                foreach (var w in snapshot)
+                {
+                    string key = $"win:{w.Id}";
+                    if (!forceRefresh && ThumbnailCache.ContainsKey(key)) continue;
+                    ThumbnailCache[key] = await _platform.Sources.CaptureWindowThumbnailAsync(w.Id, ThumbnailWidth, ThumbnailHeight);
+                }
+            }
+            else
+            {
+                foreach (var m in _capturableMonitors)
+                {
+                    string key = $"mon:{m.Id}";
+                    if (!forceRefresh && ThumbnailCache.ContainsKey(key)) continue;
+                    ThumbnailCache[key] = await _platform.Sources.CaptureMonitorThumbnailAsync(m, ThumbnailWidth, ThumbnailHeight);
+                }
+            }
+
+            if (_ipc is null || _inViewerMode) return;
+            await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
+            {
+                MenuId = MainMenuId,
+                Values = new Dictionary<string, JsonElement>
+                {
+                    ["source_picker"] = JsonSerializer.SerializeToElement(new UiSourcePickerState
+                    {
+                        ActiveTab = Settings.CaptureSource,
+                        SelectedId = SelectedSourceCardId(),
+                        Cards = BuildCurrentSourceCards()
+                    })
+                }
+            });
+        }
+        catch
+        {
+        }
+        finally
+        {
+            ThumbnailRefreshLock.Release();
+        }
+    }
+
+    private static string SelectedSourceCardId() => Settings.CaptureSource == "fullscreen"
+        ? $"mon:{Settings.TargetMonitorId}"
+        : $"win:{Settings.TargetWindowId}";
+
+    private static List<UiSourceCard> BuildCurrentSourceCards()
+    {
+        if (Settings.CaptureSource == "fullscreen")
+        {
+            return _capturableMonitors.Select(m =>
+            {
+                string id = $"mon:{m.Id}";
+                ThumbnailCache.TryGetValue(id, out var thumb);
+                return new UiSourceCard
+                {
+                    Id = id,
+                    Title = m.DisplayLabel,
+                    Subtitle = m.DeviceName,
+                    ThumbnailBase64 = thumb
+                };
+            }).ToList();
+        }
+
+        return _capturableWindows.Take(16).Select(w =>
+        {
+            string id = $"win:{w.Id}";
+            ThumbnailCache.TryGetValue(id, out var thumb);
+            return new UiSourceCard
+            {
+                Id = id,
+                Title = w.Title,
+                Subtitle = $"进程: {w.ProcessName}",
+                ThumbnailBase64 = thumb
+            };
+        }).ToList();
+    }
+
+    private static JsonElement BuildMetaElement()
+    {
+        var spec = Settings.CaptureSource == "window"
+            ? $"程序@{Settings.Fps}"
+            : $"{(Settings.Resolution == "original" ? "原画" : Settings.Resolution)}@{Settings.Fps}";
+        return JsonSerializer.SerializeToElement(new
+        {
+            sharing = _sharingEnabled,
+            spec,
+            audio = EffectiveShareAudio,
+            control = Settings.AllowRemoteControl,
+            viewers = _server?.ActiveViewerCount ?? 0
+        });
+    }
+
+    private static string BuildShareStatusText()
+    {
+        if (!string.IsNullOrWhiteSpace(_statusOverride))
+        {
+            return _statusOverride!;
+        }
+
+        int runningNets = _networks.Count(n => n.Running);
+        if (_sharingEnabled)
+        {
+            int viewers = _server?.ActiveViewerCount ?? 0;
+            var encoder = viewers > 0 ? _server?.CurrentEncoder : null;
+            return ScreenShareUi.SharingStatus(runningNets, encoder, Settings.Fps, _server?.BitrateMbps ?? VideoBitrates.Default, viewers);
+        }
+
+        if (!IsTabAvailable(Settings.CaptureSource))
+        {
+            string hint = (Settings.CaptureSource == "window" ? _caps.WindowShareHint : _caps.ScreenShareHint) ?? "当前系统暂不支持屏幕共享";
+            return $"暂不可用 · {hint}";
+        }
+
+        return runningNets > 0
+            ? $"未开启 · 就绪（生效到全部 {runningNets} 个在线网络）"
+            : "未开启 · 暂无在线虚拟网络";
+    }
+
+    /// <summary>开始共享按钮是否禁用（当前页签的共享方式不可用且未在共享）。</summary>
+    private static bool ToggleShareDisabled => !_sharingEnabled && !IsTabAvailable(Settings.CaptureSource);
+
+    private static async Task RefreshShareStatusUiAsync()
+    {
+        if (_ipc is null || _inViewerMode) return;
+        // 按钮状态：Windows 上始终可用，保持 1.x 的 {label, danger}；不可用时才附带 disabled
+        object button = ToggleShareDisabled
+            ? new { label = _sharingEnabled ? "停止共享" : "开始共享", danger = _sharingEnabled, disabled = true }
+            : new { label = _sharingEnabled ? "停止共享" : "开始共享", danger = _sharingEnabled };
+        await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
+        {
+            MenuId = MainMenuId,
+            Values = new Dictionary<string, JsonElement>
+            {
+                ["share_status"] = JsonSerializer.SerializeToElement(BuildShareStatusText()),
+                ["btn_toggle_share"] = JsonSerializer.SerializeToElement(button)
+            }
+        });
+    }
+
+    private static async Task RefreshPeersTableAsync()
+    {
+        if (_ipc is null || _inViewerMode) return;
+        var rows = new List<Dictionary<string, JsonElement>>();
+        foreach (var p in _servicePeers)
+        {
+            bool sharing = p.Meta.ValueKind == JsonValueKind.Object &&
+                           p.Meta.TryGetProperty("sharing", out var sh) &&
+                           sh.ValueKind == JsonValueKind.True;
+            string spec = p.Meta.ValueKind == JsonValueKind.Object &&
+                          p.Meta.TryGetProperty("spec", out var sp) ? sp.GetString() ?? "-" : "-";
+            bool ctrl = p.Meta.ValueKind == JsonValueKind.Object &&
+                        p.Meta.TryGetProperty("control", out var ct) &&
+                        ct.ValueKind == JsonValueKind.True;
+            // 本机无法观看（如缺少 ffmpeg）时不显示“观看 / 远控”按钮，原因见页面顶部提示
+            bool watchable = sharing && _caps.CanView;
+
+            rows.Add(new Dictionary<string, JsonElement>
+            {
+                ["row_id"] = JsonSerializer.SerializeToElement($"{p.NetworkId}|{p.Ipv4}"),
+                ["network_name"] = JsonSerializer.SerializeToElement(p.NetworkName),
+                ["hostname"] = JsonSerializer.SerializeToElement(p.Hostname),
+                ["ipv4"] = JsonSerializer.SerializeToElement(p.Ipv4),
+                ["route_type"] = JsonSerializer.SerializeToElement(p.RouteType.ToUpperInvariant()),
+                ["latency_ms"] = JsonSerializer.SerializeToElement(p.LatencyMs),
+                ["spec"] = JsonSerializer.SerializeToElement(sharing ? spec : "未开启共享"),
+                ["control"] = JsonSerializer.SerializeToElement(ctrl ? "已开启被控" : "未开启被控"),
+                ["sharing_state"] = JsonSerializer.SerializeToElement(watchable),
+                ["can_control"] = JsonSerializer.SerializeToElement(watchable && ctrl)
+            });
+        }
+
+        await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
+        {
+            MenuId = MainMenuId,
+            Values = new Dictionary<string, JsonElement>
+            {
+                ["peers_table"] = JsonSerializer.SerializeToElement(rows)
+            }
+        });
+    }
+
+    private static async Task RebuildMainSchemaAsync()
+    {
+        if (_ipc is null || _inViewerMode) return;
+        await _host!.SetSchemaAsync(MainMenuId, BuildSettingsPeersSchema());
+        await RefreshPeersTableAsync();
+    }
+
+    private static async Task RefreshViewerToolbarAsync()
+    {
+        if (_ipc is null || _client is null || !_inViewerMode) return;
+        string ctrlLabel = !_client.RemoteAllowsControl
+            ? "对方未开启被控"
+            : (_client.IsControlling ? "释放远控 (Ctrl+Alt+Esc)" : "申请远控");
+
+        var values = new Dictionary<string, JsonElement>
+        {
+            ["viewer_status"] = JsonSerializer.SerializeToElement(_client.RemoteLabel),
+            ["bitrate"] = JsonSerializer.SerializeToElement(_client.BitrateMbps),
+            ["btn_mute"] = JsonSerializer.SerializeToElement(_client.IsMuted ? "取消静音" : "静音"),
+            ["btn_control"] = JsonSerializer.SerializeToElement(new
+            {
+                label = ctrlLabel,
+                disabled = !_client.RemoteAllowsControl
+            })
+        };
+        if (_viewerHost?.SupportsPopout == true)
+        {
+            values["btn_popout"] = JsonSerializer.SerializeToElement(ScreenShareUi.PopoutButtonLabel(Popout.PoppedOut));
+        }
+
+        try
+        {
+            await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
+            {
+                MenuId = MainMenuId,
+                Values = values
+            });
+        }
+        catch
+        {
+        }
+    }
+
+    private static UiPageSchema BuildSettingsPeersSchema()
+    {
+        var rightItems = new List<UiItem>();
+
+        if (Settings.CaptureSource == "fullscreen")
+        {
+            rightItems.Add(new UiItem
+            {
+                Key = "resolution",
+                Type = "select",
+                Column = "right",
+                Stacked = true,
+                Label = "分辨率",
+                Value = JsonSerializer.SerializeToElement(ResolutionPresets.Normalize(Settings.Resolution)),
+                Options = ResolutionPresets.All.Select(r => new UiSelectOption
+                {
+                    Label = r.Label,
+                    Value = JsonSerializer.SerializeToElement(r.Key)
+                }).ToList()
+            });
+        }
+
+        rightItems.Add(new UiItem
+        {
+            Key = "fps",
+            Type = "segmented",
+            Column = "right",
+            Stacked = true,
+            Label = "帧率",
+            Value = JsonSerializer.SerializeToElement(ShareSettings.NormalizeFps(Settings.Fps)),
+            Options =
+            [
+                new() { Label = "15 FPS", Value = JsonSerializer.SerializeToElement(15) },
+                new() { Label = "30 FPS", Value = JsonSerializer.SerializeToElement(30) },
+                new() { Label = "60 FPS", Value = JsonSerializer.SerializeToElement(60) }
+            ]
+        });
+
+        rightItems.Add(new UiItem
+        {
+            Key = "share_audio",
+            Type = "switch",
+            Column = "right",
+            Label = "共享声音",
+            Subtitle = _caps.CanShareAudio ? null : _caps.AudioHint,
+            Disabled = !_caps.CanShareAudio,
+            Value = JsonSerializer.SerializeToElement(EffectiveShareAudio)
+        });
+
+        rightItems.Add(new UiItem
+        {
+            Key = "allow_control",
+            Type = "switch",
+            Column = "right",
+            Label = "允许远控",
+            Subtitle = _caps.CanBeControlled ? null : _caps.RemoteControlHint,
+            Disabled = !_caps.CanBeControlled,
+            Value = JsonSerializer.SerializeToElement(Settings.AllowRemoteControl)
+        });
+
+        // 能力提示：分别说明能否共享（H.265 硬件编码）与能否观看（H.265 硬件解码）
+        rightItems.Add(new UiItem
+        {
+            Key = "capabilities",
+            Type = "key_value",
+            Column = "right",
+            Label = "本机能力",
+            Value = JsonSerializer.SerializeToElement(ScreenShareUi.CapabilityEntries(_caps))
+        });
+
+        rightItems.Add(new UiItem
+        {
+            Key = "share_status",
+            Type = "status",
+            Column = "right",
+            Label = "当前状态",
+            Value = JsonSerializer.SerializeToElement(BuildShareStatusText())
+        });
+
+        rightItems.Add(new UiItem
+        {
+            Key = "btn_toggle_share",
+            Type = "button",
+            Column = "right",
+            Primary = true,
+            Danger = _sharingEnabled,
+            Disabled = ToggleShareDisabled,
+            Label = _sharingEnabled ? "停止共享" : "开始共享"
+        });
+
+        var shareItems = new List<UiItem>
+        {
+            new()
+            {
+                Key = "source_picker",
+                Type = "source_picker",
+                Column = "left",
+                ActiveTab = Settings.CaptureSource,
+                Value = JsonSerializer.SerializeToElement(SelectedSourceCardId()),
+                Tabs = BuildSourceTabs(),
+                Cards = BuildCurrentSourceCards()
+            }
+        };
+        shareItems.AddRange(rightItems);
+
+        var sections = new List<UiSection>();
+        if (!string.IsNullOrWhiteSpace(_viewerNotice))
+        {
+            // 上次观看失败 / 断开的原因（再次观看时清除）
+            sections.Add(new UiSection
+            {
+                Id = "viewer_notice",
+                Title = "观看提示",
+                Items =
+                [
+                    new UiItem
+                    {
+                        Key = "viewer_notice_alert",
+                        Type = "alert",
+                        Label = "无法继续观看",
+                        Severity = NoticeSeverity.Warning,
+                        Value = JsonSerializer.SerializeToElement(_viewerNotice)
+                    }
+                ]
+            });
+        }
+        if (_caps.Notices.Count > 0)
+        {
+            // 平台限制（缺少 ffmpeg、Wayland、未授权等）放在最上方；Windows 上没有
+            sections.Add(new UiSection
+            {
+                Id = "platform_notices",
+                Title = $"{_platform.DisplayName} 提示",
+                Items = _caps.Notices.Select((n, i) => new UiItem
+                {
+                    Key = $"platform_notice_{i}",
+                    Type = "alert",
+                    Label = n.Title,
+                    Severity = n.Severity,
+                    Value = JsonSerializer.SerializeToElement(n.Message)
+                }).ToList()
+            });
+        }
+
+        sections.Add(new UiSection
+        {
+            Id = "peers",
+            Title = "组网内共享节点",
+            Items =
+            [
+                new UiItem
+                {
+                    Key = "peers_table",
+                    Type = "table",
+                    Label = "在线节点",
+                    Columns =
+                    [
+                        new() { Key = "network_name", Label = "所属网络" },
+                        new() { Key = "hostname", Label = "节点名称" },
+                        new() { Key = "ipv4", Label = "虚拟 IP" },
+                        new() { Key = "route_type", Label = "链路" },
+                        new() { Key = "latency_ms", Label = "延迟" },
+                        new() { Key = "spec", Label = "画面规格" },
+                        new() { Key = "control", Label = "被控状态" }
+                    ],
+                    RowActions =
+                    [
+                        new()
+                        {
+                            Id = "watch",
+                            Label = "观看",
+                            WhenKey = "sharing_state",
+                            WhenEquals = JsonSerializer.SerializeToElement(true)
+                        },
+                        new()
+                        {
+                            Id = "control_watch",
+                            Label = "远控",
+                            WhenKey = "can_control",
+                            WhenEquals = JsonSerializer.SerializeToElement(true)
+                        }
+                    ],
+                    Rows = []
+                }
+            ]
+        });
+
+        sections.Add(new UiSection
+        {
+            Id = "screen_share",
+            Title = "屏幕共享",
+            Layout = "split",
+            Items = shareItems
+        });
+
+        return new UiPageSchema { Sections = sections };
+    }
+
+    /// <summary>选源页签：只列出当前平台能用的共享方式；都不能用时保留两个页签（按钮禁用，顶部提示原因）。</summary>
+    private static List<UiSelectOption> BuildSourceTabs()
+    {
+        var windowTab = new UiSelectOption { Label = "程序", Value = JsonSerializer.SerializeToElement("window") };
+        var screenTab = new UiSelectOption { Label = "屏幕", Value = JsonSerializer.SerializeToElement("fullscreen") };
+        if (!_caps.CanShare || (_caps.CanShareWindow && _caps.CanShareScreen))
+        {
+            return [windowTab, screenTab];
+        }
+        return _caps.CanShareWindow ? [windowTab] : [screenTab];
+    }
+
+    private static UiPageSchema BuildViewerSchema() =>
+        ScreenShareUi.BuildViewerSchema(_viewerHost?.SupportsPopout == true, _client?.BitrateMbps ?? VideoBitrates.Default);
+
+    private static void LoadSettings()
+    {
+        var loaded = _store?.Load<ShareSettings>("settings.json");
+        if (loaded is not null)
+        {
+            loaded.Resolution = ResolutionPresets.Normalize(loaded.Resolution);
+            loaded.CaptureSource = loaded.CaptureSource == "fullscreen" ? "fullscreen" : "window";
+            loaded.Fps = ShareSettings.NormalizeFps(loaded.Fps);
+            loaded.TargetNetworkId = "__all__";
+            Settings = loaded;
+        }
+    }
+
+    private static void SaveSettings() => _store?.Save("settings.json", Settings);
+
+    /// <summary>shared_memory 模式下经 IPC 与宿主交换 viewport 帧与光标（ui.attachViewportSurface / ui.viewportFrame / ui.viewportCursor）。</summary>
+    private sealed class IpcViewportChannel(JsonRpcPipeConnection ipc, string menuId) : IViewportChannel
+    {
+        public Task AttachSurfaceAsync(string path) =>
+            ipc.SendRequestAsync<object>(IpcMethods.UiAttachViewportSurface, new UiAttachViewportSurfaceParams
+            {
+                MenuId = menuId,
+                Path = path
+            });
+
+        public void NotifyFrame(int slot, long seq, int width, int height) =>
+            SendQuietly(IpcMethods.UiViewportFrame, new UiViewportFrameParams
+            {
+                MenuId = menuId,
+                Slot = slot,
+                Seq = seq,
+                Width = width,
+                Height = height
+            });
+
+        public void SendCursor(UiViewportCursorParams cursor)
+        {
+            cursor.MenuId = menuId;
+            SendQuietly(IpcMethods.UiViewportCursor, cursor);
+        }
+
+        private void SendQuietly(string method, object payload)
+        {
+            try
+            {
+                var task = ipc.SendNotificationAsync(method, payload);
+                if (!task.IsCompleted)
+                {
+                    _ = task.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+                }
+                else
+                {
+                    _ = task.Exception;
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+}

@@ -1,0 +1,41 @@
+using System.Text.Json;
+using EasyTierExt.Contracts.Ipc;
+using EasyTierExt.Contracts.Models;
+
+namespace EasyTierExt.HostCore.Plugins;
+
+/// <summary>PluginManager 回调主窗口的接口（由界面层实现，回调可能来自任意线程）。</summary>
+public interface IHostUiBridge
+{
+    void OnPluginMenusChanged();
+    void OnPluginSchemaUpdated(string pluginId, string menuId, UiPageSchema schema);
+    void OnPluginValuesUpdated(string pluginId, string menuId, Dictionary<string, JsonElement> values);
+    void OnPluginNavigateRequested(string pluginId, string menuId);
+    Task<UiGetViewportHostResult> GetViewportHostAsync(string pluginId, string menuId);
+
+    /// <summary>shared_memory 模式：插件登记了 viewport 帧文件（ui.attachViewportSurface）。文件无效时应抛出异常。</summary>
+    Task AttachViewportSurfaceAsync(string pluginId, string menuId, string path) =>
+        Task.FromException(new NotSupportedException("当前宿主不支持 shared_memory viewport。"));
+
+    /// <summary>shared_memory 模式：插件写好了一帧（ui.viewportFrame 通知）。</summary>
+    void OnViewportFrame(string pluginId, string menuId, UiViewportFrameParams frame)
+    {
+    }
+
+    /// <summary>
+    /// ui.setViewportPopout：把 viewport 画面弹出到独立窗口（<paramref name="poppedOut"/> = true）或收回到页面，返回处理后的实际状态。
+    /// <paramref name="title"/> 已由 PluginManager 清洗（去掉控制字符、截断），可能为 null。该菜单没有 viewport 槽位时应抛出异常。
+    /// </summary>
+    Task<bool> SetViewportPopoutAsync(string pluginId, string menuId, bool poppedOut, string? title) =>
+        Task.FromException<bool>(new NotSupportedException("当前宿主不支持把画面弹出到独立窗口。"));
+
+    /// <summary>shared_memory 模式：插件更新了 viewport 光标（ui.viewportCursor 通知，参数已校验）。</summary>
+    void OnViewportCursor(string pluginId, UiViewportCursorParams cursor)
+    {
+    }
+
+    /// <summary>插件已停止或退出（可能被调用多次）：界面层应关闭该插件的独立窗口等资源，不必再通知插件。</summary>
+    void OnPluginStopped(string pluginId)
+    {
+    }
+}

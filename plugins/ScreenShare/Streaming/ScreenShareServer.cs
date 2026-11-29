@@ -1,0 +1,1076 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using ScreenShare.Media;
+using ScreenShare.Platform;
+
+namespace ScreenShare.Streaming;
+
+public static class ResolutionPresets
+{
+    public static readonly IReadOnlyList<(string Key, string Label)> All =
+    [
+        ("original", "原始分辨率"),
+        // 16:9 常见显示器 / 笔记本分辨率
+        ("3840x2160", "[16:9] 3840x2160 (4K / 2160p)"),
+        ("2560x1440", "[16:9] 2560x1440 (2K / 1440p)"),
+        ("1920x1080", "[16:9] 1920x1080 (FHD / 1080p)"),
+        ("1600x900", "[16:9] 1600x900 (HD+ / 900p)"),
+        ("1366x768", "[16:9] 1366x768 (WXGA)"),
+        ("1280x720", "[16:9] 1280x720 (HD / 720p)"),
+        // 16:10 常见笔记本 / 专业显示器分辨率
+        ("3840x2400", "[16:10] 3840x2400 (4K+ / WQUXGA)"),
+        ("3200x2000", "[16:10] 3200x2000 (3.2K)"),
+        ("2880x1800", "[16:10] 2880x1800 (2.8K)"),
+        ("2560x1600", "[16:10] 2560x1600 (2.5K / WQXGA)"),
+        ("2240x1400", "[16:10] 2240x1400 (2.2K)"),
+        ("1920x1200", "[16:10] 1920x1200 (FHD+ / WUXGA)"),
+        ("1680x1050", "[16:10] 1680x1050 (WSXGA+)"),
+        ("1440x900", "[16:10] 1440x900 (WXGA+)"),
+        ("1280x800", "[16:10] 1280x800 (WXGA)")
+    ];
+
+    public static string Normalize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "original";
+        var v = value.Trim();
+        if (string.Equals(v, "1080p", StringComparison.OrdinalIgnoreCase)) return "1920x1080";
+        if (string.Equals(v, "720p", StringComparison.OrdinalIgnoreCase)) return "1280x720";
+        foreach (var (key, _) in All)
+        {
+            if (string.Equals(key, v, StringComparison.OrdinalIgnoreCase)) return key;
+        }
+        return "original";
+    }
+
+    public static (int w, int h) ResolveTargetSize(int srcW, int srcH, string resolution, bool isWindowCapture)
+    {
+        srcW = Math.Max(64, srcW & ~1);
+        srcH = Math.Max(64, srcH & ~1);
+
+        var norm = Normalize(resolution);
+        if (isWindowCapture || norm == "original")
+        {
+            const int maxW = 3840;
+            const int maxH = 2400;
+            if (srcW > maxW || srcH > maxH)
+            {
+                double scale = Math.Min((double)maxW / srcW, (double)maxH / srcH);
+                int w = Math.Max(64, (int)Math.Round(srcW * scale) & ~1);
+                int h = Math.Max(64, (int)Math.Round(srcH * scale) & ~1);
+                return (w, h);
+            }
+            return (srcW, srcH);
+        }
+
+        var parts = norm.Split('x');
+        if (parts.Length == 2 &&
+            int.TryParse(parts[0], out int presetW) &&
+            int.TryParse(parts[1], out int presetH) &&
+            presetW >= 64 && presetH >= 64)
+        {
+            return (presetW & ~1, presetH & ~1);
+        }
+
+        return (srcW, srcH);
+    }
+}
+
+/// <summary>
+/// 共享端设置（插件数据目录下的 settings.json）。码率不在这里：每次开始共享从 8 Mbps 起，由观看端在工具栏选择；
+/// 旧版配置里的 bitrate_mbps 在读取时被忽略。
+/// </summary>
+public sealed class ShareSettings
+{
+    [JsonPropertyName("capture_source")]
+    public string CaptureSource { get; set; } = "window"; // "window" | "fullscreen"
+
+    [JsonPropertyName("capture_api")]
+    public string CaptureApi { get; set; } = "wgc"; // "wgc" | "dxgi"（仅 Windows）
+
+    [JsonPropertyName("last_window_title")]
+    public string LastWindowTitle { get; set; } = string.Empty;
+
+    /// <summary>所选窗口的平台标识（Windows HWND / X11 XID / macOS CGWindowID），不保存（每次启动按标题重新匹配）。</summary>
+    [JsonIgnore]
+    public long TargetWindowId { get; set; }
+
+    [JsonPropertyName("target_monitor_device")]
+    public string TargetMonitorDevice { get; set; } = string.Empty;
+
+    /// <summary>所选显示器的平台标识（Windows HMONITOR 等），不保存（每次启动按设备名重新匹配）。</summary>
+    [JsonIgnore]
+    public long TargetMonitorId { get; set; }
+
+    [JsonPropertyName("resolution")]
+    public string Resolution { get; set; } = "original";
+
+    [JsonPropertyName("fps")]
+    public int Fps { get; set; } = 30;
+
+    [JsonPropertyName("share_audio")]
+    public bool ShareAudio { get; set; } = true;
+
+    [JsonPropertyName("allow_control")]
+    public bool AllowRemoteControl { get; set; } = false;
+
+    [JsonPropertyName("target_network")]
+    public string TargetNetworkId { get; set; } = "__all__";
+
+    public static int NormalizeFps(int fps) => fps is 15 or 30 or 60 ? fps : 30;
+
+    /// <summary>当前设置对应的采集目标。</summary>
+    public VideoCaptureTarget ToCaptureTarget() => new(
+        string.Equals(CaptureSource, "window", StringComparison.OrdinalIgnoreCase) ? "window" : "fullscreen",
+        TargetWindowId,
+        TargetMonitorId,
+        TargetMonitorDevice ?? string.Empty,
+        CaptureApi ?? "wgc");
+}
+
+/// <summary>
+/// 共享端服务（协议 v2，见 <see cref="ScreenShareProtocol"/>）：在各虚拟网 IP 上监听 TCP 39600，接受观众、转发 H.265 视频 / Opus 音频，
+/// 处理远控权限、观看端的码率调整，并以最高 60 Hz 向观众发送光标位置与形状（使用主控端鼠标）。
+/// </summary>
+public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
+{
+    public const int ControlPort = 39600;
+    public const int MediaUdpPort = 39601;
+    private const int MaxSlicePayload = 1160;
+    private static readonly StreamGeometry DefaultGeometry = new(1920, 1080, 1920, 1080);
+
+    private readonly ShareSettings _settings;
+    private readonly IScreenSharePlatform _platform;
+    private readonly int _controlPort;
+    private readonly ConcurrentDictionary<string, TcpListener> _listeners = new();
+    private readonly ConcurrentDictionary<string, ViewerSession> _viewers = new();
+    private readonly UdpClient _udpSender = new();
+    private readonly object _controlLock = new();
+    private readonly object _bitrateLock = new();
+    private readonly ConcurrentDictionary<IPAddress, int> _pendingPerIp = new();
+    private int _connectionCount;
+
+    private CancellationTokenSource? _cts;
+    private Task? _captureTask;
+    private Thread? _cursorThread;
+    private AutoResetEvent? _cursorWake;
+    private ISystemAudioCapturer? _audioCapturer;
+    private volatile IVideoStreamer? _streamer;
+    private volatile StreamGeometry? _geometry;
+    private string? _controllerSessionId;
+    private uint _frameCounter;
+    private uint _audioSeq;
+    private int _bitrateMbps = VideoBitrates.Default;
+    private int _bitrateChanged;
+    // 每次 Start 加一：光标线程只给同一次共享的观众发送（shape_id 只在一次共享内唯一）
+    private int _generation;
+
+    public int ActiveViewerCount => _viewers.Count;
+
+    /// <summary>当前编码器，如“H.265 硬件编码”；还没开始编码时为 null。</summary>
+    public string? EncoderDescription => _streamer?.CurrentEncoder?.Description;
+
+    /// <summary>当前编码器（尺寸）；还没开始编码时为 null。</summary>
+    public VideoEncoderInfo? CurrentEncoder => _streamer?.CurrentEncoder;
+
+    /// <summary>当前码率（Mbps）：每次开始共享为 8，观看端用 set_bitrate 调整。</summary>
+    public int BitrateMbps => Volatile.Read(ref _bitrateMbps);
+
+    public bool IsRunning => _cts is not null && !_cts.IsCancellationRequested;
+
+    /// <summary>等待观众 hello 的时间（默认 <see cref="ScreenShareProtocol.HelloTimeout"/>；测试可调短）。</summary>
+    public TimeSpan HelloTimeout { get; init; } = ScreenShareProtocol.HelloTimeout;
+
+    /// <summary>实际监听的 TCP 端口（构造时端口为 0 时由系统分配，测试用）；没有在监听时为 null。</summary>
+    public int? BoundControlPort => _listeners.Values.Select(l => (l.LocalEndpoint as IPEndPoint)?.Port).FirstOrDefault(p => p is > 0);
+
+    public event Action? StateChanged;
+    public event Action? CaptureTargetClosed;
+
+    /// <summary>平台无法采集 / 编码（参数为界面提示文字），共享已自动停止。</summary>
+    public event Action<string>? CaptureUnavailable;
+
+    public ScreenShareServer(ShareSettings settings)
+        : this(settings, ScreenSharePlatform.Current)
+    {
+    }
+
+    public ScreenShareServer(ShareSettings settings, IScreenSharePlatform platform)
+        : this(settings, platform, ControlPort)
+    {
+    }
+
+    /// <param name="controlPort">TCP 监听端口；0 表示由系统分配（测试用，见 <see cref="BoundControlPort"/>）。</param>
+    public ScreenShareServer(ShareSettings settings, IScreenSharePlatform platform, int controlPort)
+    {
+        _settings = settings;
+        _platform = platform;
+        _controlPort = controlPort;
+    }
+
+    public void Start(IEnumerable<string> bindVirtualIps)
+    {
+        Stop();
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+        int generation = Interlocked.Increment(ref _generation);
+        lock (_bitrateLock)
+        {
+            _bitrateMbps = VideoBitrates.Default;
+            Interlocked.Exchange(ref _bitrateChanged, 0);
+        }
+        _geometry = null;
+
+        foreach (var ipStr in bindVirtualIps.Distinct(StringComparer.Ordinal))
+        {
+            if (!IPAddress.TryParse(ipStr, out var ip)) continue;
+            try
+            {
+                var listener = new TcpListener(ip, _controlPort);
+                listener.Start();
+                if (_listeners.TryAdd(ipStr, listener))
+                {
+                    _ = Task.Run(() => AcceptLoopAsync(listener, generation, ct));
+                }
+                else
+                {
+                    listener.Stop();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        var options = new VideoStreamOptions(_settings.ToCaptureTarget(), _settings.Resolution, _settings.Fps);
+        _captureTask = Task.Run(() => CaptureLoopAsync(options, ct));
+
+        var wake = new AutoResetEvent(false);
+        _cursorWake = wake;
+        _cursorThread = new Thread(() => CursorLoop(wake, generation, ct)) { IsBackground = true, Name = "屏幕共享 · 光标采样" };
+        _cursorThread.Start();
+
+        if (_settings.ShareAudio)
+        {
+            try
+            {
+                _audioCapturer = _platform.CreateAudioCapturer(OnOpusAudioPacket);
+                _audioCapturer?.Start();
+            }
+            catch
+            {
+                _audioCapturer = null;
+            }
+        }
+        StateChanged?.Invoke();
+    }
+
+    public async Task UpdateControlPolicyAsync()
+    {
+        string? revokedSessionId = null;
+        lock (_controlLock)
+        {
+            if (!_settings.AllowRemoteControl)
+            {
+                revokedSessionId = _controllerSessionId;
+                _controllerSessionId = null;
+            }
+        }
+
+        var policyMsg = new ControlMsg
+        {
+            Type = ScreenShareProtocol.Types.ControlPolicy,
+            AllowControl = _settings.AllowRemoteControl
+        };
+
+        foreach (var session in _viewers.Values)
+        {
+            try
+            {
+                await session.SendAsync(policyMsg);
+                if (revokedSessionId is not null && session.Id == revokedSessionId)
+                {
+                    await session.SendAsync(new ControlMsg { Type = ScreenShareProtocol.Types.ControlResult, Granted = false });
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public void Stop()
+    {
+        _cts?.Cancel();
+        try { _cursorWake?.Set(); } catch { }
+        _audioCapturer?.Dispose();
+        _audioCapturer = null;
+
+        foreach (var l in _listeners.Values)
+        {
+            try { l.Stop(); } catch { }
+        }
+        _listeners.Clear();
+
+        foreach (var v in _viewers.Values)
+        {
+            v.Dispose();
+        }
+        _viewers.Clear();
+        _controllerSessionId = null;
+        _cts?.Dispose();
+        _cts = null;
+        StateChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// 登记一条新连接：连接总数不超过 <see cref="ScreenShareProtocol.MaxConcurrentConnections"/>，
+    /// 同一 IP 尚未发 hello 的连接不超过 <see cref="ScreenShareProtocol.MaxPendingConnectionsPerIp"/>，否则返回 false（调用方关闭连接）。
+    /// </summary>
+    private bool TryReserveConnection(IPAddress ip)
+    {
+        if (Interlocked.Increment(ref _connectionCount) > ScreenShareProtocol.MaxConcurrentConnections)
+        {
+            Interlocked.Decrement(ref _connectionCount);
+            return false;
+        }
+        if (_pendingPerIp.AddOrUpdate(ip, 1, static (_, n) => n + 1) > ScreenShareProtocol.MaxPendingConnectionsPerIp)
+        {
+            ReleasePending(ip);
+            Interlocked.Decrement(ref _connectionCount);
+            return false;
+        }
+        return true;
+    }
+
+    private void ReleasePending(IPAddress ip)
+    {
+        while (_pendingPerIp.TryGetValue(ip, out int n))
+        {
+            if (n <= 1
+                ? _pendingPerIp.TryRemove(new KeyValuePair<IPAddress, int>(ip, n))
+                : _pendingPerIp.TryUpdate(ip, n - 1, n))
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>当前保持的 TCP 连接数（含尚未握手的连接）。</summary>
+    public int ConnectionCount => Volatile.Read(ref _connectionCount);
+
+    private static IPAddress NormalizeAddress(IPAddress ip) => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
+
+    /// <summary>TCP keepalive：对方断网后约一分钟内发现死连接并释放名额。</summary>
+    private static void EnableKeepAlive(Socket socket)
+    {
+        try
+        {
+            socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 30);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 10);
+            socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+        }
+        catch
+        {
+        }
+    }
+
+    private async Task AcceptLoopAsync(TcpListener listener, int generation, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var tcp = await listener.AcceptTcpClientAsync(ct);
+                if (tcp.Client.RemoteEndPoint is not IPEndPoint remote)
+                {
+                    tcp.Dispose();
+                    continue;
+                }
+                var ip = NormalizeAddress(remote.Address);
+                if (!TryReserveConnection(ip))
+                {
+                    // 连接数超限：直接关闭，不读取任何数据
+                    tcp.Dispose();
+                    continue;
+                }
+                EnableKeepAlive(tcp.Client);
+                _ = Task.Run(async () =>
+                {
+                    int pendingReleased = 0;
+                    void ReleasePendingOnce()
+                    {
+                        if (Interlocked.Exchange(ref pendingReleased, 1) == 0) ReleasePending(ip);
+                    }
+                    try
+                    {
+                        await HandleViewerAsync(tcp, generation, ReleasePendingOnce, ct);
+                    }
+                    finally
+                    {
+                        ReleasePendingOnce();
+                        Interlocked.Decrement(ref _connectionCount);
+                    }
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch
+            {
+                if (ct.IsCancellationRequested) break;
+            }
+        }
+    }
+
+    /// <param name="helloReceived">读到（或放弃等待）hello 后调用：该连接不再计入同一 IP 的未握手连接数。</param>
+    private async Task HandleViewerAsync(TcpClient tcp, int generation, Action helloReceived, CancellationToken ct)
+    {
+        var remoteIp = ((IPEndPoint)tcp.Client.RemoteEndPoint!).Address;
+        var sessionId = Guid.NewGuid().ToString("N")[..8];
+        var stream = tcp.GetStream();
+        // 按行读取且限制单行长度：对方持续发送不含换行的数据时断开，而不是无限缓存
+        var reader = new BoundedLineReader(stream, ScreenShareProtocol.MaxViewerMessageBytes);
+        var writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+        bool registered = false;
+
+        try
+        {
+            string? helloLine;
+            using (var helloCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                // 连上后迟迟不发 hello 的连接按超时断开
+                helloCts.CancelAfter(HelloTimeout);
+                helloLine = await reader.ReadLineAsync(helloCts.Token);
+            }
+            helloReceived();
+            var hello = TryParse(helloLine);
+            if (hello is null || hello.Type != ScreenShareProtocol.Types.Hello) return;
+            if (hello.Proto is not >= ScreenShareProtocol.Version)
+            {
+                // 旧版观众（1.x）：说明原因后断开
+                await writer.WriteLineAsync(JsonSerializer.Serialize(new ControlMsg
+                {
+                    Type = ScreenShareProtocol.Types.Error,
+                    Message = ScreenShareProtocol.ViewerTooOldMessage
+                }));
+                return;
+            }
+
+            int viewerUdpPort = hello.UdpPort > 0 ? hello.UdpPort : MediaUdpPort;
+            var session = new ViewerSession(sessionId, generation, tcp, writer, new IPEndPoint(remoteIp, viewerUdpPort));
+            _viewers[sessionId] = session;
+            registered = true;
+            StateChanged?.Invoke();
+
+            int welcomeBitrate = BitrateMbps;
+            var streamer = _streamer;
+            var enc = streamer?.CurrentEncoder;
+            await session.SendAsync(new ControlMsg
+            {
+                Type = ScreenShareProtocol.Types.Welcome,
+                SessionId = sessionId,
+                Width = enc?.Width ?? 1920,
+                Height = enc?.Height ?? 1080,
+                Fps = _settings.Fps,
+                Codec = VideoCodecs.HevcWire,
+                AllowControl = _settings.AllowRemoteControl,
+                ControllerBusy = _controllerSessionId is not null,
+                Proto = ScreenShareProtocol.Version,
+                BitrateMbps = welcomeBitrate
+            });
+
+            // welcome 之前编码器若已换了尺寸（广播时跳过了未握手的观众），补发一次 video_config
+            session.Welcomed = true;
+            var current = _streamer?.CurrentEncoder;
+            if (current is { } now && (enc is not { } sent || sent.Width != now.Width || sent.Height != now.Height))
+            {
+                await session.SendAsync(VideoConfigMessage(now.Width, now.Height, _settings.Fps));
+            }
+            // 同理补发码率：握手期间有人改了码率时广播跳过了这位观众。在码率锁内比较并排队，
+            // 与 bitrate_state 广播的先后一致（之后的广播都会包含这位观众）
+            lock (_bitrateLock)
+            {
+                if (_bitrateMbps != welcomeBitrate)
+                {
+                    _ = SendQuietlyAsync(session, BitrateStateMessage(_bitrateMbps));
+                }
+            }
+            // 光标线程立即给新观众补发当前光标
+            session.RequestCursorResync();
+            try { _cursorWake?.Set(); } catch { }
+            streamer?.RequestKeyFrame();
+
+            while (!ct.IsCancellationRequested)
+            {
+                var line = await reader.ReadLineAsync(ct);
+                if (line is null) break;
+                var msg = TryParse(line);
+                if (msg is null) continue;
+
+                switch (msg.Type)
+                {
+                    case ScreenShareProtocol.Types.Pli:
+                        _streamer?.RequestKeyFrame();
+                        break;
+                    case ScreenShareProtocol.Types.Mute:
+                        session.AudioMuted = msg.Muted;
+                        break;
+                    case ScreenShareProtocol.Types.SetBitrate:
+                        HandleSetBitrate(session, msg.BitrateMbps);
+                        break;
+                    case ScreenShareProtocol.Types.AcquireControl:
+                    {
+                        bool granted = false;
+                        lock (_controlLock)
+                        {
+                            if (_settings.AllowRemoteControl && (_controllerSessionId is null || _controllerSessionId == sessionId))
+                            {
+                                _controllerSessionId = sessionId;
+                                granted = true;
+                            }
+                        }
+                        await session.SendAsync(new ControlMsg { Type = ScreenShareProtocol.Types.ControlResult, Granted = granted });
+                        break;
+                    }
+                    case ScreenShareProtocol.Types.ReleaseControl:
+                        lock (_controlLock)
+                        {
+                            if (_controllerSessionId == sessionId) _controllerSessionId = null;
+                        }
+                        break;
+                    case ScreenShareProtocol.Types.Mouse:
+                        if (_settings.AllowRemoteControl && _controllerSessionId == sessionId)
+                        {
+                            InjectMouse(msg.X, msg.Y, msg.Flags, msg.MouseData);
+                        }
+                        break;
+                    case ScreenShareProtocol.Types.Key:
+                        if (_settings.AllowRemoteControl && _controllerSessionId == sessionId)
+                        {
+                            try { _platform.InputInjector.InjectKey(msg.ScanCode, msg.Extended, msg.KeyUp); } catch { }
+                        }
+                        break;
+                    // 旧版的 codecs 等未知消息忽略
+                }
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            if (registered)
+            {
+                _viewers.TryRemove(sessionId, out _);
+            }
+            lock (_controlLock)
+            {
+                if (_controllerSessionId == sessionId) _controllerSessionId = null;
+            }
+            tcp.Dispose();
+            if (registered)
+            {
+                StateChanged?.Invoke();
+            }
+        }
+    }
+
+    private static ControlMsg? TryParse(string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<ControlMsg>(line);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// set_bitrate：只接受 2/4/8/12/16/20，其他值忽略；变化后广播 bitrate_state（含发起者），同值时只回给发起者。
+    /// 发送都不等待（卡住的观众不能阻塞发起者的读循环和它之后的远控输入）；在码率锁内排队，各观众收到的顺序与码率变化的顺序一致。
+    /// </summary>
+    private void HandleSetBitrate(ViewerSession requester, int? requested)
+    {
+        if (requested is not { } mbps || !VideoBitrates.IsValid(mbps)) return;
+        bool changed;
+        lock (_bitrateLock)
+        {
+            changed = _bitrateMbps != mbps;
+            if (changed)
+            {
+                Volatile.Write(ref _bitrateMbps, mbps);
+                Interlocked.Exchange(ref _bitrateChanged, 1);
+                BroadcastBitrateStateLocked();
+            }
+            else
+            {
+                _ = SendQuietlyAsync(requester, BitrateStateMessage(mbps));
+            }
+        }
+        if (changed) StateChanged?.Invoke();
+    }
+
+    /// <summary>向全部已握手的观众广播当前码率（持有 <see cref="_bitrateLock"/> 时调用，发送不等待）。</summary>
+    private void BroadcastBitrateStateLocked()
+    {
+        var state = BitrateStateMessage(_bitrateMbps);
+        foreach (var session in _viewers.Values)
+        {
+            if (!session.Welcomed) continue;
+            _ = SendQuietlyAsync(session, state);
+        }
+    }
+
+    private static ControlMsg BitrateStateMessage(int mbps) => new() { Type = ScreenShareProtocol.Types.BitrateState, BitrateMbps = mbps };
+
+    private async Task CaptureLoopAsync(VideoStreamOptions options, CancellationToken ct)
+    {
+        VideoStreamResult result = VideoStreamResult.Stopped;
+        IVideoStreamer? streamer = null;
+        try
+        {
+            streamer = _platform.CreateVideoStreamer(options);
+            _streamer = streamer;
+            result = await streamer.RunAsync(this, ct);
+        }
+        catch
+        {
+            result = options.Target.IsWindow ? VideoStreamResult.TargetClosed : VideoStreamResult.Stopped;
+        }
+        finally
+        {
+            if (ReferenceEquals(_streamer, streamer)) _streamer = null;
+            try { streamer?.Dispose(); } catch { }
+        }
+
+        if (ct.IsCancellationRequested) return;
+        switch (result.Reason)
+        {
+            case VideoStreamEndReason.TargetClosed:
+                _ = Task.Run(() =>
+                {
+                    Stop();
+                    CaptureTargetClosed?.Invoke();
+                });
+                break;
+            case VideoStreamEndReason.Unavailable:
+                string message = string.IsNullOrWhiteSpace(result.Message) ? "当前系统无法开始屏幕采集。" : result.Message;
+                _ = Task.Run(() =>
+                {
+                    Stop();
+                    CaptureUnavailable?.Invoke(message);
+                });
+                break;
+        }
+    }
+
+    // ---------------- 光标（使用主控端鼠标） ----------------
+
+    /// <summary>
+    /// 光标线程：有已握手的观众时以最高 60 Hz 采样，换算到编码画面后按观众只在变化时发送 cursor（新形状先发 cursor_shape，每位观众每个形状只发一次）。
+    /// 每位观众同时最多有一批光标消息在发送，慢的观众直接跳过中间状态，只收到最新状态。
+    /// </summary>
+    private void CursorLoop(AutoResetEvent wake, int generation, CancellationToken ct)
+    {
+        var registry = new CursorShapeRegistry();
+        CursorWireState? current = null;
+        long interval = Stopwatch.Frequency / ScreenShareProtocol.MaxCursorRate;
+        long next = Stopwatch.GetTimestamp();
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                if (!HasWelcomedViewers(generation) || _platform.CursorSource is NullCursorSource)
+                {
+                    // 没有观众，或平台取不到光标（观众按“光标未知”处理）：不采样
+                    wake.WaitOne(100);
+                    next = Stopwatch.GetTimestamp();
+                    continue;
+                }
+
+                long now = Stopwatch.GetTimestamp();
+                if (now < next)
+                {
+                    int waitMs = (int)((next - now) * 1000 / Stopwatch.Frequency);
+                    wake.WaitOne(Math.Max(1, waitMs));
+                    continue;
+                }
+                next = now - next > interval ? now + interval : next + interval;
+
+                current = SampleCursor(registry, current) ?? current;
+                if (current is { } state)
+                {
+                    PushCursor(state, registry, generation);
+                }
+            }
+        }
+        catch
+        {
+            // 光标只是辅助信息：出错时停止光标转发，不影响视频
+        }
+        finally
+        {
+            wake.Dispose();
+        }
+    }
+
+    private bool HasWelcomedViewers(int generation)
+    {
+        foreach (var session in _viewers.Values)
+        {
+            if (session.Welcomed && session.Generation == generation) return true;
+        }
+        return false;
+    }
+
+    /// <summary>采样一次；平台取不到光标或还没有编码几何时返回 null（保持上次的状态，不发新消息）。</summary>
+    private CursorWireState? SampleCursor(CursorShapeRegistry registry, CursorWireState? previous)
+    {
+        var source = _platform.CursorSource;
+        CursorSample? sample;
+        try
+        {
+            sample = source.Sample(_settings.ToCaptureTarget());
+        }
+        catch
+        {
+            sample = null;
+        }
+        if (sample is not { } s) return null;
+        var geometry = _geometry;
+        if (geometry is null) return null;
+
+        // 形状随画面一起缩放（采集源像素 → 编码画面像素），观看端看到的光标相对画面内容的大小与共享端屏幕上一致
+        double shapeScale = CursorGeometry.ShapeScale(geometry.SourceWidth, geometry.SourceHeight, geometry.OutputWidth, geometry.OutputHeight);
+        long shapeId = registry.Resolve(s.ShapeKey, key =>
+        {
+            try
+            {
+                return source.GetShape(key);
+            }
+            catch
+            {
+                return null;
+            }
+        }, shapeScale);
+        return CursorStateBuilder.Build(s, shapeId, previous, geometry.SourceWidth, geometry.SourceHeight, geometry.OutputWidth, geometry.OutputHeight);
+    }
+
+    private void PushCursor(CursorWireState state, CursorShapeRegistry registry, int generation)
+    {
+        foreach (var session in _viewers.Values)
+        {
+            if (!session.Welcomed || session.Generation != generation || !session.NeedsCursor(state)) continue;
+            if (!session.TryBeginCursorSend()) continue;
+
+            var batch = new List<ControlMsg>(2);
+            long shapeId = state.ShapeId;
+            if (shapeId > 0 && !session.HasSentShape(shapeId))
+            {
+                if (registry.Get(shapeId) is { } shape)
+                {
+                    batch.Add(new ControlMsg
+                    {
+                        Type = ScreenShareProtocol.Types.CursorShape,
+                        ShapeId = shape.ShapeId,
+                        Width = shape.Width,
+                        Height = shape.Height,
+                        HotspotX = shape.HotspotX,
+                        HotspotY = shape.HotspotY,
+                        Png = shape.PngBase64
+                    });
+                    session.MarkShapeSent(shapeId);
+                }
+                else
+                {
+                    shapeId = 0;
+                }
+            }
+            batch.Add(new ControlMsg
+            {
+                Type = ScreenShareProtocol.Types.Cursor,
+                X = state.X,
+                Y = state.Y,
+                Visible = state.Visible,
+                ShapeId = shapeId
+            });
+            session.MarkCursorSent(state);
+            _ = SendCursorBatchAsync(session, batch);
+        }
+    }
+
+    private static async Task SendCursorBatchAsync(ViewerSession session, List<ControlMsg> batch)
+    {
+        try
+        {
+            await session.SendManyAsync(batch);
+        }
+        catch
+        {
+        }
+        finally
+        {
+            session.EndCursorSend();
+        }
+    }
+
+    // ---------------- IVideoStreamHost ----------------
+
+    bool IVideoStreamHost.HasViewers => !_viewers.IsEmpty;
+
+    int IVideoStreamHost.BitrateMbps => BitrateMbps;
+
+    bool IVideoStreamHost.ConsumeBitrateChanged() => Interlocked.Exchange(ref _bitrateChanged, 0) == 1;
+
+    void IVideoStreamHost.ReportEffectiveBitrate(int requestedMbps, int effectiveMbps) => ApplyEffectiveBitrate(requestedMbps, effectiveMbps);
+
+    /// <summary>
+    /// 编码器没能换到 <paramref name="requestedMbps"/>、仍按 <paramref name="effectiveMbps"/> 编码：当前码率改回实际值并广播，
+    /// 显示与实际一致。处理期间又有新的码率请求（当前值已不是 <paramref name="requestedMbps"/> 或还有未处理的变化）时不改。
+    /// </summary>
+    private void ApplyEffectiveBitrate(int requestedMbps, int effectiveMbps)
+    {
+        if (requestedMbps == effectiveMbps || !VideoBitrates.IsValid(effectiveMbps)) return;
+        bool reverted = false;
+        lock (_bitrateLock)
+        {
+            if (_bitrateMbps == requestedMbps && Volatile.Read(ref _bitrateChanged) == 0)
+            {
+                Volatile.Write(ref _bitrateMbps, effectiveMbps);
+                BroadcastBitrateStateLocked();
+                reverted = true;
+            }
+        }
+        if (reverted) StateChanged?.Invoke();
+    }
+
+    void IVideoStreamHost.OnEncodedFrame(byte[] annexB, long ptsUs) => FanoutVideoFrame(annexB, ptsUs);
+
+    void IVideoStreamHost.BroadcastVideoConfig(int width, int height, int fps) => BroadcastVideoConfig(width, height, fps);
+
+    void IVideoStreamHost.UpdateGeometry(int sourceWidth, int sourceHeight, int outputWidth, int outputHeight) =>
+        _geometry = new StreamGeometry(Math.Max(1, sourceWidth), Math.Max(1, sourceHeight), Math.Max(1, outputWidth), Math.Max(1, outputHeight));
+
+    void IVideoStreamHost.NotifyStateChanged() => StateChanged?.Invoke();
+
+    private static ControlMsg VideoConfigMessage(int width, int height, int fps) => new()
+    {
+        Type = ScreenShareProtocol.Types.VideoConfig,
+        Width = width,
+        Height = height,
+        Fps = fps,
+        Codec = VideoCodecs.HevcWire
+    };
+
+    private void BroadcastVideoConfig(int width, int height, int fps)
+    {
+        var msg = VideoConfigMessage(width, height, fps);
+        foreach (var session in _viewers.Values)
+        {
+            // 尚未收到 welcome 的观众由握手流程补发，避免 video_config 抢在 welcome 之前
+            if (!session.Welcomed) continue;
+            _ = SendQuietlyAsync(session, msg);
+        }
+    }
+
+    private static async Task SendQuietlyAsync(ViewerSession session, ControlMsg msg)
+    {
+        try
+        {
+            await session.SendAsync(msg);
+        }
+        catch
+        {
+        }
+    }
+
+    private void FanoutVideoFrame(byte[] annexB, long ptsUs)
+    {
+        uint frameId = Interlocked.Increment(ref _frameCounter);
+        int sliceCount = (annexB.Length + MaxSlicePayload - 1) / MaxSlicePayload;
+        if (sliceCount <= 0) return;
+
+        var packet = new byte[19 + MaxSlicePayload];
+        packet[0] = 0x45; // 'E'
+        packet[1] = 0x54; // 'T'
+        packet[2] = VideoCodecs.HevcPacketType;
+
+        for (int i = 0; i < sliceCount; i++)
+        {
+            int offset = i * MaxSlicePayload;
+            int len = Math.Min(MaxSlicePayload, annexB.Length - offset);
+            BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(3, 4), frameId);
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(7, 2), (ushort)i);
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(9, 2), (ushort)sliceCount);
+            BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(11, 8), ptsUs);
+            Buffer.BlockCopy(annexB, offset, packet, 19, len);
+
+            int totalLen = 19 + len;
+            foreach (var v in _viewers.Values)
+            {
+                try { _udpSender.Send(packet, totalLen, v.UdpEndPoint); } catch { }
+            }
+        }
+    }
+
+    private void OnOpusAudioPacket(byte[] opus)
+    {
+        if (!_settings.ShareAudio || _viewers.IsEmpty) return;
+        uint seq = Interlocked.Increment(ref _audioSeq);
+        var packet = new byte[15 + opus.Length];
+        packet[0] = 0x45;
+        packet[1] = 0x54;
+        packet[2] = VideoCodecs.AudioPacketType;
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(3, 4), seq);
+        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(7, 8), Environment.TickCount64 * 1000);
+        Buffer.BlockCopy(opus, 0, packet, 15, opus.Length);
+
+        foreach (var v in _viewers.Values)
+        {
+            if (v.AudioMuted) continue;
+            try { _udpSender.Send(packet, packet.Length, v.UdpEndPoint); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// 观看端坐标（相对编码画面，含黑边）→ 采集源内的归一化坐标（扣除 <see cref="ColorConvert.ComputeLetterboxFit"/> 的黑边），
+    /// 再交给平台注入。
+    /// </summary>
+    private void InjectMouse(double normX, double normY, uint flags, int mouseData)
+    {
+        var g = _geometry ?? DefaultGeometry;
+        var (srcNormX, srcNormY) = MapViewerToSource(normX, normY, g.SourceWidth, g.SourceHeight, g.OutputWidth, g.OutputHeight);
+        try
+        {
+            _platform.InputInjector.InjectMouse(_settings.ToCaptureTarget(), srcNormX, srcNormY, flags, mouseData);
+        }
+        catch
+        {
+        }
+    }
+
+    /// <summary>纯函数：编码画面上的归一化坐标 → 采集源上的归一化坐标（0~1）。逆运算见 <see cref="CursorGeometry.MapSourceToViewer"/>。</summary>
+    public static (double X, double Y) MapViewerToSource(double normX, double normY, int srcW, int srcH, int dstW, int dstH)
+    {
+        var (padX, padY, fitW, fitH) = ColorConvert.ComputeLetterboxFit(srcW, srcH, dstW, dstH);
+        double dstPxX = Math.Clamp(normX, 0, 1) * dstW;
+        double dstPxY = Math.Clamp(normY, 0, 1) * dstH;
+        double srcNormX = Math.Clamp((dstPxX - padX) / Math.Max(1, fitW), 0.0, 1.0);
+        double srcNormY = Math.Clamp((dstPxY - padY) / Math.Max(1, fitH), 0.0, 1.0);
+        return (srcNormX, srcNormY);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        var cursorThread = _cursorThread;
+        Stop();
+        _udpSender.Dispose();
+        if (_captureTask is not null)
+        {
+            try { await _captureTask.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
+        }
+        cursorThread?.Join(TimeSpan.FromSeconds(1));
+    }
+
+    /// <summary>采集源尺寸与编码输出尺寸（远控与光标坐标换算用）。</summary>
+    private sealed record StreamGeometry(int SourceWidth, int SourceHeight, int OutputWidth, int OutputHeight);
+
+    private sealed class ViewerSession(string id, int generation, TcpClient tcp, StreamWriter writer, IPEndPoint udpEndPoint) : IDisposable
+    {
+        /// <summary>每位观众记住的已发形状数上限；超过时清空（之后的形状重新发送，观看端按 id 覆盖）。</summary>
+        private const int MaxTrackedShapes = 1024;
+
+        private readonly SemaphoreSlim _lock = new(1, 1);
+        private readonly HashSet<long> _sentShapes = [];
+        private volatile bool _welcomed;
+        private volatile bool _cursorResync;
+        private int _cursorSending;
+        private CursorWireState? _lastCursor;
+
+        public string Id { get; } = id;
+
+        /// <summary>所属的那次共享（Start 的序号）。</summary>
+        public int Generation { get; } = generation;
+
+        public IPEndPoint UdpEndPoint { get; } = udpEndPoint;
+        public bool AudioMuted { get; set; }
+
+        /// <summary>已发送 welcome；此后才接收 video_config、bitrate_state 与光标消息。</summary>
+        public bool Welcomed
+        {
+            get => _welcomed;
+            set => _welcomed = value;
+        }
+
+        // 以下光标状态只在光标线程上读写（RequestCursorResync 除外）
+
+        public void RequestCursorResync() => _cursorResync = true;
+
+        public bool NeedsCursor(CursorWireState state) => _cursorResync || _lastCursor != state;
+
+        public bool HasSentShape(long shapeId) => _sentShapes.Contains(shapeId);
+
+        public void MarkShapeSent(long shapeId)
+        {
+            if (_sentShapes.Count >= MaxTrackedShapes) _sentShapes.Clear();
+            _sentShapes.Add(shapeId);
+        }
+
+        public void MarkCursorSent(CursorWireState state)
+        {
+            _lastCursor = state;
+            _cursorResync = false;
+        }
+
+        public bool TryBeginCursorSend() => Interlocked.CompareExchange(ref _cursorSending, 1, 0) == 0;
+
+        public void EndCursorSend() => Volatile.Write(ref _cursorSending, 0);
+
+        public async Task SendAsync(ControlMsg msg)
+        {
+            await _lock.WaitAsync();
+            try
+            {
+                await writer.WriteLineAsync(JsonSerializer.Serialize(msg));
+            }
+            finally
+            {
+                _lock.Release();
+            }
+        }
+
+        /// <summary>连续写入多条消息，中间不插入其他消息（cursor_shape 必须紧挨在用到它的 cursor 之前）。</summary>
+        public async Task SendManyAsync(IReadOnlyList<ControlMsg> messages)
+        {
+            await _lock.WaitAsync();
+            try
+            {
+                foreach (var msg in messages)
+                {
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(msg));
+                }
+            }
+            finally
+            {
+                _lock.Release();
+            }
+        }
+
+        public void Dispose()
+        {
+            tcp.Dispose();
+            _lock.Dispose();
+        }
+    }
+}

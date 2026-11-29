@@ -1,0 +1,217 @@
+using System.Text.Json.Serialization;
+
+namespace EasyTierExt.Contracts.Models;
+
+public sealed class PluginManifest
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("version")]
+    public string Version { get; set; } = "1.0.0";
+
+    [JsonPropertyName("author")]
+    public string Author { get; set; } = string.Empty;
+
+    [JsonPropertyName("description")]
+    public string Description { get; set; } = string.Empty;
+
+    [JsonPropertyName("icon")]
+    public string Icon { get; set; } = "🧩";
+
+    [JsonPropertyName("category")]
+    public string Category { get; set; } = "扩展工具";
+
+    [JsonPropertyName("homepage")]
+    public string Homepage { get; set; } = string.Empty;
+
+    [JsonPropertyName("min_host_version")]
+    public string MinHostVersion { get; set; } = "1.0.0";
+
+    /// <summary>入口程序文件名。可写 <c>Name.exe</c> 或不带扩展名；非 Windows 平台自动去掉 .exe（见 <see cref="PluginPlatforms.ResolveEntryFileName"/>）。</summary>
+    [JsonPropertyName("entry")]
+    public string Entry { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 插件包支持的平台（必填）：win-x64 / win-arm64 / linux-x64 / osx-arm64 / osx-x64。
+    /// 省略时插件不支持任何平台、不能安装；每个平台的插件包都应带上完整列表。
+    /// 只声明 win-x64 的插件在 win-arm64 主程序上也可用（以 x64 仿真运行，见 <see cref="PluginPlatforms.ResolvePackageRid"/>）。
+    /// </summary>
+    [JsonPropertyName("platforms")]
+    public List<string>? Platforms { get; set; }
+
+    [JsonPropertyName("menus")]
+    public List<PluginMenuSpec> Menus { get; set; } = [];
+}
+
+public sealed class PluginMenuSpec
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("title")]
+    public string Title { get; set; } = string.Empty;
+}
+
+public static class MenuNamingValidator
+{
+    public static (bool IsValid, string? ErrorMessage) Validate(PluginManifest manifest)
+    {
+        if (string.IsNullOrWhiteSpace(manifest.Id))
+        {
+            return (false, "manifest.id 不能为空。");
+        }
+
+        if (string.IsNullOrWhiteSpace(manifest.Name))
+        {
+            return (false, "manifest.name 不能为空。");
+        }
+
+        if (string.IsNullOrWhiteSpace(manifest.Entry))
+        {
+            return (false, "manifest.entry 不能为空。");
+        }
+
+        if (manifest.Menus.Count == 0)
+        {
+            return (false, "manifest.menus 至少需要声明一个菜单项。");
+        }
+
+        var expectedPrefix = $"{manifest.Name} - ";
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var menu in manifest.Menus)
+        {
+            if (string.IsNullOrWhiteSpace(menu.Id))
+            {
+                return (false, "菜单项 id 不能为空。");
+            }
+
+            if (!seenIds.Add(menu.Id))
+            {
+                return (false, $"菜单项 id '{menu.Id}' 重复。");
+            }
+
+            if (string.IsNullOrWhiteSpace(menu.Title) ||
+                !menu.Title.StartsWith(expectedPrefix, StringComparison.Ordinal) ||
+                string.IsNullOrWhiteSpace(menu.Title[expectedPrefix.Length..]))
+            {
+                return (false, $"菜单项 '{menu.Title}' 不符合强制命名规范，必须以 '{expectedPrefix}<菜单名>' 格式命名。");
+            }
+        }
+
+        return (true, null);
+    }
+}
+
+public sealed class RegistryIndex
+{
+    [JsonPropertyName("schema_version")]
+    public int SchemaVersion { get; set; } = 2;
+
+    [JsonPropertyName("store_name")]
+    public string StoreName { get; set; } = string.Empty;
+
+    [JsonPropertyName("store_description")]
+    public string StoreDescription { get; set; } = string.Empty;
+
+    [JsonPropertyName("updated_at")]
+    public string UpdatedAt { get; set; } = string.Empty;
+
+    [JsonPropertyName("plugins")]
+    public List<RegistryPluginEntry> Plugins { get; set; } = [];
+}
+
+public sealed class RegistryPluginEntry
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("version")]
+    public string Version { get; set; } = string.Empty;
+
+    [JsonPropertyName("author")]
+    public string Author { get; set; } = string.Empty;
+
+    [JsonPropertyName("description")]
+    public string Description { get; set; } = string.Empty;
+
+    [JsonPropertyName("icon")]
+    public string Icon { get; set; } = "🧩";
+
+    [JsonPropertyName("category")]
+    public string Category { get; set; } = "扩展工具";
+
+    [JsonPropertyName("homepage")]
+    public string Homepage { get; set; } = string.Empty;
+
+    [JsonPropertyName("min_host_version")]
+    public string MinHostVersion { get; set; } = "1.0.0";
+
+    [JsonPropertyName("published_at")]
+    public string PublishedAt { get; set; } = string.Empty;
+
+    /// <summary>插件源 schema v3：插件声明支持的平台（展示用，可安装的平台以 <see cref="Packages"/> 为准）。</summary>
+    [JsonPropertyName("platforms")]
+    public List<string>? Platforms { get; set; }
+
+    /// <summary>插件源 schema v3：按平台标识（RID）给出的插件包；没有 packages 的条目不能安装。</summary>
+    [JsonPropertyName("packages")]
+    public Dictionary<string, RegistryPackage>? Packages { get; set; }
+
+    /// <summary>
+    /// 该条目在 <paramref name="rid"/> 上可安装的插件包；不支持该平台时返回 null。
+    /// 选包规则见 <see cref="PluginPlatforms.ResolvePackageRid"/>：先精确匹配，win-arm64 没有专用包时用 win-x64 包（x64 仿真运行）。
+    /// </summary>
+    public RegistryPackage? ResolvePackage(string rid) => ResolvePackageWithRid(rid)?.Package;
+
+    /// <summary>
+    /// 同 <see cref="ResolvePackage"/>，并给出实际选中的包平台（win-arm64 回退时为 win-x64）。
+    /// </summary>
+    public (string Rid, RegistryPackage Package)? ResolvePackageWithRid(string rid)
+    {
+        if (Packages is not { Count: > 0 })
+        {
+            return null;
+        }
+        foreach (var candidate in PluginPlatforms.CompatibleRids(rid))
+        {
+            foreach (var (key, pkg) in Packages)
+            {
+                if (pkg is not null &&
+                    string.Equals(key.Trim(), candidate, StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(pkg.DownloadUrl))
+                {
+                    return (candidate, pkg);
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 该条目支持的全部平台：有 packages 时为带下载地址的包的平台；
+    /// 没有 packages（本地导入的插件在界面里也用这个类型表示）时为 platforms。
+    /// </summary>
+    public IReadOnlyList<string> GetSupportedPlatforms() =>
+        Packages is { Count: > 0 }
+            ? [.. Packages.Where(kv => !string.IsNullOrWhiteSpace(kv.Value.DownloadUrl)).Select(kv => kv.Key.Trim())]
+            : PluginPlatforms.Effective(Platforms);
+}
+
+public sealed class RegistryPackage
+{
+    [JsonPropertyName("download_url")]
+    public string DownloadUrl { get; set; } = string.Empty;
+
+    [JsonPropertyName("sha256")]
+    public string Sha256 { get; set; } = string.Empty;
+
+    [JsonPropertyName("size_bytes")]
+    public long SizeBytes { get; set; }
+}

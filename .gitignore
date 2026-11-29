@@ -1,0 +1,15 @@
+dist/
+artifacts/
+[Bb]in/
+[Oo]bj/
+.vs/
+*.user
+*.suo
+_registry_repo/
+Easytier_Extension_Registry/
+*.tmp
+# 插件源本地构建输出
+registry/site/
+registry/.tmp/
+__pycache__/
+*.pyc

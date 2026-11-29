@@ -1,0 +1,120 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v2.0.0)'
+        required: false
+        default: 'v2.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # 在 Windows 上交叉发布五个平台：win-x64 / win-arm64 / linux-x64 / osx-arm64 / osx-x64
+    runs-on: windows-latest
+    env:
+      EASYTIER_CORE_VERSION: 'v2.6.4'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+          include-prerelease: true
+
+      - name: Download EasyTier Core (${{ env.EASYTIER_CORE_VERSION }}) for all platforms
+        shell: pwsh
+        run: |
+          $ver = $env:EASYTIER_CORE_VERSION
+          $targets = @(
+            @{ Rid = 'WIN_X64';   Name = 'easytier-windows-x86_64' },
+            @{ Rid = 'WIN_ARM64'; Name = 'easytier-windows-arm64' },
+            @{ Rid = 'LINUX_X64'; Name = 'easytier-linux-x86_64' },
+            @{ Rid = 'OSX_ARM64'; Name = 'easytier-macos-aarch64' },
+            @{ Rid = 'OSX_X64';   Name = 'easytier-macos-x86_64' }
+          )
+          foreach ($t in $targets) {
+            $url = "https://github.com/EasyTier/EasyTier/releases/download/$ver/$($t.Name)-$ver.zip"
+            $zip = Join-Path $env:RUNNER_TEMP "$($t.Name).zip"
+            $dir = Join-Path $env:RUNNER_TEMP "core-$($t.Name)"
+            Write-Host "Downloading $url"
+            Invoke-WebRequest -Uri $url -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath $dir -Force
+            $coreName = if ($t.Rid -like 'WIN_*') { 'easytier-core.exe' } else { 'easytier-core' }
+            $hit = Get-ChildItem -Path $dir -Recurse -File -Filter $coreName | Select-Object -First 1
+            if (-not $hit) { throw "$($t.Name) 压缩包内找不到 $coreName" }
+            "EASYTIER_CORE_SRC_$($t.Rid)=$($hit.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+            if ($t.Rid -eq 'WIN_X64') {
+              "EASYTIER_CORE_SRC=$($hit.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+            }
+          }
+
+      - name: Resolve Release Version
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } elseif ('${{ inputs.tag }}') { '${{ inputs.tag }}' } else { 'v2.0.0' }
+          $appVer = $tag.Trim().TrimStart('v', 'V')
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "APP_VERSION=$appVer" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build, Package and Run Tests (all platforms)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Rids win-x64,win-arm64,linux-x64,osx-arm64,osx-x64
+
+      - name: Verify Client Packages
+        shell: pwsh
+        run: |
+          $ver = $env:APP_VERSION
+          # 文件名与 ClientUpdateService.GetPackageFileName 一致：所有平台都是 EasyTier-with-Extension-<rid>-v<版本>
+          $expected = @(
+            "EasyTier-with-Extension-win-x64-v$ver.zip",
+            "EasyTier-with-Extension-win-arm64-v$ver.zip",
+            "EasyTier-with-Extension-linux-x64-v$ver.tar.gz",
+            "EasyTier-with-Extension-osx-arm64-v$ver.zip",
+            "EasyTier-with-Extension-osx-x64-v$ver.zip"
+          )
+          foreach ($name in $expected) {
+            $p = Join-Path 'artifacts' $name
+            if (-not (Test-Path $p)) { throw "缺少客户端包：$name" }
+            Write-Host ("{0}  {1:N1} MB" -f $name, ((Get-Item $p).Length / 1MB))
+          }
+          # Linux 包里的安装 / 卸载脚本与桌面项必须是 LF 换行（CRLF 时 Linux 上报 “/usr/bin/env: 'bash\r'”）
+          Add-Type -AssemblyName System.Formats.Tar
+          $checked = @()
+          $fs = [System.IO.File]::OpenRead((Resolve-Path (Join-Path 'artifacts' "EasyTier-with-Extension-linux-x64-v$ver.tar.gz")).Path)
+          try {
+            $gz = [System.IO.Compression.GZipStream]::new($fs, [System.IO.Compression.CompressionMode]::Decompress)
+            $tar = [System.Formats.Tar.TarReader]::new($gz)
+            while ($null -ne ($entry = $tar.GetNextEntry())) {
+              if ($entry.Name -notmatch '/(install\.sh|uninstall\.sh|[^/]+\.desktop)$' -or $null -eq $entry.DataStream) { continue }
+              $ms = [System.IO.MemoryStream]::new()
+              $entry.DataStream.CopyTo($ms)
+              if ([Array]::IndexOf($ms.ToArray(), [byte]13) -ge 0) { throw "Linux 包中的 $($entry.Name) 含 CR（CRLF 换行）" }
+              $checked += $entry.Name
+            }
+          }
+          finally { $fs.Dispose() }
+          if ($checked.Count -lt 3) { throw "Linux 包中缺少安装脚本或桌面项（只找到：$($checked -join ', ')）" }
+          Write-Host "Linux 包脚本换行检查通过：$($checked -join ', ')"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          # 只上传五个平台的客户端包；插件包（artifacts/plugins）由插件源仓库构建并托管，不上传；
+          # build-dist 解压出来的 artifacts/EasyTier-with-Extension-win-arm64-v<版本>/ 目录也不上传
+          files: |
+            artifacts/EasyTier-with-Extension-win-x64-v*.zip
+            artifacts/EasyTier-with-Extension-win-arm64-v*.zip
+            artifacts/EasyTier-with-Extension-linux-x64-v*.tar.gz
+            artifacts/EasyTier-with-Extension-osx-arm64-v*.zip
+            artifacts/EasyTier-with-Extension-osx-x64-v*.zip
+          generate_release_notes: true

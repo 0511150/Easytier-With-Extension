@@ -1,0 +1,97 @@
+namespace ScreenShare.Platform.Windows;
+
+/// <summary>
+/// Windows 观看端（hwnd 模式）：<see cref="EmbeddedD3D11Renderer"/> 子窗口嵌入宿主，Media Foundation H.265 D3D11（DXVA）硬件解码，
+/// 画面留在显存。没有软件解码。远端光标（主控时 WM_SETCURSOR 跟随远端形状、只看时 D3D11 叠加绘制）与双击切换独立窗口都在渲染器里实现。
+/// </summary>
+public sealed class WindowsVideoViewer : IVideoViewer
+{
+    private readonly EmbeddedD3D11Renderer _renderer;
+
+    public WindowsVideoViewer(EmbeddedD3D11Renderer renderer)
+    {
+        _renderer = renderer;
+    }
+
+    public EmbeddedD3D11Renderer Renderer => _renderer;
+
+    public bool ControlEnabled
+    {
+        get => _renderer.ControlEnabled;
+        set => _renderer.ControlEnabled = value;
+    }
+
+    public event Action<double, double, uint, int>? MouseEvent
+    {
+        add => _renderer.MouseEvent += value;
+        remove => _renderer.MouseEvent -= value;
+    }
+
+    public event Action<ushort, bool, bool>? KeyEvent
+    {
+        add => _renderer.KeyEvent += value;
+        remove => _renderer.KeyEvent -= value;
+    }
+
+    public event Action? ControlEscapePressed
+    {
+        add => _renderer.ControlEscapePressed += value;
+        remove => _renderer.ControlEscapePressed -= value;
+    }
+
+    /// <summary>未远控时左键双击渲染窗口（CS_DBLCLKS / WM_LBUTTONDBLCLK）。</summary>
+    public event Action? DoubleClicked
+    {
+        add => _renderer.DoubleClicked += value;
+        remove => _renderer.DoubleClicked -= value;
+    }
+
+    public void Resize(int width, int height, bool visible) => _renderer.Resize(width, height, visible);
+
+    public void SetCursorShape(RemoteCursorShape shape) => _renderer.SetCursorShape(shape);
+
+    public void UpdateCursor(RemoteCursorState? state) => _renderer.UpdateCursor(state);
+
+    public void ResetCursor() => _renderer.ResetCursor();
+
+    /// <summary>显卡有 HEVC Main 解码配置、且系统 H.265 解码器确实接受渲染端的 D3D11 设备时才算支持。</summary>
+    public bool SupportsHardwareDecoding() =>
+        _renderer.SupportsDecoderProfile(WindowsMediaCapabilities.HevcMainDecoderProfile) &&
+        MfVideoDecoder.ProbeD3D11(_renderer.DecoderDevice);
+
+    /// <summary>
+    /// 创建 D3D11 硬件解码器；设备不可用、显卡没有 HEVC Main 配置或解码器不接受 D3D11 时返回 null（没有软件回退）。
+    /// 码流分辨率超出显卡的 HEVC 硬解上限时抛出 <see cref="VideoDecoderUnsupportedException"/>（重建也没用，观看端断开并说明原因；
+    /// 也避免系统解码器在 DXVA 建不起来时悄悄改用软件解码）。
+    /// </summary>
+    public IVideoDecoder? CreateDecoder(int width, int height)
+    {
+        IntPtr device = _renderer.DecoderDevice;
+        if (device == IntPtr.Zero || !_renderer.SupportsDecoderProfile(WindowsMediaCapabilities.HevcMainDecoderProfile)) return null;
+        if (!_renderer.SupportsDecoderSize(WindowsMediaCapabilities.HevcMainDecoderProfile, width, height))
+        {
+            throw new VideoDecoderUnsupportedException(string.Format(WindowsMediaCapabilities.DecoderSizeUnsupportedMessage, width, height));
+        }
+        try
+        {
+            return new MfDecoderAdapter(MfVideoDecoder.Create(width, height, device), _renderer);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public void Dispose() => _renderer.Dispose();
+}
+
+/// <summary>Media Foundation 硬件解码器 → <see cref="IVideoDecoder"/>，解出的显存纹理交给 <see cref="IVideoFrameSink"/>。</summary>
+internal sealed class MfDecoderAdapter(MfVideoDecoder decoder, IVideoFrameSink sink) : IVideoDecoder
+{
+    /// <summary>同步解码器：故障表现为不出帧，由观看端按“连续多帧没有输出”判定。</summary>
+    public bool IsFaulted => false;
+
+    public int Decode(byte[] annexB, long ptsHns) => decoder.Decode(annexB, ptsHns, sink);
+
+    public void Dispose() => decoder.Dispose();
+}

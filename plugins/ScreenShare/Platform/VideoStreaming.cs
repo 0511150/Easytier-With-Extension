@@ -1,0 +1,170 @@
+using ScreenShare.Media;
+
+namespace ScreenShare.Platform;
+
+/// <summary>共享端采集目标（由 <see cref="Streaming.ShareSettings.ToCaptureTarget"/> 生成）。</summary>
+/// <param name="Source">"window"（程序窗口）或 "fullscreen"（整块显示器）。</param>
+/// <param name="WindowId">程序窗口标识（<see cref="CapturableWindowInfo.Id"/>），未选择时为 0。</param>
+/// <param name="MonitorId">显示器标识（<see cref="CapturableMonitorInfo.Id"/>），未选择时为 0。</param>
+/// <param name="MonitorDevice">显示器设备名（<see cref="CapturableMonitorInfo.DeviceName"/>），句柄失效时据此重新匹配。</param>
+/// <param name="CaptureApi">Windows 屏幕采集方式 "wgc" / "dxgi"，其他平台忽略。</param>
+public sealed record VideoCaptureTarget(string Source, long WindowId, long MonitorId, string MonitorDevice, string CaptureApi)
+{
+    public bool IsWindow => string.Equals(Source, "window", StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>
+/// 一次共享的视频参数（分辨率预设见 <see cref="Streaming.ResolutionPresets"/>，帧率 15/30/60）。
+/// 码率不在这里：由观看端在运行中选择，见 <see cref="IVideoStreamHost.BitrateMbps"/>。
+/// </summary>
+public sealed record VideoStreamOptions(VideoCaptureTarget Target, string Resolution, int Fps);
+
+/// <summary>码率选项（Mbps）。每次开始共享从 <see cref="Default"/> 起步，观看端用 set_bitrate 实时调整。</summary>
+public static class VideoBitrates
+{
+    public const int Default = 8;
+
+    public static IReadOnlyList<int> Options { get; } = [2, 4, 8, 12, 16, 20];
+
+    public static bool IsValid(int mbps) => mbps is 2 or 4 or 8 or 12 or 16 or 20;
+
+    /// <summary>界面与状态行里的写法，如“8 Mbps”。</summary>
+    public static string Label(int mbps) => $"{mbps} Mbps";
+}
+
+/// <summary>当前在用的编码器（总是 H.265 硬件编码）。<see cref="Width"/> × <see cref="Height"/> 为实际编码尺寸（即发给观众的 video_config）。</summary>
+/// <param name="Name">编码器名（诊断用，如 hevc_vaapi、“Intel® Quick Sync Video H.265 Encoder MFT”），未知时为 null。</param>
+public readonly record struct VideoEncoderInfo(int Width, int Height, string? Name = null)
+{
+    /// <summary>“H.265 硬件编码”。</summary>
+    public string Description => VideoCodecs.EncoderDescription;
+}
+
+public enum VideoStreamEndReason
+{
+    /// <summary>共享被停止（取消），或出现无需提示的内部错误。</summary>
+    Stopped,
+
+    /// <summary>共享的窗口已关闭（或窗口采集无法开始）：服务端停止共享并通知界面“共享窗口已关闭”。</summary>
+    TargetClosed,
+
+    /// <summary>平台无法采集 / 编码（如缺少 ffmpeg、没有 H.265 硬件编码器）：服务端停止共享，界面显示 <see cref="VideoStreamResult.Message"/>。</summary>
+    Unavailable
+}
+
+public sealed record VideoStreamResult(VideoStreamEndReason Reason, string? Message = null)
+{
+    public static VideoStreamResult Stopped { get; } = new(VideoStreamEndReason.Stopped);
+
+    public static VideoStreamResult TargetClosed { get; } = new(VideoStreamEndReason.TargetClosed);
+
+    public static VideoStreamResult Unavailable(string message) => new(VideoStreamEndReason.Unavailable, message);
+}
+
+/// <summary>
+/// <see cref="IVideoStreamer"/> 回调共享端服务（由 <see cref="Streaming.ScreenShareServer"/> 实现）。所有成员线程安全，可在任意线程调用。
+/// </summary>
+public interface IVideoStreamHost
+{
+    /// <summary>当前是否有观众；没有观众时应暂停编码（可以停止采集进程以节省资源）。</summary>
+    bool HasViewers { get; }
+
+    /// <summary>当前码率（Mbps，<see cref="VideoBitrates.Options"/> 之一）。每次开始共享为 <see cref="VideoBitrates.Default"/>。</summary>
+    int BitrateMbps { get; }
+
+    /// <summary>
+    /// 观看端改了码率后返回一次 true（读取即清除），此时应按新的 <see cref="BitrateMbps"/> 调整编码器（不得断开观众、不算编码器故障），
+    /// 之后强制输出关键帧。创建编码器前也应调用一次以清除之前的标志。
+    /// </summary>
+    bool ConsumeBitrateChanged();
+
+    /// <summary>
+    /// 处理完一次码率变化后回报编码器实际生效的码率（<paramref name="requestedMbps"/> 为处理时读到的 <see cref="BitrateMbps"/>）。
+    /// 两者不同（如编码器不支持运行中改码率、按新码率重建也失败而保留了旧编码器）时，服务端把当前码率改回实际值并广播 bitrate_state，
+    /// 观众工具栏与共享端状态显示的码率与实际一致；期间又有新的码率请求时忽略（由下一次处理回报）。默认什么也不做。
+    /// </summary>
+    void ReportEffectiveBitrate(int requestedMbps, int effectiveMbps)
+    {
+    }
+
+    /// <summary>
+    /// 送出一个完整的访问单元（H.265 Annex B，含起始码；关键帧必须带 VPS/SPS/PPS）。
+    /// <paramref name="ptsUs"/> 为单调递增的微秒时间戳。服务端负责 UDP 分片（协议见 README）。
+    /// </summary>
+    void OnEncodedFrame(byte[] annexB, long ptsUs);
+
+    /// <summary>
+    /// 编码尺寸变化（含编码器重建）时调用：服务端向全部已握手的观众广播 video_config。
+    /// 调用前必须先更新 <see cref="IVideoStreamer.CurrentEncoder"/>，新观众的 welcome 据此填写尺寸。
+    /// </summary>
+    void BroadcastVideoConfig(int width, int height, int fps);
+
+    /// <summary>
+    /// 更新远控与光标坐标换算所需的几何：采集源尺寸与编码输出尺寸（源按 <see cref="ColorConvert.ComputeLetterboxFit"/> 等比居中填黑）。
+    /// </summary>
+    void UpdateGeometry(int sourceWidth, int sourceHeight, int outputWidth, int outputHeight);
+
+    /// <summary>编码器重建等需要刷新界面状态（共享状态里的编码尺寸 / 码率）时调用。</summary>
+    void NotifyStateChanged();
+}
+
+/// <summary>
+/// 共享端视频管线：采集（不含光标，光标由 <see cref="ICursorSource"/> 单独发送）→ 缩放 / 填黑 → H.265 硬件编码，持续运行到取消或目标关闭。
+/// 由 <see cref="IScreenSharePlatform.CreateVideoStreamer"/> 每次开始共享时新建，<see cref="RunAsync"/> 结束后由服务端 Dispose。
+/// </summary>
+public interface IVideoStreamer : IDisposable
+{
+    /// <summary>
+    /// 运行采集循环。取消时返回 <see cref="VideoStreamEndReason.Stopped"/>；不得因采集 / 编码错误抛异常，而是返回相应结果。
+    /// 本机没有可用的 H.265 硬件编码器时返回 <see cref="VideoStreamResult.Unavailable"/>（<see cref="VideoEncoderPolicy.NoHardwareEncoderMessage"/>，可补充原因）。
+    /// </summary>
+    Task<VideoStreamResult> RunAsync(IVideoStreamHost host, CancellationToken ct);
+
+    /// <summary>尽快输出关键帧（新观众加入、观众丢包后发 pli）。可在任意线程调用，不得阻塞。</summary>
+    void RequestKeyFrame();
+
+    /// <summary>当前编码器；还没开始编码时为 null。</summary>
+    VideoEncoderInfo? CurrentEncoder { get; }
+}
+
+/// <summary>平台无法共享时使用：立即以 <see cref="VideoStreamEndReason.Unavailable"/> 结束。</summary>
+public sealed class UnavailableVideoStreamer(string message) : IVideoStreamer
+{
+    public VideoEncoderInfo? CurrentEncoder => null;
+
+    public Task<VideoStreamResult> RunAsync(IVideoStreamHost host, CancellationToken ct) =>
+        Task.FromResult(ct.IsCancellationRequested ? VideoStreamResult.Stopped : VideoStreamResult.Unavailable(message));
+
+    public void RequestKeyFrame()
+    {
+    }
+
+    public void Dispose()
+    {
+    }
+}
+
+/// <summary>编码器约定：只用 H.265 硬件编码器；编码尺寸被拒绝时的回退尺寸；关键帧请求后的超时。</summary>
+public static class VideoEncoderPolicy
+{
+    /// <summary>没有可用的 H.265 硬件编码器时的提示（平台可在后面补充原因，如缺驱动、缺 ffmpeg）。</summary>
+    public const string NoHardwareEncoderMessage = "本机没有可用的 H.265 硬件编码器，无法共享屏幕（仍可观看）。";
+
+    /// <summary>
+    /// 请求关键帧后多久仍没有任何新帧就重建编码器（Unix 重启 ffmpeg 子进程）以产生 IDR，
+    /// 例如 macOS avfoundation 在画面静止时不出帧。重建不计入编码器故障。
+    /// </summary>
+    public static readonly TimeSpan KeyFrameStallTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>超过 1920×1200 的编码尺寸被编码器拒绝时，按比例缩到 1920×1200 以内再试（宽高取偶数）。</summary>
+    public static (int Width, int Height) FallbackSize(int width, int height)
+    {
+        double scale = Math.Min(1920.0 / width, 1200.0 / height);
+        int w = Math.Max(64, (int)Math.Round(width * scale) & ~1);
+        int h = Math.Max(64, (int)Math.Round(height * scale) & ~1);
+        return (w, h);
+    }
+
+    /// <summary>编码尺寸是否需要尝试 <see cref="FallbackSize"/>。</summary>
+    public static bool NeedsFallback(int width, int height) => width > 1920 || height > 1200;
+}
