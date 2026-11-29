@@ -1,0 +1,242 @@
+using System.Net;
+using System.Net.Sockets;
+
+namespace FileSharePlugin.Engine;
+
+/// <summary>请求失败：<see cref="Code"/> 为协议错误码（见 <see cref="FileShareProtocol"/>），本地错误时为 null。</summary>
+public sealed class FileShareException(string? code, string message) : Exception(message)
+{
+    public string? Code { get; } = code;
+}
+
+/// <summary>分享端的一个连接地址（同一设备可能在多个网络里，各有一个虚拟 IP）。</summary>
+public sealed record PeerAddress(IPAddress Address, int Port, IPAddress? LocalAddress);
+
+/// <summary>下载进度：已收到（含续传前已有的）字节数与总大小。</summary>
+public readonly record struct DownloadProgress(long Received, long Total, bool Verifying);
+
+/// <summary>接收方：向分享端请求文件列表、下载文件（.part 临时文件断点续传，完成后校验 SHA-256，重名自动加序号）。</summary>
+public static class FileShareClient
+{
+    /// <summary>向分享端请求“分享给我的文件”。</summary>
+    public static async Task<List<RemoteFileInfo>> ListAsync(IReadOnlyList<PeerAddress> addresses, string myDeviceId, string myName, CancellationToken ct)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(FileShareProtocol.HandshakeTimeoutMs + FileShareProtocol.ConnectTimeoutMs);
+        using var client = await ConnectAsync(addresses, cts.Token).ConfigureAwait(false);
+        var stream = client.GetStream();
+        await FileShareProtocol.WriteAsync(stream, NewRequest(FileShareProtocol.TypeList, myDeviceId, myName), cts.Token).ConfigureAwait(false);
+        var reply = await FileShareProtocol.ReadAsync(stream, FileShareProtocol.MaxResponseFrameBytes, cts.Token).ConfigureAwait(false)
+            ?? throw new FileShareException(null, "对方关闭了连接");
+        ThrowIfError(reply);
+        if (reply.Type != FileShareProtocol.TypeFiles) throw new FileShareException(null, "对方的应答无效");
+        return (reply.Files ?? [])
+            .Where(f => FileShareProtocol.IsValidFileId(f.Id) && f.Size >= 0 && (f.Sha256 is null || FileShareProtocol.IsValidSha256(f.Sha256)))
+            .GroupBy(f => f.Id).Select(g => g.First())
+            .ToList();
+    }
+
+    /// <summary>
+    /// 下载 <paramref name="file"/> 到 <paramref name="directory"/>，返回最终文件路径。
+    /// 中途失败或取消时保留 .part 临时文件，下次下载同一版本自动续传。
+    /// </summary>
+    public static async Task<string> DownloadAsync(
+        IReadOnlyList<PeerAddress> addresses, string myDeviceId, string myName, string sharerDeviceId,
+        RemoteFileInfo file, string directory, Action<DownloadProgress>? progress, CancellationToken ct)
+    {
+        if (file.Sha256 is not { } sha || !FileShareProtocol.IsValidSha256(sha))
+        {
+            throw new FileShareException(FileShareProtocol.ErrorNotReady, FileShareProtocol.DescribeError(FileShareProtocol.ErrorNotReady, null));
+        }
+        Directory.CreateDirectory(directory);
+        string safeName = SafeFileNames.Sanitize(file.Name);
+        string partPath = SafeFileNames.Combine(directory, SafeFileNames.PartFileName(safeName, sharerDeviceId, file.Id, sha));
+
+        for (int attempt = 0; ; attempt++)
+        {
+            long offset = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
+            if (offset > file.Size)
+            {
+                File.Delete(partPath);
+                offset = 0;
+            }
+            try
+            {
+                await ReceiveAsync(addresses, myDeviceId, myName, file, sha, partPath, offset, progress, ct).ConfigureAwait(false);
+                break;
+            }
+            catch (FileShareException ex) when (ex.Code == FileShareProtocol.ErrorRange && offset > 0 && attempt == 0)
+            {
+                // 续传位置不被接受：丢弃临时文件从头下载一次
+                TryDelete(partPath);
+            }
+            catch (FileShareException ex) when (ex.Code is FileShareProtocol.ErrorChanged or FileShareProtocol.ErrorNotFound)
+            {
+                // 这个版本已经不存在，临时文件不可能再续传
+                TryDelete(partPath);
+                throw;
+            }
+        }
+
+        progress?.Invoke(new DownloadProgress(file.Size, file.Size, true));
+        string actual = await ShareHasher.Sha256OfFileAsync(partPath, ct).ConfigureAwait(false);
+        if (actual != sha)
+        {
+            TryDelete(partPath);
+            throw new FileShareException(null, "校验失败（文件可能在传输时被修改），已删除临时文件，请重新下载");
+        }
+        return MoveToUniqueName(partPath, directory, safeName);
+    }
+
+    private static async Task ReceiveAsync(
+        IReadOnlyList<PeerAddress> addresses, string myDeviceId, string myName, RemoteFileInfo file, string sha,
+        string partPath, long offset, Action<DownloadProgress>? progress, CancellationToken ct)
+    {
+        EnsureFreeSpace(partPath, file.Size - offset);
+
+        using var hs = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        hs.CancelAfter(FileShareProtocol.HandshakeTimeoutMs + FileShareProtocol.ConnectTimeoutMs);
+        using var client = await ConnectAsync(addresses, hs.Token).ConfigureAwait(false);
+        var stream = client.GetStream();
+        var request = NewRequest(FileShareProtocol.TypeGet, myDeviceId, myName);
+        request.FileId = file.Id;
+        request.Sha256 = sha;
+        request.Offset = offset;
+        await FileShareProtocol.WriteAsync(stream, request, hs.Token).ConfigureAwait(false);
+        var reply = await FileShareProtocol.ReadAsync(stream, FileShareProtocol.MaxRequestFrameBytes, hs.Token).ConfigureAwait(false)
+            ?? throw new FileShareException(null, "对方关闭了连接");
+        ThrowIfError(reply);
+        if (reply.Type != FileShareProtocol.TypeFile || reply.Size != file.Size || reply.Sha256 != sha || reply.Offset != offset)
+        {
+            throw new FileShareException(FileShareProtocol.ErrorChanged, FileShareProtocol.DescribeError(FileShareProtocol.ErrorChanged, null));
+        }
+
+        await using var fs = new FileStream(partPath, FileMode.OpenOrCreate, FileAccess.Write, System.IO.FileShare.Read, FileShareProtocol.ChunkBytes, FileOptions.Asynchronous);
+        fs.SetLength(offset);
+        fs.Seek(offset, SeekOrigin.Begin);
+
+        long received = offset;
+        progress?.Invoke(new DownloadProgress(received, file.Size, false));
+        var buffer = new byte[FileShareProtocol.ChunkBytes];
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        long lastReport = Environment.TickCount64;
+        while (received < file.Size)
+        {
+            idle.CancelAfter(FileShareProtocol.IdleTimeoutMs);
+            int want = (int)Math.Min(buffer.Length, file.Size - received);
+            int n;
+            try
+            {
+                n = await stream.ReadAsync(buffer.AsMemory(0, want), idle.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new FileShareException(null, "传输超时，已保留进度，可稍后继续下载");
+            }
+            catch (IOException)
+            {
+                throw new FileShareException(null, "连接中断，已保留进度，可稍后继续下载");
+            }
+            if (n == 0) throw new FileShareException(null, "连接中断，已保留进度，可稍后继续下载");
+            await fs.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
+            received += n;
+            long now = Environment.TickCount64;
+            if (now - lastReport >= 200 || received == file.Size)
+            {
+                lastReport = now;
+                progress?.Invoke(new DownloadProgress(received, file.Size, false));
+            }
+        }
+        await fs.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>把校验通过的临时文件改成最终文件名；重名时加序号（与其他程序同时创建同名文件也不会覆盖）。</summary>
+    public static string MoveToUniqueName(string partPath, string directory, string safeName)
+    {
+        for (int i = 0; i < 20; i++)
+        {
+            string target = SafeFileNames.UniquePath(directory, safeName);
+            try
+            {
+                File.Move(partPath, target, overwrite: false);
+                return target;
+            }
+            catch (IOException) when (File.Exists(target) && File.Exists(partPath))
+            {
+                // 刚好被别人占用了这个名字：换下一个序号
+            }
+        }
+        throw new FileShareException(null, "无法保存文件：找不到可用的文件名");
+    }
+
+    private static void EnsureFreeSpace(string path, long needed)
+    {
+        if (needed <= 0) return;
+        long free;
+        try
+        {
+            var root = Path.GetPathRoot(Path.GetFullPath(path));
+            if (string.IsNullOrEmpty(root)) return;
+            free = new DriveInfo(root).AvailableFreeSpace;
+        }
+        catch
+        {
+            return; // 无法判断（如网络路径）时不检查
+        }
+        if (free < needed) throw new FileShareException(null, $"下载目录所在磁盘空间不足（还需要 {needed / 1048576.0:0.#} MB）");
+    }
+
+    private static FileMessage NewRequest(string type, string deviceId, string name) => new()
+    {
+        Type = type,
+        Magic = FileShareProtocol.Magic,
+        V = FileShareProtocol.Version,
+        DeviceId = deviceId,
+        Name = name.Length > 64 ? name[..64] : name
+    };
+
+    private static void ThrowIfError(FileMessage reply)
+    {
+        if (reply.Type == FileShareProtocol.TypeError)
+        {
+            throw new FileShareException(reply.Code, FileShareProtocol.DescribeError(reply.Code, reply.Message));
+        }
+    }
+
+    private static async Task<TcpClient> ConnectAsync(IReadOnlyList<PeerAddress> addresses, CancellationToken ct)
+    {
+        if (addresses.Count == 0) throw new FileShareException(null, "对方不在线");
+        Exception? last = null;
+        foreach (var a in addresses)
+        {
+            var client = new TcpClient(a.Address.AddressFamily) { NoDelay = true };
+            try
+            {
+                if (a.LocalAddress is { } local && local.AddressFamily == a.Address.AddressFamily)
+                {
+                    client.Client.Bind(new IPEndPoint(local, 0));
+                }
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(FileShareProtocol.ConnectTimeoutMs);
+                await client.ConnectAsync(a.Address, a.Port, cts.Token).ConfigureAwait(false);
+                return client;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                last = ex;
+                client.Dispose();
+            }
+            catch
+            {
+                client.Dispose();
+                throw;
+            }
+        }
+        throw new FileShareException(null, $"无法连接到对方（请确认对方在线并允许插件通过防火墙 TCP {FileShareProtocol.DefaultPort}）{(last is null ? "" : "：" + last.Message)}");
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch { }
+    }
+}

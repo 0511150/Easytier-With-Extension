@@ -1,0 +1,893 @@
+using System.Globalization;
+using System.Net;
+using System.Text.Json;
+using EasyTierExt.Contracts.Ipc;
+using EasyTierExt.Contracts.Models;
+using EasyTierExt.PluginKit;
+using FileSharePlugin.Engine;
+
+namespace FileSharePlugin;
+
+internal static class Program
+{
+    private const string MenuId = "main";
+    private const int MaxConcurrentDownloads = 3;
+
+    private static readonly object Lock = new();
+    private static readonly SemaphoreSlim RefreshGate = new(1, 1);
+    private static readonly SemaphoreSlim SchemaGate = new(1, 1);
+    private static readonly SemaphoreSlim DownloadSlots = new(MaxConcurrentDownloads, MaxConcurrentDownloads);
+    private static readonly SemaphoreSlim ListGate = new(1, 1);
+
+    private static PluginHost? _host;
+    private static JsonFileStore _files = null!;
+    private static Settings _settings = new();
+    private static string _deviceId = string.Empty;
+    private static ShareStore _store = null!;
+    private static ShareHasher? _hasher;
+    private static FileShareServer? _server;
+    private static bool _canPickFiles;
+    private static bool _canPickFolder;
+
+    private static List<HostNetworkStatus> _networks = [];
+    private static List<ServicePeerInfo> _servicePeers = [];
+
+    /// <summary>在线的分享端（按设备 ID）及它们列给本机的文件。</summary>
+    private static readonly Dictionary<string, RemotePeer> Peers = new(StringComparer.Ordinal);
+    /// <summary>进行中 / 排队 / 失败的下载（键为“分享者|文件 id”）。</summary>
+    private static readonly Dictionary<string, DownloadJob> Downloads = new(StringComparer.Ordinal);
+    /// <summary>本次运行中下载完成的文件（键同上），值为版本与保存位置。</summary>
+    private static readonly Dictionary<string, (string Sha256, string Path)> Completed = new(StringComparer.Ordinal);
+
+    private static string? _editingShareId;
+    private static bool _editAll;
+    private static List<string> _editIds = [];
+    private static string _addPaths = string.Empty;
+    private static string _activity = string.Empty;
+    private static string _lastValuesJson = string.Empty;
+    private static string _deviceOptionsSignature = string.Empty;
+    private static int _dirty = 1;
+
+    public static async Task Main(string[] args)
+    {
+        var launch = PluginLaunchArgs.Parse(args, "file-share");
+        _files = new JsonFileStore(launch.DataDirectory, Lock);
+        _settings = _files.Load<Settings>("settings.json") ?? new Settings();
+        _settings.Normalize();
+        _deviceId = LoadOrCreateDeviceId();
+        _store = new ShareStore(_files.PathOf("shares.json"));
+        _store.Changed += MarkDirty;
+
+        _host = new PluginHost(launch, new PluginHostEvents
+        {
+            NetworksChanged = ev =>
+            {
+                _networks = ev.Networks;
+                _server?.SetBindAddresses(HostNetworks.RunningAddresses(_networks));
+                MarkDirty();
+                return Task.CompletedTask;
+            },
+            DiscoveryUpdated = ev =>
+            {
+                _servicePeers = ev.ServicePeers;
+                OnServicePeersChanged();
+                return Task.CompletedTask;
+            },
+            PageOpened = ev =>
+            {
+                if (ev.MenuId == MenuId) _ = Task.Run(RefreshRemoteListsAsync);
+                return Task.CompletedTask;
+            },
+            UiAction = PluginHostEvents.ForMenu(MenuId, HandleUiActionAsync)
+        });
+        await _host.ConnectAsync();
+        _canPickFiles = _host.HasHostFeature(HostFeatures.PickFiles);
+        _canPickFolder = _host.HasHostFeature(HostFeatures.PickFolder);
+        _networks = await _host.GetNetworksAsync();
+
+        _hasher = new ShareHasher(_store);
+        _server = new FileShareServer(_store);
+        _server.Delivered += (_, _, name) => SetActivity($"{(string.IsNullOrWhiteSpace(name) ? "对方" : name)} 已下载完一个文件");
+        _server.SetBindAddresses(HostNetworks.RunningAddresses(_networks));
+
+        await RebuildSchemaAsync();
+        await _host.RegisterDiscoveryAsync(FileShareProtocol.DefaultPort, new { v = FileShareProtocol.Version, id = _deviceId });
+        _servicePeers = await _host.GetServicePeersAsync();
+        OnServicePeersChanged();
+
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+        _ = Task.Run(async () =>
+        {
+            long tick = 0;
+            try
+            {
+                while (await timer.WaitForNextTickAsync())
+                {
+                    tick++;
+                    if (tick % 4 == 0 && _store.Refresh()) _hasher?.Kick();
+                    if (tick % 20 == 0) _ = Task.Run(RefreshRemoteListsAsync);
+                    bool active;
+                    lock (Lock) active = Downloads.Values.Any(d => d.Running);
+                    if (active || Interlocked.Exchange(ref _dirty, 0) == 1 || _hasher?.CurrentId is not null)
+                    {
+                        await Quietly.RunAsync(RefreshValuesAsync);
+                    }
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        });
+
+        await _host.Exited;
+
+        timer.Dispose();
+        lock (Lock)
+        {
+            foreach (var d in Downloads.Values) d.Cts?.Cancel();
+        }
+        if (_server is not null) await _server.DisposeAsync();
+        if (_hasher is not null) await _hasher.DisposeAsync();
+        await _host.DisposeAsync();
+    }
+
+    // ---------------- 界面操作 ----------------
+
+    private static async Task HandleUiActionAsync(EventUiActionParams ev)
+    {
+        switch (ev.Key)
+        {
+            case "new_audience" when ev.Value is { ValueKind: JsonValueKind.String } v:
+                _settings.NewAllDevices = v.GetString() == "all";
+                SaveSettings();
+                await RebuildSchemaAsync();
+                break;
+            case "new_devices" when ev.Value is { ValueKind: JsonValueKind.Array } v:
+                _settings.NewDeviceIds = ReadIds(v);
+                SaveSettings();
+                break;
+            case "btn_add":
+                await PickAndAddAsync();
+                break;
+            case "add_paths" when ev.Value is { ValueKind: JsonValueKind.String } v:
+                _addPaths = v.GetString() ?? string.Empty;
+                break;
+            case "btn_add_paths":
+            {
+                var paths = _addPaths.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(p => p.Trim('"')).Where(p => p.Length > 0).ToList();
+                if (paths.Count == 0)
+                {
+                    SetActivity("请先在上方输入要分享的文件完整路径（每行一个）");
+                    break;
+                }
+                if (AddShares(paths))
+                {
+                    _addPaths = string.Empty;
+                    await RebuildSchemaAsync();
+                }
+                break;
+            }
+            case "shares" when !string.IsNullOrEmpty(ev.RowId):
+                await HandleShareRowAsync(ev.Action, ev.RowId);
+                break;
+            case "edit_audience" when ev.Value is { ValueKind: JsonValueKind.String } v:
+                _editAll = v.GetString() == "all";
+                await RebuildSchemaAsync();
+                break;
+            case "edit_devices" when ev.Value is { ValueKind: JsonValueKind.Array } v:
+                _editIds = ReadIds(v);
+                break;
+            case "btn_edit_save":
+                if (_editingShareId is { } id && _store.Get(id) is { } share)
+                {
+                    _store.SetAudience(id, _editAll, _editIds);
+                    SetActivity($"已更新 {share.Name} 的分享对象：{AudienceText(_editAll, _editIds)}");
+                }
+                _editingShareId = null;
+                await RebuildSchemaAsync();
+                break;
+            case "btn_edit_cancel":
+                _editingShareId = null;
+                await RebuildSchemaAsync();
+                break;
+            case "btn_pick_dir":
+                await PickDownloadDirectoryAsync();
+                break;
+            case "dl_dir_input" when ev.Value is { ValueKind: JsonValueKind.String } v:
+                SetDownloadDirectory(v.GetString());
+                break;
+            case "btn_refresh":
+                await RefreshRemoteListsAsync();
+                SetActivity("已刷新分享给我的文件");
+                break;
+            case "incoming" when !string.IsNullOrEmpty(ev.RowId):
+                HandleIncomingRow(ev.Action, ev.RowId);
+                break;
+        }
+    }
+
+    private static async Task HandleShareRowAsync(string action, string id)
+    {
+        var share = _store.Get(id);
+        if (share is null) return;
+        switch (action)
+        {
+            case "edit":
+                _editingShareId = id;
+                _editAll = share.AllDevices;
+                _editIds = [.. share.DeviceIds];
+                await RebuildSchemaAsync();
+                break;
+            case "remove":
+                _store.Remove(id);
+                if (_editingShareId == id) _editingShareId = null;
+                SetActivity($"已取消分享 {share.Name}（原文件不受影响）");
+                await RebuildSchemaAsync();
+                break;
+        }
+    }
+
+    private static async Task PickAndAddAsync()
+    {
+        if (_host is null) return;
+        string[] paths;
+        try
+        {
+            paths = await _host.PickFilesAsync(MenuId, "选择要分享的文件", allowMultiple: true);
+        }
+        catch (Exception ex)
+        {
+            SetActivity($"无法打开文件选择框：{ex.Message}");
+            return;
+        }
+        if (paths.Length == 0) return;
+        if (AddShares(paths)) await RebuildSchemaAsync();
+    }
+
+    /// <summary>按“新分享的对象”添加分享；有文件被加入时返回 true。</summary>
+    private static bool AddShares(IReadOnlyList<string> paths)
+    {
+        bool all = _settings.NewAllDevices;
+        var ids = _settings.NewDeviceIds;
+        if (!all && ids.Count == 0)
+        {
+            SetActivity("请先选择要分享给哪些设备，或选择“所有人”");
+            return false;
+        }
+        var (added, skipped) = _store.Add(paths, all, ids);
+        _hasher?.Kick();
+        var parts = new List<string>();
+        if (added.Count > 0) parts.Add($"已分享 {added.Count} 个文件给{AudienceText(all, ids)}");
+        if (skipped.Count > 0) parts.Add($"{skipped.Count} 个未添加：{skipped[0].Reason}");
+        SetActivity(string.Join("；", parts));
+        return added.Count > 0;
+    }
+
+    private static async Task PickDownloadDirectoryAsync()
+    {
+        if (_host is null) return;
+        try
+        {
+            var path = await _host.PickFolderAsync(MenuId, "选择下载目录");
+            if (path is not null) SetDownloadDirectory(path);
+        }
+        catch (Exception ex)
+        {
+            SetActivity($"无法打开文件夹选择框：{ex.Message}");
+        }
+    }
+
+    private static void SetDownloadDirectory(string? path)
+    {
+        path = path?.Trim().Trim('"');
+        if (string.IsNullOrEmpty(path)) return;
+        try
+        {
+            path = Path.GetFullPath(path);
+            if (!Path.IsPathFullyQualified(path)) throw new ArgumentException("需要完整路径");
+            Directory.CreateDirectory(path);
+        }
+        catch (Exception ex)
+        {
+            SetActivity($"下载目录无效：{ex.Message}");
+            return;
+        }
+        _settings.DownloadDirectory = path;
+        SaveSettings();
+        SetActivity($"下载目录已改为 {path}");
+        _ = Quietly.RunAsync(RebuildSchemaAsync);
+    }
+
+    // ---------------- 接收：列表与下载 ----------------
+
+    private static void OnServicePeersChanged()
+    {
+        var current = GroupServicePeers();
+        _store.RememberDevices(current.Select(p => (p.Id, p.Name)));
+        lock (Lock)
+        {
+            foreach (var id in Peers.Keys.Where(id => current.All(c => c.Id != id)).ToList()) Peers.Remove(id);
+            foreach (var p in current)
+            {
+                if (Peers.TryGetValue(p.Id, out var existing))
+                {
+                    existing.Name = p.Name;
+                    existing.Addresses = p.Addresses;
+                }
+                else
+                {
+                    Peers[p.Id] = new RemotePeer { Id = p.Id, Name = p.Name, Addresses = p.Addresses };
+                }
+            }
+        }
+        MarkDirty();
+        _ = Task.Run(RefreshRemoteListsAsync);
+    }
+
+    /// <summary>发现服务里运行本插件（同一协议版本）的其他设备，同一设备在多个网络里的地址合并，直连与低延迟优先。</summary>
+    private static List<(string Id, string Name, List<PeerAddress> Addresses)> GroupServicePeers()
+    {
+        var networks = _networks;
+        return ServicePeerMeta.OrderByRoute(_servicePeers
+                .Select(p => (Peer: p, Id: ServicePeerMeta.DeviceId(p, FileShareProtocol.IsValidDeviceId)))
+                .Where(x => x.Id is not null && x.Id != _deviceId && ServicePeerMeta.Version(x.Peer) == FileShareProtocol.Version && IPAddress.TryParse(x.Peer.Ipv4, out _)),
+                x => x.Peer)
+            .GroupBy(x => x.Id!, StringComparer.Ordinal)
+            .Select(g =>
+            {
+                var first = g.First().Peer;
+                string name = string.IsNullOrWhiteSpace(first.Hostname) ? first.Ipv4 : first.Hostname.Trim();
+                var addresses = g.Select(x => new PeerAddress(
+                        IPAddress.Parse(x.Peer.Ipv4),
+                        x.Peer.Port > 0 ? x.Peer.Port : FileShareProtocol.DefaultPort,
+                        HostNetworks.LocalAddressFor(networks, x.Peer.NetworkId)))
+                    .ToList();
+                return (g.Key, name, addresses);
+            })
+            .ToList();
+    }
+
+    private static async Task RefreshRemoteListsAsync()
+    {
+        if (!await ListGate.WaitAsync(0)) return;
+        try
+        {
+            List<RemotePeer> peers;
+            lock (Lock) peers = [.. Peers.Values];
+            string myName = LocalName();
+            await Task.WhenAll(peers.Select(async p =>
+            {
+                try
+                {
+                    var files = await FileShareClient.ListAsync(p.Addresses, _deviceId, myName, CancellationToken.None);
+                    lock (Lock)
+                    {
+                        p.Files = files;
+                        p.Error = null;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    lock (Lock) p.Error = ex is FileShareException ? ex.Message : $"无法连接（{ex.Message}）";
+                }
+            }));
+            MarkDirty();
+        }
+        finally
+        {
+            ListGate.Release();
+        }
+    }
+
+    private static void HandleIncomingRow(string action, string rowId)
+    {
+        int sep = rowId.IndexOf('|');
+        if (sep <= 0) return;
+        string sharer = rowId[..sep], fileId = rowId[(sep + 1)..];
+        RemotePeer? peer;
+        RemoteFileInfo? file;
+        lock (Lock)
+        {
+            peer = Peers.GetValueOrDefault(sharer);
+            file = peer?.Files.FirstOrDefault(f => f.Id == fileId);
+        }
+        switch (action)
+        {
+            case "download" when peer is not null && file is not null:
+                StartDownload(peer, file);
+                break;
+            case "cancel":
+                lock (Lock)
+                {
+                    if (Downloads.TryGetValue(rowId, out var job)) job.Cts?.Cancel();
+                }
+                break;
+            case "discard" when peer is not null && file is not null:
+                lock (Lock)
+                {
+                    if (Downloads.TryGetValue(rowId, out var job) && job.Running) return;
+                    Downloads.Remove(rowId);
+                }
+                if (PartPath(peer.Id, file) is { } part)
+                {
+                    try { File.Delete(part); } catch { }
+                }
+                SetActivity($"已删除 {file.Name} 的下载进度");
+                break;
+        }
+    }
+
+    private static void StartDownload(RemotePeer peer, RemoteFileInfo file)
+    {
+        string key = $"{peer.Id}|{file.Id}";
+        string directory = _settings.DownloadDirectory;
+        var job = new DownloadJob { Name = file.Name, Total = file.Size, Cts = new CancellationTokenSource(), Status = "等待中" };
+        lock (Lock)
+        {
+            if (Downloads.TryGetValue(key, out var existing) && existing.Running) return;
+            Downloads[key] = job;
+        }
+        MarkDirty();
+        _ = Task.Run(async () =>
+        {
+            var ct = job.Cts.Token;
+            bool slot = false;
+            try
+            {
+                await DownloadSlots.WaitAsync(ct);
+                slot = true;
+                job.Status = null;
+                job.StartedTick = Environment.TickCount64;
+                job.StartBytes = -1;
+                List<PeerAddress> addresses;
+                lock (Lock) addresses = peer.Addresses;
+                string path = await FileShareClient.DownloadAsync(addresses, _deviceId, LocalName(), peer.Id, file, directory, p =>
+                {
+                    if (job.StartBytes < 0) job.StartBytes = p.Received;
+                    job.Received = p.Received;
+                    job.Verifying = p.Verifying;
+                }, ct);
+                lock (Lock)
+                {
+                    Downloads.Remove(key);
+                    Completed[key] = (file.Sha256!, path);
+                }
+                SetActivity($"已下载 {file.Name}，保存为 {path}");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                job.Error = "已取消，已保留进度，可继续下载";
+                SetActivity($"已取消下载 {file.Name}");
+            }
+            catch (Exception ex)
+            {
+                job.Error = ex is FileShareException or IOException or UnauthorizedAccessException ? ex.Message : $"下载失败：{ex.Message}";
+                SetActivity($"{file.Name} 下载失败：{job.Error}");
+                if (ex is FileShareException { Code: FileShareProtocol.ErrorChanged or FileShareProtocol.ErrorNotFound or FileShareProtocol.ErrorOffline })
+                {
+                    _ = Task.Run(RefreshRemoteListsAsync);
+                }
+            }
+            finally
+            {
+                job.Running = false;
+                if (slot) DownloadSlots.Release();
+                MarkDirty();
+            }
+        });
+    }
+
+    private static string? PartPath(string sharerId, RemoteFileInfo file)
+    {
+        if (file.Sha256 is null) return null;
+        try
+        {
+            return SafeFileNames.Combine(_settings.DownloadDirectory,
+                SafeFileNames.PartFileName(SafeFileNames.Sanitize(file.Name), sharerId, file.Id, file.Sha256));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    // ---------------- 页面 ----------------
+
+    private static void MarkDirty() => Interlocked.Exchange(ref _dirty, 1);
+
+    private static void SetActivity(string text)
+    {
+        _activity = $"{DateTime.Now:HH:mm:ss} {text}";
+        MarkDirty();
+    }
+
+    private static async Task RebuildSchemaAsync()
+    {
+        if (_host is not { IsConnected: true }) return;
+        await SchemaGate.WaitAsync();
+        try
+        {
+            var schema = BuildSchema();
+            await _host.SetSchemaAsync(MenuId, schema);
+            _lastValuesJson = string.Empty;
+        }
+        finally
+        {
+            SchemaGate.Release();
+        }
+        await RefreshValuesAsync();
+    }
+
+    private static async Task RefreshValuesAsync()
+    {
+        if (_host is not { IsConnected: true }) return;
+        // 可选设备有变化（新设备上线、改名）时重建页面，更新多选列表
+        if (DeviceOptionsSignature() != _deviceOptionsSignature)
+        {
+            await RebuildSchemaAsync();
+            return;
+        }
+        await RefreshGate.WaitAsync();
+        try
+        {
+            var values = new Dictionary<string, object?>
+            {
+                ["share_status"] = ShareStatusText(),
+                ["shares"] = BuildShareRows(),
+                ["incoming"] = BuildIncomingRows(out var progress),
+                ["dl_progress"] = progress,
+                ["activity"] = string.IsNullOrEmpty(_activity) ? "对方必须自己点“下载”才会接收文件，不会强制发送" : _activity
+            };
+            string json = JsonSerializer.Serialize(values);
+            if (json == _lastValuesJson) return;
+            await _host.UpdateValuesAsync(MenuId, values);
+            _lastValuesJson = json;
+        }
+        finally
+        {
+            RefreshGate.Release();
+        }
+    }
+
+    private static string ShareStatusText()
+    {
+        var shares = _store.Snapshot();
+        var parts = new List<string> { LocalName() };
+        if (_server?.LastBindError is { } err) parts.Add($"分享服务异常：{err}");
+        else if (_server?.ListeningCount == 0) parts.Add("暂无在线虚拟网络");
+        parts.Add(shares.Count == 0 ? "尚未分享文件" : $"已分享 {shares.Count} 个 · 在线 {shares.Count(s => s.Online)} 个");
+        if (_server?.ActiveUploads is > 0 and var n) parts.Add($"正在发送 {n} 个");
+        return string.Join(" · ", parts);
+    }
+
+    private static List<Dictionary<string, object?>> BuildShareRows()
+    {
+        var names = DeviceNames();
+        string? hashing = _hasher?.CurrentId;
+        return _store.Snapshot()
+            .OrderByDescending(s => s.SharedMs)
+            .Select(s => new Dictionary<string, object?>
+            {
+                ["row_id"] = s.Id,
+                ["name"] = s.Name,
+                ["size"] = FormatSize(s.Size),
+                ["audience"] = AudienceText(s.AllDevices, s.DeviceIds, names),
+                ["state"] = !s.Online ? "离线（文件已移动或删除）"
+                    : s.Sha256 is null ? (s.Id == hashing ? "在线 · 正在计算校验值" : "在线 · 等待计算校验值")
+                    : "在线",
+                ["downloads"] = DownloadsText(s, names)
+            })
+            .ToList();
+    }
+
+    private static List<Dictionary<string, object?>> BuildIncomingRows(out object? progress)
+    {
+        progress = null;
+        var rows = new List<Dictionary<string, object?>>();
+        DownloadJob? shown = null;
+        lock (Lock)
+        {
+            foreach (var peer in Peers.Values.OrderBy(p => p.Name, StringComparer.CurrentCulture))
+            {
+                foreach (var f in peer.Files.OrderByDescending(f => f.SharedMs))
+                {
+                    string key = $"{peer.Id}|{f.Id}";
+                    Downloads.TryGetValue(key, out var job);
+                    bool running = job is { Running: true };
+                    bool done = Completed.TryGetValue(key, out var c) && c.Sha256 == f.Sha256;
+                    bool hasPart = !running && PartPath(peer.Id, f) is { } part && File.Exists(part);
+                    string state;
+                    if (running)
+                    {
+                        state = job!.Text();
+                        shown ??= job;
+                    }
+                    else if (!f.Online) state = "离线（文件已移动或删除）";
+                    else if (peer.Error is { } err) state = $"分享者暂时无法连接：{err}";
+                    else if (job?.Error is { } jerr) state = jerr;
+                    else if (done) state = $"已下载：{Path.GetFileName(c.Path)}";
+                    else if (f.Sha256 is null) state = "在线 · 分享端正在准备";
+                    else if (hasPart) state = "在线 · 已下载一部分，可继续";
+                    else if (Completed.ContainsKey(key)) state = "在线 · 有新版本";
+                    else state = "在线";
+
+                    rows.Add(new Dictionary<string, object?>
+                    {
+                        ["row_id"] = key,
+                        ["name"] = f.Name,
+                        ["size"] = FormatSize(f.Size),
+                        ["sharer"] = peer.Name,
+                        ["time"] = FormatTime(f.SharedMs),
+                        ["state"] = state,
+                        ["can_download"] = !running && f.Online && f.Sha256 is not null && peer.Error is null,
+                        ["can_cancel"] = running,
+                        ["can_discard"] = hasPart
+                    });
+                }
+            }
+        }
+        if (shown is not null)
+        {
+            progress = new { value = shown.Total > 0 ? Math.Round(shown.Received * 100.0 / shown.Total, 1) : 100.0, text = $"{shown.Name} · {shown.Text()}" };
+        }
+        else
+        {
+            progress = new { value = 0, text = "没有进行中的下载" };
+        }
+        return rows;
+    }
+
+    private static UiPageSchema BuildSchema()
+    {
+        var options = DeviceOptions();
+        _deviceOptionsSignature = DeviceOptionsSignature();
+        var sections = new List<UiSection>();
+
+        var shareItems = new List<UiItem>
+        {
+            new() { Key = "share_status", Type = "status", Label = "本机", Value = J(string.Empty) },
+            new()
+            {
+                Key = "new_audience", Type = "radio", Label = "分享给",
+                Subtitle = "“所有人”包括现在和以后加入的所有设备、所有网络",
+                Value = J(_settings.NewAllDevices ? "all" : "devices"),
+                Options = [UiValues.Option("所有人", "all"), UiValues.Option("指定设备", "devices")]
+            }
+        };
+        if (!_settings.NewAllDevices) shareItems.Add(DeviceChecklist("new_devices", options, _settings.NewDeviceIds));
+        if (_canPickFiles)
+        {
+            shareItems.Add(new UiItem { Key = "btn_add", Type = "button", Label = "添加文件", Primary = true });
+        }
+        else
+        {
+            shareItems.Add(new UiItem
+            {
+                Key = "add_paths", Type = "textarea", Label = "文件路径",
+                Placeholder = "当前主程序不支持文件选择框（需 2.0.1 及以上），请粘贴文件完整路径，每行一个",
+                Value = J(_addPaths)
+            });
+            shareItems.Add(new UiItem { Key = "btn_add_paths", Type = "button", Label = "添加" });
+        }
+        shareItems.Add(new UiItem
+        {
+            Key = "shares",
+            Type = "table",
+            Placeholder = "还没有分享文件。分享只记录路径，不复制文件；文件留在原处就一直在线",
+            Columns =
+            [
+                new() { Key = "name", Label = "文件" },
+                new() { Key = "size", Label = "大小" },
+                new() { Key = "audience", Label = "分享给" },
+                new() { Key = "state", Label = "状态" },
+                new() { Key = "downloads", Label = "已下载" }
+            ],
+            RowActions =
+            [
+                new() { Id = "edit", Label = "改对象" },
+                new() { Id = "remove", Label = "取消分享" }
+            ],
+            Rows = []
+        });
+        sections.Add(new UiSection { Id = "share", Title = "我分享的文件", Items = shareItems });
+
+        if (_editingShareId is { } editId && _store.Get(editId) is { } editing)
+        {
+            var editItems = new List<UiItem>
+            {
+                new()
+                {
+                    Key = "edit_audience", Type = "radio", Label = "分享给",
+                    Value = J(_editAll ? "all" : "devices"),
+                    Options = [UiValues.Option("所有人", "all"), UiValues.Option("指定设备", "devices")]
+                }
+            };
+            if (!_editAll) editItems.Add(DeviceChecklist("edit_devices", options, _editIds));
+            editItems.Add(new UiItem { Key = "btn_edit_cancel", Type = "button", Label = "取消" });
+            editItems.Add(new UiItem { Key = "btn_edit_save", Type = "button", Label = "保存", Primary = true });
+            sections.Add(new UiSection { Id = "edit", Title = $"修改分享对象 · {editing.Name}", Items = editItems });
+        }
+
+        var incomingItems = new List<UiItem>();
+        if (_canPickFolder)
+        {
+            incomingItems.Add(new UiItem { Key = "dl_dir", Type = "status", Label = "下载目录", Value = J(_settings.DownloadDirectory) });
+            incomingItems.Add(new UiItem { Key = "btn_pick_dir", Type = "button", Label = "更改目录" });
+        }
+        else
+        {
+            incomingItems.Add(new UiItem
+            {
+                Key = "dl_dir_input", Type = "input", Label = "下载目录",
+                Subtitle = "输入完整路径后离开输入框即生效",
+                Value = J(_settings.DownloadDirectory)
+            });
+        }
+        incomingItems.Add(new UiItem { Key = "btn_refresh", Type = "button", Label = "刷新" });
+        incomingItems.Add(new UiItem
+        {
+            Key = "incoming",
+            Type = "table",
+            Placeholder = "暂时没有分享给你的文件（对方也需要安装并启用本插件）",
+            Columns =
+            [
+                new() { Key = "name", Label = "文件" },
+                new() { Key = "size", Label = "大小" },
+                new() { Key = "sharer", Label = "分享者" },
+                new() { Key = "time", Label = "分享时间" },
+                new() { Key = "state", Label = "状态" }
+            ],
+            RowActions =
+            [
+                new() { Id = "download", Label = "下载", WhenKey = "can_download", WhenEquals = J(true) },
+                new() { Id = "cancel", Label = "取消", WhenKey = "can_cancel", WhenEquals = J(true) },
+                new() { Id = "discard", Label = "删进度", WhenKey = "can_discard", WhenEquals = J(true) }
+            ],
+            Rows = []
+        });
+        incomingItems.Add(new UiItem { Key = "dl_progress", Type = "progress", Label = "下载进度", Value = J(0) });
+        incomingItems.Add(new UiItem { Key = "activity", Type = "status", Label = "最近动态", Value = J(string.Empty) });
+        sections.Add(new UiSection { Id = "incoming", Title = "分享给我的文件", Items = incomingItems });
+
+        return new UiPageSchema { Sections = sections };
+    }
+
+    private static UiItem DeviceChecklist(string key, List<(string Id, string Label)> options, List<string> selected) =>
+        options.Count == 0
+            ? new UiItem { Key = key + "_empty", Type = "text", Label = "设备", Value = J("暂未发现其他运行本插件的设备，可先选择“所有人”") }
+            : new UiItem
+            {
+                Key = key, Type = "checklist", Label = "设备",
+                Subtitle = "按设备识别，对方换了 IP 或网络也不受影响",
+                Value = J(selected),
+                Options = options.Select(o => UiValues.Option(o.Label, o.Id)).ToList()
+            };
+
+    /// <summary>可选的设备：当前在线的设备和以前见过的设备（离线的标注“离线”）。</summary>
+    private static List<(string Id, string Label)> DeviceOptions()
+    {
+        HashSet<string> online;
+        lock (Lock) online = Peers.Keys.ToHashSet(StringComparer.Ordinal);
+        return DeviceNames()
+            .OrderBy(kv => online.Contains(kv.Key) ? 0 : 1)
+            .ThenBy(kv => kv.Value, StringComparer.CurrentCulture)
+            .Select(kv => (kv.Key, online.Contains(kv.Key) ? kv.Value : $"{kv.Value}（离线）"))
+            .ToList();
+    }
+
+    private static string DeviceOptionsSignature() =>
+        string.Join("\n", DeviceOptions().Select(o => $"{o.Id}={o.Label}"));
+
+    private static Dictionary<string, string> DeviceNames()
+    {
+        var names = _store.KnownDevices();
+        lock (Lock)
+        {
+            foreach (var p in Peers.Values) names[p.Id] = p.Name;
+        }
+        return names;
+    }
+
+    private static string AudienceText(bool all, IReadOnlyCollection<string> ids, Dictionary<string, string>? names = null)
+    {
+        if (all) return "所有人";
+        if (ids.Count == 0) return "未选择设备（无人可见）";
+        names ??= DeviceNames();
+        var labels = ids.Select(id => names.GetValueOrDefault(id) ?? $"设备 {id[..Math.Min(6, id.Length)]}").ToList();
+        return labels.Count <= 3 ? string.Join("、", labels) : $"{string.Join("、", labels.Take(3))} 等 {labels.Count} 台";
+    }
+
+    private static string DownloadsText(SharedFile s, Dictionary<string, string> names)
+    {
+        if (s.Downloads.Count == 0) return "-";
+        var labels = s.Downloads.Select(d => names.GetValueOrDefault(d.DeviceId) is { Length: > 0 } n ? n : string.IsNullOrWhiteSpace(d.Name) ? d.DeviceId[..6] : d.Name).ToList();
+        return labels.Count <= 3 ? string.Join("、", labels) : $"{string.Join("、", labels.Take(3))} 等 {labels.Count} 台";
+    }
+
+    internal static string FormatSize(long bytes)
+    {
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        double v = bytes;
+        int u = 0;
+        while (v >= 1024 && u < units.Length - 1) { v /= 1024; u++; }
+        return u == 0 ? $"{bytes} B" : $"{UiNumberFormat.Number(v)} {units[u]}";
+    }
+
+    private static string FormatTime(long ms) =>
+        ms <= 0 ? "-" : DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+    private static string LocalName() => HostNetworks.LocalName(_networks);
+
+    private static JsonElement J<T>(T value) => UiValues.Json(value);
+
+    private static List<string> ReadIds(JsonElement array) =>
+        array.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
+            .Where(FileShareProtocol.IsValidDeviceId).Distinct(StringComparer.Ordinal).ToList();
+
+    private static void SaveSettings() => _files.Save("settings.json", _settings);
+
+    private static string LoadOrCreateDeviceId()
+    {
+        var identity = _files.Load<DeviceIdentity>("identity.json");
+        if (identity is not null && FileShareProtocol.IsValidDeviceId(identity.DeviceId)) return identity.DeviceId;
+        identity = new DeviceIdentity { DeviceId = Guid.NewGuid().ToString("N") };
+        _files.Save("identity.json", identity);
+        return identity.DeviceId;
+    }
+
+    private sealed class DeviceIdentity
+    {
+        public string DeviceId { get; set; } = string.Empty;
+    }
+
+    private sealed class Settings
+    {
+        public string DownloadDirectory { get; set; } = string.Empty;
+        public bool NewAllDevices { get; set; }
+        public List<string> NewDeviceIds { get; set; } = [];
+
+        public void Normalize()
+        {
+            if (string.IsNullOrWhiteSpace(DownloadDirectory) || !Path.IsPathFullyQualified(DownloadDirectory))
+            {
+                DownloadDirectory = SafeFileNames.DefaultDownloadDirectory();
+            }
+            NewDeviceIds = (NewDeviceIds ?? []).Where(FileShareProtocol.IsValidDeviceId).Distinct(StringComparer.Ordinal).ToList();
+        }
+    }
+
+    private sealed class RemotePeer
+    {
+        public string Id { get; init; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public List<PeerAddress> Addresses { get; set; } = [];
+        public List<RemoteFileInfo> Files { get; set; } = [];
+        public string? Error { get; set; }
+    }
+
+    private sealed class DownloadJob
+    {
+        public string Name { get; init; } = string.Empty;
+        public long Total { get; init; }
+        public CancellationTokenSource Cts { get; init; } = new();
+        public volatile bool Running = true;
+        public long Received;
+        public bool Verifying;
+        public long StartedTick;
+        public long StartBytes = -1;
+        public string? Status;
+        public string? Error;
+
+        public string Text()
+        {
+            if (Status is { } s) return s;
+            if (Verifying) return "正在校验 SHA-256";
+            double pct = Total > 0 ? Received * 100.0 / Total : 100;
+            double secs = (Environment.TickCount64 - StartedTick) / 1000.0;
+            long delta = StartBytes >= 0 ? Received - StartBytes : 0;
+            string speed = secs > 0.5 && delta > 0 ? $" · {FormatSize((long)(delta / secs))}/s" : string.Empty;
+            return $"下载中 {UiNumberFormat.Number(pct)}%{speed}";
+        }
+    }
+}

@@ -89,7 +89,10 @@ public sealed class ConsentPrompt<TRequest> where TRequest : class
         }
     }
 
-    /// <summary>页面顶部的确认区（倒计时文字 + 拒绝 / 同意按钮）；没有待确认请求时为 null。</summary>
+    /// <summary>
+    /// 页面顶部的确认区（倒计时文字 + 同意 / 拒绝按钮）；没有待确认请求时为 null。
+    /// “同意”在左、绿色（<see cref="UiItemStyles.Success"/>，旧宿主忽略样式显示为普通按钮），“拒绝”在右、红色。
+    /// </summary>
     public UiSection? BuildSection(string title, string statusLabel = "请求")
     {
         if (StatusText() is not { } text) return null;
@@ -101,8 +104,8 @@ public sealed class ConsentPrompt<TRequest> where TRequest : class
             Items =
             [
                 new UiItem { Key = StatusKey, Type = "status", Label = statusLabel, Value = UiValues.Json(text) },
-                new UiItem { Key = RejectKey, Type = "button", Label = "拒绝", Danger = true },
-                new UiItem { Key = AcceptKey, Type = "button", Label = "同意" }
+                new UiItem { Key = AcceptKey, Type = "button", Label = "同意", Style = UiItemStyles.Success },
+                new UiItem { Key = RejectKey, Type = "button", Label = "拒绝", Danger = true, Style = UiItemStyles.Danger }
             ]
         };
     }

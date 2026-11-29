@@ -34,6 +34,8 @@ internal static class MfNative
     public static readonly Guid MFT_CATEGORY_VIDEO_ENCODER = new("F79EAC7D-E545-4387-BDEE-D647D7BDE42A");
     public static readonly Guid MFT_CATEGORY_VIDEO_DECODER = new("D6C02D4B-6833-45B4-971A-05A4B04BAB91");
     public static readonly Guid CLSID_MSH265DecoderMFT = new("420A51A3-D605-430C-B4FC-45274FA6C562");
+    public static readonly Guid CLSID_CMSH264DecoderMFT = new("62CE7E72-4C71-4D20-B15D-452831A87D9D");
+    public static readonly Guid MFVideoFormat_H264 = new("34363248-0000-0010-8000-00AA00389B71");
 
     public static readonly Guid MFMediaType_Video = new("73646976-0000-0010-8000-00AA00389B71");
     public static readonly Guid MFVideoFormat_HEVC = new("43564548-0000-0010-8000-00AA00389B71");
@@ -585,7 +587,7 @@ internal static class MfNative
 }
 
 /// <summary>
-/// Media Foundation H.265 硬件编码器：只枚举显卡驱动提供的硬件 MFT（NVENC / Quick Sync / AMF 等），没有软件编码、没有 H.264。
+/// Media Foundation H.265 / H.264 硬件编码器：只枚举显卡驱动提供的硬件 MFT（NVENC / Quick Sync / AMF 等），没有软件编码。
 /// 硬件编码器是异步 MFT，由事件线程驱动（个别同步实现也兼容），输出通过构造时的回调送出。
 /// 运行中可用 <see cref="TrySetBitrate"/> 经 ICodecAPI 实时改码率，用 <see cref="RequestKeyFrame"/> 强制关键帧。
 /// </summary>
@@ -600,8 +602,17 @@ public sealed class MfVideoEncoder : IDisposable
     /// <summary>编码器输入格式：NV12。</summary>
     public static Guid InputSubtype => MfNative.MFVideoFormat_NV12;
 
-    /// <summary>编码器输出格式：HEVC（H.265）。</summary>
+    /// <summary>编码器输出格式：HEVC（H.265）。H.264 见 <see cref="OutputSubtypeOf"/>。</summary>
     public static Guid OutputSubtype => MfNative.MFVideoFormat_HEVC;
+
+    /// <summary>指定格式的编码器输出子类型（HEVC / H264）。</summary>
+    public static Guid OutputSubtypeOf(VideoCodec codec) => codec == VideoCodec.H264 ? MfNative.MFVideoFormat_H264 : MfNative.MFVideoFormat_HEVC;
+
+    /// <summary>H.264 输出的 eAVEncH264VProfile_High。</summary>
+    public const uint H264ProfileHigh = 100;
+
+    /// <summary>H.264 输出的 eAVEncH264VProfile_Main（High 被拒绝时回退）。</summary>
+    public const uint H264ProfileMain = 77;
 
     private readonly MfNative.IMFActivate _activate;
     private readonly MfNative.IMFTransform _mft;
@@ -637,19 +648,22 @@ public sealed class MfVideoEncoder : IDisposable
 
     public byte[] Nv12Buffer => _nv12Buffer;
 
-    /// <summary>“H.265 硬件编码”。</summary>
-    public string Description => VideoCodecs.EncoderDescription;
+    /// <summary>本编码器的格式。</summary>
+    public VideoCodec Codec { get; }
 
-    /// <summary>枚举本机的 H.265 硬件编码器 MFT（不激活），返回友好名称；没有时为空。不抛异常。</summary>
-    public static IReadOnlyList<string> EnumerateHardwareEncoders()
+    /// <summary>如“H.265 硬件编码”。</summary>
+    public string Description => VideoCodecs.EncoderDescriptionOf(Codec);
+
+    /// <summary>枚举本机指定格式（默认 H.265）的硬件编码器 MFT（不激活），返回友好名称；没有时为空。不抛异常。</summary>
+    public static IReadOnlyList<string> EnumerateHardwareEncoders(VideoCodec codec = VideoCodec.Hevc)
     {
         var names = new List<string>();
         try
         {
             MfNative.EnsureInitialized();
-            foreach (var activate in MfNative.EnumerateActivates(Category, EnumFlags, InputSubtype, OutputSubtype))
+            foreach (var activate in MfNative.EnumerateActivates(Category, EnumFlags, InputSubtype, OutputSubtypeOf(codec)))
             {
-                names.Add(MfNative.GetString(activate, MfNative.MFT_FRIENDLY_NAME_Attribute) ?? "H.265 硬件编码器");
+                names.Add(MfNative.GetString(activate, MfNative.MFT_FRIENDLY_NAME_Attribute) ?? $"{VideoCodecs.DisplayName(codec)} 硬件编码器");
                 Marshal.ReleaseComObject(activate);
             }
         }
@@ -659,13 +673,14 @@ public sealed class MfVideoEncoder : IDisposable
         return names;
     }
 
-    /// <summary>创建 H.265 硬件编码器（按枚举顺序逐个尝试）；没有硬件编码器或都配置失败时返回 null。</summary>
-    public static MfVideoEncoder? TryCreate(int width, int height, int fps, int bitrateMbps, Action<byte[], long> onOutput)
+    /// <summary>创建指定格式（默认 H.265）的硬件编码器（按枚举顺序逐个尝试）；没有硬件编码器或都配置失败时返回 null。</summary>
+    public static MfVideoEncoder? TryCreate(
+        int width, int height, int fps, int bitrateMbps, Action<byte[], long> onOutput, VideoCodec codec = VideoCodec.Hevc)
     {
         MfNative.EnsureInitialized();
         return MfNative.EnumerateAndActivate(
-            Category, EnumFlags, InputSubtype, OutputSubtype,
-            (activate, mft) => new MfVideoEncoder(activate, mft, width, height, fps, bitrateMbps, onOutput));
+            Category, EnumFlags, InputSubtype, OutputSubtypeOf(codec),
+            (activate, mft) => new MfVideoEncoder(activate, mft, width, height, fps, bitrateMbps, onOutput, codec));
     }
 
     private MfVideoEncoder(
@@ -675,8 +690,10 @@ public sealed class MfVideoEncoder : IDisposable
         int height,
         int fps,
         int bitrateMbps,
-        Action<byte[], long> onOutput)
+        Action<byte[], long> onOutput,
+        VideoCodec codec)
     {
+        Codec = codec;
         _activate = activate;
         _mft = mft;
         _onOutput = onOutput;
@@ -685,7 +702,7 @@ public sealed class MfVideoEncoder : IDisposable
         _bitrateMbps = Math.Max(1, bitrateMbps);
         _nv12Buffer = new byte[Width * Height * 3 / 2];
         _faultThreshold = Math.Max(30, fps * 3);
-        Name = MfNative.GetString(activate, MfNative.MFT_FRIENDLY_NAME_Attribute) ?? VideoCodecs.Name;
+        Name = MfNative.GetString(activate, MfNative.MFT_FRIENDLY_NAME_Attribute) ?? VideoCodecs.DisplayName(codec);
 
         MfNative.IMFAttributes? attrs = null;
         try { _mft.GetAttributes(out attrs); } catch { }
@@ -713,14 +730,29 @@ public sealed class MfVideoEncoder : IDisposable
 
         MfNative.MFCreateMediaType(out var outType);
         SetGuid(outType, MfNative.MF_MT_MAJOR_TYPE, MfNative.MFMediaType_Video);
-        SetGuid(outType, MfNative.MF_MT_SUBTYPE, OutputSubtype);
+        SetGuid(outType, MfNative.MF_MT_SUBTYPE, OutputSubtypeOf(codec));
         SetU32(outType, MfNative.MF_MT_AVG_BITRATE, ToBitsPerSecond(_bitrateMbps));
         SetU32(outType, MfNative.MF_MT_INTERLACE_MODE, 2); // Progressive
         SetU64(outType, MfNative.MF_MT_FRAME_SIZE, (ulong)MfNative.Pack2UInt32((uint)Width, (uint)Height));
         SetU64(outType, MfNative.MF_MT_FRAME_RATE, (ulong)MfNative.Pack2UInt32((uint)fps, 1));
         SetU64(outType, MfNative.MF_MT_PIXEL_ASPECT_RATIO, (ulong)MfNative.Pack2UInt32(1, 1));
-        SetU32(outType, MfNative.MF_MT_MPEG2_PROFILE, 1); // eAVEncH265VProfile_Main_420_8
-        Marshal.ThrowExceptionForHR(_mft.SetOutputType(0, outType, 0));
+        if (codec == VideoCodec.H264)
+        {
+            // 先试 High，驱动不接受再退到 Main
+            SetU32(outType, MfNative.MF_MT_MPEG2_PROFILE, H264ProfileHigh);
+            int hrOut = _mft.SetOutputType(0, outType, 0);
+            if (hrOut < 0)
+            {
+                SetU32(outType, MfNative.MF_MT_MPEG2_PROFILE, H264ProfileMain);
+                hrOut = _mft.SetOutputType(0, outType, 0);
+            }
+            Marshal.ThrowExceptionForHR(hrOut);
+        }
+        else
+        {
+            SetU32(outType, MfNative.MF_MT_MPEG2_PROFILE, 1); // eAVEncH265VProfile_Main_420_8
+            Marshal.ThrowExceptionForHR(_mft.SetOutputType(0, outType, 0));
+        }
 
         MfNative.MFCreateMediaType(out var inType);
         SetGuid(inType, MfNative.MF_MT_MAJOR_TYPE, MfNative.MFMediaType_Video);
@@ -943,7 +975,7 @@ public sealed class MfVideoEncoder : IDisposable
             Interlocked.Exchange(ref _callsWithoutOutput, 0);
 
             // 个别硬件编码器只把参数集放在媒体类型里：补到关键帧前面，观看端才能从这一帧开始解码
-            if (keyFrame && !VideoCodecs.ContainsParameterSets(bytes))
+            if (keyFrame && !VideoCodecs.ContainsParameterSets(Codec, bytes))
             {
                 _sequenceHeader ??= ReadSequenceHeader();
                 if (_sequenceHeader is { Length: > 0 } header)
@@ -1063,7 +1095,7 @@ public sealed class MfVideoDecoder : IDisposable
     /// 创建 H.265 D3D11 硬件解码器。先枚举系统的 HEVC 解码器 MFT，枚举不到再直接创建 Microsoft H.265 解码器；
     /// 都不可用或不接受 D3D11 设备时抛 <see cref="NotSupportedException"/>。
     /// </summary>
-    public static MfVideoDecoder Create(int width, int height, IntPtr d3dDevice)
+    public static MfVideoDecoder Create(int width, int height, IntPtr d3dDevice, VideoCodec codec = VideoCodec.Hevc)
     {
         if (d3dDevice == IntPtr.Zero)
         {
@@ -1073,22 +1105,22 @@ public sealed class MfVideoDecoder : IDisposable
         var viaEnum = MfNative.EnumerateAndActivate(
             MfNative.MFT_CATEGORY_VIDEO_DECODER,
             MfNative.MFT_ENUM_FLAG_SYNCMFT | MfNative.MFT_ENUM_FLAG_LOCALMFT | MfNative.MFT_ENUM_FLAG_SORTANDFILTER,
-            MfNative.MFVideoFormat_HEVC, MfNative.MFVideoFormat_NV12,
-            (activate, mft) => new MfVideoDecoder(activate, mft, width, height, d3dDevice));
+            MfVideoEncoder.OutputSubtypeOf(codec), MfNative.MFVideoFormat_NV12,
+            (activate, mft) => new MfVideoDecoder(activate, mft, width, height, d3dDevice, codec));
         if (viaEnum is not null) return viaEnum;
 
-        var clsid = MfNative.CLSID_MSH265DecoderMFT;
+        var clsid = codec == VideoCodec.H264 ? MfNative.CLSID_CMSH264DecoderMFT : MfNative.CLSID_MSH265DecoderMFT;
         var iid = typeof(MfNative.IMFTransform).GUID;
         int hr = MfNative.CoCreateInstance(ref clsid, IntPtr.Zero, 1, ref iid, out IntPtr pMft);
         if (hr < 0)
         {
-            throw new NotSupportedException("系统没有可用的 H.265 解码组件。");
+            throw new NotSupportedException($"系统没有可用的 {VideoCodecs.DisplayName(codec)} 解码组件。");
         }
         var transform = (MfNative.IMFTransform)Marshal.GetObjectForIUnknown(pMft);
         Marshal.Release(pMft);
         try
         {
-            return new MfVideoDecoder(null, transform, width, height, d3dDevice);
+            return new MfVideoDecoder(null, transform, width, height, d3dDevice, codec);
         }
         catch
         {
@@ -1098,12 +1130,12 @@ public sealed class MfVideoDecoder : IDisposable
     }
 
     /// <summary>能否用这块 D3D11 设备创建 H.265 硬件解码器（实际创建一个 1920×1080 的解码器再释放）。</summary>
-    public static bool ProbeD3D11(IntPtr d3dDevice)
+    public static bool ProbeD3D11(IntPtr d3dDevice, VideoCodec codec = VideoCodec.Hevc)
     {
         if (d3dDevice == IntPtr.Zero) return false;
         try
         {
-            using var probe = Create(1920, 1080, d3dDevice);
+            using var probe = Create(1920, 1080, d3dDevice, codec);
             return true;
         }
         catch
@@ -1117,7 +1149,8 @@ public sealed class MfVideoDecoder : IDisposable
         MfNative.IMFTransform mft,
         int width,
         int height,
-        IntPtr d3dDevice)
+        IntPtr d3dDevice,
+        VideoCodec codec)
     {
         _activate = activate;
         _mft = mft;
@@ -1159,7 +1192,7 @@ public sealed class MfVideoDecoder : IDisposable
 
             MfNative.MFCreateMediaType(out var inType);
             MfVideoEncoder.SetGuid(inType, MfNative.MF_MT_MAJOR_TYPE, MfNative.MFMediaType_Video);
-            MfVideoEncoder.SetGuid(inType, MfNative.MF_MT_SUBTYPE, MfNative.MFVideoFormat_HEVC);
+            MfVideoEncoder.SetGuid(inType, MfNative.MF_MT_SUBTYPE, MfVideoEncoder.OutputSubtypeOf(codec));
             MfVideoEncoder.SetU32(inType, MfNative.MF_MT_INTERLACE_MODE, 2);
             MfVideoEncoder.SetU64(inType, MfNative.MF_MT_FRAME_SIZE, (ulong)MfNative.Pack2UInt32((uint)width, (uint)height));
             Marshal.ThrowExceptionForHR(_mft.SetInputType(0, inType, 0));

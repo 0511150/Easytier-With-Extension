@@ -218,10 +218,18 @@ internal sealed class StubScreenSharePlatform : IScreenSharePlatform
 
     public IRemoteInputInjector InputInjector => Injector;
 
+    /// <summary>这些格式的编码器“无法启动”（RunAsync 返回 Unavailable），模拟 H.265 编码器坏掉。</summary>
+    public HashSet<ScreenShare.Media.VideoCodec> FailingCodecs { get; init; } = [];
+
+    /// <summary>每次创建管线时请求的格式（按时间顺序）。</summary>
+    public List<ScreenShare.Media.VideoCodec> RequestedCodecs { get; } = [];
+
     public IVideoStreamer CreateVideoStreamer(VideoStreamOptions options)
     {
+        lock (RequestedCodecs) RequestedCodecs.Add(options.Codec);
         if (UnavailableMessage is not null) return new UnavailableVideoStreamer(UnavailableMessage);
-        Streamer = new StubStreamer { KeepBitrateOnChange = KeepBitrateOnChange };
+        if (FailingCodecs.Contains(options.Codec)) return new UnavailableVideoStreamer($"{options.Codec} 编码器无法启动");
+        Streamer = new StubStreamer { KeepBitrateOnChange = KeepBitrateOnChange, Codec = options.Codec };
         return Streamer;
     }
 
@@ -262,6 +270,9 @@ internal sealed class StubScreenSharePlatform : IScreenSharePlatform
 
         public bool KeepBitrateOnChange { get; init; }
 
+        /// <summary>本管线的格式：H.265 发 IDR NAL 0x26，H.264 发 IDR NAL 0x65。</summary>
+        public ScreenShare.Media.VideoCodec Codec { get; init; } = ScreenShare.Media.VideoCodec.Hevc;
+
         public void RequestKeyFrame() => Interlocked.Increment(ref _keyFrameRequests);
 
         public async Task<VideoStreamResult> RunAsync(IVideoStreamHost host, CancellationToken ct)
@@ -286,12 +297,12 @@ internal sealed class StubScreenSharePlatform : IScreenSharePlatform
                     {
                         currentBitrate = host.BitrateMbps;
                         lock (_bitrates) _bitrates.Add(host.BitrateMbps);
-                        _encoder = new VideoEncoderInfo(1920, 1200, "stub");
+                        _encoder = new VideoEncoderInfo(1920, 1200, "stub", Codec);
                         host.UpdateGeometry(1920, 1080, 1920, 1200);
                         host.BroadcastVideoConfig(1920, 1200, 30);
                         host.NotifyStateChanged();
                     }
-                    host.OnEncodedFrame([0, 0, 0, 1, 0x26, 0x01, 0xAF], 0);
+                    host.OnEncodedFrame(Codec == ScreenShare.Media.VideoCodec.H264 ? [0, 0, 0, 1, 0x65, 0x88, 0x84] : [0, 0, 0, 1, 0x26, 0x01, 0xAF], 0);
                     await Task.Delay(30, ct);
                 }
             }

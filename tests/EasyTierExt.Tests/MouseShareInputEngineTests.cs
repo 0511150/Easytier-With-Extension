@@ -367,6 +367,91 @@ public class MouseShareInputEngineTests
     private static byte[] Payload(byte[] frame) => frame[5..];
 
     /// <summary>假的捕获端：Post 进入队列，由测试线程 Pump（测试线程即“输入线程”）。</summary>
+    [Fact]
+    public void PointerPosition_FromPixel_NormalizesAndClamps()
+    {
+        var m = new PlacedMonitor("D", "M", new PixelRect(100, 50, 200, 100), new LayoutRect(10, 20, 400, 200), 2, true);
+        var p = PointerPosition.FromPixel(m, 199, 99);
+        Assert.Equal(("D", "M"), (p.DeviceId, p.MonitorId));
+        Assert.Equal(0.4975, p.X, 6);
+        Assert.Equal(0.495, p.Y, 6);
+        Assert.Equal((10 + 0.4975 * 400, 20 + 0.495 * 200), p.ToLayout(m.Layout));
+
+        var outside = PointerPosition.FromPixel(m, -500, 9999);
+        Assert.Equal((0.0, 1.0), (outside.X, outside.Y));
+    }
+
+    [Fact]
+    public void Pointer_TracksLocalRemoteAndReturn()
+    {
+        var h = new Harness();
+        Assert.Null(h.Engine.Pointer);
+        h.Ready(SideBySide());
+
+        h.Capture.Move(960, 270);
+        var p = h.Engine.Pointer!;
+        Assert.Equal(("L", "L1"), (p.DeviceId, p.MonitorId));
+        Assert.Equal(960.5 / 1920, p.X, 6);
+        Assert.Equal(270.5 / 1080, p.Y, 6);
+
+        // 切到远端：指针在远端显示器上，随相对移动更新
+        h.EnterRight(y: 540);
+        Assert.Equal(("R", "R1"), (h.Engine.Pointer!.DeviceId, h.Engine.Pointer.MonitorId));
+        h.Capture.Relative(959, 0);
+        Assert.Equal(960.5 / 1920, h.Engine.Pointer!.X, 6);
+        Assert.Equal(540.5 / 1080, h.Engine.Pointer.Y, 6);
+
+        // 回到本机
+        h.Capture.Relative(-2000, 0);
+        Assert.False(h.Capture.Remote);
+        Assert.Equal("L", h.Engine.Pointer!.DeviceId);
+
+        // 停止监听后不再显示
+        h.Engine.SetListening(false);
+        h.Capture.Pump();
+        Assert.Null(h.Engine.Pointer);
+    }
+
+    [Fact]
+    public void Pointer_FollowsInjectedPositionWhileControlled()
+    {
+        var h = new Harness();
+        h.Engine.UpdateSnapshot(SideBySide());
+        h.Engine.HandleRemote("R", MsgType.Enter, Protocol.PointFrame(MsgType.Enter, 100, 200)[5..]);
+        Assert.Equal("R", h.Engine.Current.ControlledBy);
+        Assert.Equal(("L", "L1"), (h.Engine.Pointer!.DeviceId, h.Engine.Pointer.MonitorId));
+        Assert.Equal(100.5 / 1920, h.Engine.Pointer.X, 6);
+
+        h.Engine.HandleRemote("R", MsgType.MouseMove, Protocol.PointFrame(MsgType.MouseMove, 1900, 1000)[5..]);
+        Assert.Equal(1900.5 / 1920, h.Engine.Pointer!.X, 6);
+        Assert.Equal(1000.5 / 1080, h.Engine.Pointer.Y, 6);
+
+        // 没有监听时，对方离开后不再显示它最后注入的位置
+        h.Engine.HandleRemote("R", MsgType.Leave, []);
+        Assert.Null(h.Engine.Pointer);
+    }
+
+    [Fact]
+    public void MonitorPanel_OpensOnContext_OrOnSelectForOldHosts()
+    {
+        var panel = new MonitorPanelState();
+        Assert.False(panel.Open);
+        // 新主程序：左键只选中
+        Assert.False(panel.OnSelect(hostSupportsContext: true));
+        Assert.False(panel.Open);
+        Assert.True(panel.OnContext());
+        Assert.True(panel.Open);
+        Assert.False(panel.OnContext());
+        Assert.False(panel.OnSelect(hostSupportsContext: true));
+        Assert.True(panel.Open);
+        Assert.True(panel.Close());
+        Assert.False(panel.Close());
+
+        // 旧主程序不回传右键：左键选中即显示
+        Assert.True(panel.OnSelect(hostSupportsContext: false));
+        Assert.True(panel.Open);
+    }
+
     private sealed class FakeCapture : IInputCapture, IIdentifyOverlay
     {
         private readonly Queue<Action> _queue = new();

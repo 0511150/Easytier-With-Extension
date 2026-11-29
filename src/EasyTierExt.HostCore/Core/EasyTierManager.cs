@@ -59,6 +59,31 @@ public sealed class EasyTierManager : IAsyncDisposable
     /// <summary>核心的启动方式，例如“本机直接启动”或“特权助手（pkexec）”。</summary>
     public string CoreLaunchDescription => _coreHost.Description;
 
+    /// <summary>
+    /// 启动时调用：提前让核心启动环境就绪。经特权助手启动时此刻就弹出管理员授权（而不是等第一次启动网络）；
+    /// 直接启动与常驻助手可直连的情况几乎是空操作。授权被拒绝或失败不会抛异常，返回的 <see cref="CoreHostPrepareResult.Message"/>
+    /// 说明原因，之后启动网络仍会重新尝试授权。
+    /// </summary>
+    public async Task<CoreHostPrepareResult> PrepareCoreHostAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            await _coreHost.PrepareAsync(ct).ConfigureAwait(false);
+            var note = _coreHost is HelperCoreProcessHost { DaemonFailure: { } failure }
+                ? $"常驻特权助手不可用（{failure}），已改用{_coreHost.Description}。"
+                : $"核心启动方式：{_coreHost.Description}。";
+            return new CoreHostPrepareResult(true, note);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new CoreHostPrepareResult(false, $"未能获得管理员权限：{ex.Message}（启动网络时会再次询问）");
+        }
+    }
+
     public IReadOnlyList<string> GetLogs(string networkId)
     {
         if (!_logs.TryGetValue(networkId, out var q))
@@ -148,7 +173,7 @@ public sealed class EasyTierManager : IAsyncDisposable
         var networkId = profile.NetworkId;
         var inst = new RunningInstance(profile, rpcPort, devName, new CancellationTokenSource());
 
-        if (_coreHost is HelperCoreProcessHost { IsConnected: false })
+        if (_coreHost is HelperCoreProcessHost { RequiresElevationPrompt: true })
         {
             AppendLog(networkId, $"[Host] 正在通过{_coreHost.Description}请求管理员授权以启动核心…");
         }

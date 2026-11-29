@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace EasyTierExt.Contracts.Models;
 
 /// <summary>
-/// 插件与主程序的平台标识（.NET RID 风格：win-x64、win-arm64、linux-x64、osx-arm64、osx-x64）。
+/// 插件与主程序的平台标识（.NET RID 风格：win-x64、win-arm64、linux-x64、linux-arm64、osx-x64、osx-arm64）。
 /// 插件清单必须声明 <c>platforms</c>；未声明的清单不支持任何平台（不能安装、启用）。
 /// <para>
 /// 平台匹配规则集中在 <see cref="CompatibleRids"/> / <see cref="ResolvePackageRid"/>：先精确匹配 RID；
@@ -16,11 +16,12 @@ public static class PluginPlatforms
     public const string WinX64 = "win-x64";
     public const string WinArm64 = "win-arm64";
     public const string LinuxX64 = "linux-x64";
-    public const string OsxArm64 = "osx-arm64";
+    public const string LinuxArm64 = "linux-arm64";
     public const string OsxX64 = "osx-x64";
+    public const string OsxArm64 = "osx-arm64";
 
     /// <summary>官方构建的全部平台。</summary>
-    public static readonly IReadOnlyList<string> Official = [WinX64, WinArm64, LinuxX64, OsxArm64, OsxX64];
+    public static readonly IReadOnlyList<string> Official = [WinX64, WinArm64, LinuxX64, LinuxArm64, OsxX64, OsxArm64];
 
     private static readonly IReadOnlyList<string> WinArm64Compatible = [WinArm64, WinX64];
 

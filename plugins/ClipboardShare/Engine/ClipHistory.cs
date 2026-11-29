@@ -161,6 +161,41 @@ public sealed class ClipHistory
         }
     }
 
+    /// <summary>
+    /// 在 <see cref="SelectForPeer(string, DateTime, IReadOnlyDictionary{string, DateTime})"/> 的基础上，
+    /// 把共享开始前就已在本机剪贴板里的内容（<paramref name="currentClipboard"/>）也发给对方一次，见 <see cref="ShouldSendCurrentClipboard"/>。
+    /// 它比其他补发记录都早，排在最前；对方按“比本机剪贴板当前内容更新才写入”的规则决定是否写入，两端互相补发时只有较新的一方胜出，不会来回覆盖。
+    /// </summary>
+    public List<ClipEntry> SelectForPeer(string selfDeviceId, DateTime sendEnabledSinceUtc, IReadOnlyDictionary<string, DateTime> remoteHas,
+        ClipEntry? currentClipboard, DateTime pairedAtUtc)
+    {
+        var list = SelectForPeer(selfDeviceId, sendEnabledSinceUtc, remoteHas);
+        if (currentClipboard is { } c && list.All(e => e.Id != c.Id) &&
+            ShouldSendCurrentClipboard(c, selfDeviceId, pairedAtUtc, sendEnabledSinceUtc, remoteHas))
+        {
+            lock (_lock)
+            {
+                if (IsExpired(c.TimeUtc, _clock())) return list;
+            }
+            list.Insert(0, c);
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// 本机剪贴板当前内容是否需要在连接后补发：只有本机复制、未标记为仅本机（复制时同步或图片同步关闭）的内容，
+    /// 复制时间早于配对时间（配对之后复制的内容已由常规补发处理），且这次共享从未暂停过
+    /// （暂停后重新开启时只同步开启之后复制的内容，与界面说明一致），对方也还没有同一内容时才发送。
+    /// </summary>
+    public static bool ShouldSendCurrentClipboard(ClipEntry current, string selfDeviceId, DateTime pairedAtUtc, DateTime sendEnabledSinceUtc,
+        IReadOnlyDictionary<string, DateTime> remoteHas)
+    {
+        if (current.OriginDeviceId != selfDeviceId || current.LocalOnly) return false;
+        if (current.TimeUtc >= pairedAtUtc) return false;
+        if (sendEnabledSinceUtc > pairedAtUtc + SameTimeTolerance) return false;
+        return !remoteHas.TryGetValue(current.Id, out var t) || t < current.TimeUtc - SameTimeTolerance;
+    }
+
     /// <summary>删除一条记录（只影响本机）；之后合并收到同一次复制的记录也不会再出现。</summary>
     public bool Delete(string id)
     {

@@ -118,6 +118,12 @@ public sealed class ClipSyncNode : IAsyncDisposable
     /// <summary>收到的内容是否接受（例如关闭图片同步时拒收图片）；为 null 时全部接受。</summary>
     public Func<ClipEntry, bool>? IncomingFilter { get; set; }
 
+    /// <summary>
+    /// 本机剪贴板当前内容（本机复制的才返回，时间为实际复制时间；插件启动前就有的内容按启动时刻），
+    /// 用于在配对后第一次连接时把共享开始前复制的内容补发给对方。为 null 或返回 null 时不补发。在网络线程上调用，不要阻塞。
+    /// </summary>
+    public Func<ClipEntry?>? CurrentClipboard { get; set; }
+
     /// <summary>连接、配对或设备列表变化时触发（可能很频繁，界面应自行合并刷新）。</summary>
     public event Action? StateChanged;
 
@@ -467,7 +473,9 @@ public sealed class ClipSyncNode : IAsyncDisposable
             var t = ClipProtocol.FromUnixMs(item.Time - hs.ServerOffsetMs);
             if (!remoteHas.TryGetValue(item.Id, out var existing) || t > existing) remoteHas[item.Id] = t;
         }
-        foreach (var entry in _history.SelectForPeer(_deviceId, pairing.SendEnabledSinceUtc, remoteHas))
+        // 共享开始前就在剪贴板里的内容也补发一次（见 ClipHistory.ShouldSendCurrentClipboard）
+        var current = CurrentClipboard?.Invoke();
+        foreach (var entry in _history.SelectForPeer(_deviceId, pairing.SendEnabledSinceUtc, remoteHas, current, pairing.PairedAtUtc))
         {
             await ClipProtocol.WriteAsync(stream, ClipMessageFor(entry, merge: true), ct);
         }

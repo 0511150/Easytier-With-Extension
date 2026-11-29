@@ -174,7 +174,7 @@ public static class AutoStartService
         }
     }
 
-    private static (int ExitCode, string StdOut, string StdErr) RunSchtasks(string[] args)
+    internal static (int ExitCode, string StdOut, string StdErr) RunSchtasks(string[] args)
     {
         var psi = new ProcessStartInfo
         {

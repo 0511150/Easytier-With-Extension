@@ -10,20 +10,54 @@ public static class CoreHelperEntry
 {
     public const string HelperArg = "--core-helper";
 
-    public static bool IsHelperInvocation(string[] args) =>
+    /// <summary>
+    /// 是否应由本入口处理：<c>--core-helper</c>（pkexec / osascript 提权启动的一次性助手）
+    /// 或 <c>--core-daemon</c>（macOS LaunchDaemon 常驻助手）。Program.Main 无需区分，直接调用 <see cref="Run"/>。
+    /// </summary>
+    public static bool IsHelperInvocation(string[] args) => IsOneShotHelperInvocation(args) || IsDaemonInvocation(args);
+
+    public static bool IsOneShotHelperInvocation(string[] args) =>
         args.Length > 0 && string.Equals(args[0], HelperArg, StringComparison.Ordinal);
 
-    /// <summary>运行特权助手，返回进程退出码。</summary>
+    public static bool IsDaemonInvocation(string[] args) =>
+        args.Length > 0 && string.Equals(args[0], CoreDaemonArguments.DaemonArg, StringComparison.Ordinal);
+
+    /// <summary>运行特权助手或常驻守护进程，返回进程退出码。</summary>
     public static int Run(string[] args)
     {
         try
         {
-            return RunAsync(args).GetAwaiter().GetResult();
+            return IsDaemonInvocation(args)
+                ? RunDaemonAsync(args).GetAwaiter().GetResult()
+                : RunAsync(args).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
             WriteError($"特权助手异常退出：{ex.Message}");
             return CoreHelperServer.ExitInvalidArguments;
+        }
+    }
+
+    /// <summary>解析 <c>--core-daemon --uid N --version V</c> 并运行常驻守护进程；SIGTERM 等信号时结束全部核心再退出。</summary>
+    public static async Task<int> RunDaemonAsync(IReadOnlyList<string> args, CoreDaemonOptions? options = null, CancellationToken ct = default)
+    {
+        if (!CoreDaemonArguments.TryParse(args, out var parsed, out var error) || parsed is null)
+        {
+            WriteError(error);
+            return CoreHelperServer.ExitInvalidArguments;
+        }
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var signals = RegisterTerminationSignals(cts);
+        try
+        {
+            return await new CoreDaemon(parsed, options).RunAsync(cts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            foreach (var registration in signals)
+            {
+                registration.Dispose();
+            }
         }
     }
 

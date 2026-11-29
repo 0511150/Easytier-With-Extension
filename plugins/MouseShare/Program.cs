@@ -10,10 +10,12 @@ using MouseShare.Platform;
 
 namespace MouseShare;
 
-internal static class Program
+internal static partial class Program
 {
     private const string MainMenuId = "main";
     private const int MaintenanceIntervalMs = 2000;
+    /// <summary>界面刷新间隔（同时是排列图上光标位置的刷新频率，约 16 次/秒）。</summary>
+    private const int UiIntervalMs = 60;
     /// <summary>id 较大的一方等对方先连；对方迟迟没连上时再主动连接（例如对方的入站连接被防火墙拦截）。</summary>
     private const int FallbackDialDelayMs = 6000;
 
@@ -38,7 +40,12 @@ internal static class Program
     private static readonly Dictionary<string, int> DialAttempts = new(StringComparer.Ordinal);
 
     private static string? _selected;
-    private static bool _sizeFieldShown;
+    /// <summary>上次提交的 schema 的结构（面板是否显示、是否显示英寸输入框等），变化时才重建页面。</summary>
+    private static string _schemaShape = string.Empty;
+    private static readonly MonitorPanelState MonitorPanel = new();
+    /// <summary>设备表：默认收起，只在顶部显示一行状态；还没有配对设备时默认展开。</summary>
+    private static readonly CollapsiblePanel DevicesPanel = new("btn_devices");
+    private static PointerPosition? _lastPointer;
     private static (string Text, long Until)? _notice;
     private static bool _hooksWanted;
 
@@ -63,6 +70,7 @@ internal static class Program
         var launch = PluginLaunchArgs.Parse(args, "mouse-share");
         _store = new JsonFileStore(launch.DataDirectory, StateLock);
         LoadState();
+        DevicesPanel.SetExpanded(_peers.Count == 0);
 
         _host = new PluginHost(launch, new PluginHostEvents
         {
@@ -85,6 +93,7 @@ internal static class Program
         await _host.ConnectAsync();
         _networks = await _host.GetNetworksAsync();
         RefreshLocalMonitors();
+        _deps = await Task.Run(CheckDependencies);
 
         _hub = new PeerHub(LocalId, LocalName, GetKey)
         {
@@ -124,10 +133,26 @@ internal static class Program
     private static async Task HandleUiActionAsync(EventUiActionParams ev)
     {
         if (Consent.TryHandleAction(ev.Key)) return;
+        if (DevicesPanel.TryHandleAction(ev.Key))
+        {
+            await Quietly.RunAsync(RebuildSchemaAsync);
+            return;
+        }
         switch (ev.Key)
         {
             case "layout" when ev.Action == "select" && ev.Value is { ValueKind: JsonValueKind.String } v:
                 _selected = v.GetString();
+                // 旧主程序不回传右键：左键选中即显示该显示器的设置
+                MonitorPanel.OnSelect(HostSupportsContext);
+                await AfterSelectionChangedAsync();
+                break;
+            case "layout" when ev.Action == "context" && ev.Value is { ValueKind: JsonValueKind.String } v:
+                _selected = v.GetString();
+                MonitorPanel.OnContext();
+                await AfterSelectionChangedAsync();
+                break;
+            case "btn_monitor_done":
+                MonitorPanel.Close();
                 await AfterSelectionChangedAsync();
                 break;
             case "layout" when ev.Action == "move" && ev.Value is { ValueKind: JsonValueKind.Object } v:
@@ -139,6 +164,7 @@ internal static class Program
                 break;
             case "mon_inches" when ev.Value is { ValueKind: JsonValueKind.Number } v:
                 SetInches(v.GetDouble());
+                await AfterSelectionChangedAsync();
                 break;
             case "devices" when ev.Action == "add" && !string.IsNullOrEmpty(ev.RowId):
                 StartPairing(ev.RowId);
@@ -155,6 +181,9 @@ internal static class Program
                 _engine?.SetEnabled(_settings.Enabled);
                 UpdateHooks();
                 MarkDirty(DirtyStatus | DirtyLayout);
+                break;
+            case DepsInstallKey:
+                _ = Task.Run(InstallDependenciesAsync);
                 break;
             case "btn_platform_fix":
                 try { _platform.TryFixCapability(); } catch { }
@@ -643,11 +672,22 @@ internal static class Program
         return false;
     }
 
+    /// <summary>主程序会在排列图上右键时回传 <c>context</c>。</summary>
+    private static bool HostSupportsContext => _host?.HasUiFeature(UiFeatures.ScreenLayoutContext) == true;
+
+    /// <summary>页面结构：显示器设置面板是否显示、是否显示英寸输入框、设备表是否展开。调用方持有 StateLock。</summary>
+    private static string SchemaShape()
+    {
+        bool panel = MonitorPanel.Open && TrySelected(out _, out _);
+        bool sizeMode = panel && TrySelected(out var e, out var m) && e.SettingFor(m.Id).Mode == MonitorSetting.ModeSize;
+        return $"{panel}|{sizeMode}|{DevicesPanel.Expanded}|{HostSupportsContext}";
+    }
+
     private static async Task AfterSelectionChangedAsync()
     {
-        bool showSize;
-        lock (StateLock) showSize = TrySelected(out var e, out var m) && e.SettingFor(m.Id).Mode == MonitorSetting.ModeSize;
-        if (showSize != _sizeFieldShown) await Quietly.RunAsync(RebuildSchemaAsync);
+        string shape;
+        lock (StateLock) shape = SchemaShape();
+        if (shape != _schemaShape) await Quietly.RunAsync(RebuildSchemaAsync);
         else MarkDirty(DirtyMonitor | DirtyLayout);
     }
 
@@ -665,9 +705,16 @@ internal static class Program
     {
         while (!_host!.Exited.IsCompleted)
         {
+            // 光标精确位置：引擎每次移动都更新，这里按界面刷新频率取样
+            var pointer = _engine?.Pointer;
+            if (pointer != _lastPointer)
+            {
+                _lastPointer = pointer;
+                MarkDirty(DirtyLayout);
+            }
             int flags = Interlocked.Exchange(ref _dirty, 0);
             if (flags != 0) await Quietly.RunAsync(() => PushValuesAsync(flags));
-            await Task.WhenAny(_host!.Exited, Task.Delay(120));
+            await Task.WhenAny(_host!.Exited, Task.Delay(UiIntervalMs));
         }
     }
 
@@ -752,7 +799,15 @@ internal static class Program
                 active = state is not null && state.ActiveDevice == m.DeviceId && state.ActiveMonitor == m.MonitorId
             });
         }
-        return new { selected = _selected, screens };
+        return new { selected = _selected, screens, pointer = BuildPointerValue() };
+    }
+
+    /// <summary>排列图上光标的精确位置（<c>pointer</c>，旧主程序忽略，仍按 <c>active</c> 显示）。调用方持有 StateLock。</summary>
+    private static object? BuildPointerValue()
+    {
+        if (_engine?.Pointer is not { } p || !KnownIds().Contains(p.DeviceId)) return null;
+        if (!_doc.Devices.TryGetValue(p.DeviceId, out var entry) || entry.Monitors.All(m => m.Id != p.MonitorId)) return null;
+        return new { id = $"{p.DeviceId}|{p.MonitorId}", x = Math.Round(p.X, 4), y = Math.Round(p.Y, 4) };
     }
 
     private static List<Dictionary<string, object?>> BuildDeviceRows()
@@ -802,7 +857,7 @@ internal static class Program
         string deviceId = SelectedDevice()!;
         string number = Numbered().FirstOrDefault(x => x.Monitor.DeviceId == deviceId && x.Monitor.MonitorId == mon.Id).Number ?? "-";
         var setting = entry.SettingFor(mon.Id);
-        values["mon_name"] = $"{number} · {DeviceName(deviceId)}";
+        values["mon_name"] = deviceId == LocalId ? $"{number} · {DeviceName(deviceId)}（本机）" : $"{number} · {DeviceName(deviceId)}（修改会同步给该设备）";
         values["mon_res"] = $"{mon.ResolutionW} × {mon.ResolutionH} · 系统缩放 {Math.Round(mon.ResolutionScale * 100)}%";
         values["mon_scale"] = setting.Mode switch
         {
@@ -833,7 +888,9 @@ internal static class Program
             }
             sections.Add(new UiSection { Id = "platform", Title = "系统支持", Items = platformItems });
         }
+        if (BuildDependencySection() is { } deps) sections.Add(deps);
 
+        // 顶部一行状态；设备表默认收起（配对后长期使用，平时不需要），由“管理设备”展开
         sections.Add(new UiSection
         {
             Id = "overview",
@@ -842,67 +899,83 @@ internal static class Program
             [
                 new UiItem { Key = "status", Type = "status", Value = J(BuildStatusText()) },
                 new UiItem { Key = "btn_identify", Type = "button", Label = "识别" },
-                new UiItem { Key = "btn_toggle", Type = "button", Label = _settings.Enabled ? "暂停共享" : "恢复共享" }
+                new UiItem { Key = "btn_toggle", Type = "button", Label = _settings.Enabled ? "暂停共享" : "恢复共享" },
+                DevicesPanel.ToggleButton()
             ]
         });
 
-        sections.Add(new UiSection
+        if (DevicesPanel.Expanded)
         {
-            Id = "arrange",
-            Title = "屏幕排列",
-            Items =
-            [
-                new UiItem { Key = "layout", Type = "screen_layout", Placeholder = "正在读取显示器", Value = J(BuildLayoutValue()) }
-            ]
-        });
-
-        bool sizeMode = TrySelected(out var entry, out var mon) && entry.SettingFor(mon.Id).Mode == MonitorSetting.ModeSize;
-        _sizeFieldShown = sizeMode;
-        var monitorItems = new List<UiItem>
-        {
-            new() { Key = "mon_name", Type = "status", Label = "名称" },
-            new() { Key = "mon_res", Type = "status", Label = "分辨率" },
-            new()
+            sections.Add(new UiSection
             {
-                Key = "mon_scale",
-                Type = "select",
-                Label = "大小",
-                Options = [Option("跟随系统", MonitorSetting.ModeAuto), Option("按屏幕尺寸", MonitorSetting.ModeSize), .. ScalePercents.Select(p => Option($"{p}%", p.ToString()))]
-            }
-        };
-        if (sizeMode)
-        {
-            monitorItems.Add(new UiItem { Key = "mon_inches", Type = "number", Label = "屏幕尺寸（英寸）", Min = 5, Max = 150, Step = 0.1 });
+                Id = "devices_section",
+                Title = "设备",
+                Items =
+                [
+                    new UiItem
+                    {
+                        Key = "devices",
+                        Type = "table",
+                        Placeholder = "暂无发现运行共享鼠标的设备",
+                        Columns =
+                        [
+                            new() { Key = "name", Label = "设备" },
+                            new() { Key = "ipv4", Label = "虚拟 IP" },
+                            new() { Key = "network", Label = "所属网络" },
+                            new() { Key = "state", Label = "状态" }
+                        ],
+                        RowActions =
+                        [
+                            new() { Id = "add", Label = "添加", WhenKey = "can_add", WhenEquals = J(true) },
+                            new() { Id = "remove", Label = "移除", WhenKey = "can_remove", WhenEquals = J(true) }
+                        ],
+                        Rows = []
+                    }
+                ]
+            });
         }
-        sections.Add(new UiSection { Id = "monitor", Title = "显示器", Items = monitorItems });
 
-        sections.Add(new UiSection
+        _schemaShape = SchemaShape();
+        DeviceEntry entry = null!;
+        MonitorInfo mon = null!;
+        bool panel = MonitorPanel.Open && TrySelected(out entry, out mon);
+        var arrangeItems = new List<UiItem>
         {
-            Id = "devices_section",
-            Title = "设备",
-            Items =
-            [
-                new UiItem
+            new() { Key = "layout", Type = "screen_layout", Placeholder = "正在读取显示器", Value = J(BuildLayoutValue()) }
+        };
+        if (!panel)
+        {
+            arrangeItems.Add(new UiItem
+            {
+                Key = "arrange_hint",
+                Type = "text",
+                Value = J(HostSupportsContext ? "拖动矩形调整位置；右键显示器可设置它的大小（远端设备的显示器也可以）" : "拖动矩形调整位置；点击显示器可设置它的大小（远端设备的显示器也可以）")
+            });
+        }
+        sections.Add(new UiSection { Id = "arrange", Title = "屏幕排列", Items = arrangeItems });
+
+        // 显示器设置：右键（旧主程序为左键）某台显示器后显示，修改远端显示器时随排列同步给对方
+        if (panel)
+        {
+            var monitorItems = new List<UiItem>
+            {
+                new() { Key = "mon_name", Type = "status", Label = "名称" },
+                new() { Key = "mon_res", Type = "status", Label = "分辨率" },
+                new()
                 {
-                    Key = "devices",
-                    Type = "table",
-                    Placeholder = "暂无发现运行共享鼠标的设备",
-                    Columns =
-                    [
-                        new() { Key = "name", Label = "设备" },
-                        new() { Key = "ipv4", Label = "虚拟 IP" },
-                        new() { Key = "network", Label = "所属网络" },
-                        new() { Key = "state", Label = "状态" }
-                    ],
-                    RowActions =
-                    [
-                        new() { Id = "add", Label = "添加", WhenKey = "can_add", WhenEquals = J(true) },
-                        new() { Id = "remove", Label = "移除", WhenKey = "can_remove", WhenEquals = J(true) }
-                    ],
-                    Rows = []
+                    Key = "mon_scale",
+                    Type = "select",
+                    Label = "大小",
+                    Options = [Option("跟随系统", MonitorSetting.ModeAuto), Option("按屏幕尺寸", MonitorSetting.ModeSize), .. ScalePercents.Select(p => Option($"{p}%", p.ToString()))]
                 }
-            ]
-        });
+            };
+            if (entry.SettingFor(mon.Id).Mode == MonitorSetting.ModeSize)
+            {
+                monitorItems.Add(new UiItem { Key = "mon_inches", Type = "number", Label = "屏幕尺寸（英寸）", Min = 5, Max = 150, Step = 0.1 });
+            }
+            monitorItems.Add(new UiItem { Key = "btn_monitor_done", Type = "button", Label = "完成" });
+            sections.Add(new UiSection { Id = "monitor", Title = "显示器设置", Items = monitorItems });
+        }
 
         return new UiPageSchema { Sections = sections };
     }

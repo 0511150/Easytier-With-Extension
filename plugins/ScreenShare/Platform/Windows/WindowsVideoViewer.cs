@@ -1,7 +1,9 @@
+using ScreenShare.Media;
+
 namespace ScreenShare.Platform.Windows;
 
 /// <summary>
-/// Windows 观看端（hwnd 模式）：<see cref="EmbeddedD3D11Renderer"/> 子窗口嵌入宿主，Media Foundation H.265 D3D11（DXVA）硬件解码，
+/// Windows 观看端（hwnd 模式）：<see cref="EmbeddedD3D11Renderer"/> 子窗口嵌入宿主，Media Foundation H.265 / H.264 D3D11（DXVA）硬件解码，
 /// 画面留在显存。没有软件解码。远端光标（主控时 WM_SETCURSOR 跟随远端形状、只看时 D3D11 叠加绘制）与双击切换独立窗口都在渲染器里实现。
 /// </summary>
 public sealed class WindowsVideoViewer : IVideoViewer
@@ -55,26 +57,33 @@ public sealed class WindowsVideoViewer : IVideoViewer
     public void ResetCursor() => _renderer.ResetCursor();
 
     /// <summary>显卡有 HEVC Main 解码配置、且系统 H.265 解码器确实接受渲染端的 D3D11 设备时才算支持。</summary>
-    public bool SupportsHardwareDecoding() =>
-        _renderer.SupportsDecoderProfile(WindowsMediaCapabilities.HevcMainDecoderProfile) &&
-        MfVideoDecoder.ProbeD3D11(_renderer.DecoderDevice);
+    public bool SupportsHardwareDecoding() => SupportsHardwareDecoding(VideoCodec.Hevc);
+
+    /// <summary>显卡有该格式的 DXVA 解码配置（H.265 为 HEVC Main，H.264 为 VLD_NOFGT）、且系统解码器接受渲染端的 D3D11 设备时才算支持。</summary>
+    public bool SupportsHardwareDecoding(VideoCodec codec) =>
+        _renderer.SupportsDecoderProfile(WindowsMediaCapabilities.DecoderProfileOf(codec)) &&
+        MfVideoDecoder.ProbeD3D11(_renderer.DecoderDevice, codec);
+
+    /// <summary>H.265 硬件解码器（见 <see cref="CreateDecoder(VideoCodec, int, int)"/>）。</summary>
+    public IVideoDecoder? CreateDecoder(int width, int height) => CreateDecoder(VideoCodec.Hevc, width, height);
 
     /// <summary>
-    /// 创建 D3D11 硬件解码器；设备不可用、显卡没有 HEVC Main 配置或解码器不接受 D3D11 时返回 null（没有软件回退）。
-    /// 码流分辨率超出显卡的 HEVC 硬解上限时抛出 <see cref="VideoDecoderUnsupportedException"/>（重建也没用，观看端断开并说明原因；
+    /// 创建 D3D11 硬件解码器；设备不可用、显卡没有该格式的解码配置或解码器不接受 D3D11 时返回 null（没有软件回退）。
+    /// 码流分辨率超出显卡的硬解上限时抛出 <see cref="VideoDecoderUnsupportedException"/>（重建也没用，观看端断开并说明原因；
     /// 也避免系统解码器在 DXVA 建不起来时悄悄改用软件解码）。
     /// </summary>
-    public IVideoDecoder? CreateDecoder(int width, int height)
+    public IVideoDecoder? CreateDecoder(VideoCodec codec, int width, int height)
     {
         IntPtr device = _renderer.DecoderDevice;
-        if (device == IntPtr.Zero || !_renderer.SupportsDecoderProfile(WindowsMediaCapabilities.HevcMainDecoderProfile)) return null;
-        if (!_renderer.SupportsDecoderSize(WindowsMediaCapabilities.HevcMainDecoderProfile, width, height))
+        var profile = WindowsMediaCapabilities.DecoderProfileOf(codec);
+        if (device == IntPtr.Zero || !_renderer.SupportsDecoderProfile(profile)) return null;
+        if (!_renderer.SupportsDecoderSize(profile, width, height))
         {
-            throw new VideoDecoderUnsupportedException(string.Format(WindowsMediaCapabilities.DecoderSizeUnsupportedMessage, width, height));
+            throw new VideoDecoderUnsupportedException(string.Format(WindowsMediaCapabilities.DecoderSizeUnsupportedMessageFor(codec), width, height));
         }
         try
         {
-            return new MfDecoderAdapter(MfVideoDecoder.Create(width, height, device), _renderer);
+            return new MfDecoderAdapter(MfVideoDecoder.Create(width, height, device, codec), _renderer);
         }
         catch
         {

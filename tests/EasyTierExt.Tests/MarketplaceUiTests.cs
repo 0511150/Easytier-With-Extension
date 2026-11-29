@@ -49,15 +49,16 @@ public sealed class MarketplaceUiTests : IDisposable
     [Fact]
     public void PlatformLabels_MapOfficialRidsAndKeepUnknownOnes()
     {
-        Assert.Equal("Windows", MainWindow.MarketPlatformLabel("win-x64"));
-        Assert.Equal("Windows（ARM64）", MainWindow.MarketPlatformLabel(" WIN-ARM64 "));
-        Assert.Equal("Linux", MainWindow.MarketPlatformLabel("linux-x64"));
-        Assert.Equal("macOS（Apple 芯片）", MainWindow.MarketPlatformLabel("osx-arm64"));
-        Assert.Equal("macOS（Intel）", MainWindow.MarketPlatformLabel(" OSX-X64 "));
-        Assert.Equal("linux-arm64", MainWindow.MarketPlatformLabel("linux-arm64"));
+        Assert.Equal("Win(x64)", MainWindow.MarketPlatformLabel("win-x64"));
+        Assert.Equal("Win(arm64)", MainWindow.MarketPlatformLabel(" WIN-ARM64 "));
+        Assert.Equal("Linux(x64)", MainWindow.MarketPlatformLabel("linux-x64"));
+        Assert.Equal("Linux(arm64)", MainWindow.MarketPlatformLabel(" LINUX-ARM64 "));
+        Assert.Equal("Mac(arm64)", MainWindow.MarketPlatformLabel("osx-arm64"));
+        Assert.Equal("Mac(x64)", MainWindow.MarketPlatformLabel(" OSX-X64 "));
+        Assert.Equal("linux-armv7", MainWindow.MarketPlatformLabel("linux-armv7"));
 
-        var ordered = MainWindow.MarketOrderPlatforms(new[] { "osx-x64", "linux-arm64", "win-arm64", "Win-X64", "", "win-x64", "osx-arm64", "linux-x64" });
-        Assert.Equal(new[] { "Win-X64", "win-arm64", "linux-x64", "osx-arm64", "osx-x64", "linux-arm64" }, ordered);
+        var ordered = MainWindow.MarketOrderPlatforms(new[] { "osx-x64", "linux-arm64", "win-arm64", "Win-X64", "", "win-x64", "osx-arm64", "linux-x64", "linux-armv7" });
+        Assert.Equal(new[] { "Win-X64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64", "linux-armv7" }, ordered);
     }
 
     [Fact]
@@ -113,11 +114,12 @@ public sealed class MarketplaceUiTests : IDisposable
             Assert.False(unsupported.IsEnabled);
 
             var texts = Texts(window.ContentHost);
-            Assert.Contains("Windows", texts);
-            Assert.Contains("Windows（ARM64）", texts);
-            Assert.Contains("Linux", texts);
-            Assert.Contains("macOS（Apple 芯片）", texts);
-            Assert.Contains("macOS（Intel）", texts);
+            Assert.Contains("Win(x64)", texts);
+            Assert.Contains("Win(arm64)", texts);
+            Assert.Contains("Linux(x64)", texts);
+            Assert.Contains("Linux(arm64)", texts);
+            Assert.Contains("Mac(x64)", texts);
+            Assert.Contains("Mac(arm64)", texts);
 
             // 已安装但清单不含当前平台：显示警告、开关禁用且为停用状态
             Assert.Contains("本地导入 / 已安装插件", texts);
@@ -314,7 +316,7 @@ public sealed class MarketplaceUiTests : IDisposable
             Assert.Equal(2, Buttons(window.ContentHost).Count(b => b.Content as string == "不支持本平台"));
             var hints = Texts(window.ContentHost).Where(t => t.Contains("x64 仿真运行", StringComparison.Ordinal)).ToList();
             Assert.Equal(2, hints.Count); // test.x64 与本地导入的 test.localx64
-            Assert.All(hints, h => Assert.Contains("Windows（ARM64）", h));
+            Assert.All(hints, h => Assert.Contains("Win(arm64)", h));
             var emulatedInstall = Buttons(window.ContentHost).Where(b => b.Content as string == "安装")
                 .Select(b => ToolTip.GetTip(b) as string).Where(t => t is not null).ToList();
             Assert.Equal([MarketplaceService.EmulatedPackageMessage(PluginPlatforms.WinArm64, PluginPlatforms.WinX64)], emulatedInstall);

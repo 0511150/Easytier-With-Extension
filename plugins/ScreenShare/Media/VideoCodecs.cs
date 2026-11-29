@@ -1,69 +1,140 @@
 namespace ScreenShare.Media;
 
 /// <summary>
-/// 视频格式。屏幕共享 2.0 只用 H.265（HEVC）：编码只用硬件编码器，观看只用硬件解码，没有 H.264 与格式协商。
-/// 保留这个只含 <see cref="Hevc"/> 的枚举，便于平台实现（如 Media Foundation 封装）沿用按格式选择 GUID 的写法。
+/// 视频格式。首选 H.265（HEVC）；共享端没有 H.265 硬件编码器、或有观众不能硬解 H.265 时，整场改用 H.264 作为备用。
+/// 两者都只用硬件编码 / 硬件解码，没有软件回退。顺序即优先级（见 <see cref="VideoCodecs.Preference"/>）。
 /// </summary>
 public enum VideoCodec
 {
-    Hevc
+    Hevc,
+    H264
 }
 
 /// <summary>线路上的格式名、UDP 包类型、界面文字与码流辅助判断（三平台共用，协议 v2）。</summary>
 public static class VideoCodecs
 {
-    /// <summary>welcome / video_config 的 codec 字段，恒为 "hevc"。</summary>
+    /// <summary>welcome / video_config 的 codec 字段：H.265。</summary>
     public const string HevcWire = "hevc";
 
-    /// <summary>UDP 视频包类型（H.265）。观看端忽略其他视频包类型（如旧版的 0x01 H.264）。</summary>
+    /// <summary>welcome / video_config 的 codec 字段：H.264。</summary>
+    public const string H264Wire = "h264";
+
+    /// <summary>UDP 视频包类型（H.265）。</summary>
     public const byte HevcPacketType = 0x03;
+
+    /// <summary>
+    /// UDP 视频包类型（H.264，2.0.1 起）。不复用 1.x 的 0x01：2.0.0 观看端只认 0x03，收到 0x04 直接丢弃；
+    /// 共享端只在全部观众都声明能解 H.264 时才发送这种包。
+    /// </summary>
+    public const byte H264PacketType = 0x04;
 
     /// <summary>UDP 音频包类型（Opus）。</summary>
     public const byte AudioPacketType = 0x02;
 
-    /// <summary>格式显示名。</summary>
+    /// <summary>优先顺序：先 H.265，再 H.264。</summary>
+    public static IReadOnlyList<VideoCodec> Preference { get; } = [VideoCodec.Hevc, VideoCodec.H264];
+
+    /// <summary>格式显示名（H.265）。</summary>
     public const string Name = "H.265";
 
-    /// <summary>共享状态里显示的编码方式。</summary>
+    /// <summary>共享状态里显示的编码方式（H.265）。</summary>
     public const string EncoderDescription = "H.265 硬件编码";
 
-    /// <summary>观看状态里显示的解码方式。</summary>
+    /// <summary>观看状态里显示的解码方式（H.265）。</summary>
     public const string DecoderDescription = "H.265 硬解";
 
-    /// <summary>格式显示名（只有 H.265）。</summary>
-    public static string DisplayName(VideoCodec codec) => Name;
+    public static string DisplayName(VideoCodec codec) => codec == VideoCodec.H264 ? "H.264" : "H.265";
+
+    public static string EncoderDescriptionOf(VideoCodec codec) => $"{DisplayName(codec)} 硬件编码";
+
+    public static string DecoderDescriptionOf(VideoCodec codec) => $"{DisplayName(codec)} 硬解";
+
+    public static string WireName(VideoCodec codec) => codec == VideoCodec.H264 ? H264Wire : HevcWire;
+
+    public static byte PacketType(VideoCodec codec) => codec == VideoCodec.H264 ? H264PacketType : HevcPacketType;
+
+    /// <summary>线路格式名转枚举；null / 空按 H.265（2.0.0 的 welcome 恒为 "hevc"）；不认识的格式返回 false。</summary>
+    public static bool TryParseWire(string? wire, out VideoCodec codec)
+    {
+        codec = VideoCodec.Hevc;
+        if (string.IsNullOrWhiteSpace(wire) || string.Equals(wire, HevcWire, StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.Equals(wire, H264Wire, StringComparison.OrdinalIgnoreCase))
+        {
+            codec = VideoCodec.H264;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>UDP 视频包类型转格式；不是视频包时返回 false。</summary>
+    public static bool TryFromPacketType(byte type, out VideoCodec codec)
+    {
+        codec = type == H264PacketType ? VideoCodec.H264 : VideoCodec.Hevc;
+        return type is HevcPacketType or H264PacketType;
+    }
+
+    /// <summary>
+    /// hello 的 decoders 字段转格式列表（按 <see cref="Preference"/> 排序、去重、忽略不认识的）。
+    /// 字段缺失（2.0.0 观看端）时为只有 H.265。
+    /// </summary>
+    public static IReadOnlyList<VideoCodec> ParseWireList(IEnumerable<string>? wires)
+    {
+        if (wires is null) return [VideoCodec.Hevc];
+        var set = new HashSet<VideoCodec>();
+        foreach (var w in wires)
+        {
+            if (!string.IsNullOrWhiteSpace(w) && TryParseWire(w, out var c)) set.Add(c);
+        }
+        return [.. Preference.Where(set.Contains)];
+    }
+
+    public static List<string> ToWireList(IEnumerable<VideoCodec> codecs) => [.. Preference.Where(codecs.Contains).Select(WireName)];
 
     /// <summary>Annex B 码流里是否带参数集（H.265 VPS 或 SPS）。</summary>
-    public static bool ContainsParameterSets(ReadOnlySpan<byte> annexB)
+    public static bool ContainsParameterSets(ReadOnlySpan<byte> annexB) => ContainsParameterSets(VideoCodec.Hevc, annexB);
+
+    /// <summary>一个访问单元的图像是否为 H.265 IRAP（见 <see cref="ContainsKeyFrame(VideoCodec, ReadOnlySpan{byte})"/>）。</summary>
+    public static bool ContainsKeyFrame(ReadOnlySpan<byte> annexB) => ContainsKeyFrame(VideoCodec.Hevc, annexB);
+
+    /// <summary>NAL 类型：H.265 为头两字节中的 6 位，H.264 为头一字节的低 5 位。</summary>
+    public static int NalType(VideoCodec codec, byte firstHeaderByte) =>
+        codec == VideoCodec.H264 ? firstHeaderByte & 0x1F : (firstHeaderByte >> 1) & 0x3F;
+
+    /// <summary>Annex B 码流里是否带参数集（H.265 VPS / SPS；H.264 SPS）。</summary>
+    public static bool ContainsParameterSets(VideoCodec codec, ReadOnlySpan<byte> annexB)
     {
         for (int i = 0; i + 3 < annexB.Length; i++)
         {
             if (annexB[i] != 0 || annexB[i + 1] != 0 || annexB[i + 2] != 1) continue;
-            int type = (annexB[i + 3] >> 1) & 0x3F;
-            if (type is 32 or 33) return true;
+            int type = NalType(codec, annexB[i + 3]);
+            if (codec == VideoCodec.H264 ? type == 7 : type is 32 or 33) return true;
             i += 2;
         }
         return false;
     }
 
     /// <summary>
-    /// 一个访问单元（Annex B）的图像是否为 IRAP（H.265 NAL 16~21：BLA / IDR / CRA），即解码器可以从这一帧开始解码。
-    /// 只看第一个图像 NAL（同一幅图像的各个片类型相同），前面的参数集 / SEI 跳过。
+    /// 一个访问单元（Annex B）的图像是否可以作为解码起点：H.265 为 IRAP（NAL 16~21：BLA / IDR / CRA），H.264 为 IDR（NAL 5）。
+    /// 只看第一个图像 NAL（同一幅图像的各个片类型相同），前面的参数集 / SEI / AUD 跳过。
     /// </summary>
-    public static bool ContainsKeyFrame(ReadOnlySpan<byte> annexB)
+    public static bool ContainsKeyFrame(VideoCodec codec, ReadOnlySpan<byte> annexB)
     {
         for (int i = 0; i + 3 < annexB.Length; i++)
         {
             if (annexB[i] != 0 || annexB[i + 1] != 0 || annexB[i + 2] != 1) continue;
-            int type = (annexB[i + 3] >> 1) & 0x3F;
-            if (type <= 31) return type is >= 16 and <= 21;
+            int type = NalType(codec, annexB[i + 3]);
+            if (codec == VideoCodec.H264)
+            {
+                if (type is >= 1 and <= 5) return type == 5;
+            }
+            else if (type <= 31)
+            {
+                return type is >= 16 and <= 21;
+            }
             i += 2;
         }
         return false;
     }
-
-    /// <summary>同 <see cref="ContainsParameterSets(ReadOnlySpan{byte})"/>（只有 H.265）。</summary>
-    public static bool ContainsParameterSets(VideoCodec codec, ReadOnlySpan<byte> annexB) => ContainsParameterSets(annexB);
 
     public static bool StartsWithStartCode(ReadOnlySpan<byte> data) =>
         (data.Length >= 3 && data[0] == 0 && data[1] == 0 && data[2] == 1) ||

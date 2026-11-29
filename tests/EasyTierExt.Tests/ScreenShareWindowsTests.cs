@@ -352,25 +352,24 @@ public class WindowsCapabilityTests(ITestOutputHelper output)
         Assert.True(full.CanShareScreen && full.CanShareWindow && full.CanView && full.CanShareAudio && full.CanBeControlled);
         Assert.Null(full.ScreenShareHint);
         Assert.Null(full.ViewHint);
-        Assert.Equal(["可以共享", "可以观看"], ScreenShareUi.CapabilityEntries(full).Select(e => e["value"]).ToArray());
+        Assert.Empty(ScreenShareUi.CapabilityEntries(full));
 
         var noEncoder = WindowsMediaCapabilities.Build(MediaProbeResult.Fail(WindowsMediaCapabilities.NoEncoderReason), MediaProbeResult.Ok);
         Assert.False(noEncoder.CanShare);
         Assert.True(noEncoder.CanView && noEncoder.CanShareAudio && noEncoder.CanBeControlled);
-        Assert.StartsWith(VideoEncoderPolicy.NoHardwareEncoderMessage, noEncoder.ScreenShareHint);
-        Assert.EndsWith(WindowsMediaCapabilities.NoEncoderReason, noEncoder.WindowShareHint);
+        Assert.StartsWith(VideoEncoderPolicy.NoAnyHardwareEncoderMessage, noEncoder.ScreenShareHint);
+        Assert.Contains(WindowsMediaCapabilities.NoEncoderReason, noEncoder.WindowShareHint);
 
         var noDecoder = WindowsMediaCapabilities.Build(MediaProbeResult.Ok, MediaProbeResult.Fail(WindowsMediaCapabilities.NoHevcDecoderReason));
         Assert.True(noDecoder.CanShare);
         Assert.False(noDecoder.CanView);
-        Assert.StartsWith(ScreenShareProtocol.NoHardwareDecoderMessage, noDecoder.ViewHint);
+        Assert.StartsWith(WindowsMediaCapabilities.NoAnyHardwareDecoderMessage, noDecoder.ViewHint);
         Assert.Contains("HEVC 视频扩展", noDecoder.ViewHint);
         var entries = ScreenShareUi.CapabilityEntries(noDecoder);
-        Assert.StartsWith("无法观看：本机不支持 H.265 硬件解码", entries[1]["value"]);
+        Assert.Equal("无法观看：本机不支持 H.265 / H.264 硬件解码", Assert.Single(entries)["value"]);
 
         foreach (var text in new[] { noEncoder.ScreenShareHint!, noDecoder.ViewHint! })
         {
-            Assert.DoesNotContain("H.264", text);
             Assert.DoesNotContain("软解", text);
             Assert.DoesNotContain("软件", text);
         }
@@ -400,8 +399,10 @@ public class WindowsCapabilityTests(ITestOutputHelper output)
         }
 
         var caps = new WindowsScreenSharePlatform().GetCapabilities();
-        Assert.Equal(encoder.Supported, caps.CanShare);
-        Assert.Equal(decoder.Supported, caps.CanView);
+        var h264Encoder = WindowsMediaCapabilities.ProbeH264Encoder();
+        var h264Decoder = WindowsMediaCapabilities.ProbeH264Decoder();
+        Assert.Equal(encoder.Supported || h264Encoder.Supported, caps.CanShare);
+        Assert.Equal(decoder.Supported || h264Decoder.Supported, caps.CanView);
         Assert.True(caps.CanShareAudio && caps.CanBeControlled);
     }
 
@@ -476,6 +477,24 @@ public class WindowsRendererTests(ITestOutputHelper output)
     private const uint WM_XBUTTONDBLCLK = 0x020D;
     private const int GCL_STYLE = -26;
     private const long CS_DBLCLKS = 0x0008;
+
+    [Fact]
+    public void Viewer_H264_DelegatesAndCreatesOnlyWhenSupported()
+    {
+        using var host = new HiddenHostWindow();
+        using var viewer = new WindowsVideoViewer(new EmbeddedD3D11Renderer(host.Hwnd, 800, 600, initialVisible: false));
+        bool hevc = viewer.SupportsHardwareDecoding();
+        Assert.Equal(hevc, viewer.SupportsHardwareDecoding(ScreenShare.Media.VideoCodec.Hevc));
+        bool h264 = viewer.SupportsHardwareDecoding(ScreenShare.Media.VideoCodec.H264);
+        output.WriteLine($"观看端硬解：H.265={hevc}，H.264={h264}");
+        if (!h264)
+        {
+            Assert.Null(viewer.CreateDecoder(ScreenShare.Media.VideoCodec.H264, 1280, 720));
+            return;
+        }
+        using var decoder = viewer.CreateDecoder(ScreenShare.Media.VideoCodec.H264, 1280, 720);
+        Assert.NotNull(decoder);
+    }
 
     [Fact]
     public void DoubleClick_TogglesPopoutOnlyWhenNotControlling_AndIsAButtonPressWhileControlling()

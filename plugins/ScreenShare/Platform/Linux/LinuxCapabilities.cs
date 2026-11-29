@@ -1,3 +1,4 @@
+using ScreenShare.Media;
 using ScreenShare.Platform.Unix;
 
 namespace ScreenShare.Platform.Linux;
@@ -53,6 +54,18 @@ public sealed record LinuxCapabilityInputs
     /// <summary>ffmpeg 有 hevc 解码器（硬件解码同样经由它）。</summary>
     public bool HasHevcDecoder { get; init; }
 
+    /// <summary>ffmpeg 编译了 h264_vaapi（Intel / AMD）。</summary>
+    public bool HasH264VaapiEncoder { get; init; }
+
+    /// <summary>ffmpeg 编译了 h264_nvenc（NVIDIA）。</summary>
+    public bool HasH264NvencEncoder { get; init; }
+
+    /// <summary>ffmpeg 编译了 h264_qsv（Intel Quick Sync）。</summary>
+    public bool HasH264QsvEncoder { get; init; }
+
+    /// <summary>ffmpeg 有 h264 解码器（硬件解码同样经由它）。</summary>
+    public bool HasH264Decoder { get; init; }
+
     /// <summary>ffmpeg 支持 VAAPI 硬件加速（-hwaccel vaapi）。</summary>
     public bool HasVaapiHwAccel { get; init; }
 
@@ -67,6 +80,12 @@ public sealed record LinuxCapabilityInputs
 
     /// <summary>H.265 硬件解码实测状态（强制硬件帧，软件回退不算）。</summary>
     public LinuxProbeState DecoderProbe { get; init; }
+
+    /// <summary>H.264 硬件编码器实测状态。</summary>
+    public LinuxProbeState H264EncoderProbe { get; init; }
+
+    /// <summary>H.264 硬件解码实测状态（强制硬件帧，软件回退不算）。</summary>
+    public LinuxProbeState H264DecoderProbe { get; init; }
 
     public LinuxDisplayServer Session { get; init; }
 
@@ -92,6 +111,30 @@ public sealed record LinuxCapabilityInputs
     public bool HasHardwareDecoderCandidates =>
         HasHevcDecoder && ((HasVaapiHwAccel && RenderNodeCount > 0) || HasCudaHwAccel);
 
+    /// <summary>ffmpeg 编译进来、且有设备可用的 H.264 硬件编码器候选（VAAPI 需要渲染节点）。</summary>
+    public bool HasH264HardwareEncoderCandidates =>
+        (HasH264VaapiEncoder && RenderNodeCount > 0) || HasH264NvencEncoder || HasH264QsvEncoder;
+
+    /// <summary>ffmpeg 具备 H.264 硬件解码的候选（h264 解码器 + 有渲染节点的 VAAPI 或 CUDA）。</summary>
+    public bool HasH264HardwareDecoderCandidates =>
+        HasH264Decoder && ((HasVaapiHwAccel && RenderNodeCount > 0) || HasCudaHwAccel);
+
+    /// <summary>能用 H.264 硬件编码：规则同 <see cref="CanEncodeHevcHardware"/>。</summary>
+    public bool CanEncodeH264Hardware => H264EncoderProbe switch
+    {
+        LinuxProbeState.Succeeded => true,
+        LinuxProbeState.Failed => false,
+        _ => HasH264HardwareEncoderCandidates
+    };
+
+    /// <summary>能用 H.264 硬件解码：规则同 <see cref="CanDecodeHevcHardware"/>。</summary>
+    public bool CanDecodeH264Hardware => H264DecoderProbe switch
+    {
+        LinuxProbeState.Succeeded => true,
+        LinuxProbeState.Failed => false,
+        _ => HasH264HardwareDecoderCandidates
+    };
+
     /// <summary>能用 H.265 硬件编码：以实测为准，实测还没结束时按候选判断（开始共享时会逐个试用并给出原因）。</summary>
     public bool CanEncodeHevcHardware => EncoderProbe switch
     {
@@ -115,6 +158,34 @@ public sealed record LinuxCapabilityInputs
     /// <summary>不能硬件解码时的原因。</summary>
     public LinuxHardwareCodecProblem DecoderProblem =>
         LinuxHints.HardwareDecoderProblem(HasHevcDecoder, HasVaapiHwAccel, HasCudaHwAccel, RenderNodeCount);
+
+    /// <summary>不能 H.264 硬件编码时的原因。</summary>
+    public LinuxHardwareCodecProblem H264EncoderProblem =>
+        LinuxHints.HardwareEncoderProblem(HasH264VaapiEncoder, HasH264NvencEncoder, HasH264QsvEncoder, RenderNodeCount, VideoCodec.H264);
+
+    /// <summary>不能 H.264 硬件解码时的原因。</summary>
+    public LinuxHardwareCodecProblem H264DecoderProblem =>
+        LinuxHints.HardwareDecoderProblem(HasH264Decoder, HasVaapiHwAccel, HasCudaHwAccel, RenderNodeCount, VideoCodec.H264);
+
+    /// <summary>本机能硬件编码的格式（按 <see cref="VideoCodecs.Preference"/> 排序）。</summary>
+    public IReadOnlyList<VideoCodec> EncodeCodecs =>
+        [.. VideoCodecs.Preference.Where(c => c == VideoCodec.H264 ? CanEncodeH264Hardware : CanEncodeHevcHardware)];
+
+    /// <summary>本机能硬件解码的格式（按 <see cref="VideoCodecs.Preference"/> 排序）。</summary>
+    public IReadOnlyList<VideoCodec> DecodeCodecs =>
+        [.. VideoCodecs.Preference.Where(c => c == VideoCodec.H264 ? CanDecodeH264Hardware : CanDecodeHevcHardware)];
+
+    /// <summary>H.265 与 H.264 都不能硬件编码时的合并原因：优先与驱动有关的原因（H.265 在前），ffmpeg 两种编码器都没有时换 ffmpeg。</summary>
+    public LinuxHardwareCodecProblem AnyEncoderProblem =>
+        EncoderProblem.DriverRelated ? EncoderProblem
+        : H264EncoderProblem.DriverRelated ? H264EncoderProblem
+        : new LinuxHardwareCodecProblem(LinuxHints.FfmpegNoAnyHardwareEncoder, DriverRelated: false);
+
+    /// <summary>H.265 与 H.264 都不能硬件解码时的合并原因：优先与驱动有关的原因（H.265 在前），否则取 H.265 的。</summary>
+    public LinuxHardwareCodecProblem AnyDecoderProblem =>
+        DecoderProblem.DriverRelated ? DecoderProblem
+        : H264DecoderProblem.DriverRelated ? H264DecoderProblem
+        : DecoderProblem;
 }
 
 /// <summary>由探测结果得出 Linux 的屏幕共享能力、各项说明与页面顶部提示（纯函数）。</summary>
@@ -137,7 +208,7 @@ public static class LinuxCapabilities
             if (notice is not null) AddNotice(notice);
         }
 
-        // 共享（采集 + H.265 硬件编码）的前提，按用户最需要先处理的顺序
+        // 共享（采集 + H.265 / H.264 硬件编码）的前提，按用户最需要先处理的顺序
         if (!inputs.FfmpegFound)
         {
             Block(UnixDependencyHints.FfmpegMissing(isMacOS: false), UnixDependencyHints.FfmpegMissingNotice(isMacOS: false));
@@ -168,12 +239,14 @@ public static class LinuxCapabilities
         {
             Block(LinuxHints.X11GrabMissing, new PlatformNotice(NoticeSeverity.Warning, LinuxHints.X11GrabMissingTitle, LinuxHints.X11GrabMissing));
         }
-        if (inputs.FfmpegFound && inputs.IsLinux && !inputs.CanEncodeHevcHardware)
+        var encodeCodecs = inputs.EncodeCodecs;
+        var decodeCodecs = inputs.DecodeCodecs;
+        if (inputs.FfmpegFound && inputs.IsLinux && encodeCodecs.Count == 0)
         {
             // 只有硬件编码是唯一障碍时才提示装驱动（Wayland 等情况下装了驱动也不能共享）
-            var problem = inputs.EncoderProblem;
+            var problem = inputs.AnyEncoderProblem;
             bool onlyBlocker = shareBlock is null;
-            Block(LinuxHints.EncoderMissing(problem), null);
+            Block(LinuxHints.EncoderMissingAny(problem), null);
             if (onlyBlocker && problem.DriverRelated) AddNotice(LinuxHints.HardwareDriverNotice);
         }
 
@@ -191,7 +264,7 @@ public static class LinuxCapabilities
                     ? UnixDependencyHints.LinuxSystemAudioUnavailable
                     : null;
 
-        // 观看：只需要 ffmpeg 的 H.265 硬件解码（Wayland 下同样可以观看）
+        // 观看：只需要 ffmpeg 的 H.265 / H.264 硬件解码（Wayland 下同样可以观看）
         string? viewHint = null;
         if (!inputs.FfmpegFound)
         {
@@ -201,11 +274,21 @@ public static class LinuxCapabilities
         {
             viewHint = LinuxHints.NotLinux;
         }
-        else if (!inputs.CanDecodeHevcHardware)
+        else if (decodeCodecs.Count == 0)
         {
-            var problem = inputs.DecoderProblem;
+            var problem = inputs.AnyDecoderProblem;
             viewHint = LinuxHints.DecoderMissing(problem);
             if (problem.DriverRelated) AddNotice(LinuxHints.HardwareDriverNotice);
+        }
+
+        // 只有 H.264 可用时说明会改用 H.264（画质略低于 H.265）
+        if (canShare && inputs.FfmpegFound && inputs.IsLinux && encodeCodecs is [VideoCodec.H264])
+        {
+            AddNotice(LinuxHints.H264ShareNotice);
+        }
+        if (viewHint is null && inputs.FfmpegFound && inputs.IsLinux && decodeCodecs is [VideoCodec.H264])
+        {
+            AddNotice(LinuxHints.H264ViewNotice);
         }
 
         if (canShare)
@@ -225,7 +308,9 @@ public static class LinuxCapabilities
             AudioHint = audioHint,
             RemoteControlHint = controlHint,
             ViewHint = viewHint,
-            Notices = notices
+            Notices = notices,
+            EncodeCodecs = canShare ? encodeCodecs : [],
+            DecodeCodecs = viewHint is null ? decodeCodecs : []
         };
     }
 }

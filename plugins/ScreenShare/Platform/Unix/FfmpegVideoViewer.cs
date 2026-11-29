@@ -1,17 +1,24 @@
 using EasyTierExt.Contracts.Ipc;
+using ScreenShare.Media;
 
 namespace ScreenShare.Platform.Unix;
 
 /// <summary>
-/// ffmpeg 的 H.265 硬件解码方式（平台实现给出，Linux：VAAPI / CUDA；macOS：VideoToolbox）。
-/// <see cref="Hevc"/> 为 null 表示本机不能硬解 H.265：观看端不连接并提示（没有软件解码）。
+/// ffmpeg 的硬件解码方式（平台实现给出，Linux：VAAPI / CUDA；macOS：VideoToolbox），按格式分别给出。
+/// <see cref="Hevc"/> / <see cref="H264"/> 为 null 表示本机不能硬解该格式：观看端不连接（或请共享端改用另一种格式）并提示（没有软件解码）。
 /// </summary>
-public sealed record FfmpegDecoderOptions(FfmpegHardwareDecoder? Hevc)
+public sealed record FfmpegDecoderOptions(FfmpegHardwareDecoder? Hevc, FfmpegHardwareDecoder? H264 = null)
 {
     /// <summary>没有可用的硬件解码。</summary>
     public static FfmpegDecoderOptions None { get; } = new((FfmpegHardwareDecoder?)null);
 
+    /// <summary>能硬解 H.265。</summary>
     public bool SupportsHardware => Hevc is not null;
+
+    /// <summary>该格式的硬件解码方式；不能硬解时为 null。</summary>
+    public FfmpegHardwareDecoder? For(VideoCodec codec) => codec == VideoCodec.H264 ? H264 : Hevc;
+
+    public bool Supports(VideoCodec codec) => For(codec) is not null;
 }
 
 /// <summary>
@@ -32,7 +39,7 @@ public sealed class FfmpegVideoViewer : IVideoViewer, IViewportInputSink
     private FfmpegDecoderOptions? _options;
 
     /// <param name="ffmpegProvider">当前的 ffmpeg（没有时返回 null）。</param>
-    /// <param name="optionsProvider">该 ffmpeg 的 H.265 硬件解码方式（可以较慢，平台自行缓存），不得抛异常。</param>
+    /// <param name="optionsProvider">该 ffmpeg 的 H.265 / H.264 硬件解码方式（可以较慢，平台自行缓存），不得抛异常。</param>
     public FfmpegVideoViewer(SharedMemoryViewportPresenter presenter, Func<FfmpegInfo?> ffmpegProvider, Func<FfmpegInfo, FfmpegDecoderOptions> optionsProvider)
     {
         _presenter = presenter;
@@ -88,14 +95,20 @@ public sealed class FfmpegVideoViewer : IVideoViewer, IViewportInputSink
     public void ResetCursor() => _presenter.ResetCursor();
 
     /// <summary>重新获取 ffmpeg 与硬件解码方式；有 ffmpeg 且平台确认能硬解 H.265 时返回 true。</summary>
-    public bool SupportsHardwareDecoding()
+    public bool SupportsHardwareDecoding() => SupportsHardwareDecoding(VideoCodec.Hevc);
+
+    /// <summary>重新获取 ffmpeg 与硬件解码方式；有 ffmpeg 且平台确认能硬解 <paramref name="codec"/> 时返回 true。</summary>
+    public bool SupportsHardwareDecoding(VideoCodec codec)
     {
         var (ffmpeg, options) = Refresh();
-        return ffmpeg is not null && options.SupportsHardware;
+        return ffmpeg is not null && options.Supports(codec);
     }
 
     /// <summary>创建 H.265 硬件解码器（强制硬件帧，没有软件回退）；不支持或 ffmpeg 无法启动时返回 null。</summary>
-    public IVideoDecoder? CreateDecoder(int width, int height)
+    public IVideoDecoder? CreateDecoder(int width, int height) => CreateDecoder(VideoCodec.Hevc, width, height);
+
+    /// <summary>创建 <paramref name="codec"/> 的硬件解码器（强制硬件帧，没有软件回退）；不支持或 ffmpeg 无法启动时返回 null。</summary>
+    public IVideoDecoder? CreateDecoder(VideoCodec codec, int width, int height)
     {
         FfmpegInfo? ffmpeg;
         FfmpegDecoderOptions? options;
@@ -108,14 +121,14 @@ public sealed class FfmpegVideoViewer : IVideoViewer, IViewportInputSink
         {
             (ffmpeg, options) = Refresh();
         }
-        if (ffmpeg is null || options.Hevc is not { } hardware) return null;
+        if (ffmpeg is null || options.For(codec) is not { } hardware) return null;
 
         var (outW, outH) = ComputeOutputSize(width, height);
         // 宿主按帧尺寸缩放光标，形状按码流尺寸给出：输出比码流小时形状同比例缩小
         _presenter.SetCursorShapeScale((double)outW / Math.Max(2, width));
         try
         {
-            return FfmpegVideoDecoder.CreateHardware(ffmpeg.Path, hardware, outW, outH, ffmpeg.Version, _presenter);
+            return FfmpegVideoDecoder.CreateHardware(ffmpeg.Path, hardware, outW, outH, ffmpeg.Version, _presenter, codec);
         }
         catch
         {

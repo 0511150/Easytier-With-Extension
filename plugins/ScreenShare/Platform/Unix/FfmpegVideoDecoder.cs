@@ -1,9 +1,10 @@
 using System.Collections.Concurrent;
+using ScreenShare.Media;
 
 namespace ScreenShare.Platform.Unix;
 
 /// <summary>
-/// 基于 ffmpeg 子进程的 H.265 解码器：访问单元经写入线程送进标准输入（每帧后补一个访问单元分隔符，让 ffmpeg 立即输出这一帧，
+/// 基于 ffmpeg 子进程的 H.265 / H.264 解码器：访问单元经写入线程送进标准输入（每帧后补一个访问单元分隔符，让 ffmpeg 立即输出这一帧，
 /// 不必等下一帧到达），标准输出读取固定尺寸的 BGRA 帧交给 <see cref="IBgraFrameSink"/>。
 /// 输入积压（ffmpeg 跟不上）或进程退出（含硬件帧下载失败）时 <see cref="IsFaulted"/> 变为 true，观看端会重建解码器并请求关键帧。
 /// 观看端只用 <see cref="CreateHardware"/>（强制硬件帧）；构造函数接受现成的命令行，供测试验证进程管线。
@@ -18,6 +19,7 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
     private readonly BlockingCollection<byte[]> _queue = new(new ConcurrentQueue<byte[]>());
     private readonly Thread _writerThread;
     private readonly Thread _readerThread;
+    private readonly VideoCodec _codec;
     private readonly int _width;
     private readonly int _height;
     private int _presentedSinceLastCall;
@@ -25,11 +27,12 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
     private volatile bool _faulted;
     private volatile bool _disposed;
 
-    /// <param name="arguments">完整的 ffmpeg 命令行：标准输入读 H.265 Annex B，标准输出写 <paramref name="outputWidth"/>×<paramref name="outputHeight"/> 的 BGRA 裸帧。</param>
+    /// <param name="arguments">完整的 ffmpeg 命令行：标准输入读 <paramref name="codec"/> 格式的 Annex B，标准输出写 <paramref name="outputWidth"/>×<paramref name="outputHeight"/> 的 BGRA 裸帧。</param>
     /// <exception cref="Exception">ffmpeg 无法启动时抛出。</exception>
-    public FfmpegVideoDecoder(string ffmpegPath, IReadOnlyList<string> arguments, int outputWidth, int outputHeight, IBgraFrameSink sink)
+    public FfmpegVideoDecoder(string ffmpegPath, IReadOnlyList<string> arguments, int outputWidth, int outputHeight, IBgraFrameSink sink, VideoCodec codec = VideoCodec.Hevc)
     {
         ArgumentNullException.ThrowIfNull(arguments);
+        _codec = codec;
         _width = Math.Max(2, outputWidth);
         _height = Math.Max(2, outputHeight);
         _sink = sink;
@@ -40,18 +43,18 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
         _readerThread.Start();
     }
 
-    /// <summary>H.265 硬件解码器（强制硬件帧，见 <see cref="FfmpegArgs.BuildDecode"/>）；ffmpeg 无法启动时抛出。</summary>
+    /// <summary>H.265 / H.264 硬件解码器（强制硬件帧，见 <see cref="FfmpegArgs.BuildDecode"/>）；ffmpeg 无法启动时抛出。</summary>
     public static FfmpegVideoDecoder CreateHardware(
         string ffmpegPath,
         FfmpegHardwareDecoder hardware,
         int outputWidth,
         int outputHeight,
         Version? ffmpegVersion,
-        IBgraFrameSink sink)
+        IBgraFrameSink sink, VideoCodec codec = VideoCodec.Hevc)
     {
         int w = Math.Max(2, outputWidth);
         int h = Math.Max(2, outputHeight);
-        return new FfmpegVideoDecoder(ffmpegPath, FfmpegArgs.BuildDecode(w, h, hardware, ffmpegVersion), w, h, sink);
+        return new FfmpegVideoDecoder(ffmpegPath, FfmpegArgs.BuildDecode(w, h, hardware, ffmpegVersion, codec), w, h, sink, codec);
     }
 
     /// <summary>已输出的帧数。</summary>
@@ -92,14 +95,14 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
 
     private void WriteLoop()
     {
-        var delimiter = AnnexB.AccessUnitDelimiter;
+        var delimiter = AnnexB.AccessUnitDelimiterOf(_codec);
         try
         {
             var stdin = _process.StandardInput;
             foreach (var unit in _queue.GetConsumingEnumerable())
             {
                 if (_disposed) break;
-                var payload = AnnexB.StripLeadingAccessUnitDelimiter(unit);
+                var payload = AnnexB.StripLeadingAccessUnitDelimiter(_codec, unit);
                 if (payload.IsEmpty) continue;
                 stdin.Write(payload);
                 stdin.Write(delimiter);

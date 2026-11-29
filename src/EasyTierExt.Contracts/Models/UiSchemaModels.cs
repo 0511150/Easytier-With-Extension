@@ -94,6 +94,13 @@ public sealed class UiItem
     [JsonPropertyName("danger")]
     public bool Danger { get; set; }
 
+    /// <summary>
+    /// button 的配色（<see cref="UiItemStyles"/>，宿主 <c>ui_features</c> 含 <c>item_style</c> 时生效）：<c>success</c> 绿色、<c>accent</c> 蓝色、<c>danger</c> 红色。
+    /// 可缺省；旧主程序忽略该字段，按 <see cref="Danger"/> / <see cref="Primary"/> 显示，所以需要红色时仍应同时设置 <c>danger: true</c>。
+    /// </summary>
+    [JsonPropertyName("style")]
+    public string? Style { get; set; }
+
     [JsonPropertyName("disabled")]
     public bool Disabled { get; set; }
 
@@ -108,6 +115,38 @@ public sealed class UiItem
 
     [JsonPropertyName("rows")]
     public List<Dictionary<string, JsonElement>>? Rows { get; set; }
+}
+
+/// <summary><see cref="UiItem.Style"/> 的取值。</summary>
+public static class UiItemStyles
+{
+    /// <summary>绿色（如“同意”）。</summary>
+    public const string Success = "success";
+
+    /// <summary>蓝色强调色。</summary>
+    public const string Accent = "accent";
+
+    /// <summary>红色（与 <c>danger: true</c> 相同）。</summary>
+    public const string Danger = "danger";
+}
+
+/// <summary>
+/// <c>plugin.hello</c> 应答中 <c>ui_features</c> 的取值：宿主渲染器支持的扩展界面能力（2.0.0 正式版之后加入）。
+/// 旧主程序不返回 <c>ui_features</c>，视为都不支持；插件按它决定是否走降级界面，不要按版本号猜测。
+/// </summary>
+public static class UiFeatures
+{
+    /// <summary>button 支持 <c>style</c> 配色。</summary>
+    public const string ItemStyle = "item_style";
+
+    /// <summary><c>screen_layout</c> 右键显示器时回传 <c>action: "context"</c>（value 为显示器 id）。</summary>
+    public const string ScreenLayoutContext = "screen_layout_context";
+
+    /// <summary><c>screen_layout</c> 的 value 支持 <c>pointer</c>：在显示器内的精确位置绘制鼠标指针。</summary>
+    public const string ScreenLayoutPointer = "screen_layout_pointer";
+
+    /// <summary>本宿主支持的全部能力。</summary>
+    public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer];
 }
 
 public sealed class UiSelectOption

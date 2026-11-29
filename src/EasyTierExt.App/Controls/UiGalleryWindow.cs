@@ -87,6 +87,18 @@ public sealed class UiGalleryWindow : Window
                 },
                 new UiSection
                 {
+                    Id = "consent",
+                    Title = "对端请求确认（style: success / danger）",
+                    Compact = true,
+                    Items =
+                    [
+                        new UiItem { Key = "consent_status", Type = "status", Value = J("GAMING（10.10.10.100）请求共享键盘和鼠标 · 25 秒后自动拒绝") },
+                        new UiItem { Key = "btn_accept", Type = "button", Label = "同意", Style = UiItemStyles.Success },
+                        new UiItem { Key = "btn_reject", Type = "button", Label = "拒绝", Danger = true, Style = UiItemStyles.Danger }
+                    ]
+                },
+                new UiSection
+                {
                     Id = "split",
                     Title = "左右分栏（split，窄屏自动上下堆叠）",
                     Layout = "split",
@@ -251,7 +263,7 @@ public sealed class UiGalleryWindow : Window
                     [
                         new UiItem
                         {
-                            Key = "scr", Type = "screen_layout", Label = "屏幕排列 screen_layout", Subtitle = "同一 group 整体拖动，靠近边缘时吸附；点击选中",
+                            Key = "scr", Type = "screen_layout", Label = "屏幕排列 screen_layout", Subtitle = "同一 group 整体拖动，靠近边缘时吸附；点击选中，右键回传 context；pointer 为精确光标位置",
                             Value = J(new
                             {
                                 selected = "pc:1",
@@ -261,7 +273,8 @@ public sealed class UiGalleryWindow : Window
                                     new { id = "pc:1", group = "pc", x = 0, y = 0, w = 2560, h = 1440, number = "2", title = "主电脑", subtitle = "2560 × 1440", tone = "self", active = true },
                                     new { id = "pc:2", group = "pc", x = 2560, y = -720, w = 1080, h = 1920, number = "3", title = "副屏", subtitle = "1080 × 1920", tone = "self" },
                                     new { id = "nb:1", group = "nb", x = 420, y = 1440, w = 1920, h = 1080, number = "4", title = "笔记本", subtitle = "1920 × 1080", tone = "offline" }
-                                }
+                                },
+                                pointer = new { id = "pc:1", x = 0.62, y = 0.4 }
                             })
                         }
                     ]

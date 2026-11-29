@@ -28,7 +28,7 @@ public class ReleaseWorkflowTests
             .ToList();
 
         var expected = PluginPlatforms.Official.Select(rid => ClientUpdateService.GetPackageFileName(rid, "2.0.0")).ToList();
-        Assert.Equal(5, expected.Count);
+        Assert.Equal(6, expected.Count);
         Assert.Equal(expected.Order(StringComparer.Ordinal), uploaded.Order(StringComparer.Ordinal));
         // win-arm64 包紧跟在 win-x64 包之后上传
         Assert.Equal(ClientUpdateService.GetPackageFileName(PluginPlatforms.WinX64, "2.0.0"), uploaded[0]);
@@ -49,7 +49,7 @@ public class ReleaseWorkflowTests
     }
 
     /// <summary>
-    /// 发布前的 “Verify Client Packages” 步骤：期望列表含全部五个平台的包，缺一个就失败。
+    /// 发布前的 “Verify Client Packages” 步骤：期望列表含全部六个平台的包，缺一个就失败。
     /// 取出步骤里的 PowerShell，用伪造的 artifacts 实际执行（没有 pwsh 时只做静态检查）。
     /// </summary>
     [Fact]
@@ -67,8 +67,10 @@ public class ReleaseWorkflowTests
 
         // 下载 win-arm64 核心、-Rids 含全部官方平台
         var text = File.ReadAllText(ReleaseWorkflow);
-        Assert.Contains("@{ Rid = 'WIN_ARM64'; Name = 'easytier-windows-arm64' }", text);
+        Assert.Contains("@{ Rid = 'WIN_ARM64';   Name = 'easytier-windows-arm64' }", text);
         Assert.Contains("-Rids " + string.Join(',', PluginPlatforms.Official), text);
+        Assert.Contains("@{ Rid = 'LINUX_ARM64'; Name = 'easytier-linux-aarch64' }", text);
+        Assert.Contains("\"EasyTier-with-Extension-linux-arm64-v$ver.tar.gz\"", blockText);
 
         var pwsh = FindExecutable(OperatingSystem.IsWindows() ? "pwsh.exe" : "pwsh");
         if (pwsh is null)
@@ -163,11 +165,12 @@ public class ReleaseWorkflowTests
             File.WriteAllText(harness, "param([string]$Root)\n$ErrorActionPreference = 'Stop'\n" + functions + "\n" +
                 """
                 $out = @()
-                foreach ($rid in 'win-x64', 'win-arm64', 'linux-x64', 'osx-arm64', 'osx-x64') { $out += "name $rid " + (Get-PackageBaseName -Rid $rid -Version '2.0.0') }
+                foreach ($rid in 'win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64') { $out += "name $rid " + (Get-PackageBaseName -Rid $rid -Version '2.0.0') }
                 $out += 'host ' + (Get-HostRid -Os windows -Architecture Arm64)
                 $out += 'host ' + (Get-HostRid -Os windows -Architecture X64)
                 $out += 'host ' + (Get-HostRid -Os macos -Architecture Arm64)
                 $out += 'host ' + (Get-HostRid -Os linux -Architecture X64)
+                $out += 'host ' + (Get-HostRid -Os linux -Architecture Arm64)
                 $out += 'arch ' + (Get-RidArch 'win-arm64') + ' ' + (Get-RidArch 'win-x64')
                 Copy-CoreFiles -Rid 'win-arm64' -Source (Join-Path $Root 'core-src') -Destination (Join-Path $Root 'out-arm64') 3>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.WarningRecord]) { $out += "warn $_" } }
                 Copy-CoreFiles -Rid 'win-x64' -Source (Join-Path $Root 'core-src') -Destination (Join-Path $Root 'out-x64-placeholder') 3>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.WarningRecord]) { $out += "warn $_" } }
@@ -184,7 +187,7 @@ public class ReleaseWorkflowTests
                 var baseName = lines.Single(l => l.StartsWith($"name {rid} ", StringComparison.Ordinal))[$"name {rid} ".Length..];
                 Assert.StartsWith(baseName + ".", expectedName, StringComparison.Ordinal);
             }
-            Assert.Equal(["host win-arm64", "host win-x64", "host osx-arm64", "host linux-x64"], lines.Where(l => l.StartsWith("host ", StringComparison.Ordinal)));
+            Assert.Equal(["host win-arm64", "host win-x64", "host osx-arm64", "host linux-x64", "host linux-arm64"], lines.Where(l => l.StartsWith("host ", StringComparison.Ordinal)));
             Assert.Contains("arch arm64 x64", lines);
             Assert.DoesNotContain(lines, l => l.StartsWith("warn ", StringComparison.Ordinal)); // 不为 WinDivert 占位文件打警告
 

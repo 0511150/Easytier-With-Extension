@@ -8,7 +8,7 @@ using ScreenShare.Streaming;
 
 namespace ScreenShare;
 
-internal static class Program
+internal static partial class Program
 {
     private const string MainMenuId = "main";
     private const int ThumbnailWidth = 288;
@@ -229,6 +229,9 @@ internal static class Program
                 case "btn_toggle_share":
                     await ToggleSharingAsync();
                     break;
+                case "btn_install_deps":
+                    await InstallDependenciesAsync();
+                    break;
             }
         }
         else
@@ -286,16 +289,10 @@ internal static class Program
             return;
         }
 
-        bool hardware;
-        try
-        {
-            hardware = await Task.Run(_viewer.SupportsHardwareDecoding);
-        }
-        catch
-        {
-            hardware = false;
-        }
-        if (!hardware)
+        // H.265 首选、H.264 备用：两者都不能硬解时不连接
+        var viewer = _viewer;
+        var decodable = await Task.Run(() => ScreenShareClient.ProbeDecodable(viewer));
+        if (decodable.Count == 0)
         {
             _viewerNotice = ScreenShareProtocol.NoHardwareDecoderMessage;
             await RebuildMainSchemaAsync();
@@ -317,7 +314,7 @@ internal static class Program
                 localIp,
                 $"{target.Hostname} ({target.Ipv4})",
                 autoRequestControl,
-                verifyHardwareDecoding: false);
+                decodable);
         }
         catch (ScreenShareConnectException ex)
         {
@@ -574,6 +571,7 @@ internal static class Program
             .Where(n => n.Running && !string.IsNullOrWhiteSpace(n.Ipv4))
             .Select(n => n.Ipv4)
             .ToList();
+        _server.EncodeCodecs = _caps.EncodeCodecs;
         _server.Start(ips);
     }
 
@@ -606,7 +604,9 @@ internal static class Program
     {
         try
         {
-            return _platform.GetCapabilities();
+            var caps = _platform.GetCapabilities();
+            _deps = CheckDependencies();
+            return caps;
         }
         catch (Exception ex)
         {
@@ -829,18 +829,20 @@ internal static class Program
         {
             int viewers = _server?.ActiveViewerCount ?? 0;
             var encoder = viewers > 0 ? _server?.CurrentEncoder : null;
-            return ScreenShareUi.SharingStatus(runningNets, encoder, Settings.Fps, _server?.BitrateMbps ?? VideoBitrates.Default, viewers);
+            string status = ScreenShareUi.SharingStatus(runningNets, encoder, Settings.Fps, _server?.BitrateMbps ?? VideoBitrates.Default, viewers);
+            // 整场没有用 H.265 时说明原因（如有观看者不支持 H.265 硬件解码）
+            return _server?.CodecNote is { Length: > 0 } note ? $"{status} · {ScreenShareUi.OneLine(note)}" : status;
         }
 
         if (!IsTabAvailable(Settings.CaptureSource))
         {
             string hint = (Settings.CaptureSource == "window" ? _caps.WindowShareHint : _caps.ScreenShareHint) ?? "当前系统暂不支持屏幕共享";
-            return $"暂不可用 · {hint}";
+            return $"暂不可用 · {ScreenShareUi.OneLine(hint)}";
         }
 
         return runningNets > 0
-            ? $"未开启 · 就绪（生效到全部 {runningNets} 个在线网络）"
-            : "未开启 · 暂无在线虚拟网络";
+            ? "未开启 · 就绪"
+            : "未开启 · 暂无在线网络";
     }
 
     /// <summary>开始共享按钮是否禁用（当前页签的共享方式不可用且未在共享）。</summary>
@@ -1009,15 +1011,20 @@ internal static class Program
             Value = JsonSerializer.SerializeToElement(Settings.AllowRemoteControl)
         });
 
-        // 能力提示：分别说明能否共享（H.265 硬件编码）与能否观看（H.265 硬件解码）
-        rightItems.Add(new UiItem
+        // 能力提示：只在不能共享 / 观看或只能用 H.264 时显示，每项一行
+        var capabilityEntries = ScreenShareUi.CapabilityEntries(_caps);
+        if (capabilityEntries.Count > 0)
         {
-            Key = "capabilities",
-            Type = "key_value",
-            Column = "right",
-            Label = "本机能力",
-            Value = JsonSerializer.SerializeToElement(ScreenShareUi.CapabilityEntries(_caps))
-        });
+            rightItems.Add(new UiItem
+            {
+                Key = "capabilities",
+                Type = "key_value",
+                Column = "right",
+                Label = "本机能力",
+                Value = JsonSerializer.SerializeToElement(capabilityEntries)
+            });
+        }
+        AddDependencyItems(rightItems);
 
         rightItems.Add(new UiItem
         {

@@ -1,5 +1,5 @@
 // ============================================================================================
-// macOS 平台实现：avfoundation 采集（画面不含光标）、ffmpeg H.265 硬件编解码（VideoToolbox，基类 FfmpegScreenSharePlatform）、
+// macOS 平台实现：avfoundation 采集（画面不含光标）、ffmpeg H.265 / H.264 硬件编解码（VideoToolbox，基类 FfmpegScreenSharePlatform）、
 // CGEventPost 注入、光标采样（MacCursorSource：CGEvent 位置 + NSCursor 形状）、shared_memory 观看。
 //   - GetCapabilities（后台线程）：Toolchain.Refresh() → 后台硬件实测（MacMediaDevices，按 ffmpeg 缓存，重新实测失败的一项）
 //     → 收集探测结果（MacCapabilityInputs）→ MacCapabilities.Build（纯函数）。分别判断：
@@ -25,11 +25,12 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using ScreenShare.Media;
 using ScreenShare.Platform.Unix;
 
 namespace ScreenShare.Platform.MacOS;
 
-/// <summary>macOS 屏幕共享：avfoundation 采集、ffmpeg（VideoToolbox）H.265 硬件编解码、CGEventPost 注入、光标采样、shared_memory 观看。</summary>
+/// <summary>macOS 屏幕共享：avfoundation 采集、ffmpeg（VideoToolbox）H.265 / H.264 硬件编解码、CGEventPost 注入、光标采样、shared_memory 观看。</summary>
 public sealed class MacScreenSharePlatform : FfmpegScreenSharePlatform
 {
     /// <summary>能力检测等待硬件实测结果的上限（从开始检测算起；实测通常一两秒内完成）。</summary>
@@ -95,9 +96,13 @@ public sealed class MacScreenSharePlatform : FfmpegScreenSharePlatform
         HasAvFoundation = ffmpeg?.HasInputDevice(MacAvFoundation.FormatName) == true,
         HasHevcVideoToolboxEncoder = ffmpeg?.HasEncoder(FfmpegEncoderProfiles.VideoToolbox.Name) == true,
         HasHevcDecoder = ffmpeg?.HasDecoder("hevc") == true,
+        HasH264VideoToolboxEncoder = ffmpeg?.HasEncoder(FfmpegEncoderProfiles.H264VideoToolbox.Name) == true,
+        HasH264Decoder = ffmpeg?.HasDecoder("h264") == true,
         HasVideoToolboxHwAccel = ffmpeg?.HasHwAccel("videotoolbox") == true,
         EncoderProbe = MacProbeState.Failed,
-        DecoderProbe = MacProbeState.Failed
+        DecoderProbe = MacProbeState.Failed,
+        H264EncoderProbe = MacProbeState.Failed,
+        H264DecoderProbe = MacProbeState.Failed
     };
 
     /// <summary>macOS 上的探测：系统框架、显示器、权限、回环声卡与后台硬件实测（会运行 ffmpeg，耗时数百毫秒到数秒）。</summary>
@@ -116,6 +121,7 @@ public sealed class MacScreenSharePlatform : FfmpegScreenSharePlatform
             ScreenRecording = MacPermissions.HasScreenRecordingAccess(),
             Accessibility = MacPermissions.HasAccessibilityAccess(),
             HevcHardwareDecode = MacMediaDevices.HevcHardwareDecodeSupported,
+            H264HardwareDecode = MacMediaDevices.H264HardwareDecodeSupported,
             // 每次探测都重新列举，用户装好 BlackHole 后重新进入页面即可生效
             LoopbackAudioDevice = ffmpeg is null ? null : MacMediaDevices.FindLoopbackAudioDevice(ffmpeg, TimeSpan.Zero)?.Name
         };
@@ -125,7 +131,9 @@ public sealed class MacScreenSharePlatform : FfmpegScreenSharePlatform
         return inputs with
         {
             EncoderProbe = probe.EncoderState,
-            DecoderProbe = probe.DecoderState
+            DecoderProbe = probe.DecoderState,
+            H264EncoderProbe = probe.EncoderStateOf(VideoCodec.H264),
+            H264DecoderProbe = probe.DecoderStateOf(VideoCodec.H264)
         };
     }
 

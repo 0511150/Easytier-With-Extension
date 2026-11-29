@@ -419,7 +419,13 @@ public sealed class PluginManager : IAsyncDisposable
                 authenticatedPluginId = hello.PluginId;
                 var rt = _running.GetOrAdd(hello.PluginId, id => new ActivePluginRuntime(id, null));
                 rt.Connection = conn;
-                return new PluginHelloResult { HostVersion = Update.ClientUpdateService.GetCurrentVersion() };
+                return new PluginHelloResult
+                {
+                    HostVersion = Update.ClientUpdateService.GetCurrentVersion(),
+                    UiFeatures = [.. EasyTierExt.Contracts.Models.UiFeatures.All],
+                    // 宿主外壳能力（选择文件 / 文件夹），由界面层决定；测试替身等不支持时不返回
+                    Features = _uiBridge.HostFeatureList.Count > 0 ? [.. _uiBridge.HostFeatureList] : null
+                };
             }
 
             if (authenticatedPluginId is null)
@@ -540,6 +546,30 @@ public sealed class PluginManager : IAsyncDisposable
                     var title = SanitizeViewportPopoutTitle(req.Title);
                     bool poppedOut = await _uiBridge.SetViewportPopoutAsync(authenticatedPluginId, req.MenuId, req.PoppedOut, title);
                     return new UiSetViewportPopoutResult { PoppedOut = poppedOut };
+                }
+
+                case IpcMethods.UiPickFiles:
+                {
+                    var req = @params?.Deserialize<UiPickFilesParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少选择文件参数。");
+                    if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
+                    {
+                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                    }
+                    var paths = await _uiBridge.PickFilesAsync(authenticatedPluginId, req.MenuId, SanitizeViewportPopoutTitle(req.Title), req.AllowMultiple);
+                    return new UiPickFilesResult { Paths = paths };
+                }
+
+                case IpcMethods.UiPickFolder:
+                {
+                    var req = @params?.Deserialize<UiPickFolderParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少选择文件夹参数。");
+                    if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
+                    {
+                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                    }
+                    var path = await _uiBridge.PickFolderAsync(authenticatedPluginId, req.MenuId, SanitizeViewportPopoutTitle(req.Title));
+                    return new UiPickFolderResult { Path = path };
                 }
 
                 default:

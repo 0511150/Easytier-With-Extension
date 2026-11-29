@@ -9,6 +9,13 @@ namespace EasyTierExt.HostCore.Core;
 public static class CoreFileCapabilities
 {
     public const int CapNetAdmin = 12;
+
+    /// <summary>statvfs 的 f_flag 中“该挂载点禁用 setuid / 文件能力”的位（ST_NOSUID，Linux 为 2）。</summary>
+    public const ulong StNosuid = 2;
+
+    /// <summary>f_flag 是否带 ST_NOSUID（纯函数）。</summary>
+    public static bool IsNosuidFlag(ulong fsFlags) => (fsFlags & StNosuid) != 0;
+
     private const uint RevisionMask = 0xFF000000;
     private const uint FlagEffective = 0x000001;
     private const uint Revision1 = 0x01000000;
@@ -108,6 +115,89 @@ internal static partial class CoreNative
             return false;
         }
     }
+
+
+    /// <summary>
+    /// Linux：<paramref name="path"/> 所在文件系统是否以 nosuid 挂载（此时文件能力不生效，setcap 没有意义）。
+    /// 用 statvfs 读取 f_flag；失败（非 Linux、调用不可用）时返回 false。
+    /// </summary>
+    [SupportedOSPlatform("linux")]
+    public static unsafe bool IsOnNosuidMount(string path)
+    {
+        try
+        {
+            // glibc / musl 64 位的 struct statvfs 是 11 个 unsigned long（f_bsize…f_namemax）后接保留区，
+            // f_flag 为第 10 个（下标 9）
+            byte* buffer = stackalloc byte[256];
+            new Span<byte>(buffer, 256).Clear();
+            if (LinuxStatvfs(path, (nint)buffer) != 0)
+            {
+                return false;
+            }
+            ulong flag = *(ulong*)(buffer + 9 * sizeof(ulong));
+            return CoreFileCapabilities.IsNosuidFlag(flag);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 已连接 Unix socket 的对端 uid：Linux 用 SO_PEERCRED，macOS 用 getpeereid。失败返回 null（调用方应拒绝该连接）。
+    /// </summary>
+    [UnsupportedOSPlatform("windows")]
+    public static unsafe uint? GetPeerUid(System.Net.Sockets.Socket socket)
+    {
+        try
+        {
+            int fd = (int)socket.SafeHandle.DangerousGetHandle();
+            if (OperatingSystem.IsMacOS())
+            {
+                uint uid, gid;
+                return NativeGetPeerEid(fd, &uid, &gid) == 0 ? uid : null;
+            }
+            // struct ucred { pid_t pid; uid_t uid; gid_t gid; }
+            const int SolSocket = 1, SoPeerCred = 17;
+            uint* cred = stackalloc uint[3];
+            uint length = 12;
+            return NativeGetSockOpt(fd, SolSocket, SoPeerCred, cred, &length) == 0 && length >= 12 ? cred[1] : null;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or ObjectDisposedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>chown(path, uid, gid)；成功返回 true。</summary>
+    [UnsupportedOSPlatform("windows")]
+    public static bool TryChown(string path, uint uid, uint gid)
+    {
+        try
+        {
+            return NativeChown(path, uid, gid) == 0;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    [LibraryImport("libc", EntryPoint = "statvfs", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    [SupportedOSPlatform("linux")]
+    private static partial int LinuxStatvfs(string path, nint buffer);
+
+    [LibraryImport("libc", EntryPoint = "getsockopt", SetLastError = true)]
+    [UnsupportedOSPlatform("windows")]
+    private static unsafe partial int NativeGetSockOpt(int fd, int level, int optName, uint* optVal, uint* optLen);
+
+    [LibraryImport("libc", EntryPoint = "getpeereid", SetLastError = true)]
+    [UnsupportedOSPlatform("windows")]
+    private static unsafe partial int NativeGetPeerEid(int fd, uint* uid, uint* gid);
+
+    [LibraryImport("libc", EntryPoint = "chown", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    [UnsupportedOSPlatform("windows")]
+    private static partial int NativeChown(string path, uint uid, uint gid);
 
     [LibraryImport("libc", EntryPoint = "getxattr", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     [SupportedOSPlatform("linux")]

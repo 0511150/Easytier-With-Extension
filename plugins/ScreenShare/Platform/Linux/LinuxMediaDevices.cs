@@ -25,7 +25,7 @@ namespace ScreenShare.Platform.Linux;
 public sealed record LinuxHwDecodeCandidate(string Name, IReadOnlyList<string> Args, string HardwareFormat);
 
 /// <summary>
-/// 一次后台硬件实测（<see cref="LinuxMediaDevices.StartHardwareProbe"/>）：H.265 硬件解码与 H.265 硬件编码两项并行进行，各自完成后即可取用。
+/// 一次后台硬件实测（<see cref="LinuxMediaDevices.StartHardwareProbe"/>）：H.265 / H.264 硬件解码与硬件编码两项并行进行，各自完成后即可取用。
 /// 两个任务都不会以异常结束（失败时分别为 <see cref="FfmpegDecoderOptions.None"/> 与空列表）。
 /// </summary>
 public sealed class LinuxHardwareProbe
@@ -36,17 +36,29 @@ public sealed class LinuxHardwareProbe
         Encoders = encoders;
     }
 
-    /// <summary>可用的 H.265 硬件解码方式（强制硬件帧）；不能硬解时为 <see cref="FfmpegDecoderOptions.None"/>。</summary>
+    /// <summary>可用的硬件解码方式（H.265 与 H.264 各一项，强制硬件帧）；都不能硬解时为 <see cref="FfmpegDecoderOptions.None"/>。</summary>
     public Task<FfmpegDecoderOptions> Decoder { get; }
 
-    /// <summary>按偏好排序、确认可用的 H.265 硬件编码器。</summary>
+    /// <summary>按偏好排序、确认可用的硬件编码器（先 H.265 后 H.264，用 <see cref="FfmpegEncoderProfile.Codec"/> 区分）。</summary>
     public Task<IReadOnlyList<FfmpegEncoderProfile>> Encoders { get; }
 
-    /// <summary>解码实测状态（还没测完为 <see cref="LinuxProbeState.Pending"/>）。</summary>
-    public LinuxProbeState DecoderState => StateOf(Decoder, d => d.SupportsHardware);
+    /// <summary>H.265 解码实测状态（还没测完为 <see cref="LinuxProbeState.Pending"/>）。</summary>
+    public LinuxProbeState DecoderState => DecoderStateOf(VideoCodec.Hevc);
 
-    /// <summary>编码实测状态（还没测完为 <see cref="LinuxProbeState.Pending"/>）。</summary>
-    public LinuxProbeState EncoderState => StateOf(Encoders, e => e.Count > 0);
+    /// <summary>H.265 编码实测状态（还没测完为 <see cref="LinuxProbeState.Pending"/>）。</summary>
+    public LinuxProbeState EncoderState => EncoderStateOf(VideoCodec.Hevc);
+
+    /// <summary>任一格式能硬解即为成功；都不行才算失败（用于决定是否重新实测）。</summary>
+    public LinuxProbeState DecoderAnyState => StateOf(Decoder, d => d.Hevc is not null || d.H264 is not null);
+
+    /// <summary>任一格式有可用硬件编码器即为成功。</summary>
+    public LinuxProbeState EncoderAnyState => StateOf(Encoders, e => e.Count > 0);
+
+    /// <summary>指定格式的解码实测状态。</summary>
+    public LinuxProbeState DecoderStateOf(VideoCodec codec) => StateOf(Decoder, d => d.Supports(codec));
+
+    /// <summary>指定格式的编码实测状态（<see cref="Encoders"/> 里有该格式的编码器即为成功）。</summary>
+    public LinuxProbeState EncoderStateOf(VideoCodec codec) => StateOf(Encoders, e => e.Any(p => p.Codec == codec));
 
     /// <summary>等待两项实测都完成，最多 <paramref name="timeout"/>；都完成时返回 true。</summary>
     public bool Wait(TimeSpan timeout)
@@ -260,17 +272,20 @@ public static class LinuxMediaDevices
     /// 按偏好排序的 H.265 硬件编码器：实测完成时只给确认可用的；实测还没结束（最多等 200 毫秒）时给未经确认的候选
     /// （FfmpegVideoStreamer 会跳过启动失败的）。
     /// </summary>
-    public static IReadOnlyList<FfmpegEncoderProfile> GetHardwareEncoders(FfmpegInfo ffmpeg)
+    public static IReadOnlyList<FfmpegEncoderProfile> GetHardwareEncoders(FfmpegInfo ffmpeg) => GetHardwareEncoders(ffmpeg, VideoCodec.Hevc);
+
+    /// <summary>指定格式的硬件编码器：规则同 <see cref="GetHardwareEncoders(FfmpegInfo)"/>，只给该格式的。</summary>
+    public static IReadOnlyList<FfmpegEncoderProfile> GetHardwareEncoders(FfmpegInfo ffmpeg, VideoCodec codec)
     {
         try
         {
             var task = StartHardwareProbe(ffmpeg).Encoders;
             if (task.Wait(TimeSpan.FromMilliseconds(200)))
             {
-                return task.Result;
+                return [.. task.Result.Where(p => p.Codec == codec)];
             }
             var nodes = FindRenderNodes();
-            return HardwareEncoderCandidates(ffmpeg, nodes.Count > 0 ? [nodes[0]] : []);
+            return HardwareEncoderCandidates(ffmpeg, nodes.Count > 0 ? [nodes[0]] : [], codec);
         }
         catch
         {
@@ -282,12 +297,16 @@ public static class LinuxMediaDevices
     /// 所有 H.265 硬件编码器都启动失败时补充的原因（接在 <see cref="VideoEncoderPolicy.NoHardwareEncoderMessage"/> 之后），
     /// 规则见 <see cref="LinuxHints.HardwareEncoderProblem"/>。
     /// </summary>
-    public static string DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg) =>
+    public static string DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg) => DescribeMissingHardwareEncoder(ffmpeg, VideoCodec.Hevc);
+
+    /// <summary>指定格式的硬件编码器都启动失败时补充的原因。</summary>
+    public static string DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg, VideoCodec codec) =>
         LinuxHints.HardwareEncoderProblem(
-            ffmpeg.HasEncoder(FfmpegEncoderProfiles.Vaapi().Name),
-            ffmpeg.HasEncoder(FfmpegEncoderProfiles.Nvenc.Name),
-            ffmpeg.HasEncoder(FfmpegEncoderProfiles.Qsv.Name),
-            FindRenderNodes().Count).Reason;
+            ffmpeg.HasEncoder(FfmpegEncoderProfiles.EncoderName(codec, "vaapi")),
+            ffmpeg.HasEncoder(FfmpegEncoderProfiles.EncoderName(codec, "nvenc")),
+            ffmpeg.HasEncoder(FfmpegEncoderProfiles.EncoderName(codec, "qsv")),
+            FindRenderNodes().Count,
+            codec).Reason;
 
     /// <summary>
     /// 在后台开始实测（解码与编码并行），结果按 ffmpeg 路径缓存；两个任务都不会以异常结束。
@@ -304,8 +323,8 @@ public static class LinuxMediaDevices
                 {
                     return _probe;
                 }
-                bool retryDecoder = _probe.DecoderState == LinuxProbeState.Failed;
-                bool retryEncoder = _probe.EncoderState == LinuxProbeState.Failed;
+                bool retryDecoder = _probe.DecoderAnyState == LinuxProbeState.Failed;
+                bool retryEncoder = _probe.EncoderAnyState == LinuxProbeState.Failed;
                 if (!retryDecoder && !retryEncoder)
                 {
                     return _probe;
@@ -342,7 +361,7 @@ public static class LinuxMediaDevices
     {
         try
         {
-            return ProbeHardwareEncoders(ffmpeg, nodes);
+            return ProbeAllHardwareEncoders(ffmpeg, nodes);
         }
         catch
         {
@@ -385,17 +404,22 @@ public static class LinuxMediaDevices
     /// <summary>
     /// H.265 硬件编码器候选（纯函数，按偏好排序）：VAAPI（每个渲染节点）→ NVENC → QSV，只列 ffmpeg 编译进来的。
     /// </summary>
-    public static IReadOnlyList<FfmpegEncoderProfile> HardwareEncoderCandidates(FfmpegInfo ffmpeg, IReadOnlyList<string> renderNodes)
+    public static IReadOnlyList<FfmpegEncoderProfile> HardwareEncoderCandidates(FfmpegInfo ffmpeg, IReadOnlyList<string> renderNodes) =>
+        HardwareEncoderCandidates(ffmpeg, renderNodes, VideoCodec.Hevc);
+
+    /// <summary>指定格式的硬件编码器候选（纯函数，按偏好排序）：VAAPI（每个渲染节点）→ NVENC → QSV，只列 ffmpeg 编译进来的。</summary>
+    public static IReadOnlyList<FfmpegEncoderProfile> HardwareEncoderCandidates(FfmpegInfo ffmpeg, IReadOnlyList<string> renderNodes, VideoCodec codec)
     {
+        bool h264 = codec == VideoCodec.H264;
         var result = new List<FfmpegEncoderProfile>();
         foreach (var node in renderNodes)
         {
-            var vaapi = FfmpegEncoderProfiles.Vaapi(node);
+            var vaapi = h264 ? FfmpegEncoderProfiles.H264Vaapi(node) : FfmpegEncoderProfiles.Vaapi(node);
             if (ffmpeg.HasEncoder(vaapi.Name)) result.Add(vaapi);
         }
-        var nvenc = FfmpegEncoderProfiles.Nvenc;
+        var nvenc = h264 ? FfmpegEncoderProfiles.H264Nvenc : FfmpegEncoderProfiles.Nvenc;
         if (ffmpeg.HasEncoder(nvenc.Name)) result.Add(nvenc);
-        var qsv = FfmpegEncoderProfiles.Qsv;
+        var qsv = h264 ? FfmpegEncoderProfiles.H264Qsv : FfmpegEncoderProfiles.Qsv;
         if (ffmpeg.HasEncoder(qsv.Name)) result.Add(qsv);
         return result;
     }
@@ -407,13 +431,13 @@ public static class LinuxMediaDevices
     /// <summary>
     /// 硬解探测命令（纯函数）：强制输出硬件帧再 hwdownload 成 nv12，软件解码的帧过不了 hwdownload，因此输出完整一帧即表示硬解可用。
     /// </summary>
-    public static List<string> BuildDecodeProbeArgs(LinuxHwDecodeCandidate candidate, string sampleFile)
+    public static List<string> BuildDecodeProbeArgs(LinuxHwDecodeCandidate candidate, string sampleFile, VideoCodec codec = VideoCodec.Hevc)
     {
         var args = new List<string>(FfmpegArgs.CommonPrefix);
         args.AddRange(candidate.Args);
         args.AddRange([
             "-hwaccel_output_format", candidate.HardwareFormat,
-            "-f", "hevc",
+            "-f", FfmpegEncoderProfiles.FormatName(codec),
             "-i", sampleFile,
             "-frames:v", "1",
             "-an", "-sn", "-dn",
@@ -436,11 +460,15 @@ public static class LinuxMediaDevices
     /// <summary>内置的 H.265 探测样本（Annex B 单帧）。</summary>
     public static byte[] ProbeSample() => Convert.FromBase64String(HevcSampleBase64);
 
+    /// <summary>指定格式的探测样本（Annex B 单帧，<see cref="ProbeSampleWidth"/>×<see cref="ProbeSampleHeight"/>）：H.264 为 <see cref="H264ProbeSample"/> 生成的 I_PCM 单帧。</summary>
+    public static byte[] ProbeSample(VideoCodec codec) =>
+        codec == VideoCodec.H264 ? H264ProbeSample.Create(ProbeSampleWidth, ProbeSampleHeight) : ProbeSample();
+
     /// <summary>试用一种硬件解码方式解一帧 H.265 样本；确认是硬件解码时返回 true。</summary>
-    public static bool ProbeDecoder(string ffmpegPath, LinuxHwDecodeCandidate candidate, string sampleFile)
+    public static bool ProbeDecoder(string ffmpegPath, LinuxHwDecodeCandidate candidate, string sampleFile, VideoCodec codec = VideoCodec.Hevc)
     {
         int frameBytes = ProbeSampleWidth * ProbeSampleHeight * 3 / 2;
-        var result = FfmpegProcess.RunAsync(ffmpegPath, BuildDecodeProbeArgs(candidate, sampleFile), DecodeProbeTimeout, maxOutputBytes: frameBytes * 2)
+        var result = FfmpegProcess.RunAsync(ffmpegPath, BuildDecodeProbeArgs(candidate, sampleFile, codec), DecodeProbeTimeout, maxOutputBytes: frameBytes * 2)
             .GetAwaiter().GetResult();
         return !result.TimedOut && result.ExitCode == 0 && result.StandardOutput.Length >= frameBytes;
     }
@@ -454,13 +482,18 @@ public static class LinuxMediaDevices
     }
 
     /// <summary>
-    /// 实测 H.265 硬件解码（同步，通常一秒内）：按 <see cref="HardwareDecodeCandidates"/> 的顺序逐个解内置样本，
-    /// 第一个确认是硬件解码的方式即为观看时使用的方式；都不行时返回 <see cref="FfmpegDecoderOptions.None"/>。
+    /// 实测 H.265 / H.264 硬件解码（同步，通常一两秒内）：每种格式按 <see cref="HardwareDecodeCandidates"/> 的顺序逐个解内置样本，
+    /// 第一个确认是硬件解码的方式即为观看时使用的方式；两种格式都不行时返回 <see cref="FfmpegDecoderOptions.None"/>。
     /// </summary>
     public static FfmpegDecoderOptions ProbeHardwareDecoder(FfmpegInfo ffmpeg, IReadOnlyList<string> renderNodes)
     {
         var decodeCandidates = HardwareDecodeCandidates(ffmpeg, renderNodes);
-        if (decodeCandidates.Count == 0 || !ffmpeg.HasDecoder("hevc"))
+        if (decodeCandidates.Count == 0)
+        {
+            return FfmpegDecoderOptions.None;
+        }
+        var codecs = VideoCodecs.Preference.Where(c => ffmpeg.HasDecoder(FfmpegEncoderProfiles.DecoderName(c))).ToList();
+        if (codecs.Count == 0)
         {
             return FfmpegDecoderOptions.None;
         }
@@ -470,14 +503,23 @@ public static class LinuxMediaDevices
         try
         {
             Directory.CreateDirectory(dir);
-            string hevcFile = Path.Combine(dir, "sample.hevc");
-            File.WriteAllBytes(hevcFile, ProbeSample());
-            foreach (var candidate in decodeCandidates)
+            FfmpegHardwareDecoder? hevc = null;
+            FfmpegHardwareDecoder? h264 = null;
+            foreach (var codec in codecs)
             {
-                if (ProbeDecoder(ffmpeg.Path, candidate, hevcFile))
+                string file = Path.Combine(dir, "sample." + FfmpegEncoderProfiles.FormatName(codec));
+                File.WriteAllBytes(file, ProbeSample(codec));
+                foreach (var candidate in decodeCandidates)
                 {
-                    return new FfmpegDecoderOptions(ToHardwareDecoder(candidate));
+                    if (!ProbeDecoder(ffmpeg.Path, candidate, file, codec)) continue;
+                    if (codec == VideoCodec.H264) h264 = ToHardwareDecoder(candidate);
+                    else hevc = ToHardwareDecoder(candidate);
+                    break;
                 }
+            }
+            if (hevc is not null || h264 is not null)
+            {
+                return new FfmpegDecoderOptions(hevc, h264);
             }
         }
         catch
@@ -500,13 +542,21 @@ public static class LinuxMediaDevices
     /// 实测 H.265 硬件编码器（同步，每个候选约半秒）：返回按偏好排序、确认可用的编码器；同名编码器（多块显卡的 VAAPI）只保留第一个可用的。
     /// ffmpeg 没有 lavfi（无法生成试编画面）时不实测，给出未经确认的候选（VAAPI 只给第一个渲染节点）。
     /// </summary>
-    public static IReadOnlyList<FfmpegEncoderProfile> ProbeHardwareEncoders(FfmpegInfo ffmpeg, IReadOnlyList<string> renderNodes)
+    public static IReadOnlyList<FfmpegEncoderProfile> ProbeHardwareEncoders(FfmpegInfo ffmpeg, IReadOnlyList<string> renderNodes) =>
+        ProbeHardwareEncoders(ffmpeg, renderNodes, VideoCodec.Hevc);
+
+    /// <summary>实测 H.265 与 H.264 硬件编码器：先 H.265 后 H.264（用 <see cref="FfmpegEncoderProfile.Codec"/> 区分）。</summary>
+    public static IReadOnlyList<FfmpegEncoderProfile> ProbeAllHardwareEncoders(FfmpegInfo ffmpeg, IReadOnlyList<string> renderNodes) =>
+        [.. VideoCodecs.Preference.SelectMany(c => ProbeHardwareEncoders(ffmpeg, renderNodes, c))];
+
+    /// <summary>实测指定格式的硬件编码器（规则同 <see cref="ProbeHardwareEncoders(FfmpegInfo, IReadOnlyList{string})"/>）。</summary>
+    public static IReadOnlyList<FfmpegEncoderProfile> ProbeHardwareEncoders(FfmpegInfo ffmpeg, IReadOnlyList<string> renderNodes, VideoCodec codec)
     {
-        var candidates = HardwareEncoderCandidates(ffmpeg, renderNodes);
+        var candidates = HardwareEncoderCandidates(ffmpeg, renderNodes, codec);
         if (!ffmpeg.HasInputDevice("lavfi"))
         {
             // 同名编码器失败一次后 FfmpegVideoStreamer 不会再试，因此 VAAPI 只给第一个渲染节点
-            return [.. candidates.Where(p => p.Name != FfmpegEncoderProfiles.Vaapi().Name || (renderNodes.Count > 0 && p.GlobalArgs.Contains(renderNodes[0])))];
+            return [.. candidates.Where(p => !p.Name.EndsWith("_vaapi", StringComparison.Ordinal) || (renderNodes.Count > 0 && p.GlobalArgs.Contains(renderNodes[0])))];
         }
         var confirmed = new List<FfmpegEncoderProfile>();
         foreach (var profile in candidates)

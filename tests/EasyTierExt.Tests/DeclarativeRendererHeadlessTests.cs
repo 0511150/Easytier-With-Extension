@@ -824,4 +824,18 @@ public sealed class DeclarativeRendererHeadlessTests
     {
         protected override Size MeasureOverride(Size availableSize) => new(width, height);
     }
+
+    [Fact]
+    public void ButtonFill_StyleAndDangerPrecedence()
+    {
+        // danger: true 始终红色（旧插件只设 danger）
+        Assert.Equal(Color.FromArgb(255, 220, 38, 38), DeclarativePluginRenderer.ButtonFill(true, UiItemStyles.Success, false));
+        Assert.Equal(DeclarativePluginRenderer.SuccessButtonColor, DeclarativePluginRenderer.ButtonFill(false, UiItemStyles.Success, false));
+        Assert.Equal(Color.FromArgb(255, 220, 38, 38), DeclarativePluginRenderer.ButtonFill(false, UiItemStyles.Danger, false));
+        Assert.Equal(Color.FromArgb(255, 59, 130, 246), DeclarativePluginRenderer.ButtonFill(false, UiItemStyles.Accent, false));
+        Assert.Equal(Color.FromArgb(255, 59, 130, 246), DeclarativePluginRenderer.ButtonFill(false, null, true));
+        Assert.Equal(Color.FromArgb(255, 59, 130, 246), DeclarativePluginRenderer.ButtonFill(false, "unknown", true));
+        Assert.Null(DeclarativePluginRenderer.ButtonFill(false, null, false));
+        Assert.Null(DeclarativePluginRenderer.ButtonFill(false, "unknown", false));
+    }
 }

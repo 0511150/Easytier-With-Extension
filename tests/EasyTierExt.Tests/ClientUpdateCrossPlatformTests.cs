@@ -21,6 +21,7 @@ public class ClientUpdateCrossPlatformTests
         { "name": "EasyTier-with-Extension-osx-arm64-v2.0.0.zip", "browser_download_url": "https://example.com/osx-arm64.zip", "size": 4, "digest": "sha256:04" },
         { "name": "EasyTier-with-Extension-linux-x64-v2.0.0.zip", "browser_download_url": "https://example.com/linux-x64.zip", "size": 5 },
         { "name": "EasyTier-with-Extension-linux-x64-v2.0.0.tar.gz", "browser_download_url": "https://example.com/linux-x64.tar.gz", "size": 6, "digest": "sha256:06" },
+        { "name": "EasyTier-with-Extension-linux-arm64-v2.0.0.tar.gz", "browser_download_url": "https://example.com/linux-arm64.tar.gz", "size": 9, "digest": "sha256:09" },
         { "name": "EasyTier-with-Extension-win-arm64-v2.0.0.zip", "browser_download_url": "https://example.com/win-arm64.zip", "size": 8, "digest": "sha256:08" },
         { "name": "EasyTier-with-Extension-win-x64-v2.0.0.zip", "browser_download_url": "https://example.com/win-x64.zip", "size": 7, "digest": "sha256:07" }
       ]
@@ -31,6 +32,7 @@ public class ClientUpdateCrossPlatformTests
     [InlineData("win-x64", "EasyTier-with-Extension-win-x64-v2.0.0.zip", "07")]
     [InlineData("win-arm64", "EasyTier-with-Extension-win-arm64-v2.0.0.zip", "08")]
     [InlineData("linux-x64", "EasyTier-with-Extension-linux-x64-v2.0.0.tar.gz", "06")]
+    [InlineData("linux-arm64", "EasyTier-with-Extension-linux-arm64-v2.0.0.tar.gz", "09")]
     [InlineData("osx-arm64", "EasyTier-with-Extension-osx-arm64-v2.0.0.zip", "04")]
     [InlineData("osx-x64", "EasyTier-with-Extension-osx-x64-v2.0.0.zip", "03")]
     public void ParseReleaseJson_SelectsPackageByRid(string rid, string expectedAsset, string expectedSha)
@@ -46,6 +48,7 @@ public class ClientUpdateCrossPlatformTests
     [InlineData("win-x64", "EasyTier-with-Extension-win-x64-v2.0.0.zip")]
     [InlineData("win-arm64", "EasyTier-with-Extension-win-arm64-v2.0.0.zip")]
     [InlineData("linux-x64", "EasyTier-with-Extension-linux-x64-v2.0.0.tar.gz")]
+    [InlineData("linux-arm64", "EasyTier-with-Extension-linux-arm64-v2.0.0.tar.gz")]
     [InlineData("osx-arm64", "EasyTier-with-Extension-osx-arm64-v2.0.0.zip")]
     [InlineData("osx-x64", "EasyTier-with-Extension-osx-x64-v2.0.0.zip")]
     public void GetPackageFileName_MatchesReleaseNaming(string rid, string expected)
@@ -94,6 +97,7 @@ public class ClientUpdateCrossPlatformTests
     [InlineData("win-arm64", System.Runtime.InteropServices.Architecture.Arm64, new[] { "win-arm64" })]
     [InlineData("osx-x64", System.Runtime.InteropServices.Architecture.Arm64, new[] { "osx-x64" })] // Rosetta 不换平台
     [InlineData("linux-x64", System.Runtime.InteropServices.Architecture.X64, new[] { "linux-x64" })]
+    [InlineData("linux-arm64", System.Runtime.InteropServices.Architecture.Arm64, new[] { "linux-arm64" })]
     public void ComputeClientUpdateRids_MigratesEmulatedX64ClientToArm64(string processRid, System.Runtime.InteropServices.Architecture os, string[] expected)
     {
         Assert.Equal(expected, PlatformInfo.ComputeClientUpdateRids(processRid, os));
@@ -141,6 +145,7 @@ public class ClientUpdateCrossPlatformTests
         Assert.Equal("EasyTier-with-Extension-win-x64-*.zip", ClientUpdateService.DescribeExpectedAsset("win-x64"));
         Assert.Equal("EasyTier-with-Extension-win-arm64-*.zip", ClientUpdateService.DescribeExpectedAsset("win-arm64"));
         Assert.Equal("EasyTier-with-Extension-linux-x64-*.tar.gz", ClientUpdateService.DescribeExpectedAsset("linux-x64"));
+        Assert.Equal("EasyTier-with-Extension-linux-arm64-*.tar.gz", ClientUpdateService.DescribeExpectedAsset("linux-arm64"));
         Assert.Equal("EasyTier-with-Extension-osx-arm64-*.zip", ClientUpdateService.DescribeExpectedAsset("osx-arm64"));
     }
 

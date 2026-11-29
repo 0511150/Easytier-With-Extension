@@ -7,13 +7,13 @@
 | 平台 | 要求 |
 | --- | --- |
 | Windows | Windows 10 1809 及以上 / Windows 11；x64（`win-x64`）与 ARM64（`win-arm64`，Windows 11 on ARM）各有安装包 |
-| Linux | 主流发行版，x64；推荐 X11 会话（Wayland 下屏幕共享与共享鼠标受限）；需要 **polkit**（首次联网时提权）或对核心执行 `setcap`；自包含程序需要系统 **libicu**（Debian/Ubuntu `libicu*`、Fedora `libicu`、Arch `icu`） |
-| macOS | macOS 12 (Monterey) 及以上，Apple 芯片（`osx-arm64`）与 Intel（`osx-x64`）各有安装包 |
+| Linux | 主流发行版，x64（`linux-x64`）与 ARM64（`linux-arm64`）各有安装包；推荐 X11 会话（Wayland 下屏幕共享与共享鼠标受限）；需要 **polkit**（首次联网时提权）或对核心执行 `setcap`；自包含程序需要系统 **libicu**（Debian/Ubuntu `libicu*`、Fedora `libicu`、Arch `icu`） |
+| macOS | macOS 12 (Monterey) 及以上，Intel（`osx-x64`）与 Apple 芯片（`osx-arm64`）各有安装包 |
 
 **运行时依赖（按需）**
 
-- 屏幕共享插件（2.0）：**只用 H.265 硬件编解码**。共享端需要显卡的 H.265 硬件编码器，观看端需要 H.265 硬件解码；虚拟机、远程桌面会话或没装显卡驱动的机器通常无法共享或观看。插件设置页的“本机能力”会分别显示能否共享、能否观看及原因。
-  - Windows：自带实现，无需 ffmpeg；需要较新的显卡与驱动（NVIDIA NVENC / Intel Quick Sync / AMD AMF）。**观看还需要在 Microsoft Store 安装“HEVC 视频扩展”**。
+- 屏幕共享插件（2.0）：**只用硬件编解码，H.265 优先、H.264 备用**。共享端需要显卡的 H.265 或 H.264 硬件编码器，观看端需要对应的硬件解码；有观看者不能硬解 H.265、或共享端没有 H.265 编码器时整场改用 H.264，两端都会提示原因。虚拟机、远程桌面会话或没装显卡驱动的机器通常无法共享或观看。插件设置页的“本机能力”会分别显示能否共享、能否观看及原因。
+  - Windows：自带实现，无需 ffmpeg；需要较新的显卡与驱动（NVIDIA NVENC / Intel Quick Sync / AMD AMF）。用 H.265 观看需要在 Microsoft Store 安装“HEVC 视频扩展”，没有安装时用系统自带的 H.264 解码器观看。
   - Linux（X11）：需要 **ffmpeg**（`apt install ffmpeg` 等）与显卡的硬件编解码驱动：Intel 装 `intel-media-va-driver`（较老的显卡装 `i965-va-driver`），AMD 装 `mesa-va-drivers`（VA-API，当前用户要能访问 `/dev/dri/renderD*`，通常需要在 `render` 或 `video` 组），NVIDIA 装官方驱动并使用带 NVENC / CUDA 的 ffmpeg。远端光标需要 `libXfixes`，被远控需要 `libXtst`。
   - macOS：需要 **ffmpeg**（`brew install ffmpeg`），使用 VideoToolbox 硬件编解码。
 - 剪贴板共享插件：Linux 需要 `xclip`（或 `xsel`），Wayland 会话推荐 `wl-clipboard`（`wl-copy` / `wl-paste`）；macOS、Windows 使用系统剪贴板，无需额外安装。
@@ -27,9 +27,9 @@
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows | x64：`EasyTier-with-Extension-win-x64-v<版本>.zip`；ARM64：`EasyTier-with-Extension-win-arm64-v<版本>.zip` | 解压到任意目录，运行 `EasyTierClient.exe`（清单声明 `requireAdministrator`，启动时会弹出 UAC）。ARM64 版的核心不含 `WinDivert64.sys`（WinDivert 不支持 ARM64，EasyTier 依赖它的功能在 ARM64 上不可用） |
-| Linux | `EasyTier-with-Extension-linux-x64-v<版本>.tar.gz` | `tar xzf` 解压后运行 `./install.sh`（装到 `~/.local/opt/easytier-with-extension` 并创建菜单项；`sudo ./install.sh --system` 装到 `/opt`）；也可直接运行解压目录里的 `EasyTierClient`。卸载用 `./uninstall.sh` |
-| macOS | `EasyTier-with-Extension-osx-arm64-v<版本>.zip` / `EasyTier-with-Extension-osx-x64-v<版本>.zip` | 解压得到 `EasyTier with Extension.app`，拖到“应用程序”。首次打开被 Gatekeeper 拦截时右键选择“打开”，或执行 `xattr -dr com.apple.quarantine "EasyTier with Extension.app"` |
+| Windows | x64：`EasyTier-with-Extension-win-x64-v<版本>.zip`；ARM64：`EasyTier-with-Extension-win-arm64-v<版本>.zip` | 解压到任意目录，运行 `EasyTierClient.exe`（启动时立即申请管理员权限：第一次弹出 UAC，之后经“免 UAC 启动”计划任务以管理员身份启动，不再弹出；可在设置“免重复授权”中关闭）。ARM64 版的核心不含 `WinDivert64.sys`（WinDivert 不支持 ARM64，EasyTier 依赖它的功能在 ARM64 上不可用） |
+| Linux | x64：`EasyTier-with-Extension-linux-x64-v<版本>.tar.gz`；ARM64：`EasyTier-with-Extension-linux-arm64-v<版本>.tar.gz` | `tar xzf` 解压后运行 `./install.sh`（装到 `~/.local/opt/easytier-with-extension` 并创建菜单项；`sudo ./install.sh --system` 装到 `/opt`）；也可直接运行解压目录里的 `EasyTierClient`。卸载用 `./uninstall.sh` |
+| macOS | x64：`EasyTier-with-Extension-osx-x64-v<版本>.zip`；Apple 芯片：`EasyTier-with-Extension-osx-arm64-v<版本>.zip` | 解压得到 `EasyTier with Extension.app`，拖到“应用程序”。首次打开被 Gatekeeper 拦截时右键选择“打开”，或执行 `xattr -dr com.apple.quarantine "EasyTier with Extension.app"` |
 
 详细的 Linux / macOS 使用说明（提权方式、权限授予、依赖安装、常见问题）见 [docs/Linux与macOS使用说明.md](docs/Linux与macOS使用说明.md)；macOS 首次运行的完整步骤见 [packaging/macos/README.md](packaging/macos/README.md)。
 
@@ -37,7 +37,7 @@
 
 创建 EasyTier 虚拟网卡（TUN）需要高权限，各平台处理方式不同：
 
-- **Windows**：程序以管理员身份运行（`requireAdministrator`），用 WinTUN 创建网卡。
+- **Windows**：程序以管理员身份运行（启动时立即提权，默认只在第一次弹 UAC），用 WinTUN 创建网卡。
 - **Linux**：界面以普通用户运行。已是 root，或 `core/easytier-core` 带有 `cap_net_admin` 文件能力时直接启动核心；否则在**第一次启动网络**时通过 `pkexec` 弹出一次系统授权，由同一个可执行文件以 `--core-helper` 运行的特权助手负责启动、停止核心。也可以执行 `sudo setcap cap_net_admin,cap_net_raw+ep <安装目录>/core/easytier-core`（`install.sh --setcap` 会代劳）永久授权。
 - **macOS**：界面以普通用户运行，第一次启动网络时通过 `osascript` 弹出管理员密码窗口启动特权助手。屏幕共享、共享鼠标还需要在“系统设置 → 隐私与安全性”里授予**屏幕录制 / 辅助功能 / 输入监控**权限。
 - 特权助手通过数据目录 `run/` 下的 Unix Domain Socket（令牌鉴权）与界面通信，界面退出时助手会结束全部核心并退出。`easytier-cli` 状态查询与配置校验不需要特权，始终由界面进程直接执行。
@@ -75,7 +75,7 @@
 - **画面嵌入**：Windows 上 `viewport` 以原生子窗口（HWND）嵌入；Linux / macOS 上使用共享内存帧（`shared_memory`），键鼠操作由宿主回传给插件。
 
 ### 5. 官方插件
-官方插件均不内置于主程序，在客户端「插件中心 → 官方商店」中按需安装，详细功能见各插件说明。四个官方插件均支持 Windows（x64 / ARM64）/ Linux / macOS。
+官方插件均不内置于主程序，在客户端「插件中心 → 官方商店」中按需安装，详细功能见各插件说明。全部官方插件均支持 Windows（x64 / ARM64）/ Linux / macOS。
 
 | 插件 | 简介 | 说明 |
 | --- | --- | --- |
@@ -83,6 +83,7 @@
 | 对端测速（`peer-speedtest`） | 经对方同意后测试到组网内节点的延迟、抖动与上下行带宽，带实时速率曲线与测速记录 | [查看](plugins/PeerSpeedTest/README.md) |
 | 剪贴板共享（`clipboard-share`） | 复制后立即同步到选择的设备（首次需对方同意），内存剪贴板历史按时间分色、掉线重连自动合并、到时自动清除 | [查看](plugins/ClipboardShare/README.md) |
 | 共享鼠标（`mouse-share`） | 一套键盘鼠标控制组网内多台电脑：拖动排列各台设备的显示器，光标移过相接的屏幕边缘即切换，可按缩放或屏幕尺寸换算 | [查看](plugins/MouseShare/README.md) |
+| 文件分享（`file-share`） | 把本机文件挂到虚拟局域网（只记录路径，文件留在原处就在线），分享给指定设备或所有人（含以后加入的设备），对方自己点下载才接收，断点续传与 SHA-256 校验（需主程序 2.0.1） | [查看](plugins/FileShare/README.md) |
 | *更多官方插件* | *敬请期待* | [官方插件源](https://github.com/0511150/Easytier_Extension_v2_Registry) |
 
 <!-- 新增官方插件：在「更多官方插件」上方追加一行，链接指向 plugins/<插件目录>/README.md -->

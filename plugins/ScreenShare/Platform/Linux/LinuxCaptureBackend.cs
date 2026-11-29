@@ -106,11 +106,13 @@ public sealed class LinuxCaptureBackend : IFfmpegCaptureBackend
         }
     }
 
-    public IReadOnlyList<FfmpegEncoderProfile> GetHardwareEncoders(FfmpegInfo ffmpeg)
+    public IReadOnlyList<FfmpegEncoderProfile> GetHardwareEncoders(FfmpegInfo ffmpeg) => GetHardwareEncoders(ffmpeg, VideoCodec.Hevc);
+
+    public IReadOnlyList<FfmpegEncoderProfile> GetHardwareEncoders(FfmpegInfo ffmpeg, VideoCodec codec)
     {
         try
         {
-            return OperatingSystem.IsLinux() ? LinuxMediaDevices.GetHardwareEncoders(ffmpeg) : [];
+            return OperatingSystem.IsLinux() ? LinuxMediaDevices.GetHardwareEncoders(ffmpeg, codec) : [];
         }
         catch
         {
@@ -119,11 +121,14 @@ public sealed class LinuxCaptureBackend : IFfmpegCaptureBackend
     }
 
     /// <summary>所有 H.265 硬件编码器都不可用时补充的原因（接在“本机没有可用的 H.265 硬件编码器…”之后）。</summary>
-    public string? DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg)
+    public string? DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg) => DescribeMissingHardwareEncoder(ffmpeg, VideoCodec.Hevc);
+
+    /// <summary>指定格式的硬件编码器都不可用时补充的原因。</summary>
+    public string? DescribeMissingHardwareEncoder(FfmpegInfo ffmpeg, VideoCodec codec)
     {
         try
         {
-            return OperatingSystem.IsLinux() ? LinuxMediaDevices.DescribeMissingHardwareEncoder(ffmpeg) : null;
+            return OperatingSystem.IsLinux() ? LinuxMediaDevices.DescribeMissingHardwareEncoder(ffmpeg, codec) : null;
         }
         catch
         {

@@ -1,4 +1,5 @@
 using EasyTierExt.Contracts.Ipc;
+using ScreenShare.Media;
 
 namespace ScreenShare.Platform;
 
@@ -86,6 +87,12 @@ public interface IVideoViewer : IViewerPresenter
     /// <paramref name="width"/> × <paramref name="height"/> 为当前码流尺寸（welcome / video_config），尺寸变化时观看端会重建解码器。
     /// </summary>
     IVideoDecoder? CreateDecoder(int width, int height);
+
+    /// <summary>本机能否硬件解码 <paramref name="codec"/>（规则同 <see cref="SupportsHardwareDecoding()"/>）。实现应覆盖本成员；默认只支持 H.265。</summary>
+    bool SupportsHardwareDecoding(VideoCodec codec) => codec == VideoCodec.Hevc && SupportsHardwareDecoding();
+
+    /// <summary>创建 <paramref name="codec"/> 的硬件解码器（规则同 <see cref="CreateDecoder(int, int)"/>）。实现应覆盖本成员；默认只支持 H.265。</summary>
+    IVideoDecoder? CreateDecoder(VideoCodec codec, int width, int height) => codec == VideoCodec.Hevc ? CreateDecoder(width, height) : null;
 }
 
 /// <summary>

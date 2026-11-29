@@ -66,4 +66,27 @@ public static class PlatformShell
         });
         return files.FirstOrDefault()?.TryGetLocalPath();
     }
+
+    /// <summary>选择一个或多个本地文件（插件 ui.pickFiles），返回本地路径；取消时返回空数组。没有本地路径的项（如部分沙盒来源）忽略。</summary>
+    public static async Task<string[]> PickFilesAsync(TopLevel owner, string title, bool allowMultiple)
+    {
+        var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = allowMultiple
+        });
+        return files.Select(f => f.TryGetLocalPath()).OfType<string>().Where(p => p.Length > 0).Distinct().ToArray();
+    }
+
+    /// <summary>选择一个本地文件夹（插件 ui.pickFolder），返回本地路径；取消时返回 null。</summary>
+    public static async Task<string?> PickFolderAsync(TopLevel owner, string title)
+    {
+        var folders = await owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = false
+        });
+        var path = folders.FirstOrDefault()?.TryGetLocalPath();
+        return string.IsNullOrEmpty(path) ? null : path;
+    }
 }

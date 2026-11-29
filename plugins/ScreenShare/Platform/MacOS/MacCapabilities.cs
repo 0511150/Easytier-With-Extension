@@ -1,6 +1,6 @@
 // ============================================================================================
 // macOS 能力描述：探测结果（MacCapabilityInputs，由 MacScreenSharePlatform 收集）→ ScreenShareCapabilities（纯函数，便于测试）。
-//   - 共享屏幕：需要 ffmpeg（含 avfoundation）、H.265 硬件编码（hevc_videotoolbox，-allow_sw 0，后台试编码确认）、
+//   - 共享屏幕：需要 ffmpeg（含 avfoundation）、H.265 / H.264 硬件编码（hevc_videotoolbox / h264_videotoolbox，-allow_sw 0，后台试编码确认，H.265 优先）、
 //     CoreGraphics、至少一块显示器、屏幕录制（macOS 15 起为“屏幕与系统录音”）权限。没有软件编码。
 //   - 程序窗口：首版不支持（界面只显示“屏幕”页签）。
 //   - 系统声音：macOS 没有系统回环采集，只有装了 BlackHole 等虚拟声卡时才可用。
@@ -12,6 +12,7 @@
 // 本机硬件不支持 H.265 编解码时不另加提示（设置页“本机能力”已分别说明能否共享 / 观看）。
 // ============================================================================================
 
+using ScreenShare.Media;
 using ScreenShare.Platform.Unix;
 
 namespace ScreenShare.Platform.MacOS;
@@ -54,6 +55,21 @@ public sealed record MacCapabilityInputs
     /// <summary>VTIsHardwareDecodeSupported('hvc1')；null 为无法查询。</summary>
     public bool? HevcHardwareDecode { get; init; }
 
+    /// <summary>ffmpeg 编译了 h264_videotoolbox（VideoToolbox H.264 硬件编码器）。</summary>
+    public bool HasH264VideoToolboxEncoder { get; init; }
+
+    /// <summary>ffmpeg 有 h264 解码器（VideoToolbox 硬件解码同样经由它）。</summary>
+    public bool HasH264Decoder { get; init; }
+
+    /// <summary>VTIsHardwareDecodeSupported(avc1)；null 为无法查询。</summary>
+    public bool? H264HardwareDecode { get; init; }
+
+    /// <summary>H.264 硬件试编码的状态。</summary>
+    public MacProbeState H264EncoderProbe { get; init; }
+
+    /// <summary>H.264 强制硬件帧试解码的状态。</summary>
+    public MacProbeState H264DecoderProbe { get; init; }
+
     /// <summary>H.265 硬件试编码的状态。</summary>
     public MacProbeState EncoderProbe { get; init; }
 
@@ -86,6 +102,24 @@ public sealed record MacCapabilityInputs
 
     /// <summary>能用 H.265 硬件解码。</summary>
     public bool CanDecodeHevcHardware => DecoderProblem is null;
+
+    /// <summary>能用 H.264 硬件编码：ffmpeg 有 h264_videotoolbox，且试编码没有失败（还在测时按可用判断）。</summary>
+    public bool CanEncodeH264Hardware => HasH264VideoToolboxEncoder && H264EncoderProbe != MacProbeState.Failed;
+
+    /// <summary>不能 H.264 硬件解码的原因；能解码时为 null。</summary>
+    public string? H264DecoderProblem => MacHints.HardwareDecoderProblem(
+        HasH264Decoder, HasVideoToolboxHwAccel, H264HardwareDecode, IsArm64, H264DecoderProbe == MacProbeState.Failed, VideoCodec.H264);
+
+    /// <summary>能用 H.264 硬件解码。</summary>
+    public bool CanDecodeH264Hardware => H264DecoderProblem is null;
+
+    /// <summary>本机能硬件编码的格式（按 <see cref="VideoCodecs.Preference"/> 排序）。</summary>
+    public IReadOnlyList<VideoCodec> EncodeCodecs =>
+        [.. VideoCodecs.Preference.Where(c => c == VideoCodec.H264 ? CanEncodeH264Hardware : CanEncodeHevcHardware)];
+
+    /// <summary>本机能硬件解码的格式（按 <see cref="VideoCodecs.Preference"/> 排序）。</summary>
+    public IReadOnlyList<VideoCodec> DecodeCodecs =>
+        [.. VideoCodecs.Preference.Where(c => c == VideoCodec.H264 ? CanDecodeH264Hardware : CanDecodeHevcHardware)];
 }
 
 /// <summary>macOS 能力描述（纯函数）。</summary>
@@ -107,6 +141,9 @@ public static class MacCapabilities
             AddNotice(UnixDependencyHints.FfmpegMissingNotice(isMacOS: true));
         }
 
+        var encodeCodecs = inputs.EncodeCodecs;
+        var decodeCodecs = inputs.DecodeCodecs;
+
         // 共享屏幕的前提：依次检查，第一个不满足的作为说明文字
         string? screenBlock = null;
         if (!inputs.FfmpegFound)
@@ -122,13 +159,13 @@ public static class MacCapabilities
             screenBlock = MacHints.AvFoundationMissing;
             AddNotice(new PlatformNotice(NoticeSeverity.Warning, MacHints.AvFoundationMissingTitle, MacHints.AvFoundationMissing));
         }
-        else if (!inputs.CanEncodeHevcHardware)
+        else if (encodeCodecs.Count == 0)
         {
-            screenBlock = MacHints.EncoderMissing(MacHints.HardwareEncoderProblem(inputs.HasHevcVideoToolboxEncoder));
-            if (!inputs.HasHevcVideoToolboxEncoder)
+            screenBlock = MacHints.EncoderMissingAny(MacHints.AnyEncoderProblem(inputs.HasHevcVideoToolboxEncoder, inputs.HasH264VideoToolboxEncoder));
+            if (!inputs.HasHevcVideoToolboxEncoder && !inputs.HasH264VideoToolboxEncoder)
             {
                 // 换装完整的 ffmpeg 即可解决：顶部提示安装方法；本机硬件不支持则只在“本机能力”里说明
-                AddNotice(new PlatformNotice(NoticeSeverity.Warning, MacHints.FfmpegNoHardwareEncoderTitle, MacHints.FfmpegNoHardwareEncoder));
+                AddNotice(new PlatformNotice(NoticeSeverity.Warning, MacHints.FfmpegNoAnyHardwareEncoderTitle, MacHints.FfmpegNoAnyHardwareEncoder));
             }
         }
 
@@ -180,13 +217,26 @@ public static class MacCapabilities
         {
             viewHint = MacHints.NotMacOSView;
         }
-        else if (inputs.DecoderProblem is { } problem)
+        else if (decodeCodecs.Count == 0)
         {
+            // 合并原因：优先 H.265 的；ffmpeg 只缺 hevc 解码器而有 h264 解码器时说明 H.264 的
+            string problem = (!inputs.HasHevcDecoder && inputs.HasH264Decoder ? inputs.H264DecoderProblem : inputs.DecoderProblem)
+                ?? inputs.DecoderProblem ?? inputs.H264DecoderProblem ?? MacHints.HardwareDecodeProbeFailed;
             viewHint = MacHints.DecoderMissing(problem);
-            if (!inputs.HasHevcDecoder || !inputs.HasVideoToolboxHwAccel)
+            if ((!inputs.HasHevcDecoder && !inputs.HasH264Decoder) || !inputs.HasVideoToolboxHwAccel)
             {
                 AddNotice(new PlatformNotice(NoticeSeverity.Warning, MacHints.FfmpegNoHardwareDecodeTitle, problem));
             }
+        }
+
+        // 只有 H.264 可用时说明会改用 H.264（画质略低于 H.265）
+        if (canShareScreen && inputs.IsMacOS && encodeCodecs is [VideoCodec.H264])
+        {
+            AddNotice(MacHints.H264ShareNotice);
+        }
+        if (viewHint is null && inputs.IsMacOS && decodeCodecs is [VideoCodec.H264])
+        {
+            AddNotice(MacHints.H264ViewNotice);
         }
 
         return new ScreenShareCapabilities
@@ -201,7 +251,9 @@ public static class MacCapabilities
             AudioHint = audioHint,
             RemoteControlHint = controlHint,
             ViewHint = viewHint,
-            Notices = notices
+            Notices = notices,
+            EncodeCodecs = canShareScreen ? encodeCodecs : [],
+            DecodeCodecs = viewHint is null ? decodeCodecs : []
         };
     }
 }

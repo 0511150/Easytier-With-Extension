@@ -38,29 +38,59 @@ public static class AnnexB
         return -1;
     }
 
-    /// <summary>NAL 类型：(header &gt;&gt; 1) &amp; 0x3F（两字节 NAL 头的第一个字节）。</summary>
-    public static int NalType(byte header) => (header >> 1) & 0x3F;
+    /// <summary>H.264 访问单元分隔符（nal_unit_type 9，primary_pic_type = 7：任意片类型）。</summary>
+    public static readonly byte[] H264AccessUnitDelimiter = [0, 0, 0, 1, 0x09, 0xF0];
 
-    /// <summary>VCL NAL（图像数据）：类型 0~31。</summary>
-    public static bool IsVcl(int type) => type <= 31;
+    /// <summary>按格式取访问单元分隔符。</summary>
+    public static byte[] AccessUnitDelimiterOf(VideoCodec codec) => codec == VideoCodec.H264 ? H264AccessUnitDelimiter : AccessUnitDelimiter;
 
-    /// <summary>IRAP 图像（BLA / IDR / CRA）：类型 16~21。</summary>
-    public static bool IsKeyFrameNal(int type) => type is >= 16 and <= 21;
+    /// <summary>NAL 类型：H.265 为 (header &gt;&gt; 1) &amp; 0x3F（两字节 NAL 头的第一个字节）。</summary>
+    public static int NalType(byte header) => NalType(VideoCodec.Hevc, header);
 
-    /// <summary>参数集：VPS(32) / SPS(33) / PPS(34)。</summary>
-    public static bool IsParameterSet(int type) => type is 32 or 33 or 34;
+    /// <summary>NAL 类型：H.265 为 (header &gt;&gt; 1) &amp; 0x3F，H.264 为 header &amp; 0x1F。</summary>
+    public static int NalType(VideoCodec codec, byte header) => VideoCodecs.NalType(codec, header);
 
-    public static bool IsAccessUnitDelimiter(int type) => type == 35;
+    /// <summary>VCL NAL（图像数据）：H.265 类型 0~31；H.264 类型 1~5。</summary>
+    public static bool IsVcl(int type) => IsVcl(VideoCodec.Hevc, type);
+
+    public static bool IsVcl(VideoCodec codec, int type) => codec == VideoCodec.H264 ? type is >= 1 and <= 5 : type <= 31;
+
+    /// <summary>可作为解码起点的图像：H.265 IRAP（BLA / IDR / CRA）类型 16~21；H.264 IDR 类型 5。</summary>
+    public static bool IsKeyFrameNal(int type) => IsKeyFrameNal(VideoCodec.Hevc, type);
+
+    public static bool IsKeyFrameNal(VideoCodec codec, int type) => codec == VideoCodec.H264 ? type == 5 : type is >= 16 and <= 21;
+
+    /// <summary>参数集：H.265 VPS(32) / SPS(33) / PPS(34)；H.264 SPS(7) / PPS(8)。</summary>
+    public static bool IsParameterSet(int type) => IsParameterSet(VideoCodec.Hevc, type);
+
+    public static bool IsParameterSet(VideoCodec codec, int type) => codec == VideoCodec.H264 ? type is 7 or 8 : type is 32 or 33 or 34;
+
+    /// <summary>“有参数集”的判定类型：H.265 VPS / SPS，H.264 SPS（与 <see cref="VideoCodecs.ContainsParameterSets(VideoCodec, ReadOnlySpan{byte})"/> 一致）。</summary>
+    public static bool IsLeadingParameterSet(VideoCodec codec, int type) => codec == VideoCodec.H264 ? type == 7 : type is 32 or 33;
+
+    public static bool IsAccessUnitDelimiter(int type) => IsAccessUnitDelimiter(VideoCodec.Hevc, type);
+
+    public static bool IsAccessUnitDelimiter(VideoCodec codec, int type) => type == (codec == VideoCodec.H264 ? 9 : 35);
 
     /// <summary>
     /// 该非 VCL NAL 出现时，若当前访问单元已有图像数据，则意味着新访问单元开始
-    /// （H.265 7.4.2.4.4：AUD、VPS、SPS、PPS、前缀 SEI、41~44、48~55）。
+    /// （H.265 7.4.2.4.4：AUD、VPS、SPS、PPS、前缀 SEI、41~44、48~55；H.264 7.4.1.2.3：SEI 6、SPS 7、PPS 8、AUD 9、14~18）。
     /// </summary>
-    public static bool StartsNewAccessUnit(int type) =>
-        type is 32 or 33 or 34 or 35 or 39 or (>= 41 and <= 44) or (>= 48 and <= 55);
+    public static bool StartsNewAccessUnit(int type) => StartsNewAccessUnit(VideoCodec.Hevc, type);
 
-    /// <summary>VCL NAL 是否为一幅图像的第一个片：first_slice_segment_in_pic_flag（两字节 NAL 头之后的首位）。<paramref name="nal"/> 从 NAL 头开始。</summary>
-    public static bool IsFirstSliceOfPicture(ReadOnlySpan<byte> nal) => nal.Length > 2 && (nal[2] & 0x80) != 0;
+    public static bool StartsNewAccessUnit(VideoCodec codec, int type) => codec == VideoCodec.H264
+        ? type is 6 or 7 or 8 or 9 or (>= 14 and <= 18)
+        : type is 32 or 33 or 34 or 35 or 39 or (>= 41 and <= 44) or (>= 48 and <= 55);
+
+    /// <summary>
+    /// VCL NAL 是否为一幅图像的第一个片。<paramref name="nal"/> 从 NAL 头开始。
+    /// H.265：first_slice_segment_in_pic_flag（两字节 NAL 头之后的首位）；
+    /// H.264：first_mb_in_slice == 0，即一字节 NAL 头之后的首位为 1（ue(v) 的 0）。
+    /// </summary>
+    public static bool IsFirstSliceOfPicture(ReadOnlySpan<byte> nal) => IsFirstSliceOfPicture(VideoCodec.Hevc, nal);
+
+    public static bool IsFirstSliceOfPicture(VideoCodec codec, ReadOnlySpan<byte> nal) =>
+        codec == VideoCodec.H264 ? nal.Length > 1 && (nal[1] & 0x80) != 0 : nal.Length > 2 && (nal[2] & 0x80) != 0;
 
     /// <summary>NAL 单元列表（偏移指向起始码，长度含起始码）。</summary>
     public static List<(int Offset, int Length, int HeaderOffset)> SplitNalUnits(ReadOnlySpan<byte> annexB)
@@ -79,10 +109,13 @@ public static class AnnexB
     }
 
     /// <summary>去掉访问单元开头的分隔符 NAL（解码端会在每帧后自行补一个，避免出现只有分隔符的空访问单元）。</summary>
-    public static ReadOnlySpan<byte> StripLeadingAccessUnitDelimiter(ReadOnlySpan<byte> annexB)
+    public static ReadOnlySpan<byte> StripLeadingAccessUnitDelimiter(ReadOnlySpan<byte> annexB) =>
+        StripLeadingAccessUnitDelimiter(VideoCodec.Hevc, annexB);
+
+    public static ReadOnlySpan<byte> StripLeadingAccessUnitDelimiter(VideoCodec codec, ReadOnlySpan<byte> annexB)
     {
         int start = FindStartCode(annexB, 0, out int header);
-        if (start < 0 || header >= annexB.Length || !IsAccessUnitDelimiter(NalType(annexB[header])))
+        if (start < 0 || header >= annexB.Length || !IsAccessUnitDelimiter(codec, NalType(codec, annexB[header])))
         {
             return annexB;
         }
@@ -114,6 +147,7 @@ public static class AnnexB
 /// </summary>
 public sealed class AnnexBAccessUnitSplitter
 {
+    private readonly VideoCodec _codec;
     private byte[] _buffer = new byte[256 * 1024];
     private int _length;
     private int _nalStart = -1;
@@ -129,7 +163,11 @@ public sealed class AnnexBAccessUnitSplitter
     private readonly SortedDictionary<int, byte[]> _parameterSets = [];
     private byte[]? _cachedParameterSets;
 
-    /// <summary>最近见到的完整参数集（VPS+SPS+PPS，按类型顺序拼接）；还没有时为 null。</summary>
+    public AnnexBAccessUnitSplitter(VideoCodec codec = VideoCodec.Hevc) => _codec = codec;
+
+    public VideoCodec Codec => _codec;
+
+    /// <summary>最近见到的完整参数集（H.265 VPS+SPS+PPS；H.264 SPS+PPS；按类型顺序拼接）；还没有时为 null。</summary>
     public byte[]? CachedParameterSets => _cachedParameterSets;
 
     /// <summary>送入一段数据，完整的访问单元追加到 <paramref name="output"/>。</summary>
@@ -201,7 +239,7 @@ public sealed class AnnexBAccessUnitSplitter
     /// </summary>
     public bool TryCompletePicture(List<EncodedAccessUnit> output)
     {
-        bool pendingVcl = _nalStart >= 0 && _nalHeader < _length && AnnexB.IsVcl(AnnexB.NalType(_buffer[_nalHeader]));
+        bool pendingVcl = _nalStart >= 0 && _nalHeader < _length && AnnexB.IsVcl(_codec, AnnexB.NalType(_codec, _buffer[_nalHeader]));
         if (!pendingVcl && !_currentHasVcl) return false;
         if (_nalStart >= 0 && _nalHeader < _length && pendingVcl)
         {
@@ -226,25 +264,25 @@ public sealed class AnnexBAccessUnitSplitter
         var payload = nal[headerOffset..];
         if (payload.IsEmpty) return;
 
-        int type = AnnexB.NalType(payload[0]);
-        bool vcl = AnnexB.IsVcl(type);
-        bool newUnit = _currentHasVcl && (vcl ? AnnexB.IsFirstSliceOfPicture(payload) : AnnexB.StartsNewAccessUnit(type));
+        int type = AnnexB.NalType(_codec, payload[0]);
+        bool vcl = AnnexB.IsVcl(_codec, type);
+        bool newUnit = _currentHasVcl && (vcl ? AnnexB.IsFirstSliceOfPicture(_codec, payload) : AnnexB.StartsNewAccessUnit(_codec, type));
         if (newUnit)
         {
             var completed = TakeCurrent();
             if (completed is not null) output.Add(completed.Value);
         }
 
-        if (AnnexB.IsParameterSet(type))
+        if (AnnexB.IsParameterSet(_codec, type))
         {
             CacheParameterSet(type, payload);
-            // 与 VideoCodecs.ContainsParameterSets 一致：看 VPS / SPS
-            if (type is 32 or 33) _currentHasParamSets = true;
+            // 与 VideoCodecs.ContainsParameterSets 一致：H.265 看 VPS / SPS，H.264 看 SPS
+            if (AnnexB.IsLeadingParameterSet(_codec, type)) _currentHasParamSets = true;
         }
         if (vcl)
         {
             _currentHasVcl = true;
-            if (AnnexB.IsKeyFrameNal(type)) _currentIsKey = true;
+            if (AnnexB.IsKeyFrameNal(_codec, type)) _currentIsKey = true;
         }
         _current.Write(nal);
     }
@@ -270,7 +308,10 @@ public sealed class AnnexBAccessUnitSplitter
         payload.CopyTo(bytes.AsSpan(4));
         _parameterSets[type] = bytes;
 
-        if (_parameterSets.ContainsKey(32) && _parameterSets.ContainsKey(33) && _parameterSets.ContainsKey(34))
+        bool complete = _codec == VideoCodec.H264
+            ? _parameterSets.ContainsKey(7) && _parameterSets.ContainsKey(8)
+            : _parameterSets.ContainsKey(32) && _parameterSets.ContainsKey(33) && _parameterSets.ContainsKey(34);
+        if (complete)
         {
             using var ms = new MemoryStream();
             foreach (var set in _parameterSets.Values) ms.Write(set);

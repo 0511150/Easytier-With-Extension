@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace ScreenShare.Platform.Unix;
 
 /// <summary>
-/// 一个 ffmpeg 采集 + H.265 硬件编码子进程：从标准输出读取 Annex B 码流，切分为访问单元，保证关键帧带参数集后回调。
+/// 一个 ffmpeg 采集 + 硬件编码子进程（H.265 / H.264，按编码器）：从标准输出读取 Annex B 码流，切分为访问单元，保证关键帧带参数集后回调。
 /// 进程意外退出、启动后长时间没有输出或中途停止输出时 <see cref="IsFaulted"/> 变为 true，由上层换下一个编码器。
 /// </summary>
 public sealed class FfmpegVideoEncoder : IDisposable
@@ -50,7 +50,7 @@ public sealed class FfmpegVideoEncoder : IDisposable
         _onAccessUnit = onAccessUnit;
         _startupTimeout = startupTimeout ?? TimeSpan.FromSeconds(10);
         _stallTimeout = stallTimeout ?? TimeSpan.FromSeconds(5);
-        _splitter = new AnnexBAccessUnitSplitter();
+        _splitter = new AnnexBAccessUnitSplitter(profile.Codec);
     }
 
     public FfmpegEncoderProfile Profile { get; }
@@ -59,7 +59,7 @@ public sealed class FfmpegVideoEncoder : IDisposable
 
     public int Height { get; }
 
-    public VideoEncoderInfo Info => new(Width, Height, Profile.Name);
+    public VideoEncoderInfo Info => new(Width, Height, Profile.Name, Profile.Codec);
 
     public long FramesOutput => Interlocked.Read(ref _framesOutput);
 

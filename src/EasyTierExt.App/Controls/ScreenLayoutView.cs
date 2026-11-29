@@ -14,7 +14,10 @@ namespace EasyTierExt.App.Controls;
 /// <summary>
 /// 声明式 UI 的 <c>screen_layout</c> 组件：多台设备的显示器排列画布（主程序 ≥ 1.4.0），格式见《插件开发规范》4.5 节。
 /// 同一 group 的显示器整体拖动；拖动时边缘轻微吸附且不允许重叠，松手时若不与其他组相邻则自动贴到最近的边。
-/// 点击回传 <c>select</c>（value 为显示器 id），拖动结束回传 <c>move</c>（value 为 <c>{ group, dx, dy }</c>，单位与 x/y 相同）。
+/// 点击回传 <c>select</c>（value 为显示器 id），拖动结束回传 <c>move</c>（value 为 <c>{ group, dx, dy }</c>，单位与 x/y 相同），
+/// 右键回传 <c>context</c>（value 为显示器 id，<see cref="UiFeatures.ScreenLayoutContext"/>）。
+/// value 带 <c>pointer: { id, x, y }</c> 时在该显示器内的相对位置（0~1）画鼠标指针（<see cref="UiFeatures.ScreenLayoutPointer"/>），
+/// 只有指针变化时只移动指针、不重建显示器矩形。
 /// </summary>
 internal sealed class ScreenLayoutView
 {
@@ -39,6 +42,8 @@ internal sealed class ScreenLayoutView
 
     private List<ScreenModel> _screens = [];
     private string? _selected;
+    private ScreenLayoutPointer? _pointer;
+    private Path? _pointerGlyph;
     private string? _lastRaw;
     private JsonElement? _pending;
     private DragState? _drag;
@@ -117,14 +122,33 @@ internal sealed class ScreenLayoutView
             return;
         }
 
-        string raw = value.GetRawText();
-        if (raw == _lastRaw) return;
+        // 指针单独比较：只有指针变化时只移动指针（插件可能按十几赫兹刷新）
+        var pointer = ParsePointer(value);
+        string raw = StructureKey(value);
+        // 指针出现 / 消失时矩形内的固定指针图标也要随之隐藏 / 显示，需要重建
+        if (raw == _lastRaw && (pointer is null) == (_pointer is null))
+        {
+            if (pointer != _pointer)
+            {
+                _pointer = pointer;
+                PlacePointer();
+            }
+            return;
+        }
         _lastRaw = raw;
 
         (_screens, _selected) = Parse(value);
+        _pointer = pointer;
         Fit();
         Redraw();
     }
+
+    /// <summary>当前的指针位置（测试用）。</summary>
+    internal ScreenLayoutPointer? Pointer => _pointer;
+
+    /// <summary>指针图标在画布上的位置（指针热点，测试用）；没有显示指针时为 null。</summary>
+    internal Point? PointerCanvasPosition =>
+        _pointerGlyph is { IsVisible: true } g ? new Point(Canvas.GetLeft(g), Canvas.GetTop(g)) : null;
 
     /// <summary>当前的视图变换（测试用）。</summary>
     internal ScreenLayoutTransform Transform => _transform;
@@ -143,6 +167,30 @@ internal sealed class ScreenLayoutView
     internal bool IsDragging => _drag is not null;
 
     // ---------------- 解析 ----------------
+
+    /// <summary>除 <c>pointer</c> 以外的内容（selected 与 screens），用于判断是否需要重建矩形。</summary>
+    private static string StructureKey(JsonElement v)
+    {
+        if (v.ValueKind != JsonValueKind.Object) return v.GetRawText();
+        string sel = v.TryGetProperty("selected", out var s) ? s.GetRawText() : string.Empty;
+        string screens = v.TryGetProperty("screens", out var arr) ? arr.GetRawText() : string.Empty;
+        return sel + "\u001f" + screens;
+    }
+
+    /// <summary>解析 <c>pointer: { id, x, y }</c>；x / y 截到 0~1，缺失或无效时为 null。</summary>
+    internal static ScreenLayoutPointer? ParsePointer(JsonElement v)
+    {
+        if (v.ValueKind != JsonValueKind.Object || !v.TryGetProperty("pointer", out var p) || p.ValueKind != JsonValueKind.Object) return null;
+        if (!p.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(id.GetString())) return null;
+        if (!TryNum(p, "x", out double x) || !TryNum(p, "y", out double y)) return null;
+        return new ScreenLayoutPointer(id.GetString()!, Math.Clamp(x, 0, 1), Math.Clamp(y, 0, 1));
+
+        static bool TryNum(JsonElement o, string k, out double d)
+        {
+            d = 0;
+            return o.TryGetProperty(k, out var e) && e.ValueKind == JsonValueKind.Number && e.TryGetDouble(out d) && double.IsFinite(d);
+        }
+    }
 
     private static (List<ScreenModel> Screens, string? Selected) Parse(JsonElement v)
     {
@@ -233,6 +281,42 @@ internal sealed class ScreenLayoutView
             _canvas.Children.Add(tile);
             PlaceTile(tile, s.X, s.Y);
         }
+
+        // 精确指针画在所有矩形之上
+        _pointerGlyph = null;
+        PlacePointer();
+    }
+
+    /// <summary>按 <see cref="_pointer"/> 放置指针图标（拖动中跟随所在组的位移）。</summary>
+    private void PlacePointer()
+    {
+        var screen = _pointer is { } ptr ? _screens.FirstOrDefault(s => s.Id == ptr.Id) : null;
+        if (screen is null || _pointer is not { } p)
+        {
+            if (_pointerGlyph is not null) _pointerGlyph.IsVisible = false;
+            return;
+        }
+
+        double size = Math.Min(Math.Max(screen.W * _transform.Scale, 6), Math.Max(screen.H * _transform.Scale, 6));
+        double glyphHeight = Math.Clamp(size * 0.13, 12, 22);
+        if (_pointerGlyph is null || Math.Abs(_pointerGlyph.Tag is double h ? h - glyphHeight : 1) > 0.5)
+        {
+            if (_pointerGlyph is not null) _canvas.Children.Remove(_pointerGlyph);
+            _pointerGlyph = CreateCursorGlyph(glyphHeight);
+            _pointerGlyph.Tag = glyphHeight;
+            _canvas.Children.Add(_pointerGlyph);
+        }
+
+        double dx = 0, dy = 0;
+        if (_drag is { Moving: true } d && d.Group == screen.Group)
+        {
+            dx = d.Dx;
+            dy = d.Dy;
+        }
+        var at = _transform.ToCanvas(screen.X + dx + p.X * screen.W, screen.Y + dy + p.Y * screen.H);
+        Canvas.SetLeft(_pointerGlyph, at.X);
+        Canvas.SetTop(_pointerGlyph, at.Y);
+        _pointerGlyph.IsVisible = true;
     }
 
     private void PlaceTile(Control tile, double x, double y)
@@ -286,7 +370,8 @@ internal sealed class ScreenLayoutView
         }
         content.Children.Add(stack);
 
-        if (s.Active && size >= 48)
+        // 有精确指针时不再画矩形内固定位置的指针图标
+        if (s.Active && _pointer is null && size >= 48)
         {
             var cursor = CreateCursorGlyph(Math.Clamp(size * 0.13, 12, 26));
             cursor.HorizontalAlignment = HorizontalAlignment.Left;
@@ -355,6 +440,18 @@ internal sealed class ScreenLayoutView
     private void OnPointerPressed(Control tile, ScreenModel s, PointerPressedEventArgs e)
     {
         var point = e.GetCurrentPoint(_host);
+        if (point.Properties.IsRightButtonPressed && _drag is null)
+        {
+            // 右键：选中并请插件显示该显示器的设置
+            e.Handled = true;
+            if (_selected != s.Id)
+            {
+                _selected = s.Id;
+                Redraw();
+            }
+            _ = _raise("context", JsonSerializer.SerializeToElement(s.Id));
+            return;
+        }
         if (!point.Properties.IsLeftButtonPressed || _drag is not null) return;
         e.Pointer.Capture(tile);
         _drag = new DragState
@@ -391,6 +488,7 @@ internal sealed class ScreenLayoutView
         {
             if (_tiles.TryGetValue(s.Id, out var tile)) PlaceTile(tile, s.X + dx, s.Y + dy);
         }
+        PlacePointer();
         e.Handled = true;
     }
 
@@ -471,6 +569,9 @@ internal sealed class ScreenLayoutView
         public double Dy { get; set; }
     }
 }
+
+/// <summary>屏幕排列上的精确鼠标位置：显示器 id 与在该显示器内的相对位置（0~1）。</summary>
+internal readonly record struct ScreenLayoutPointer(string Id, double X, double Y);
 
 /// <summary>屏幕排列中的一个矩形（布局单位）。</summary>
 internal readonly record struct ScreenLayoutBox(double X, double Y, double W, double H);

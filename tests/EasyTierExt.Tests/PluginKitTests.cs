@@ -139,7 +139,12 @@ public class PluginKitTests
         var section = prompt.BuildSection("配对请求", statusLabel: "");
         Assert.NotNull(section);
         Assert.Equal("配对请求", section!.Title);
-        Assert.Equal([ConsentPrompt<string>.StatusKey, ConsentPrompt<string>.RejectKey, ConsentPrompt<string>.AcceptKey], section.Items.Select(i => i.Key));
+        // 同意在左（绿色），拒绝在右（红色，旧宿主靠 danger 显示红色）
+        Assert.Equal([ConsentPrompt<string>.StatusKey, ConsentPrompt<string>.AcceptKey, ConsentPrompt<string>.RejectKey], section.Items.Select(i => i.Key));
+        Assert.Equal(UiItemStyles.Success, section.Items[1].Style);
+        Assert.False(section.Items[1].Danger);
+        Assert.True(section.Items[2].Danger);
+        Assert.Equal(UiItemStyles.Danger, section.Items[2].Style);
         Assert.StartsWith("alice:", section.Items[0].Value!.Value.GetString());
 
         Assert.False(prompt.TryHandleAction("other"));
@@ -284,5 +289,39 @@ public class PluginKitTests
             await host.DisposeAsync();
             try { Directory.Delete(dataDir, recursive: true); } catch { }
         }
+    }
+
+    [Fact]
+    public void CollapsiblePanel_TogglesAndBuildsButton()
+    {
+        var panel = new CollapsiblePanel("btn_devices");
+        Assert.False(panel.Expanded);
+        var button = panel.ToggleButton();
+        Assert.Equal(("btn_devices", "button", "管理设备"), (button.Key, button.Type, button.Label));
+
+        Assert.False(panel.TryHandleAction("other"));
+        Assert.True(panel.TryHandleAction("btn_devices"));
+        Assert.True(panel.Expanded);
+        Assert.Equal("收起设备", panel.ToggleButton().Label);
+
+        Assert.False(panel.SetExpanded(true));
+        Assert.True(panel.SetExpanded(false));
+        Assert.False(panel.Expanded);
+        Assert.Equal("展开", new CollapsiblePanel("k", expanded: false, expandLabel: "展开", collapseLabel: "收起").ToggleLabel);
+        Assert.Throws<ArgumentException>(() => new CollapsiblePanel(""));
+    }
+
+    [Fact]
+    public void HelloResult_UiFeatures_DefaultsToNone()
+    {
+        var old = JsonSerializer.Deserialize<PluginHelloResult>("{\"host_version\":\"2.0.0\"}")!;
+        Assert.False(old.HasUiFeature(UiFeatures.ScreenLayoutContext));
+        var current = JsonSerializer.Deserialize<PluginHelloResult>(JsonSerializer.Serialize(new PluginHelloResult { UiFeatures = [.. UiFeatures.All] }))!;
+        Assert.True(current.HasUiFeature(UiFeatures.ScreenLayoutContext));
+        Assert.True(current.HasUiFeature(UiFeatures.ScreenLayoutPointer));
+        Assert.True(current.HasUiFeature(UiFeatures.ItemStyle));
+
+        // style 为空时不写出，旧宿主看到的 schema 与之前相同
+        Assert.DoesNotContain("style", JsonSerializer.Serialize(new UiItem { Key = "b", Type = "button" }, IpcJsonContext.Options));
     }
 }

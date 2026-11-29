@@ -7,8 +7,8 @@ using Vortice.DXGI;
 namespace ScreenShare.Platform.Windows;
 
 /// <summary>
-/// Windows 视频管线：WGC / DXGI 采集到 D3D11 纹理（不含光标）→ 拷到暂存纹理 → BGRA 转 NV12（等比缩放填黑）→ Media Foundation H.265 硬件编码。
-/// 没有 H.265 硬件编码器时共享失败并提示（不用软件编码、不用 H.264）。
+/// Windows 视频管线：WGC / DXGI 采集到 D3D11 纹理（不含光标）→ 拷到暂存纹理 → BGRA 转 NV12（等比缩放填黑）→ Media Foundation H.265 / H.264 硬件编码。
+/// 没有所选格式的硬件编码器时共享失败并提示（不用软件编码）。
 /// <list type="bullet">
 ///   <item>观看端改码率：先经 ICodecAPI 实时设置（<see cref="MfVideoEncoder.TrySetBitrate"/>），编码器不支持时按新码率重建；之后强制关键帧。不断开观众、不算故障。</item>
 ///   <item>关键帧请求（新观众、pli）：<see cref="RequestKeyFrame"/> 只置标志，由采集循环处理；画面静止（DXGI 不出新帧）时重新编码上一帧，让关键帧立即产生。</item>
@@ -21,7 +21,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
     /// <summary>编码器故障的重建次数上限。</summary>
     private const int MaxEncoderFaults = 3;
 
-    private const string EncoderFaultMessage = "H.265 硬件编码器多次出错，已停止共享。";
+    private string EncoderFaultMessage => $"{VideoCodecs.DisplayName(_options.Codec)} 硬件编码器多次出错，已停止共享。";
 
     private readonly VideoStreamOptions _options;
     private volatile MfVideoEncoder? _encoder;
@@ -34,7 +34,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
         _options = options;
     }
 
-    public VideoEncoderInfo? CurrentEncoder => _encoder is { } e ? new VideoEncoderInfo(e.Width, e.Height, e.Name) : null;
+    public VideoEncoderInfo? CurrentEncoder => _encoder is { } e ? new VideoEncoderInfo(e.Width, e.Height, e.Name, e.Codec) : null;
 
     /// <summary>经 ICodecAPI 实时改码率成功的次数（诊断用）。</summary>
     public int BitrateUpdates => Volatile.Read(ref _bitrateUpdates);
@@ -49,11 +49,12 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
     {
         if (ct.IsCancellationRequested) return VideoStreamResult.Stopped;
 
-        // 没有 H.265 硬件编码器就不必建采集：直接提示
-        var encoders = MfVideoEncoder.EnumerateHardwareEncoders();
+        // 没有所选格式的硬件编码器就不必建采集：直接提示
+        var codec = _options.Codec;
+        var encoders = MfVideoEncoder.EnumerateHardwareEncoders(codec);
         if (encoders.Count == 0)
         {
-            return VideoStreamResult.Unavailable(WindowsMediaCapabilities.EncoderUnavailableMessage(WindowsMediaCapabilities.NoEncoderReason));
+            return VideoStreamResult.Unavailable(WindowsMediaCapabilities.EncoderUnavailableMessage(codec, codec == VideoCodec.H264 ? WindowsMediaCapabilities.NoH264EncoderReason : WindowsMediaCapabilities.NoEncoderReason));
         }
 
         var device = CreateCaptureDevice();
@@ -145,7 +146,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
             int encoderFaults = 0;
             if (!RebuildEncoder(broadcast: false))
             {
-                unavailable = WindowsMediaCapabilities.EncoderUnavailableMessage(string.Format(WindowsMediaCapabilities.EncoderInitFailedReason, encoders[0]));
+                unavailable = WindowsMediaCapabilities.EncoderUnavailableMessage(codec, string.Format(codec == VideoCodec.H264 ? WindowsMediaCapabilities.H264EncoderInitFailedReason : WindowsMediaCapabilities.EncoderInitFailedReason, encoders[0]));
                 return VideoStreamResult.Unavailable(unavailable);
             }
 
@@ -211,7 +212,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
                     Interlocked.Increment(ref _encoderRebuilds);
                     if (!RebuildEncoder(broadcast: true))
                     {
-                        unavailable = WindowsMediaCapabilities.EncoderUnavailableMessage(null);
+                        unavailable = WindowsMediaCapabilities.EncoderUnavailableMessage(codec, null);
                         break;
                     }
                     host.NotifyStateChanged();
@@ -242,7 +243,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
                             targetH = nextH;
                             if (!RebuildEncoder(broadcast: true))
                             {
-                                unavailable = WindowsMediaCapabilities.EncoderUnavailableMessage(null);
+                                unavailable = WindowsMediaCapabilities.EncoderUnavailableMessage(codec, null);
                                 break;
                             }
                             host.NotifyStateChanged();
@@ -350,17 +351,17 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
             CPUAccessFlags = CpuAccessFlags.Read
         });
 
-    /// <summary>按当前码率创建 H.265 硬件编码器（尺寸被拒绝时按 <see cref="VideoEncoderPolicy.FallbackSize"/> 再试）；没有可用的返回 null。</summary>
+    /// <summary>按当前码率创建所选格式（H.265 / H.264）的硬件编码器（尺寸被拒绝时按 <see cref="VideoEncoderPolicy.FallbackSize"/> 再试）；没有可用的返回 null。</summary>
     private MfVideoEncoder? CreateEncoder(IVideoStreamHost host, int dstW, int dstH)
     {
         void OnOutput(byte[] data, long ptsHns) => host.OnEncodedFrame(data, ptsHns / 10);
 
         int bitrate = CurrentBitrate(host);
-        var encoder = MfVideoEncoder.TryCreate(dstW, dstH, _options.Fps, bitrate, OnOutput);
+        var encoder = MfVideoEncoder.TryCreate(dstW, dstH, _options.Fps, bitrate, OnOutput, _options.Codec);
         if (encoder is null && VideoEncoderPolicy.NeedsFallback(dstW, dstH))
         {
             var (fbW, fbH) = VideoEncoderPolicy.FallbackSize(dstW, dstH);
-            encoder = MfVideoEncoder.TryCreate(fbW, fbH, _options.Fps, bitrate, OnOutput);
+            encoder = MfVideoEncoder.TryCreate(fbW, fbH, _options.Fps, bitrate, OnOutput, _options.Codec);
         }
         return encoder;
     }
