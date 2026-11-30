@@ -34,6 +34,9 @@ internal static class Program
     /// <summary>主程序支持新界面组件时使用设计稿布局，否则保持原来的表格布局。</summary>
     private static bool _modern;
     private static bool _showSettings;
+    /// <summary>新布局：主程序支持 visibility 时拖放区平时收起，点“分享文件”展开。</summary>
+    private static bool _canToggleDrop;
+    private static bool _dropOpen;
     /// <summary>新布局：还没选分享对象时拖入 / 选择的文件，选好对象后再分享。</summary>
     private static List<string> _pendingPaths = [];
     private static string _activitySeverity = "info";
@@ -97,6 +100,7 @@ internal static class Program
         _canOpenPath = _host.HasHostFeature(HostFeatures.OpenPath);
         _notices = new PluginNotifier(_host, SetLegacyActivity);
         _modern = FileShareUi.Supported(_host.HasUiFeature, _host.HasHostFeature);
+        _canToggleDrop = _modern && _host.HasUiFeature(UiFeatures.Visibility);
         _networks = await _host.GetNetworksAsync();
 
         _hasher = new ShareHasher(_store);
@@ -163,8 +167,19 @@ internal static class Program
                 _settings.NewDeviceIds = ReadIds(v);
                 SaveSettings();
                 break;
+            case "btn_add" when _canToggleDrop:
+                _dropOpen = !_dropOpen;
+                MarkDirty();
+                await RefreshValuesAsync();
+                break;
             case "btn_add":
                 await PickAndAddAsync();
+                break;
+            case "files" when ev.RowId is { } rowId && rowId.StartsWith(FileShareUi.SharePrefix, StringComparison.Ordinal):
+                await HandleShareRowAsync(ev.Action, rowId[FileShareUi.SharePrefix.Length..]);
+                break;
+            case "files" when ev.RowId is { } rowId && rowId.StartsWith(FileShareUi.IncomingPrefix, StringComparison.Ordinal):
+                await HandleIncomingRowAsync(ev.Action, rowId[FileShareUi.IncomingPrefix.Length..]);
                 break;
             case "add_paths" when ev.Value is { ValueKind: JsonValueKind.String } v:
                 _addPaths = v.GetString() ?? string.Empty;
@@ -838,7 +853,8 @@ internal static class Program
     private static Dictionary<string, object?> BuildModernValues()
     {
         int networks = _networks.Count(n => n.Running);
-        var incoming = new List<Dictionary<string, object?>>();
+        // 分享和接收合在一个列表里，按分享时间从新到旧
+        var files = new List<(long SharedMs, Dictionary<string, object?> Row)>();
         int pending = 0;
         lock (Lock)
         {
@@ -855,17 +871,18 @@ internal static class Program
                 double? progress = e.State == IncomingState.Running && e.Job is { Status: null } j
                     ? (j.Total > 0 ? Math.Round(j.Received * 100.0 / j.Total, 1) : 100.0)
                     : null;
-                incoming.Add(FileShareUi.IncomingRow(e.Key, e.File.Name, FormatSize(e.File.Size), e.Peer.Name, e.State, detail, progress, e.HasPart, _canOpenPath));
+                files.Add((e.File.SharedMs, FileShareUi.IncomingRow(FileShareUi.IncomingPrefix + e.Key, e.File.Name, FormatSize(e.File.Size),
+                    e.Peer.Name, e.State, detail, progress, e.HasPart, _canOpenPath)));
             }
         }
 
         var names = DeviceNames();
         string? hashing = _hasher?.CurrentId;
-        var shares = _store.Snapshot()
-            .OrderByDescending(s => s.SharedMs)
-            .Select(s => FileShareUi.ShareRow(s.Id, s.Name, FormatSize(s.Size), AudienceText(s.AllDevices, s.DeviceIds, names),
-                s.Downloads.Count == 0 ? null : DownloadsText(s, names), s.Online, s.Sha256 is not null, s.Id == hashing, _canOpenPath))
-            .ToList();
+        foreach (var s in _store.Snapshot())
+        {
+            files.Add((s.SharedMs, FileShareUi.ShareRow(FileShareUi.SharePrefix + s.Id, s.Name, FormatSize(s.Size), AudienceText(s.AllDevices, s.DeviceIds, names),
+                s.Downloads.Count == 0 ? null : DownloadsText(s, names), s.Online, s.Sha256 is not null, s.Id == hashing, _canOpenPath)));
+        }
 
         // 提示条：最近动态显示 8 秒；没有动态时显示分享服务的异常
         object notice;
@@ -889,8 +906,9 @@ internal static class Program
                 : new { text = "暂无在线网络", severity = "warning", icon = UiIconNames.Warning },
             ["device_name"] = LocalName(),
             ["notice"] = notice,
-            ["shares"] = shares,
-            ["incoming"] = incoming,
+            ["files"] = files.OrderByDescending(f => f.SharedMs).Select(f => f.Row).ToList(),
+            [UiVisibility.Key("drop")] = !_canToggleDrop || _dropOpen,
+            ["btn_add"] = new { label = _canToggleDrop ? FileShareUi.AddButtonLabel(_dropOpen) : "分享文件" },
             ["pending_badge"] = new { text = $"{pending} 个待下载", severity = "info", visible = pending > 0 },
             ["btn_download_all"] = new { disabled = pending == 0 },
             ["dl_dir"] = _settings.DownloadDirectory
@@ -905,7 +923,7 @@ internal static class Program
             SharedFile? editing = _editingShareId is { } eid ? _store.Get(eid) : null;
             return FileShareUi.BuildPage(new FileSharePageModel(
                 _settings.NewAllDevices, _settings.NewDeviceIds, DeviceOptions(), _showSettings, _pendingPaths.Count,
-                editing?.Name, _editAll, _editIds, _canOpenPath, _settings.DownloadDirectory));
+                editing?.Name, _editAll, _editIds, _canOpenPath, _settings.DownloadDirectory, _canToggleDrop, _dropOpen));
         }
         return BuildLegacySchema();
     }

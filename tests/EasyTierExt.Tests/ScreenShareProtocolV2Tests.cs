@@ -200,7 +200,7 @@ public class ScreenShareProtocolV2Tests
         await using var client = new ScreenShareClient(viewer, new NullAudioPlayer());
 
         var ex = await Assert.ThrowsAsync<ScreenShareConnectException>(() => client.ConnectAsync("127.0.0.1", port, "127.0.0.1", "test"));
-        Assert.Equal(ScreenShareProtocol.NoHardwareDecoderMessage, ex.Message);
+        Assert.Equal(ScreenShareProtocol.NoDecoderMessage, ex.Message);
         Assert.False(listener.Pending()); // 不连接
         Assert.False(client.IsConnected);
     }
@@ -391,12 +391,12 @@ public class ScreenShareProtocolV2Tests
         var none = ScreenShareUi.CapabilityEntries(new ScreenShareCapabilities
         {
             CanView = false,
-            ScreenShareHint = VideoEncoderPolicy.NoAnyHardwareEncoderMessage + "未找到显卡的硬件编码器。",
-            ViewHint = ScreenShareProtocol.NoHardwareDecoderMessage + "\n请安装显卡驱动。"
+            ScreenShareHint = VideoEncoderPolicy.NoAnyEncoderMessage + "未找到显卡的硬件编码器。",
+            ViewHint = ScreenShareProtocol.NoDecoderMessage + "\n请安装显卡驱动。"
         });
         Assert.Equal(["共享", "观看"], none.Select(e => e["label"]));
-        Assert.Equal("无法共享：本机没有可用的 H.265 / H.264 硬件编码器", none[0]["value"]);
-        Assert.Equal("无法观看：本机不支持 H.265 / H.264 硬件解码", none[1]["value"]);
+        Assert.Equal("无法共享：本机没有可用的 H.265 / H.264 硬件编码器，也无法使用 H.264 软件编码", none[0]["value"]);
+        Assert.Equal("无法观看：本机不支持 H.265 / H.264 解码（硬件与软件均不可用）", none[1]["value"]);
         Assert.All(none, e => Assert.DoesNotContain('\n', e["value"]));
 
         // 只能用 H.264 时注明

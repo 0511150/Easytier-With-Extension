@@ -71,8 +71,8 @@ public sealed class LinuxScreenSharePlatform : FfmpegScreenSharePlatform
         OperatingSystem.IsLinux() ? LinuxMediaDevices.GetAudioPlaybackOutputArgs(ffmpeg) : null;
 
     /// <summary>
-    /// H.265 / H.264 硬件解码方式（实测确认的 VAAPI 渲染节点或 CUDA，强制硬件帧）；实测失败（或超时）返回 <see cref="FfmpegDecoderOptions.None"/>，
-    /// 观看端随即提示“本机不支持 H.265 / H.264 硬件解码，无法观看。”。
+    /// H.265 / H.264 硬件解码方式（实测确认的 VAAPI 渲染节点或 CUDA，强制硬件帧）；实测失败（或超时）返回 <see cref="FfmpegDecoderOptions.None"/>（观看端再为 H.264 补上软件解码），
+    /// H.264 也不能软件解码时观看端提示无法观看。
     /// </summary>
     protected override FfmpegDecoderOptions GetDecoderOptions(FfmpegInfo ffmpeg) =>
         OperatingSystem.IsLinux() ? LinuxMediaDevices.GetDecoderOptions(ffmpeg) : FfmpegDecoderOptions.None;
@@ -95,6 +95,7 @@ public sealed class LinuxScreenSharePlatform : FfmpegScreenSharePlatform
             HasH264NvencEncoder = ffmpeg?.HasEncoder(FfmpegEncoderProfiles.H264Nvenc.Name) == true,
             HasH264QsvEncoder = ffmpeg?.HasEncoder(FfmpegEncoderProfiles.H264Qsv.Name) == true,
             HasH264Decoder = ffmpeg?.HasDecoder("h264") == true,
+            HasSoftwareH264Encoder = ffmpeg is not null && FfmpegEncoderProfiles.SoftwareH264Available(ffmpeg).Count > 0,
             HasVaapiHwAccel = ffmpeg?.HasHwAccel("vaapi") == true,
             HasCudaHwAccel = ffmpeg?.HasHwAccel("cuda") == true,
             HasPulseInput = ffmpeg?.HasInputDevice("pulse") == true,

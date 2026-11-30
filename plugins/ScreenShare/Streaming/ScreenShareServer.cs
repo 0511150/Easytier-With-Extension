@@ -177,8 +177,11 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     private string? _codecNote;
     private CancellationTokenSource? _captureCts;
 
-    /// <summary>本机能硬件编码的格式（按优先顺序；由界面按本机能力设置，默认只有 H.265）。下次 <see cref="Start"/> 起生效。</summary>
+    /// <summary>本机能编码的格式（硬件或软件，按优先顺序；由界面按本机能力设置，默认只有 H.265）。下次 <see cref="Start"/> 起生效。</summary>
     public IReadOnlyList<VideoCodec> EncodeCodecs { get; set; } = [VideoCodec.Hevc];
+
+    /// <summary><see cref="EncodeCodecs"/> 中只能软件编码的格式（格式说明里注明“软件编码”）。</summary>
+    public IReadOnlyList<VideoCodec> SoftwareEncodeCodecs { get; set; } = [];
 
     /// <summary>整场当前的视频格式。</summary>
     public VideoCodec SessionCodec
@@ -277,7 +280,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             _failedCodecs.Clear();
             var encodable = AvailableEncodersLocked();
             _sessionCodec = VideoCodecNegotiation.Choose(encodable, []) ?? VideoCodec.Hevc;
-            _codecNote = VideoCodecNegotiation.Note(_sessionCodec, encodable, []);
+            _codecNote = VideoCodecNegotiation.Note(_sessionCodec, encodable, [], softwareEncodable: SoftwareEncodeCodecs);
             StartCaptureLocked(ct);
         }
 
@@ -537,7 +540,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 SessionId = sessionId,
                 Width = enc?.Width ?? 1920,
                 Height = enc?.Height ?? 1080,
-                Fps = _settings.Fps,
+                Fps = EncoderFps(enc),
                 Codec = VideoCodecs.WireName(welcomeCodec),
                 CodecNote = welcomeNote,
                 AllowControl = _settings.AllowRemoteControl,
@@ -551,7 +554,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             var current = _streamer?.CurrentEncoder;
             if (current is { } now && (enc is not { } sent || sent.Width != now.Width || sent.Height != now.Height))
             {
-                await session.SendAsync(VideoConfigMessage(now.Width, now.Height, _settings.Fps, note: null));
+                await session.SendAsync(VideoConfigMessage(now.Width, now.Height, EncoderFps(now), note: null));
             }
             // 同理补发码率：握手期间有人改了码率时广播跳过了这位观众。在码率锁内比较并排队，
             // 与 bitrate_state 广播的先后一致（之后的广播都会包含这位观众）
@@ -738,7 +741,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     {
         var previous = _sessionCodec;
         _sessionCodec = codec;
-        _codecNote = VideoCodecNegotiation.Note(codec, encodable, [.. _viewers.Values.Select(v => new VideoCodecNegotiation.Viewer(v.Name, v.Decoders))], encoderFailed);
+        _codecNote = VideoCodecNegotiation.Note(
+            codec, encodable, [.. _viewers.Values.Select(v => new VideoCodecNegotiation.Viewer(v.Name, v.Decoders))], encoderFailed, SoftwareEncodeCodecs);
         string note = _codecNote ?? VideoCodecNegotiation.RestoredNote(codec);
         if (_cts is { IsCancellationRequested: false } serverCts)
         {
@@ -1006,6 +1010,9 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
 
     void IVideoStreamHost.NotifyStateChanged() => StateChanged?.Invoke();
 
+    /// <summary>编码器的实际帧率（软件编码限 30fps）；还没有编码器或未给出时为共享设置的帧率。</summary>
+    private int EncoderFps(VideoEncoderInfo? encoder) => encoder is { Fps: > 0 } e ? e.Fps : _settings.Fps;
+
     /// <param name="note">格式刚变化时的说明；只是尺寸变化时为 null（观看端只在格式变化时提示）。</param>
     private ControlMsg VideoConfigMessage(int width, int height, int fps, string? note) => new()
     {
@@ -1173,7 +1180,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         /// <summary>观众名（hello 的 viewer_name），用于格式切换的提示。</summary>
         public string Name { get; } = name;
 
-        /// <summary>观众能硬件解码的格式（hello 的 decoders）。</summary>
+        /// <summary>观众能解码的格式（hello 的 decoders，硬件或软件）。</summary>
         public IReadOnlyList<VideoCodec> Decoders { get; } = decoders;
 
         /// <summary>每位观众记住的已发形状数上限；超过时清空（之后的形状重新发送，观看端按 id 覆盖）。</summary>

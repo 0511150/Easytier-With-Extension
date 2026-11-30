@@ -47,7 +47,7 @@ public static class LinuxHints
 
     public const string PulseInputMissing = "当前 ffmpeg 不支持 PulseAudio 采集（缺少 pulse 输入设备），无法共享声音。";
 
-    // ---------------- H.265 / H.264 硬件编解码（共享只用硬件编码，观看只用硬件解码；H.265 优先，H.264 备用） ----------------
+    // ---------------- H.265 / H.264 编解码（硬件优先，H.265 优先、H.264 备用；H.264 硬件不可用时回退到软件编解码） ----------------
 
     /// <summary>ffmpeg 没有编译任何 H.265 硬件编码器。</summary>
     public const string FfmpegNoHardwareEncoder =
@@ -85,7 +85,7 @@ public static class LinuxHints
 
     /// <summary>显卡视频加速驱动的安装方法（页面顶部提示）。</summary>
     public const string HardwareDriverAdvice =
-        "屏幕共享只用显卡的 H.265 / H.264 硬件编解码（优先 H.265）。Intel 显卡：sudo apt install intel-media-va-driver libva2（较老的显卡用 i965-va-driver）；" +
+        "屏幕共享优先使用显卡的 H.265 / H.264 硬件编解码（没有时 H.264 改用 CPU 软件编解码，占用较高）。Intel 显卡：sudo apt install intel-media-va-driver libva2（较老的显卡用 i965-va-driver）；" +
         "AMD 显卡：sudo apt install mesa-va-drivers；NVIDIA 显卡：安装官方专有驱动，并使用带 NVENC / CUDA 支持的 ffmpeg。" +
         "Fedora 需从 RPM Fusion 安装 intel-media-driver 或 mesa-va-drivers-freeworld。可用 vainfo 查看显卡是否支持 HEVC / H.264。安装后重新进入本页面。";
 
@@ -143,8 +143,12 @@ public static class LinuxHints
     /// <summary>不能共享的完整说明：“本机没有可用的 H.265 硬件编码器，无法共享屏幕（仍可观看）。”+ 原因。</summary>
     public static string EncoderMissing(LinuxHardwareCodecProblem problem) => VideoEncoderPolicy.NoHardwareEncoderMessage + problem.Reason;
 
-    /// <summary>H.265 与 H.264 都不能硬件编码时的完整说明：“本机没有可用的 H.265 / H.264 硬件编码器，无法共享屏幕（仍可观看）。”+ 原因。</summary>
-    public static string EncoderMissingAny(LinuxHardwareCodecProblem problem) => VideoEncoderPolicy.NoAnyHardwareEncoderMessage + problem.Reason;
+    /// <summary>
+    /// H.265 / H.264 都不能硬件编码、也没有 H.264 软件编码器时的完整说明：<see cref="VideoEncoderPolicy.NoAnyEncoderMessage"/> + 原因
+    /// + “安装带 libx264 的 ffmpeg 后可改用 H.264 软件编码。”。
+    /// </summary>
+    public static string EncoderMissingAny(LinuxHardwareCodecProblem problem) =>
+        VideoEncoderPolicy.NoAnyEncoderMessage + problem.Reason + UnixDependencyHints.SoftwareEncoderHint;
 
     /// <summary>本机只能硬件编码 H.264：共享时自动改用 H.264（文字见 <see cref="UnixDependencyHints.H264ShareInfo"/>）。</summary>
     public static PlatformNotice H264ShareNotice => UnixDependencyHints.H264ShareNotice;
@@ -152,8 +156,14 @@ public static class LinuxHints
     /// <summary>本机只能硬件解码 H.264：观看时请共享端改用 H.264（文字见 <see cref="UnixDependencyHints.H264ViewInfo"/>）。</summary>
     public static PlatformNotice H264ViewNotice => UnixDependencyHints.H264ViewNotice;
 
-    /// <summary>不能观看的完整说明：“本机不支持 H.265 硬件解码，无法观看。”+ 原因。</summary>
-    public static string DecoderMissing(LinuxHardwareCodecProblem problem) => ScreenShareProtocol.NoHardwareDecoderMessage + problem.Reason;
+    /// <summary>本机只能用 H.264 软件编码共享（文字见 <see cref="UnixDependencyHints.SoftwareShareInfo"/>）。</summary>
+    public static PlatformNotice SoftwareShareNotice => UnixDependencyHints.SoftwareShareNotice;
+
+    /// <summary>本机只能用 H.264 软件解码观看（文字见 <see cref="UnixDependencyHints.SoftwareViewInfo"/>）。</summary>
+    public static PlatformNotice SoftwareViewNotice => UnixDependencyHints.SoftwareViewNotice;
+
+    /// <summary>不能观看（硬件解码与 H.264 软件解码都不可用）的完整说明：<see cref="ScreenShareProtocol.NoDecoderMessage"/> + 原因。</summary>
+    public static string DecoderMissing(LinuxHardwareCodecProblem problem) => ScreenShareProtocol.NoDecoderMessage + problem.Reason;
 
     public const string WindowHidden = "共享的窗口当前不可见（已最小化或在其他工作区），请先还原窗口。";
 

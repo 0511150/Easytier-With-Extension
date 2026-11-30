@@ -112,7 +112,7 @@ public static class MacHints
         : HardwareEncodeUnsupportedH264;
 
     /// <summary>
-    /// 不能观看的原因（接在 <see cref="ScreenShareProtocol.NoHardwareDecoderMessage"/> 之后，纯函数），按用户最需要先处理的顺序：
+    /// 不能观看的原因（接在 <see cref="ScreenShareProtocol.NoDecoderMessage"/> 之后，纯函数），按用户最需要先处理的顺序：
     /// ffmpeg 缺 hevc 解码器 → ffmpeg 缺 VideoToolbox → 系统不支持 H.265 硬解 → 无法查询且不是 Apple 芯片 → 试解码失败。都满足时返回 null。
     /// </summary>
     /// <param name="hevcHardware">VTIsHardwareDecodeSupported(codec 对应的类型 hvc1 / avc1)；null 为无法查询。</param>
@@ -131,8 +131,11 @@ public static class MacHints
     /// <summary>不能共享的完整说明：“本机没有可用的 H.265 硬件编码器，无法共享屏幕（仍可观看）。”+ 原因。</summary>
     public static string EncoderMissing(string reason) => VideoEncoderPolicy.NoHardwareEncoderMessage + reason;
 
-    /// <summary>H.265 与 H.264 都不能硬件编码时的完整说明：“本机没有可用的 H.265 / H.264 硬件编码器，无法共享屏幕（仍可观看）。”+ 原因。</summary>
-    public static string EncoderMissingAny(string reason) => VideoEncoderPolicy.NoAnyHardwareEncoderMessage + reason;
+    /// <summary>
+    /// H.265 / H.264 都不能硬件编码、也没有 H.264 软件编码器时的完整说明：<see cref="VideoEncoderPolicy.NoAnyEncoderMessage"/> + 原因
+    /// + “安装带 libx264 的 ffmpeg 后可改用 H.264 软件编码。”。
+    /// </summary>
+    public static string EncoderMissingAny(string reason) => VideoEncoderPolicy.NoAnyEncoderMessage + reason + UnixDependencyHints.SoftwareEncoderHint;
 
     /// <summary>本机只能硬件编码 H.264：共享时自动改用 H.264。</summary>
     public static PlatformNotice H264ShareNotice => UnixDependencyHints.H264ShareNotice;
@@ -140,8 +143,14 @@ public static class MacHints
     /// <summary>本机只能硬件解码 H.264：观看时请共享端改用 H.264。</summary>
     public static PlatformNotice H264ViewNotice => UnixDependencyHints.H264ViewNotice;
 
-    /// <summary>不能观看的完整说明：“本机不支持 H.265 硬件解码，无法观看。”+ 原因。</summary>
-    public static string DecoderMissing(string reason) => ScreenShareProtocol.NoHardwareDecoderMessage + reason;
+    /// <summary>本机只能用 H.264 软件编码共享（libx264 / libopenh264）。</summary>
+    public static PlatformNotice SoftwareShareNotice => UnixDependencyHints.SoftwareShareNotice;
+
+    /// <summary>本机只能用 H.264 软件解码观看。</summary>
+    public static PlatformNotice SoftwareViewNotice => UnixDependencyHints.SoftwareViewNotice;
+
+    /// <summary>不能观看（硬件解码与 H.264 软件解码都不可用）的完整说明：<see cref="ScreenShareProtocol.NoDecoderMessage"/> + 原因。</summary>
+    public static string DecoderMissing(string reason) => ScreenShareProtocol.NoDecoderMessage + reason;
 
     // ---------------- 其他 ----------------
 

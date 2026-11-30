@@ -74,7 +74,8 @@ public interface IFfmpegCaptureBackend
 
 /// <summary>
 /// 基于 ffmpeg 子进程的共享端视频管线（Linux / macOS 共用）：
-/// 有观众时启动“采集 + 缩放填黑 + 硬件编码（H.265 或 H.264，按 <see cref="VideoStreamOptions.Codec"/>）”进程，编码器故障时换下一个硬件编码器，采集尺寸变化时重启；没有观众时停止进程。
+/// 有观众时启动“采集 + 缩放填黑 + 编码（H.265 或 H.264，按 <see cref="VideoStreamOptions.Codec"/>）”进程，编码器故障时换下一个编码器，采集尺寸变化时重启；没有观众时停止进程。
+/// 硬件编码器优先；H.264 的硬件编码器都不可用时改用软件编码器（libx264 / libopenh264，帧率不超过 30fps、尺寸不超过 1920×1080）。
 /// <list type="bullet">
 ///   <item>码率：观看端改码率后（<see cref="IVideoStreamHost.ConsumeBitrateChanged"/>）重启编码子进程，新进程从 IDR 开始；不计入编码器失败、不断开观众。</item>
 ///   <item>关键帧：ffmpeg 子进程无法按请求插入关键帧，平时每 <see cref="KeyFrameIntervalSeconds"/> 秒一个关键帧；
@@ -318,7 +319,8 @@ public sealed class FfmpegVideoStreamer : IVideoStreamer
         string? onlyProfile,
         CancellationToken ct)
     {
-        var inputResult = _backend.CreateCaptureInput(target, fps, ffmpeg);
+        int inputFps = fps;
+        var inputResult = _backend.CreateCaptureInput(target, inputFps, ffmpeg);
         if (inputResult.TargetClosed)
         {
             return VideoStreamResult.TargetClosed;
@@ -328,9 +330,6 @@ public sealed class FfmpegVideoStreamer : IVideoStreamer
             return VideoStreamResult.Unavailable(inputResult.Error ?? "无法开始采集。");
         }
 
-        int srcW = Math.Max(2, input.SourceWidth);
-        int srcH = Math.Max(2, input.SourceHeight);
-        var (dstW, dstH) = ResolutionPresets.ResolveTargetSize(srcW, srcH, _options.Resolution, target.IsWindow);
         string? lastError = null;
         var candidates = CandidateProfiles(ffmpeg).ToList();
         bool countFailures = true;
@@ -342,10 +341,37 @@ public sealed class FfmpegVideoStreamer : IVideoStreamer
 
         foreach (var profile in candidates)
         {
-            var sizes = new List<(int W, int H)> { (dstW, dstH) };
-            if (VideoEncoderPolicy.NeedsFallback(dstW, dstH))
+            // 软件编码限 30fps：采集也按这个帧率重新生成参数（逐帧原样编码，采集帧率即编码帧率）
+            int profileFps = profile.IsSoftware ? VideoCodecs.SoftwareFps(fps) : fps;
+            if (profileFps != inputFps)
             {
-                sizes.Add(VideoEncoderPolicy.FallbackSize(dstW, dstH));
+                var again = _backend.CreateCaptureInput(target, profileFps, ffmpeg);
+                if (again.TargetClosed) return VideoStreamResult.TargetClosed;
+                if (again.Input is not { } nextInput)
+                {
+                    lastError = again.Error ?? lastError;
+                    continue;
+                }
+                input = nextInput;
+                inputFps = profileFps;
+            }
+
+            int srcW = Math.Max(2, input.SourceWidth);
+            int srcH = Math.Max(2, input.SourceHeight);
+            var (dstW, dstH) = ResolutionPresets.ResolveTargetSize(srcW, srcH, _options.Resolution, target.IsWindow);
+            var sizes = new List<(int W, int H)>();
+            if (profile.IsSoftware)
+            {
+                // 软件编码尺寸不超过 1920×1080
+                sizes.Add(VideoCodecs.SoftwareSize(dstW, dstH));
+            }
+            else
+            {
+                sizes.Add((dstW, dstH));
+                if (VideoEncoderPolicy.NeedsFallback(dstW, dstH))
+                {
+                    sizes.Add(VideoEncoderPolicy.FallbackSize(dstW, dstH));
+                }
             }
 
             foreach (var (w, h) in sizes)
@@ -353,18 +379,18 @@ public sealed class FfmpegVideoStreamer : IVideoStreamer
                 ct.ThrowIfCancellationRequested();
                 int bitrate = VideoBitrates.IsValid(host.BitrateMbps) ? host.BitrateMbps : VideoBitrates.Default;
                 var args = FfmpegArgs.BuildEncode(new FfmpegEncodeRequest(
-                    profile, input.InputArgs, srcW, srcH, w, h, fps, bitrate,
+                    profile, input.InputArgs, srcW, srcH, w, h, profileFps, bitrate,
                     KeyFrameIntervalSeconds, ffmpeg.Version, input.InputFilter));
                 var encoder = new FfmpegVideoEncoder(ffmpeg.Path, args, profile, w, h,
                     (unit, ptsUs) => host.OnEncodedFrame(unit.Data, ptsUs),
-                    stallTimeout: input.StallTimeout);
+                    stallTimeout: input.StallTimeout, fps: profileFps);
 
                 lock (_encoderLock)
                 {
                     _encoder = encoder;
                 }
                 host.UpdateGeometry(srcW, srcH, w, h);
-                host.BroadcastVideoConfig(w, h, fps);
+                host.BroadcastVideoConfig(w, h, profileFps);
 
                 try
                 {
@@ -398,7 +424,10 @@ public sealed class FfmpegVideoStreamer : IVideoStreamer
             if (countFailures) _failedEncoders.Add(profile.Name);
         }
 
-        string message = VideoEncoderPolicy.NoHardwareEncoderMessageFor(_options.Codec);
+        bool triedSoftware = candidates.Any(p => p.IsSoftware);
+        string message = triedSoftware
+            ? VideoEncoderPolicy.NoEncoderMessageFor(_options.Codec)
+            : VideoEncoderPolicy.NoHardwareEncoderMessageFor(_options.Codec);
         string? detail = null;
         try
         {
@@ -411,6 +440,10 @@ public sealed class FfmpegVideoStreamer : IVideoStreamer
         {
             message += detail;
         }
+        if (_options.Codec == VideoCodecs.SoftwareCodec && FfmpegEncoderProfiles.SoftwareH264Available(ffmpeg).Count == 0)
+        {
+            message += UnixDependencyHints.SoftwareEncoderHint;
+        }
         if (!string.IsNullOrWhiteSpace(lastError))
         {
             message += $"ffmpeg：{lastError}";
@@ -418,7 +451,10 @@ public sealed class FfmpegVideoStreamer : IVideoStreamer
         return VideoStreamResult.Unavailable(message);
     }
 
-    /// <summary>要尝试的硬件编码器（只含 <see cref="VideoStreamOptions.Codec"/> 格式；跳过 ffmpeg 没有的与本次共享中失败过的）。</summary>
+    /// <summary>
+    /// 要尝试的编码器（只含 <see cref="VideoStreamOptions.Codec"/> 格式；跳过 ffmpeg 没有的与本次共享中失败过的）：先硬件编码器；
+    /// H.264 再接软件编码器（libx264、libopenh264），只有硬件编码器都失败或没有时才会轮到。
+    /// </summary>
     internal IEnumerable<FfmpegEncoderProfile> CandidateProfiles(FfmpegInfo ffmpeg)
     {
         IReadOnlyList<FfmpegEncoderProfile> profiles;
@@ -429,6 +465,10 @@ public sealed class FfmpegVideoStreamer : IVideoStreamer
         catch
         {
             profiles = [];
+        }
+        if (_options.Codec == VideoCodecs.SoftwareCodec)
+        {
+            profiles = [.. profiles.Where(p => !p.IsSoftware), .. FfmpegEncoderProfiles.SoftwareH264];
         }
         foreach (var profile in profiles)
         {

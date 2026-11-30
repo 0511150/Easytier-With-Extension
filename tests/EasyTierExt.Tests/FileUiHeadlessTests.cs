@@ -231,6 +231,12 @@ public sealed class FileUiHeadlessTests
             var btn = view.MenuButton!;
             double btnCenter = btn.TranslatePoint(new Point(btn.Bounds.Width / 2, 0), zone)!.Value.X;
             Assert.InRange(btnCenter, zone.Bounds.Width / 2 - 1, zone.Bounds.Width / 2 + 1);
+            // 按钮直接显示当前选择，菜单更新后跟着变
+            Assert.Equal("新分享默认给：所有人", view.MenuButtonText);
+            renderer.ApplyValues(new Dictionary<string, JsonElement> { ["drop"] = J(new { menu = FileShareUi.SettingsMenu(false) }) });
+            Assert.Equal("新分享默认给：指定设备", view.MenuButtonText);
+            // 没有勾选项的菜单退回 “⋯”
+            Assert.Null(ScreenLayoutView.MenuSummary(J(new object[] { new { id = "a", label = "甲" } })));
 
             // disabled 时点击不回传
             actions.Clear();
@@ -317,12 +323,12 @@ public sealed class FileUiHeadlessTests
         {
             Layout(window);
             double Y(string text) => Descendants<TextBlock>(root).First(t => t.Text == text).TranslatePoint(default, root)!.Value.Y;
-            // 从上到下：标题行 → 我分享的文件 → 分享设置 → 修改分享对象 → 接收文件
-            Assert.True(Y("文件分享") < Y("我分享的文件"));
-            Assert.True(Y("我分享的文件") < Y("将文件拖到这里，或点击选择文件"));
-            Assert.True(Y("将文件拖到这里，或点击选择文件") < Y("分享设置"));
+            // 从上到下：标题行 → 分享设置 → 修改分享对象 → “文件”卡片（拖放区 + 分享和接收合在一起的列表）
+            Assert.True(Y("文件分享") < Y("分享设置"));
             Assert.True(Y("分享设置") < Y("修改分享对象 · a.zip"));
-            Assert.True(Y("修改分享对象 · a.zip") < Y("接收文件"));
+            Assert.True(Y("修改分享对象 · a.zip") < Y("文件"));
+            Assert.True(Y("文件") < Y("将文件拖到这里，或点击选择文件"));
+            Assert.DoesNotContain(Texts(root), t => t is "我分享的文件" or "接收文件");
             Assert.Contains("分享 2 个文件", Texts(root));
             // 设计稿去掉的三排：筛选行、“支持多文件分享”、底部说明
             Assert.DoesNotContain(Texts(root), t => t.Contains("支持多文件分享") || t.Contains("不会重复复制") || t.StartsWith("全部 "));

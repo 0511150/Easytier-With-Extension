@@ -357,21 +357,24 @@ public class WindowsCapabilityTests(ITestOutputHelper output)
         var noEncoder = WindowsMediaCapabilities.Build(MediaProbeResult.Fail(WindowsMediaCapabilities.NoEncoderReason), MediaProbeResult.Ok);
         Assert.False(noEncoder.CanShare);
         Assert.True(noEncoder.CanView && noEncoder.CanShareAudio && noEncoder.CanBeControlled);
-        Assert.StartsWith(VideoEncoderPolicy.NoAnyHardwareEncoderMessage, noEncoder.ScreenShareHint);
+        Assert.StartsWith(VideoEncoderPolicy.NoAnyEncoderMessage, noEncoder.ScreenShareHint);
         Assert.Contains(WindowsMediaCapabilities.NoEncoderReason, noEncoder.WindowShareHint);
 
         var noDecoder = WindowsMediaCapabilities.Build(MediaProbeResult.Ok, MediaProbeResult.Fail(WindowsMediaCapabilities.NoHevcDecoderReason));
         Assert.True(noDecoder.CanShare);
         Assert.False(noDecoder.CanView);
-        Assert.StartsWith(WindowsMediaCapabilities.NoAnyHardwareDecoderMessage, noDecoder.ViewHint);
+        Assert.StartsWith(WindowsMediaCapabilities.NoAnyDecoderMessage, noDecoder.ViewHint);
         Assert.Contains("HEVC 视频扩展", noDecoder.ViewHint);
         var entries = ScreenShareUi.CapabilityEntries(noDecoder);
-        Assert.Equal("无法观看：本机不支持 H.265 / H.264 硬件解码", Assert.Single(entries)["value"]);
+        Assert.Equal("无法观看：本机不支持 H.265 / H.264 解码（硬件与软件均不可用）", Assert.Single(entries)["value"]);
 
+        // 2.0.3 起：“无法共享 / 无法观看”只在硬件与 H.264 软件编解码都不可用时出现，并说明软件也不可用
+        Assert.Contains("H.264 软件编码", noEncoder.ScreenShareHint);
+        Assert.Contains("硬件与软件均不可用", noDecoder.ViewHint);
         foreach (var text in new[] { noEncoder.ScreenShareHint!, noDecoder.ViewHint! })
         {
             Assert.DoesNotContain("软解", text);
-            Assert.DoesNotContain("软件", text);
+            Assert.DoesNotContain('\n', text);
         }
     }
 
@@ -489,7 +492,13 @@ public class WindowsRendererTests(ITestOutputHelper output)
         output.WriteLine($"观看端硬解：H.265={hevc}，H.264={h264}");
         if (!h264)
         {
-            Assert.Null(viewer.CreateDecoder(ScreenShare.Media.VideoCodec.H264, 1280, 720));
+            // 2.0.3 起：没有 H.264 硬解时回退到软件解码（系统有 Microsoft H.264 解码器时）
+            bool software = WindowsMediaCapabilities.ProbeH264SoftwareDecoder().Supported;
+            Assert.Equal(software, viewer.SupportsDecoding(ScreenShare.Media.VideoCodec.H264));
+            using var fallback = viewer.CreateDecoder(ScreenShare.Media.VideoCodec.H264, 1280, 720);
+            Assert.Equal(software, fallback is { IsSoftware: true });
+            output.WriteLine($"H.264 软件解码回退：{software}");
+            if (!hevc) Assert.Null(viewer.CreateDecoder(ScreenShare.Media.VideoCodec.Hevc, 1280, 720)); // H.265 没有软件回退
             return;
         }
         using var decoder = viewer.CreateDecoder(ScreenShare.Media.VideoCodec.H264, 1280, 720);

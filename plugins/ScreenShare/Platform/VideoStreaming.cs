@@ -33,13 +33,16 @@ public static class VideoBitrates
     public static string Label(int mbps) => $"{mbps} Mbps";
 }
 
-/// <summary>当前在用的编码器（硬件编码）。<see cref="Width"/> × <see cref="Height"/> 为实际编码尺寸（即发给观众的 video_config）。</summary>
-/// <param name="Name">编码器名（诊断用，如 hevc_vaapi、“Intel® Quick Sync Video H.265 Encoder MFT”），未知时为 null。</param>
+/// <summary>当前在用的编码器。<see cref="Width"/> × <see cref="Height"/> 为实际编码尺寸（即发给观众的 video_config）。</summary>
+/// <param name="Name">编码器名（诊断用，如 hevc_vaapi、libx264、“Intel® Quick Sync Video H.265 Encoder MFT”），未知时为 null。</param>
 /// <param name="Codec">编码格式。</param>
-public readonly record struct VideoEncoderInfo(int Width, int Height, string? Name = null, VideoCodec Codec = VideoCodec.Hevc)
+/// <param name="Software">软件编码（CPU，只有 H.264）：没有可用的硬件编码器时的回退。</param>
+/// <param name="Fps">实际编码帧率（软件编码不超过 <see cref="VideoCodecs.SoftwareMaxFps"/>）；0 为与共享设置相同。</param>
+public readonly record struct VideoEncoderInfo(
+    int Width, int Height, string? Name = null, VideoCodec Codec = VideoCodec.Hevc, bool Software = false, int Fps = 0)
 {
-    /// <summary>如“H.265 硬件编码”。</summary>
-    public string Description => VideoCodecs.EncoderDescriptionOf(Codec);
+    /// <summary>如“H.265 硬件编码”或“H.264 软件编码（CPU 占用较高）”。</summary>
+    public string Description => VideoCodecs.EncoderDescriptionOf(Codec, Software);
 }
 
 public enum VideoStreamEndReason
@@ -146,7 +149,7 @@ public sealed class UnavailableVideoStreamer(string message) : IVideoStreamer
     }
 }
 
-/// <summary>编码器约定：只用 H.265 硬件编码器；编码尺寸被拒绝时的回退尺寸；关键帧请求后的超时。</summary>
+/// <summary>编码器约定：硬件编码优先，H.264 可回退到软件编码；编码尺寸被拒绝时的回退尺寸；关键帧请求后的超时。</summary>
 public static class VideoEncoderPolicy
 {
     /// <summary>没有可用的 H.265 硬件编码器时的提示（平台可在后面补充原因，如缺驱动、缺 ffmpeg）。</summary>
@@ -156,8 +159,14 @@ public static class VideoEncoderPolicy
     public static string NoHardwareEncoderMessageFor(VideoCodec codec) =>
         codec == VideoCodec.Hevc ? NoHardwareEncoderMessage : $"本机没有可用的 {VideoCodecs.DisplayName(codec)} 硬件编码器。";
 
-    /// <summary>H.265 与 H.264 硬件编码器都没有时的提示。</summary>
-    public const string NoAnyHardwareEncoderMessage = "本机没有可用的 H.265 / H.264 硬件编码器，无法共享屏幕（仍可观看）。";
+    /// <summary><paramref name="codec"/> 的硬件编码器与软件编码器（只有 H.264 有）都不可用时的提示。</summary>
+    public static string NoEncoderMessageFor(VideoCodec codec) =>
+        codec == VideoCodecs.SoftwareCodec
+            ? $"本机没有可用的 {VideoCodecs.DisplayName(codec)} 硬件编码器，软件编码也无法启动。"
+            : NoHardwareEncoderMessageFor(codec);
+
+    /// <summary>H.265 / H.264 硬件编码器与 H.264 软件编码器都不可用时的提示。</summary>
+    public const string NoAnyEncoderMessage = "本机没有可用的 H.265 / H.264 硬件编码器，也无法使用 H.264 软件编码，无法共享屏幕（仍可观看）。";
 
     /// <summary>
     /// 请求关键帧后多久仍没有任何新帧就重建编码器（Unix 重启 ffmpeg 子进程）以产生 IDR，

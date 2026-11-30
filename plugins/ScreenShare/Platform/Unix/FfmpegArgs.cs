@@ -4,7 +4,7 @@ using ScreenShare.Media;
 namespace ScreenShare.Platform.Unix;
 
 /// <summary>
-/// 一种 ffmpeg H.265 / H.264 <b>硬件</b>编码器的参数模板（屏幕共享 2.0 不用软件编码）。
+/// 一种 ffmpeg H.265 / H.264 编码器的参数模板：硬件编码器，或 H.264 的软件编码器（libx264 / libopenh264，只在没有可用硬件编码器时使用）。
 /// </summary>
 /// <param name="Name">ffmpeg 编码器名（-c:v），如 hevc_vaapi、hevc_nvenc、hevc_videotoolbox。</param>
 /// <param name="GlobalArgs">放在输入之前的参数（如 VAAPI 的 <c>-vaapi_device /dev/dri/renderD128</c>）。</param>
@@ -18,8 +18,11 @@ public sealed record FfmpegEncoderProfile(
     string? UploadFilter,
     IReadOnlyList<string> CodecArgs)
 {
-    /// <summary>编码器输出的格式：名称以 <c>h264_</c> 开头为 H.264，其余按 H.265。</summary>
+    /// <summary>编码器输出的格式：名称以 <c>h264_</c> 开头或为 H.264 软件编码器时为 H.264，其余按 H.265。</summary>
     public VideoCodec Codec => FfmpegEncoderProfiles.CodecOfName(Name);
+
+    /// <summary>软件编码器（libx264 / libopenh264）。</summary>
+    public bool IsSoftware => FfmpegEncoderProfiles.IsSoftwareName(Name);
 }
 
 /// <summary>常见 H.265 / H.264 硬件编码器的低延迟参数模板。平台实现按偏好顺序选取，可用 <c>with</c> 改写个别参数。</summary>
@@ -132,9 +135,30 @@ public static class FfmpegEncoderProfiles
         "h264_videotoolbox", [], "nv12", null,
         ["-realtime", "1", "-allow_sw", "0", "-profile:v", "high"]);
 
-    /// <summary>编码器名对应的输出格式：<c>h264_</c> 开头为 H.264，其余为 H.265。</summary>
+    /// <summary>
+    /// H.264 软件编码器 libx264（首选）：最快预设与零延迟调优（无前瞻、无 B 帧、逐帧输出）；码率、GOP、B 帧与硬件模板一样由构建器统一添加。
+    /// </summary>
+    public static FfmpegEncoderProfile Libx264 { get; } = new(
+        "libx264", [], "yuv420p", null,
+        ["-preset", "ultrafast", "-tune", "zerolatency"]);
+
+    /// <summary>H.264 软件编码器 libopenh264（没有 libx264 时的备选，Cisco OpenH264，默认档次 Constrained Baseline）。</summary>
+    public static FfmpegEncoderProfile Libopenh264 { get; } = new(
+        "libopenh264", [], "yuv420p", null, []);
+
+    /// <summary>H.264 软件编码器的偏好顺序（只在硬件编码器都不可用时使用）。</summary>
+    public static IReadOnlyList<FfmpegEncoderProfile> SoftwareH264 { get; } = [Libx264, Libopenh264];
+
+    /// <summary>是否为 H.264 软件编码器名（libx264 / libopenh264）。</summary>
+    public static bool IsSoftwareName(string name) => name is "libx264" or "libopenh264";
+
+    /// <summary>该 ffmpeg 编译进来的 H.264 软件编码器（按偏好顺序）。</summary>
+    public static IReadOnlyList<FfmpegEncoderProfile> SoftwareH264Available(FfmpegInfo ffmpeg) =>
+        [.. SoftwareH264.Where(p => ffmpeg.HasEncoder(p.Name))];
+
+    /// <summary>编码器名对应的输出格式：<c>h264_</c> 开头或 H.264 软件编码器为 H.264，其余为 H.265。</summary>
     public static VideoCodec CodecOfName(string name) =>
-        name.StartsWith("h264_", StringComparison.Ordinal) ? VideoCodec.H264 : VideoCodec.Hevc;
+        name.StartsWith("h264_", StringComparison.Ordinal) || IsSoftwareName(name) ? VideoCodec.H264 : VideoCodec.Hevc;
 
     /// <summary>ffmpeg 裸码流封装名（-f）：hevc / h264。</summary>
     public static string FormatName(VideoCodec codec) => codec == VideoCodec.H264 ? "h264" : "hevc";
@@ -156,6 +180,8 @@ public static class FfmpegEncoderProfiles
         "h264_vaapi" => H264Vaapi(vaapiDevice ?? DefaultVaapiDevice),
         "h264_qsv" => H264Qsv,
         "h264_videotoolbox" => H264VideoToolbox,
+        "libx264" => Libx264,
+        "libopenh264" => Libopenh264,
         _ => new FfmpegEncoderProfile(name, [], "yuv420p", null, [])
     };
 }
@@ -171,7 +197,18 @@ public static class FfmpegEncoderProfiles
 /// <param name="Args">输入之前的硬件加速参数（不含 -hwaccel_output_format），如 <c>-hwaccel vaapi -hwaccel_device /dev/dri/renderD128</c>。</param>
 /// <param name="HardwareFormat">-hwaccel_output_format 的值：vaapi / cuda / videotoolbox_vld。</param>
 /// <param name="DownloadFormat">hwdownload 之后的像素格式（8 位 H.265 Main / H.264 High 为 nv12）。</param>
-public sealed record FfmpegHardwareDecoder(string Name, IReadOnlyList<string> Args, string HardwareFormat, string DownloadFormat = "nv12");
+/// <remarks>
+/// <see cref="Software"/> 是例外：H.264 硬件解码不可用时的软件解码（ffmpeg 自带的 h264 解码器，不加 -hwaccel / hwdownload），
+/// 只用于 H.264，<see cref="IsSoftware"/> 为 true。
+/// </remarks>
+public sealed record FfmpegHardwareDecoder(string Name, IReadOnlyList<string> Args, string HardwareFormat, string DownloadFormat = "nv12")
+{
+    /// <summary>H.264 软件解码（没有硬件加速参数与硬件帧格式）。</summary>
+    public static FfmpegHardwareDecoder Software { get; } = new("software", [], string.Empty);
+
+    /// <summary>软件解码：没有硬件帧格式。</summary>
+    public bool IsSoftware => string.IsNullOrEmpty(HardwareFormat);
+}
 
 /// <summary>编码命令的输入：平台给出的采集设备参数与尺寸，以及本次共享的参数。</summary>
 /// <param name="InputArgs">采集输入参数（含 -i），如 <c>-f x11grab -framerate 30 -video_size 1920x1080 -i :0.0+0,0</c>。</param>
@@ -274,6 +311,10 @@ public static class FfmpegArgs
     /// 进程出错退出（观看端判定解码器故障），不会静默软解。macOS 的 VideoToolbox 内部软件回退除外（见 <see cref="FfmpegHardwareDecoder"/>）。
     /// <paramref name="codec"/> 选择输入封装（-f hevc / h264）；硬件加速参数与 H.265 相同。
     /// </para>
+    /// <para>
+    /// H.264 软件解码（<see cref="FfmpegHardwareDecoder.Software"/>，只在硬件解码不可用时使用）：不加 -hwaccel 与 hwdownload，
+    /// 滤镜链直接缩放、转 BGRA（<see cref="BuildSoftwareScaleFilter"/>），输出与硬件解码相同。
+    /// </para>
     /// </summary>
     public static List<string> BuildDecode(int outputWidth, int outputHeight, FfmpegHardwareDecoder hardware, Version? ffmpegVersion, VideoCodec codec = VideoCodec.Hevc)
     {
@@ -284,13 +325,18 @@ public static class FfmpegArgs
             "-probesize", "32",
             "-analyzeduration", "0"
         };
-        args.AddRange(hardware.Args);
-        args.AddRange(["-hwaccel_output_format", hardware.HardwareFormat]);
+        if (!hardware.IsSoftware)
+        {
+            args.AddRange(hardware.Args);
+            args.AddRange(["-hwaccel_output_format", hardware.HardwareFormat]);
+        }
         args.AddRange([
             "-f", FfmpegEncoderProfiles.FormatName(codec),
             "-i", "pipe:0",
             "-an", "-sn", "-dn",
-            "-vf", BuildHardwareDownloadFilter(outputWidth, outputHeight, hardware.DownloadFormat)
+            "-vf", hardware.IsSoftware
+                ? BuildSoftwareScaleFilter(outputWidth, outputHeight)
+                : BuildHardwareDownloadFilter(outputWidth, outputHeight, hardware.DownloadFormat)
         ]);
         args.AddRange(PassthroughFrameArgs(ffmpegVersion));
         args.AddRange(["-c:v", "rawvideo", "-threads", "1", "-flush_packets", "1", "-f", "rawvideo", "pipe:1"]);
@@ -300,6 +346,10 @@ public static class FfmpegArgs
     /// <summary>硬件帧取回内存后缩放并转 BGRA：<c>hwdownload,format=nv12,scale=W:H:flags=bilinear,format=bgra</c>。</summary>
     public static string BuildHardwareDownloadFilter(int outputWidth, int outputHeight, string downloadFormat = "nv12") =>
         $"hwdownload,format={(string.IsNullOrWhiteSpace(downloadFormat) ? "nv12" : downloadFormat)}," +
+        $"scale={Math.Max(2, outputWidth)}:{Math.Max(2, outputHeight)}:flags=bilinear,format=bgra";
+
+    /// <summary>软件解码帧（已在内存）缩放并转 BGRA：<c>scale=W:H:flags=bilinear,format=bgra</c>。</summary>
+    public static string BuildSoftwareScaleFilter(int outputWidth, int outputHeight) =>
         $"scale={Math.Max(2, outputWidth)}:{Math.Max(2, outputHeight)}:flags=bilinear,format=bgra";
 
     /// <summary>单帧截图（缩略图）：输出 <paramref name="width"/>×<paramref name="height"/> 的 BGRA，等比缩放居中填黑。</summary>

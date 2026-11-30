@@ -2,8 +2,8 @@ namespace ScreenShare.Platform;
 
 /// <summary>
 /// 屏幕共享的平台实现（由 <see cref="ScreenSharePlatform.Current"/> 按系统选择）：
-/// Windows 为 WGC / DXGI + Media Foundation（H.265 硬件编码 / D3D11 硬件解码）+ WASAPI + D3D11 子窗口；
-/// Linux / macOS 基于系统 ffmpeg（H.265 硬件编解码）与共享内存 viewport。
+/// Windows 为 WGC / DXGI + Media Foundation（H.265 / H.264 硬件编码 / D3D11 硬件解码，H.264 可回退到软件编解码）+ WASAPI + D3D11 子窗口；
+/// Linux / macOS 基于系统 ffmpeg（H.265 / H.264 硬件编解码，H.264 可回退到 libx264 / ffmpeg 软件编解码）与共享内存 viewport。
 /// 协议、分片、码率 / 分辨率策略、远控权限与光标转发都在平台无关的 Streaming/ 与 Program 中，平台实现只负责媒体、光标与输入。
 /// </summary>
 public interface IScreenSharePlatform
@@ -14,7 +14,7 @@ public interface IScreenSharePlatform
     /// <summary>
     /// 探测当前能力（可能运行外部程序，耗时数十到数百毫秒）。插件启动与每次进入页面时在后台线程调用并缓存，
     /// 用户装好依赖 / 授权后重新进入页面即可生效。不得抛异常。
-    /// 没有 H.265 硬件编码器时不能共享（ScreenShareHint / WindowShareHint 说明原因），没有 H.265 硬件解码时不能观看（ViewHint 说明原因）。
+    /// H.265 / H.264 都不能编码（硬件与 H.264 软件都不可用）时不能共享（ScreenShareHint / WindowShareHint 说明原因），都不能解码时不能观看（ViewHint 说明原因）。
     /// </summary>
     ScreenShareCapabilities GetCapabilities();
 

@@ -63,8 +63,11 @@ public sealed record LinuxCapabilityInputs
     /// <summary>ffmpeg 编译了 h264_qsv（Intel Quick Sync）。</summary>
     public bool HasH264QsvEncoder { get; init; }
 
-    /// <summary>ffmpeg 有 h264 解码器（硬件解码同样经由它）。</summary>
+    /// <summary>ffmpeg 有 h264 解码器（硬件解码同样经由它；没有硬件解码时用它软件解码）。</summary>
     public bool HasH264Decoder { get; init; }
+
+    /// <summary>ffmpeg 编译了 H.264 软件编码器（libx264 或 libopenh264），没有 H.264 硬件编码器时用它。</summary>
+    public bool HasSoftwareH264Encoder { get; init; }
 
     /// <summary>ffmpeg 支持 VAAPI 硬件加速（-hwaccel vaapi）。</summary>
     public bool HasVaapiHwAccel { get; init; }
@@ -167,13 +170,19 @@ public sealed record LinuxCapabilityInputs
     public LinuxHardwareCodecProblem H264DecoderProblem =>
         LinuxHints.HardwareDecoderProblem(HasH264Decoder, HasVaapiHwAccel, HasCudaHwAccel, RenderNodeCount, VideoCodec.H264);
 
-    /// <summary>本机能硬件编码的格式（按 <see cref="VideoCodecs.Preference"/> 排序）。</summary>
-    public IReadOnlyList<VideoCodec> EncodeCodecs =>
-        [.. VideoCodecs.Preference.Where(c => c == VideoCodec.H264 ? CanEncodeH264Hardware : CanEncodeHevcHardware)];
+    /// <summary>H.264 只能软件编码：硬件编码不可用，但 ffmpeg 有 libx264 / libopenh264。</summary>
+    public bool EncodesH264InSoftware => !CanEncodeH264Hardware && HasSoftwareH264Encoder;
 
-    /// <summary>本机能硬件解码的格式（按 <see cref="VideoCodecs.Preference"/> 排序）。</summary>
+    /// <summary>H.264 只能软件解码：硬件解码不可用，但 ffmpeg 有 h264 解码器。</summary>
+    public bool DecodesH264InSoftware => !CanDecodeH264Hardware && HasH264Decoder;
+
+    /// <summary>本机能编码的格式（硬件，或 H.264 的软件回退；按 <see cref="VideoCodecs.Preference"/> 排序）。</summary>
+    public IReadOnlyList<VideoCodec> EncodeCodecs =>
+        [.. VideoCodecs.Preference.Where(c => c == VideoCodec.H264 ? CanEncodeH264Hardware || HasSoftwareH264Encoder : CanEncodeHevcHardware)];
+
+    /// <summary>本机能解码的格式（硬件，或 H.264 的软件回退；按 <see cref="VideoCodecs.Preference"/> 排序）。</summary>
     public IReadOnlyList<VideoCodec> DecodeCodecs =>
-        [.. VideoCodecs.Preference.Where(c => c == VideoCodec.H264 ? CanDecodeH264Hardware : CanDecodeHevcHardware)];
+        [.. VideoCodecs.Preference.Where(c => c == VideoCodec.H264 ? CanDecodeH264Hardware || HasH264Decoder : CanDecodeHevcHardware)];
 
     /// <summary>H.265 与 H.264 都不能硬件编码时的合并原因：优先与驱动有关的原因（H.265 在前），ffmpeg 两种编码器都没有时换 ffmpeg。</summary>
     public LinuxHardwareCodecProblem AnyEncoderProblem =>
@@ -281,14 +290,14 @@ public static class LinuxCapabilities
             if (problem.DriverRelated) AddNotice(LinuxHints.HardwareDriverNotice);
         }
 
-        // 只有 H.264 可用时说明会改用 H.264（画质略低于 H.265）
+        // 只有 H.264 可用时说明会改用 H.264（画质略低于 H.265）；只能软件编解码时说明 CPU 占用较高
         if (canShare && inputs.FfmpegFound && inputs.IsLinux && encodeCodecs is [VideoCodec.H264])
         {
-            AddNotice(LinuxHints.H264ShareNotice);
+            AddNotice(inputs.EncodesH264InSoftware ? LinuxHints.SoftwareShareNotice : LinuxHints.H264ShareNotice);
         }
         if (viewHint is null && inputs.FfmpegFound && inputs.IsLinux && decodeCodecs is [VideoCodec.H264])
         {
-            AddNotice(LinuxHints.H264ViewNotice);
+            AddNotice(inputs.DecodesH264InSoftware ? LinuxHints.SoftwareViewNotice : LinuxHints.H264ViewNotice);
         }
 
         if (canShare)
@@ -310,7 +319,9 @@ public static class LinuxCapabilities
             ViewHint = viewHint,
             Notices = notices,
             EncodeCodecs = canShare ? encodeCodecs : [],
-            DecodeCodecs = viewHint is null ? decodeCodecs : []
+            DecodeCodecs = viewHint is null ? decodeCodecs : [],
+            SoftwareEncodeCodecs = canShare && inputs.EncodesH264InSoftware ? [VideoCodec.H264] : [],
+            SoftwareDecodeCodecs = viewHint is null && inputs.DecodesH264InSoftware ? [VideoCodec.H264] : []
         };
     }
 }

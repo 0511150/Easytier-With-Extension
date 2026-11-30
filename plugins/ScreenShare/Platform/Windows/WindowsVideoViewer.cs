@@ -4,7 +4,7 @@ namespace ScreenShare.Platform.Windows;
 
 /// <summary>
 /// Windows 观看端（hwnd 模式）：<see cref="EmbeddedD3D11Renderer"/> 子窗口嵌入宿主，Media Foundation H.265 / H.264 D3D11（DXVA）硬件解码，
-/// 画面留在显存。没有软件解码。远端光标（主控时 WM_SETCURSOR 跟随远端形状、只看时 D3D11 叠加绘制）与双击切换独立窗口都在渲染器里实现。
+/// 画面留在显存；H.264 硬件解码不可用时回退到软件解码（内存 NV12 帧上传到渲染器）。远端光标（主控时 WM_SETCURSOR 跟随远端形状、只看时 D3D11 叠加绘制）与双击切换独立窗口都在渲染器里实现。
 /// </summary>
 public sealed class WindowsVideoViewer : IVideoViewer
 {
@@ -64,26 +64,45 @@ public sealed class WindowsVideoViewer : IVideoViewer
         _renderer.SupportsDecoderProfile(WindowsMediaCapabilities.DecoderProfileOf(codec)) &&
         MfVideoDecoder.ProbeD3D11(_renderer.DecoderDevice, codec);
 
+    /// <summary>能否解码 <paramref name="codec"/>：硬件解码，或 H.264 的软件解码（Microsoft H.264 解码器，输出内存帧）。</summary>
+    public bool SupportsDecoding(VideoCodec codec) =>
+        SupportsHardwareDecoding(codec) ||
+        (codec == VideoCodecs.SoftwareCodec && WindowsMediaCapabilities.ProbeH264SoftwareDecoder().Supported);
+
     /// <summary>H.265 硬件解码器（见 <see cref="CreateDecoder(VideoCodec, int, int)"/>）。</summary>
     public IVideoDecoder? CreateDecoder(int width, int height) => CreateDecoder(VideoCodec.Hevc, width, height);
 
     /// <summary>
-    /// 创建 D3D11 硬件解码器；设备不可用、显卡没有该格式的解码配置或解码器不接受 D3D11 时返回 null（没有软件回退）。
-    /// 码流分辨率超出显卡的硬解上限时抛出 <see cref="VideoDecoderUnsupportedException"/>（重建也没用，观看端断开并说明原因；
-    /// 也避免系统解码器在 DXVA 建不起来时悄悄改用软件解码）。
+    /// 先创建 D3D11 硬件解码器；设备不可用、显卡没有该格式的解码配置或解码器不接受 D3D11 时：H.264 改用软件解码器，H.265 返回 null。
+    /// H.265 码流分辨率超出显卡的硬解上限时抛出 <see cref="VideoDecoderUnsupportedException"/>（重建也没用，观看端断开并说明原因；
+    /// 也避免系统解码器在 DXVA 建不起来时悄悄改用软件解码）；H.264 超出上限时直接用软件解码。
     /// </summary>
     public IVideoDecoder? CreateDecoder(VideoCodec codec, int width, int height)
     {
         IntPtr device = _renderer.DecoderDevice;
         var profile = WindowsMediaCapabilities.DecoderProfileOf(codec);
-        if (device == IntPtr.Zero || !_renderer.SupportsDecoderProfile(profile)) return null;
-        if (!_renderer.SupportsDecoderSize(profile, width, height))
+        bool software = codec == VideoCodecs.SoftwareCodec;
+        if (device != IntPtr.Zero && _renderer.SupportsDecoderProfile(profile))
         {
-            throw new VideoDecoderUnsupportedException(string.Format(WindowsMediaCapabilities.DecoderSizeUnsupportedMessageFor(codec), width, height));
+            if (_renderer.SupportsDecoderSize(profile, width, height))
+            {
+                try
+                {
+                    return new MfDecoderAdapter(MfVideoDecoder.Create(width, height, device, codec), _renderer);
+                }
+                catch
+                {
+                }
+            }
+            else if (!software)
+            {
+                throw new VideoDecoderUnsupportedException(string.Format(WindowsMediaCapabilities.DecoderSizeUnsupportedMessageFor(codec), width, height));
+            }
         }
+        if (!software) return null;
         try
         {
-            return new MfDecoderAdapter(MfVideoDecoder.Create(width, height, device, codec), _renderer);
+            return new MfDecoderAdapter(MfVideoDecoder.CreateSoftware(width, height, codec), _renderer);
         }
         catch
         {
@@ -94,9 +113,11 @@ public sealed class WindowsVideoViewer : IVideoViewer
     public void Dispose() => _renderer.Dispose();
 }
 
-/// <summary>Media Foundation 硬件解码器 → <see cref="IVideoDecoder"/>，解出的显存纹理交给 <see cref="IVideoFrameSink"/>。</summary>
+/// <summary>Media Foundation 解码器 → <see cref="IVideoDecoder"/>，解出的显存纹理 / 内存帧交给 <see cref="IVideoFrameSink"/>。</summary>
 internal sealed class MfDecoderAdapter(MfVideoDecoder decoder, IVideoFrameSink sink) : IVideoDecoder
 {
+    public bool IsSoftware => decoder.IsSoftware;
+
     /// <summary>同步解码器：故障表现为不出帧，由观看端按“连续多帧没有输出”判定。</summary>
     public bool IsFaulted => false;
 

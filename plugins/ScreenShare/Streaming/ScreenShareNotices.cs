@@ -20,7 +20,7 @@ public static class ScreenShareNotices
             case ScreenShareProtocol.ConnectFailedMessage: return "无法连接对方的屏幕共享";
             case ScreenShareProtocol.SharerTooOldMessage:
             case ScreenShareProtocol.ViewerTooOldMessage: return "对方的插件版本过旧";
-            case ScreenShareProtocol.NoHardwareDecoderMessage: return "本机不支持硬件解码";
+            case ScreenShareProtocol.NoDecoderMessage: return "本机不支持 H.265 / H.264 解码";
         }
         string text = ScreenShareUi.OneLine(message);
         int paren = text.IndexOf('（');

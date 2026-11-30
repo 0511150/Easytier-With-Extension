@@ -233,8 +233,10 @@ public class ScreenShareCodecTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Null(platform.CreateViewer(new ViewerHostInfo(ViewportModes.Hwnd, 0, 800, 600, true), new NullChannel()));
         Assert.IsType<WindowsCursorSource>(platform.CursorSource);
         Assert.Null(typeof(ScreenSharePlatform).Assembly.GetType("ScreenShare.Platform.Windows.WindowsSharedMemoryViewer"));
-        // IVideoFrameSink 只有显存纹理入口（没有软解的内存帧）
-        Assert.Equal([nameof(IVideoFrameSink.PresentNv12Texture)], typeof(IVideoFrameSink).GetMethods().Select(m => m.Name).ToArray());
+        // IVideoFrameSink：硬件解码的显存纹理入口 + H.264 软件解码的内存帧入口（2.0.3 起）
+        Assert.Equal(
+            [nameof(IVideoFrameSink.PresentNv12Frame), nameof(IVideoFrameSink.PresentNv12Texture)],
+            typeof(IVideoFrameSink).GetMethods().Select(m => m.Name).Order(StringComparer.Ordinal).ToArray());
     }
 
     /// <summary>用 H.265 硬件编码器编 15 帧纯色画面；本机没有硬件编码器时返回 null。</summary>
@@ -336,6 +338,10 @@ public class ScreenShareCodecTests(Xunit.Abstractions.ITestOutputHelper output)
                 ctx.Unmap(staging, 0);
             }
         }
+
+        /// <summary>H.265 只走硬件解码，这里不应收到内存帧。</summary>
+        public void PresentNv12Frame(IntPtr data, int stride, int planeHeight, int width, int height) =>
+            throw new InvalidOperationException("H.265 解码不应输出内存帧");
     }
 }
 #endif

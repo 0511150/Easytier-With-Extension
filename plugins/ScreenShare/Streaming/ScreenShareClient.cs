@@ -13,8 +13,8 @@ namespace ScreenShare.Streaming;
 public sealed class ScreenShareConnectException(string message) : Exception(message);
 
 /// <summary>
-/// 观看端（协议 v2，见 <see cref="ScreenShareProtocol"/>）：连接前确认本机能硬解 H.265，握手后接收 H.265 视频（只有硬件解码，
-/// 故障时重建最多 3 次，仍失败则断开）与 Opus 音频，转发远控键鼠，接收码率状态与远端光标并交给 <see cref="IVideoViewer"/> 呈现。
+/// 观看端（协议 v2，见 <see cref="ScreenShareProtocol"/>）：连接前确认本机能解码 H.265 / H.264，握手后接收视频（硬件解码优先，
+/// H.264 可回退到软件解码；故障时重建最多 3 次，仍失败则断开）与 Opus 音频，转发远控键鼠，接收码率状态与远端光标并交给 <see cref="IVideoViewer"/> 呈现。
 /// </summary>
 public sealed class ScreenShareClient : IAsyncDisposable
 {
@@ -64,6 +64,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
     private bool _keyFrameAfterRecreate;
     private bool _decodeFailed;
     private bool _decoding;
+    // 最近一个解码器是软件解码（H.264 硬件解码不可用时的回退），状态行显示“H.264 软件解码”
+    private bool _decoderSoftware;
     // 当前解码器是否已送入过完整的关键帧；之前的帧不送入、也不计“没有输出”（丢包导致的等待不是解码器故障）
     private bool _keyFrameFed;
     private int _framesWaitingForKeyFrame;
@@ -155,7 +157,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
     /// 连接并握手。本机不能硬解 H.265、对方版本过旧、对方拒绝或网络不通时抛出 <see cref="ScreenShareConnectException"/>（消息为中文说明）。
     /// </summary>
     /// <param name="decodeCodecs">
-    /// 本机能硬件解码的格式（调用方刚检查过时传入）；为 null 时连接前逐个检查 <see cref="IVideoViewer.SupportsHardwareDecoding(VideoCodec)"/>。
+    /// 本机能解码的格式（调用方刚检查过时传入）；为 null 时连接前逐个检查 <see cref="IVideoViewer.SupportsDecoding(VideoCodec)"/>。
     /// 一个都没有时不连接。
     /// </param>
     public async Task ConnectAsync(
@@ -171,7 +173,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
         var decodable = decodeCodecs ?? ProbeDecodable(_viewer);
         if (decodable.Count == 0)
         {
-            throw new ScreenShareConnectException(ScreenShareProtocol.NoHardwareDecoderMessage);
+            throw new ScreenShareConnectException(ScreenShareProtocol.NoDecoderMessage);
         }
         _decodable = decodable;
 
@@ -267,7 +269,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
         }
     }
 
-    /// <summary>本机能硬件解码的格式（按优先顺序）；检查出错按不支持。</summary>
+    /// <summary>本机能解码的格式（硬件或 H.264 软件，按优先顺序）；检查出错按不支持。</summary>
     public static IReadOnlyList<VideoCodec> ProbeDecodable(IVideoViewer viewer)
     {
         var list = new List<VideoCodec>();
@@ -275,7 +277,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
         {
             try
             {
-                if (viewer.SupportsHardwareDecoding(codec)) list.Add(codec);
+                if (viewer.SupportsDecoding(codec)) list.Add(codec);
             }
             catch
             {
@@ -587,7 +589,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
     private void UpdateRemoteLabel()
     {
-        string suffix = _decoding ? $" · {VideoCodecs.DecoderDescriptionOf(_streamCodec)}" : string.Empty;
+        string suffix = _decoding ? $" · {VideoCodecs.DecoderDescriptionOf(_streamCodec, _decoderSoftware)}" : string.Empty;
         if (_waitingForKeyFrame) suffix += $" · {ScreenShareProtocol.WaitingForKeyFrameHint}";
         RemoteLabel = $"正在观看: {_displayLabel} ({_streamWidth}x{_streamHeight}@{_streamFps}fps{suffix})" +
                       (!CodecNoticeInLabel || string.IsNullOrWhiteSpace(CodecNotice) ? string.Empty : "\n" + CodecNotice);
@@ -627,6 +629,11 @@ public sealed class ScreenShareClient : IAsyncDisposable
             if (!fatal && _decoder is null && Stopwatch.GetTimestamp() >= _decoderRetryAfter)
             {
                 _decoder = CreateDecoder(out string? unsupported);
+                if (_decoder is not null && _decoder.IsSoftware != _decoderSoftware)
+                {
+                    _decoderSoftware = _decoder.IsSoftware;
+                    labelChanged = true;
+                }
                 _framesWithoutOutput = 0;
                 _framesSinceCreate = 0;
                 _keyFrameFed = false;
@@ -710,7 +717,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
         if (fatal)
         {
-            string reason = fatalMessage ?? ScreenShareProtocol.HardwareDecodeFailedMessageFor(codec);
+            string reason = fatalMessage ?? ScreenShareProtocol.DecodeFailedMessageFor(codec, _decoderSoftware);
             _ = Task.Run(() => EndSessionAsync(session, reason));
             return;
         }

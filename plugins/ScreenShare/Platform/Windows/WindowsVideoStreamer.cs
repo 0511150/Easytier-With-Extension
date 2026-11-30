@@ -7,8 +7,9 @@ using Vortice.DXGI;
 namespace ScreenShare.Platform.Windows;
 
 /// <summary>
-/// Windows 视频管线：WGC / DXGI 采集到 D3D11 纹理（不含光标）→ 拷到暂存纹理 → BGRA 转 NV12（等比缩放填黑）→ Media Foundation H.265 / H.264 硬件编码。
-/// 没有所选格式的硬件编码器时共享失败并提示（不用软件编码）。
+/// Windows 视频管线：WGC / DXGI 采集到 D3D11 纹理（不含光标）→ 拷到暂存纹理 → BGRA 转 NV12（等比缩放填黑）→ Media Foundation H.265 / H.264 编码。
+/// 硬件编码优先；所选格式为 H.264 且没有可用的硬件编码器时改用系统自带的软件编码器（帧率不超过 30fps、尺寸不超过 1920×1080），
+/// 本次共享之后都用软件编码。H.265 没有硬件编码器时共享失败并提示。
 /// <list type="bullet">
 ///   <item>观看端改码率：先经 ICodecAPI 实时设置（<see cref="MfVideoEncoder.TrySetBitrate"/>），编码器不支持时按新码率重建；之后强制关键帧。不断开观众、不算故障。</item>
 ///   <item>关键帧请求（新观众、pli）：<see cref="RequestKeyFrame"/> 只置标志，由采集循环处理；画面静止（DXGI 不出新帧）时重新编码上一帧，让关键帧立即产生。</item>
@@ -21,10 +22,13 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
     /// <summary>编码器故障的重建次数上限。</summary>
     private const int MaxEncoderFaults = 3;
 
-    private string EncoderFaultMessage => $"{VideoCodecs.DisplayName(_options.Codec)} 硬件编码器多次出错，已停止共享。";
+    private string EncoderFaultMessage =>
+        $"{VideoCodecs.DisplayName(_options.Codec)} {(_software ? "软件" : "硬件")}编码器多次出错，已停止共享。";
 
     private readonly VideoStreamOptions _options;
     private volatile MfVideoEncoder? _encoder;
+    // 已回退到软件编码（H.264 没有可用的硬件编码器）：本次共享之后不再尝试硬件
+    private bool _software;
     private int _keyFrameRequested;
     private int _bitrateUpdates;
     private int _encoderRebuilds;
@@ -34,7 +38,8 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
         _options = options;
     }
 
-    public VideoEncoderInfo? CurrentEncoder => _encoder is { } e ? new VideoEncoderInfo(e.Width, e.Height, e.Name, e.Codec) : null;
+    public VideoEncoderInfo? CurrentEncoder =>
+        _encoder is { } e ? new VideoEncoderInfo(e.Width, e.Height, e.Name, e.Codec, e.IsSoftware, e.Fps) : null;
 
     /// <summary>经 ICodecAPI 实时改码率成功的次数（诊断用）。</summary>
     public int BitrateUpdates => Volatile.Read(ref _bitrateUpdates);
@@ -49,12 +54,17 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
     {
         if (ct.IsCancellationRequested) return VideoStreamResult.Stopped;
 
-        // 没有所选格式的硬件编码器就不必建采集：直接提示
+        // 没有所选格式的硬件编码器就不必建采集：直接提示（H.264 可回退到软件编码，继续）
         var codec = _options.Codec;
+        bool softwareAllowed = codec == VideoCodecs.SoftwareCodec;
         var encoders = MfVideoEncoder.EnumerateHardwareEncoders(codec);
         if (encoders.Count == 0)
         {
-            return VideoStreamResult.Unavailable(WindowsMediaCapabilities.EncoderUnavailableMessage(codec, codec == VideoCodec.H264 ? WindowsMediaCapabilities.NoH264EncoderReason : WindowsMediaCapabilities.NoEncoderReason));
+            if (!softwareAllowed)
+            {
+                return VideoStreamResult.Unavailable(WindowsMediaCapabilities.EncoderUnavailableMessage(codec, WindowsMediaCapabilities.NoEncoderReason));
+            }
+            _software = true;
         }
 
         var device = CreateCaptureDevice();
@@ -67,6 +77,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
         using var timerResolution = new TimerResolutionHold(1);
 
         var target = _options.Target;
+        // 实际编码帧率：软件编码不超过 30fps（随编码器更新）
         int fps = _options.Fps;
         IScreenCapturer? capturer = null;
         ID3D11Texture2D? staging = null;
@@ -82,7 +93,8 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
         bool RebuildEncoder(bool broadcast, bool keepOldOnFailure = false)
         {
             var old = encoder;
-            var created = CreateEncoder(host, targetW, targetH);
+            // 旧编码器还在时先不回退软件：硬件建不出来可能只是编码会话不够，释放旧的再试（这次才允许回退）
+            var created = CreateEncoder(host, targetW, targetH, allowSoftware: old is null || _software);
             if (created is null && old is not null)
             {
                 if (keepOldOnFailure) return true;
@@ -90,7 +102,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
                 _encoder = null;
                 old.Dispose();
                 old = null;
-                created = CreateEncoder(host, targetW, targetH);
+                created = CreateEncoder(host, targetW, targetH, allowSoftware: true);
             }
             if (created is null)
             {
@@ -101,9 +113,10 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
             old?.Dispose();
             encoder = created;
             _encoder = created;
-            bool sizeChanged = created.Width != dstW || created.Height != dstH;
+            bool sizeChanged = created.Width != dstW || created.Height != dstH || created.Fps != fps;
             dstW = created.Width;
             dstH = created.Height;
+            fps = created.Fps;
             host.UpdateGeometry(srcW, srcH, dstW, dstH);
             ColorConvert.FillNv12Black(created.Nv12Buffer, dstW, dstH);
             if (sizeChanged && broadcast) host.BroadcastVideoConfig(dstW, dstH, fps);
@@ -146,15 +159,14 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
             int encoderFaults = 0;
             if (!RebuildEncoder(broadcast: false))
             {
-                unavailable = WindowsMediaCapabilities.EncoderUnavailableMessage(codec, string.Format(codec == VideoCodec.H264 ? WindowsMediaCapabilities.H264EncoderInitFailedReason : WindowsMediaCapabilities.EncoderInitFailedReason, encoders[0]));
+                unavailable = softwareAllowed
+                    ? VideoEncoderPolicy.NoEncoderMessageFor(codec)
+                    : WindowsMediaCapabilities.EncoderUnavailableMessage(codec, string.Format(WindowsMediaCapabilities.EncoderInitFailedReason, encoders[0]));
                 return VideoStreamResult.Unavailable(unavailable);
             }
 
             staging = CreateStagingTexture(device, srcW, srcH);
             bool hasCapturedFrame = false;
-
-            int frameIntervalMs = Math.Max(10, 1000 / Math.Max(1, fps));
-            long frameDurationHns = 10_000_000L / Math.Max(1, fps);
             long ptsHns = 0;
 
             while (!ct.IsCancellationRequested)
@@ -166,6 +178,8 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
                 }
 
                 var startTick = Environment.TickCount64;
+                int frameIntervalMs = Math.Max(10, 1000 / Math.Max(1, fps));
+                long frameDurationHns = 10_000_000L / Math.Max(1, fps);
                 if (!host.HasViewers)
                 {
                     timerResolution.Set(false);
@@ -351,18 +365,31 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
             CPUAccessFlags = CpuAccessFlags.Read
         });
 
-    /// <summary>按当前码率创建所选格式（H.265 / H.264）的硬件编码器（尺寸被拒绝时按 <see cref="VideoEncoderPolicy.FallbackSize"/> 再试）；没有可用的返回 null。</summary>
-    private MfVideoEncoder? CreateEncoder(IVideoStreamHost host, int dstW, int dstH)
+    /// <summary>
+    /// 按当前码率创建所选格式（H.265 / H.264）的编码器：先试硬件编码器（尺寸被拒绝时按 <see cref="VideoEncoderPolicy.FallbackSize"/> 再试）；
+    /// H.264 的硬件编码器都不可用时改用软件编码器（尺寸 / 帧率按 <see cref="VideoCodecs.SoftwareSize"/> / <see cref="VideoCodecs.SoftwareFps"/> 限制），
+    /// 之后本次共享一直用软件编码。没有可用的返回 null。
+    /// </summary>
+    private MfVideoEncoder? CreateEncoder(IVideoStreamHost host, int dstW, int dstH, bool allowSoftware)
     {
         void OnOutput(byte[] data, long ptsHns) => host.OnEncodedFrame(data, ptsHns / 10);
 
         int bitrate = CurrentBitrate(host);
-        var encoder = MfVideoEncoder.TryCreate(dstW, dstH, _options.Fps, bitrate, OnOutput, _options.Codec);
-        if (encoder is null && VideoEncoderPolicy.NeedsFallback(dstW, dstH))
+        MfVideoEncoder? encoder = null;
+        if (!_software)
         {
-            var (fbW, fbH) = VideoEncoderPolicy.FallbackSize(dstW, dstH);
-            encoder = MfVideoEncoder.TryCreate(fbW, fbH, _options.Fps, bitrate, OnOutput, _options.Codec);
+            encoder = MfVideoEncoder.TryCreate(dstW, dstH, _options.Fps, bitrate, OnOutput, _options.Codec);
+            if (encoder is null && VideoEncoderPolicy.NeedsFallback(dstW, dstH))
+            {
+                var (fbW, fbH) = VideoEncoderPolicy.FallbackSize(dstW, dstH);
+                encoder = MfVideoEncoder.TryCreate(fbW, fbH, _options.Fps, bitrate, OnOutput, _options.Codec);
+            }
+            if (encoder is not null || !allowSoftware || _options.Codec != VideoCodecs.SoftwareCodec) return encoder;
         }
+
+        var (swW, swH) = VideoCodecs.SoftwareSize(dstW, dstH);
+        encoder = MfVideoEncoder.TryCreateSoftware(swW, swH, VideoCodecs.SoftwareFps(_options.Fps), bitrate, OnOutput);
+        if (encoder is not null) _software = true;
         return encoder;
     }
 

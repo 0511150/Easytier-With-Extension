@@ -683,25 +683,28 @@ public sealed partial class DeclarativePluginRenderer
 
             if (_menu is not null)
             {
+                // 菜单按钮：直接显示当前选择（如“新分享默认给：所有人 ⌄”），没有勾选项时退回 “⋯”
                 MenuButton = new Button
                 {
-                    Width = 46,
-                    Height = 28,
-                    MinWidth = 0,
-                    Padding = new Thickness(0),
-                    CornerRadius = new CornerRadius(14),
-                    Background = Brush(Color.FromArgb(255, 30, 30, 34)),
+                    Height = 34,
+                    MinWidth = 46,
+                    Padding = new Thickness(16, 0, 14, 0),
+                    CornerRadius = new CornerRadius(17),
+                    Background = Brush(Color.FromArgb(255, 34, 34, 40)),
                     BorderBrush = Brush(ControlBorder),
                     BorderThickness = new Thickness(1),
-                    Foreground = Brush(TextBody),
+                    Foreground = Brush(TextTitle),
+                    FontSize = 13.5,
+                    FontWeight = FontWeight.SemiBold,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Bottom,
                     HorizontalContentAlignment = HorizontalAlignment.Center,
                     VerticalContentAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 0, 0, -14)
+                    Margin = new Thickness(0, 0, 0, -17),
+                    Cursor = new Cursor(StandardCursorType.Hand)
                 };
-                MenuButton.Content = UiIcons.CreateFollowingForeground(UiIconNames.More, 18, MenuButton);
-                ToolTip.SetTip(MenuButton, string.IsNullOrWhiteSpace(item.Placeholder) ? "更多设置" : item.Placeholder);
+                _menuFallbackTip = string.IsNullOrWhiteSpace(item.Placeholder) ? "更多设置" : item.Placeholder;
+                UpdateMenuButton();
                 var menuBtn = MenuButton;
                 MenuButton.Click += (_, _) =>
                 {
@@ -717,7 +720,7 @@ public sealed partial class DeclarativePluginRenderer
                     }
                     if (menu.Items.Count > 0) menu.Open(menuBtn);
                 };
-                var grid = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+                var grid = new Grid { Margin = new Thickness(0, 0, 0, 17) };
                 grid.Children.Add(Zone);
                 grid.Children.Add(MenuButton);
                 Root = grid;
@@ -744,9 +747,39 @@ public sealed partial class DeclarativePluginRenderer
                 _subtitle.IsVisible = _subtitle.Text.Length > 0;
             }
             if (v.TryGetProperty("disabled", out var d)) _disabled = d.ValueKind == JsonValueKind.True;
-            if (v.TryGetProperty("menu", out var m) && m.ValueKind == JsonValueKind.Array) _menu = m.Clone();
+            if (v.TryGetProperty("menu", out var m) && m.ValueKind == JsonValueKind.Array)
+            {
+                _menu = m.Clone();
+                UpdateMenuButton();
+            }
             Refresh();
         }
+
+        private string _menuFallbackTip = "更多设置";
+
+        /// <summary>菜单按钮的内容：菜单有勾选项时为“标题：当前项 ⌄”，否则为 “⋯” 图标。</summary>
+        private void UpdateMenuButton()
+        {
+            if (MenuButton is not { } btn) return;
+            if (ScreenLayoutView.MenuSummary(_menu) is { } summary)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+                row.Children.Add(new TextBlock { Text = summary, VerticalAlignment = VerticalAlignment.Center });
+                row.Children.Add(new TextBlock { Text = "⌄", FontSize = 14, Margin = new Thickness(0, -6, 0, 0), Foreground = Brush(TextSecondary), VerticalAlignment = VerticalAlignment.Center });
+                btn.Content = row;
+                btn.Padding = new Thickness(16, 0, 14, 0);
+                ToolTip.SetTip(btn, null);
+            }
+            else
+            {
+                btn.Content = UiIcons.CreateFollowingForeground(UiIconNames.More, 18, btn);
+                btn.Padding = new Thickness(0);
+                ToolTip.SetTip(btn, _menuFallbackTip);
+            }
+        }
+
+        internal string? MenuButtonText =>
+            MenuButton?.Content is StackPanel { Children: [TextBlock t, ..] } ? t.Text : null;
 
         private void OnDragOver(object? sender, DragEventArgs e)
         {

@@ -458,6 +458,30 @@ internal sealed class ScreenLayoutView
     /// 把插件给的菜单项转成 Avalonia 控件：<c>{ separator: true }</c> 为分隔线；带 <c>items</c> 的为子菜单；
     /// <c>checked</c> 显示勾选；<c>disabled</c> 或缺少 id 的项不可点（用作标题行）。
     /// </summary>
+    private static readonly Color MenuHeaderColor = Color.FromArgb(255, 176, 181, 192);
+
+    /// <summary>
+    /// 菜单的一行摘要（用作菜单按钮的文字）：标题行 + 当前勾选的项，如“新分享默认给：所有人”；
+    /// 没有勾选项时返回 null。
+    /// </summary>
+    internal static string? MenuSummary(JsonElement? items)
+    {
+        if (items is not { ValueKind: JsonValueKind.Array } arr) return null;
+        string? header = null, chosen = null;
+        foreach (var e in arr.EnumerateArray())
+        {
+            if (e.ValueKind != JsonValueKind.Object) continue;
+            string? label = e.TryGetProperty("label", out var l) && l.ValueKind == JsonValueKind.String ? l.GetString() : null;
+            if (string.IsNullOrWhiteSpace(label)) continue;
+            bool hasId = e.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String;
+            if (!hasId && header is null && chosen is null) header = label.Trim();
+            if (hasId && chosen is null && e.TryGetProperty("checked", out var c) && c.ValueKind == JsonValueKind.True)
+                chosen = label.Trim().TrimEnd('…', '.', '。').Trim();
+        }
+        if (chosen is null) return null;
+        return header is null ? chosen : $"{header.TrimEnd('：', ':')}：{chosen}";
+    }
+
     internal static List<Control> BuildMenuItems(JsonElement items, Action<string> onClick, int depth = 0)
     {
         var result = new List<Control>();
@@ -489,6 +513,11 @@ internal sealed class ScreenLayoutView
             else if (id is null || disabled)
             {
                 mi.IsEnabled = false;
+                if (id is null)
+                {
+                    // 标题行（如“新分享默认给”）：不可点，但文字保持清晰，不用禁用时的暗灰色
+                    mi.Header = new TextBlock { Text = label, FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = new SolidColorBrush(MenuHeaderColor) };
+                }
             }
             else
             {

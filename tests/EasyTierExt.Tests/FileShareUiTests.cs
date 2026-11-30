@@ -55,23 +55,40 @@ public sealed class FileShareUiTests
         var page = FileShareUi.BuildPage(Model());
         var json = JsonSerializer.Serialize(page);
         var back = JsonSerializer.Deserialize<UiPageSchema>(json)!;
-        Assert.Equal(["header", "share", "incoming"], back.Sections.Select(s => s.Id));
+        // 分享和接收合在一张“文件”卡片里
+        Assert.Equal(["header", "files"], back.Sections.Select(s => s.Id));
         Assert.Equal("header", back.Sections[0].Layout);
-        Assert.Equal(UiIconNames.Upload, back.Sections[1].Icon);
-        Assert.Equal("btn_add", Assert.Single(back.Sections[1].HeaderItems!).Key);
-        Assert.Equal(["drop_zone", "file_list"], back.Sections[1].Items.Select(i => i.Type));
-        Assert.Equal(["pending_badge", "btn_refresh", "btn_download_all"], back.Sections[2].HeaderItems!.Select(i => i.Key));
-        var path = back.Sections[2].Items.Single(i => i.Type == "path");
+        Assert.Equal(UiIconNames.Folder, back.Sections[1].Icon);
+        Assert.Equal(["pending_badge", "btn_refresh", "btn_download_all", "btn_add"], back.Sections[1].HeaderItems!.Select(i => i.Key));
+        Assert.Equal(["drop_zone", "file_list", "path"], back.Sections[1].Items.Select(i => i.Type));
+        // 主程序不支持 visibility 时拖放区一直显示
+        Assert.Null(back.Sections[1].Items[0].Hidden);
+        Assert.Equal("新分享默认给：指定设备", back.Sections[1].Items[0].Placeholder);
+        var path = back.Sections[1].Items.Single(i => i.Type == "path");
         Assert.Equal(["change", "open_dir"], path.RowActions!.Select(a => a.Id));
         Assert.Equal(UiItemStyles.Link, path.RowActions![0].Style);
         Assert.Equal(UiIconNames.External, path.RowActions![1].Icon);
     }
 
     [Fact]
+    public void BuildPage_DropZoneHiddenUntilShareButton()
+    {
+        var closed = FileShareUi.BuildPage(Model() with { CanToggleDrop = true, DropOpen = false });
+        var files = closed.Sections.Single(s => s.Id == "files");
+        Assert.True(files.Items.Single(i => i.Key == "drop").Hidden);
+        Assert.Equal("分享文件", files.HeaderItems!.Single(i => i.Key == "btn_add").Label);
+
+        var open = FileShareUi.BuildPage(Model() with { CanToggleDrop = true, DropOpen = true });
+        files = open.Sections.Single(s => s.Id == "files");
+        Assert.False(files.Items.Single(i => i.Key == "drop").Hidden);
+        Assert.Equal("收起", files.HeaderItems!.Single(i => i.Key == "btn_add").Label);
+    }
+
+    [Fact]
     public void BuildPage_SettingsAndEditSections_AndNoOpenDirWithoutOpenPath()
     {
         var page = FileShareUi.BuildPage(Model() with { ShowSettings = true, PendingShareCount = 3, EditingName = "a.zip", CanOpenPath = false });
-        Assert.Equal(["header", "share", "settings", "edit", "incoming"], page.Sections.Select(s => s.Id));
+        Assert.Equal(["header", "settings", "edit", "files"], page.Sections.Select(s => s.Id));
         var settings = page.Sections.Single(s => s.Id == "settings");
         Assert.Contains(settings.Items, i => i.Key == "new_devices" && i.Type == "checklist");
         Assert.Equal("分享 3 个文件", settings.Items.Single(i => i.Key == "btn_settings_done").Label);
@@ -99,7 +116,7 @@ public sealed class FileShareUiTests
             state == IncomingState.Running ? 42 : null, hasPart: state == IncomingState.Partial, canOpenPath: true));
         Assert.Equal("p|f", row.GetProperty("id").GetString());
         Assert.Equal(UiIconNames.Archive, row.GetProperty("icon").GetString());
-        Assert.Equal("128 MB · DESKTOP-PC", row.GetProperty("subtitle").GetString());
+        Assert.Equal("128 MB · 来自 DESKTOP-PC", row.GetProperty("subtitle").GetString());
         Assert.Equal(status, row.GetProperty("status").GetProperty("text").GetString());
         var actions = row.GetProperty("actions").EnumerateArray().Select(a => a.GetProperty("id").GetString()).ToList();
         if (action is null) Assert.Empty(actions);
@@ -136,7 +153,7 @@ public sealed class FileShareUiTests
     {
         var row = JsonSerializer.SerializeToElement(FileShareUi.ShareRow("s1", "照片.jpg", "2 MB", "所有人", "LAPTOP", online: true, hashed: true, hashing: false, canOpenPath: true));
         Assert.Equal(UiIconNames.Image, row.GetProperty("icon").GetString());
-        Assert.Equal("2 MB · 所有人 · 已下载：LAPTOP", row.GetProperty("subtitle").GetString());
+        Assert.Equal("2 MB · 我分享给 所有人 · 已下载：LAPTOP", row.GetProperty("subtitle").GetString());
         Assert.Equal("在线", row.GetProperty("status").GetProperty("text").GetString());
         var ids = row.GetProperty("menu").EnumerateArray().Select(m => m.TryGetProperty("id", out var id) ? id.GetString() : "-").ToList();
         Assert.Equal(["edit", "reveal", "-", "remove"], ids);

@@ -39,15 +39,26 @@ public sealed record FileSharePageModel(
     bool EditAll,
     IReadOnlyList<string> EditIds,
     bool CanOpenPath,
-    string DownloadDirectory);
+    string DownloadDirectory,
+    bool CanToggleDrop = false,
+    bool DropOpen = false);
 
 /// <summary>
 /// 文件分享页面的新布局（主程序声明 section_header / file_list / drop_zone / path_bar 界面能力与 pick_files / pick_folder 时启用）：
-/// 页面标题行 → “我分享的文件”（拖放区 + 文件列表）→ 分享设置 / 修改分享对象 → “接收文件”（文件列表 + 保存位置）。
+/// 页面标题行 → 分享设置 / 修改分享对象 → “文件”卡片（拖放区 + 分享和接收合在一起的文件列表 + 保存位置）。
+/// 拖放区平时收起，点“分享文件”展开（主程序支持 visibility 时；否则一直显示，按钮直接打开选择框）。
 /// 不支持这些能力的旧主程序继续使用原来的表格布局（见 Program.BuildLegacySchema）。
 /// </summary>
 public static class FileShareUi
 {
+    /// <summary>合并列表里“我分享的文件”行 id 的前缀。</summary>
+    public const string SharePrefix = "s:";
+    /// <summary>合并列表里“接收的文件”行 id 的前缀。</summary>
+    public const string IncomingPrefix = "r:";
+
+    /// <summary>“分享文件”按钮的文字：拖放区展开时为“收起”。</summary>
+    public static string AddButtonLabel(bool dropOpen) => dropOpen ? "收起" : "分享文件";
+
     /// <summary>新布局需要的全部能力。</summary>
     public static bool Supported(Func<string, bool> hasUiFeature, Func<string, bool> hasHostFeature) =>
         hasHostFeature(HostFeatures.PickFiles) && hasHostFeature(HostFeatures.PickFolder) &&
@@ -84,22 +95,6 @@ public static class FileShareUi
                     new UiItem { Key = "net_status", Type = "status", Icon = UiIconNames.CheckCircle, Severity = "success", Value = J("在线网络：0") },
                     new UiItem { Key = "device_name", Type = "status", Column = "right", Value = J(string.Empty) },
                     new UiItem { Key = "notice", Type = "alert", Severity = "info", Value = J(new { message = string.Empty, visible = false }) }
-                ]
-            },
-            new()
-            {
-                Id = "share",
-                Title = "我分享的文件",
-                Icon = UiIconNames.Upload,
-                HeaderItems = [new UiItem { Key = "btn_add", Type = "button", Label = "分享文件", Icon = UiIconNames.Plus, Style = UiItemStyles.Accent }],
-                Items =
-                [
-                    new UiItem
-                    {
-                        Key = "drop", Type = "drop_zone", Label = "将文件拖到这里，或点击选择文件",
-                        Placeholder = "分享设置", Menu = SettingsMenu(m.NewAllDevices)
-                    },
-                    new UiItem { Key = "shares", Type = "file_list", Value = J(Array.Empty<object>()) }
                 ]
             }
         };
@@ -151,21 +146,32 @@ public static class FileShareUi
         if (m.CanOpenPath) dirActions.Add(new UiRowAction { Id = "open_dir", Label = "打开目录", Icon = UiIconNames.External });
         sections.Add(new UiSection
         {
-            Id = "incoming",
-            Title = "接收文件",
-            Icon = UiIconNames.Download,
+            Id = "files",
+            Title = "文件",
+            Icon = UiIconNames.Folder,
             HeaderItems =
             [
                 new UiItem { Key = "pending_badge", Type = "badge", Severity = "info", Value = J(new { text = "0 个待下载", visible = false }) },
                 new UiItem { Key = "btn_refresh", Type = "icon_button", Label = "刷新", Icon = UiIconNames.Refresh },
-                new UiItem { Key = "btn_download_all", Type = "button", Label = "全部下载", Style = UiItemStyles.Accent }
+                new UiItem { Key = "btn_download_all", Type = "button", Label = "全部下载" },
+                new UiItem
+                {
+                    Key = "btn_add", Type = "button", Label = m.CanToggleDrop ? AddButtonLabel(m.DropOpen) : "分享文件",
+                    Icon = UiIconNames.Plus, Style = UiItemStyles.Accent
+                }
             ],
             Items =
             [
                 new UiItem
                 {
-                    Key = "incoming", Type = "file_list",
-                    Placeholder = "暂时没有分享给你的文件（对方也需要安装并启用本插件）",
+                    Key = "drop", Type = "drop_zone", Label = "将文件拖到这里，或点击选择文件",
+                    Placeholder = AudienceSummary(m.NewAllDevices), Menu = SettingsMenu(m.NewAllDevices),
+                    Hidden = m.CanToggleDrop ? !m.DropOpen : null
+                },
+                new UiItem
+                {
+                    Key = "files", Type = "file_list",
+                    Placeholder = "暂无文件：点“分享文件”分享给别人，别人分享给你的也显示在这里（对方也需要安装本插件）",
                     Value = J(Array.Empty<object>())
                 },
                 new UiItem { Key = "dl_dir", Type = "path", Label = "保存至", Value = J(m.DownloadDirectory), RowActions = dirActions }
@@ -175,7 +181,10 @@ public static class FileShareUi
         return new UiPageSchema { Sections = sections };
     }
 
-    /// <summary>拖放区“⋯”菜单：新分享的默认对象。</summary>
+    /// <summary>拖放区菜单按钮的文字（2.0.5 起的主程序直接显示在按钮上，旧主程序作为提示）。</summary>
+    public static string AudienceSummary(bool allDevices) => allDevices ? "新分享默认给：所有人" : "新分享默认给：指定设备";
+
+    /// <summary>拖放区菜单：新分享的默认对象。</summary>
     public static JsonElement SettingsMenu(bool allDevices) => J(new object[]
     {
         new { label = "新分享默认给", disabled = true },
@@ -205,7 +214,7 @@ public static class FileShareUi
         if (canOpenPath && online) menu.Add(new { id = "reveal", label = "在文件夹中显示" });
         menu.Add(new { separator = true });
         menu.Add(new { id = "remove", label = "取消分享" });
-        string subtitle = $"{size} · {audience}";
+        string subtitle = $"{size} · 我分享给 {audience}";
         if (!string.IsNullOrEmpty(downloads)) subtitle += $" · 已下载：{downloads}";
         return new Dictionary<string, object?>
         {
@@ -274,7 +283,7 @@ public static class FileShareUi
             ["id"] = id,
             ["icon"] = UiFileKinds.ForFileName(name),
             ["title"] = name,
-            ["subtitle"] = $"{size} · {sharer}",
+            ["subtitle"] = $"{size} · 来自 {sharer}",
             ["status"] = status,
             ["progress"] = shownProgress,
             ["actions"] = actions,

@@ -16,5 +16,16 @@
   </Application.Resources>
   <Application.Styles>
     <FluentTheme />
+    <!-- 弹出菜单（右键菜单、⋯ 菜单）：字号与行高加大，便于看清和点击 -->
+    <Style Selector="ContextMenu">
+      <Setter Property="MinWidth" Value="200" />
+      <Setter Property="Padding" Value="6" />
+      <Setter Property="CornerRadius" Value="10" />
+    </Style>
+    <Style Selector="ContextMenu MenuItem">
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="MinHeight" Value="38" />
+      <Setter Property="Padding" Value="14,9" />
+    </Style>
   </Application.Styles>
 </Application>

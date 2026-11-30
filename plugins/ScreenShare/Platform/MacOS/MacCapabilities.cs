@@ -1,12 +1,12 @@
 // ============================================================================================
 // macOS 能力描述：探测结果（MacCapabilityInputs，由 MacScreenSharePlatform 收集）→ ScreenShareCapabilities（纯函数，便于测试）。
 //   - 共享屏幕：需要 ffmpeg（含 avfoundation）、H.265 / H.264 硬件编码（hevc_videotoolbox / h264_videotoolbox，-allow_sw 0，后台试编码确认，H.265 优先）、
-//     CoreGraphics、至少一块显示器、屏幕录制（macOS 15 起为“屏幕与系统录音”）权限。没有软件编码。
+//     CoreGraphics、至少一块显示器、屏幕录制（macOS 15 起为“屏幕与系统录音”）权限。H.264 硬件编码不可用时回退到 libx264 / libopenh264 软件编码。
 //   - 程序窗口：首版不支持（界面只显示“屏幕”页签）。
 //   - 系统声音：macOS 没有系统回环采集，只有装了 BlackHole 等虚拟声卡时才可用。
 //   - 被远控：需要能共享屏幕，且已授予“辅助功能”权限。
 //   - 观看：只用 H.265 硬件解码——ffmpeg 有 hevc 解码器与 VideoToolbox 硬件加速、VTIsHardwareDecodeSupported('hvc1') 为真
-//     （无法查询时只认 Apple 芯片），且强制硬件帧的试解码没有失败。不需要任何权限，没有软件解码。
+//     （无法查询时只认 Apple 芯片），且强制硬件帧的试解码没有失败。不需要任何权限。H.264 硬件解码不可用时回退到 ffmpeg 软件解码。
 //   - 后台实测（试编码 / 试解码）还没结束时暂按静态条件判断，开始共享 / 观看时再以实测为准。
 // 顶部提示（Notices）按“ffmpeg → ffmpeg 组件 / 系统框架 → 屏幕录制 → 辅助功能”的顺序列出需要用户处理的问题；
 // 本机硬件不支持 H.265 编解码时不另加提示（设置页“本机能力”已分别说明能否共享 / 观看）。
@@ -113,13 +113,22 @@ public sealed record MacCapabilityInputs
     /// <summary>能用 H.264 硬件解码。</summary>
     public bool CanDecodeH264Hardware => H264DecoderProblem is null;
 
-    /// <summary>本机能硬件编码的格式（按 <see cref="VideoCodecs.Preference"/> 排序）。</summary>
-    public IReadOnlyList<VideoCodec> EncodeCodecs =>
-        [.. VideoCodecs.Preference.Where(c => c == VideoCodec.H264 ? CanEncodeH264Hardware : CanEncodeHevcHardware)];
+    /// <summary>ffmpeg 编译了 H.264 软件编码器（libx264 或 libopenh264），没有 H.264 硬件编码器时用它。</summary>
+    public bool HasSoftwareH264Encoder { get; init; }
 
-    /// <summary>本机能硬件解码的格式（按 <see cref="VideoCodecs.Preference"/> 排序）。</summary>
+    /// <summary>H.264 只能软件编码：硬件编码不可用，但 ffmpeg 有 libx264 / libopenh264。</summary>
+    public bool EncodesH264InSoftware => !CanEncodeH264Hardware && HasSoftwareH264Encoder;
+
+    /// <summary>H.264 只能软件解码：硬件解码不可用，但 ffmpeg 有 h264 解码器。</summary>
+    public bool DecodesH264InSoftware => !CanDecodeH264Hardware && HasH264Decoder;
+
+    /// <summary>本机能编码的格式（硬件，或 H.264 的软件回退；按 <see cref="VideoCodecs.Preference"/> 排序）。</summary>
+    public IReadOnlyList<VideoCodec> EncodeCodecs =>
+        [.. VideoCodecs.Preference.Where(c => c == VideoCodec.H264 ? CanEncodeH264Hardware || HasSoftwareH264Encoder : CanEncodeHevcHardware)];
+
+    /// <summary>本机能解码的格式（硬件，或 H.264 的软件回退；按 <see cref="VideoCodecs.Preference"/> 排序）。</summary>
     public IReadOnlyList<VideoCodec> DecodeCodecs =>
-        [.. VideoCodecs.Preference.Where(c => c == VideoCodec.H264 ? CanDecodeH264Hardware : CanDecodeHevcHardware)];
+        [.. VideoCodecs.Preference.Where(c => c == VideoCodec.H264 ? CanDecodeH264Hardware || HasH264Decoder : CanDecodeHevcHardware)];
 }
 
 /// <summary>macOS 能力描述（纯函数）。</summary>
@@ -229,14 +238,14 @@ public static class MacCapabilities
             }
         }
 
-        // 只有 H.264 可用时说明会改用 H.264（画质略低于 H.265）
+        // 只有 H.264 可用时说明会改用 H.264（画质略低于 H.265）；只能软件编解码时说明 CPU 占用较高
         if (canShareScreen && inputs.IsMacOS && encodeCodecs is [VideoCodec.H264])
         {
-            AddNotice(MacHints.H264ShareNotice);
+            AddNotice(inputs.EncodesH264InSoftware ? MacHints.SoftwareShareNotice : MacHints.H264ShareNotice);
         }
         if (viewHint is null && inputs.IsMacOS && decodeCodecs is [VideoCodec.H264])
         {
-            AddNotice(MacHints.H264ViewNotice);
+            AddNotice(inputs.DecodesH264InSoftware ? MacHints.SoftwareViewNotice : MacHints.H264ViewNotice);
         }
 
         return new ScreenShareCapabilities
@@ -253,7 +262,9 @@ public static class MacCapabilities
             ViewHint = viewHint,
             Notices = notices,
             EncodeCodecs = canShareScreen ? encodeCodecs : [],
-            DecodeCodecs = viewHint is null ? decodeCodecs : []
+            DecodeCodecs = viewHint is null ? decodeCodecs : [],
+            SoftwareEncodeCodecs = canShareScreen && inputs.EncodesH264InSoftware ? [VideoCodec.H264] : [],
+            SoftwareDecodeCodecs = viewHint is null && inputs.DecodesH264InSoftware ? [VideoCodec.H264] : []
         };
     }
 }

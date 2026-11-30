@@ -35,6 +35,9 @@ internal static class MfNative
     public static readonly Guid MFT_CATEGORY_VIDEO_DECODER = new("D6C02D4B-6833-45B4-971A-05A4B04BAB91");
     public static readonly Guid CLSID_MSH265DecoderMFT = new("420A51A3-D605-430C-B4FC-45274FA6C562");
     public static readonly Guid CLSID_CMSH264DecoderMFT = new("62CE7E72-4C71-4D20-B15D-452831A87D9D");
+    /// <summary>系统自带的 Microsoft H.264 编码器（软件，msmpeg2venc.dll，同步 MFT）。</summary>
+    public static readonly Guid CLSID_MSH264EncoderMFT = new("6CA50344-051A-4DED-9779-A43305165E35");
+    public static readonly Guid MF_MT_DEFAULT_STRIDE = new("644B4E48-1E02-4516-B0EB-C01CA9D49AC6");
     public static readonly Guid MFVideoFormat_H264 = new("34363248-0000-0010-8000-00AA00389B71");
 
     public static readonly Guid MFMediaType_Video = new("73646976-0000-0010-8000-00AA00389B71");
@@ -587,8 +590,9 @@ internal static class MfNative
 }
 
 /// <summary>
-/// Media Foundation H.265 / H.264 硬件编码器：只枚举显卡驱动提供的硬件 MFT（NVENC / Quick Sync / AMF 等），没有软件编码。
-/// 硬件编码器是异步 MFT，由事件线程驱动（个别同步实现也兼容），输出通过构造时的回调送出。
+/// Media Foundation H.265 / H.264 编码器：<see cref="TryCreate"/> 只枚举显卡驱动提供的硬件 MFT（NVENC / Quick Sync / AMF 等）；
+/// 没有可用的 H.264 硬件编码器时调用方改用 <see cref="TryCreateSoftware"/>（系统自带的 Microsoft H.264 编码器，CPU 编码）。
+/// 硬件编码器是异步 MFT，由事件线程驱动（同步实现与软件编码器走同步分支），输出通过构造时的回调送出。
 /// 运行中可用 <see cref="TrySetBitrate"/> 经 ICodecAPI 实时改码率，用 <see cref="RequestKeyFrame"/> 强制关键帧。
 /// </summary>
 public sealed class MfVideoEncoder : IDisposable
@@ -614,7 +618,7 @@ public sealed class MfVideoEncoder : IDisposable
     /// <summary>H.264 输出的 eAVEncH264VProfile_Main（High 被拒绝时回退）。</summary>
     public const uint H264ProfileMain = 77;
 
-    private readonly MfNative.IMFActivate _activate;
+    private readonly MfNative.IMFActivate? _activate;
     private readonly MfNative.IMFTransform _mft;
     private readonly MfNative.ICodecAPI? _codecApi;
     private readonly bool _async;
@@ -651,8 +655,17 @@ public sealed class MfVideoEncoder : IDisposable
     /// <summary>本编码器的格式。</summary>
     public VideoCodec Codec { get; }
 
-    /// <summary>如“H.265 硬件编码”。</summary>
-    public string Description => VideoCodecs.EncoderDescriptionOf(Codec);
+    /// <summary>软件编码器（Microsoft H.264 编码器，见 <see cref="TryCreateSoftware"/>）。</summary>
+    public bool IsSoftware { get; }
+
+    /// <summary>编码帧率（创建时给出；软件编码由调用方限制在 30fps 以内）。</summary>
+    public int Fps { get; }
+
+    /// <summary>如“H.265 硬件编码”或“H.264 软件编码（CPU 占用较高）”。</summary>
+    public string Description => VideoCodecs.EncoderDescriptionOf(Codec, IsSoftware);
+
+    /// <summary>软件编码器的名称（诊断用）。</summary>
+    public const string SoftwareEncoderName = "Microsoft H264 Encoder MFT";
 
     /// <summary>枚举本机指定格式（默认 H.265）的硬件编码器 MFT（不激活），返回友好名称；没有时为空。不抛异常。</summary>
     public static IReadOnlyList<string> EnumerateHardwareEncoders(VideoCodec codec = VideoCodec.Hevc)
@@ -680,20 +693,53 @@ public sealed class MfVideoEncoder : IDisposable
         MfNative.EnsureInitialized();
         return MfNative.EnumerateAndActivate(
             Category, EnumFlags, InputSubtype, OutputSubtypeOf(codec),
-            (activate, mft) => new MfVideoEncoder(activate, mft, width, height, fps, bitrateMbps, onOutput, codec));
+            (activate, mft) => new MfVideoEncoder(activate, mft, width, height, fps, bitrateMbps, onOutput, codec, software: false));
+    }
+
+    /// <summary>
+    /// 创建 H.264 软件编码器（系统自带的 Microsoft H.264 编码器，同步 MFT、NV12 输入）；不可用或配置失败时返回 null。
+    /// 只在没有可用的 H.264 硬件编码器时使用；帧率与尺寸由调用方按 <see cref="VideoCodecs.SoftwareFps"/> / <see cref="VideoCodecs.SoftwareSize"/> 限制。
+    /// </summary>
+    public static MfVideoEncoder? TryCreateSoftware(int width, int height, int fps, int bitrateMbps, Action<byte[], long> onOutput)
+    {
+        try
+        {
+            MfNative.EnsureInitialized();
+            var clsid = MfNative.CLSID_MSH264EncoderMFT;
+            var iid = typeof(MfNative.IMFTransform).GUID;
+            if (MfNative.CoCreateInstance(ref clsid, IntPtr.Zero, 1, ref iid, out IntPtr pMft) < 0 || pMft == IntPtr.Zero) return null;
+            var mft = (MfNative.IMFTransform)Marshal.GetObjectForIUnknown(pMft);
+            Marshal.Release(pMft);
+            try
+            {
+                return new MfVideoEncoder(null, mft, width, height, fps, bitrateMbps, onOutput, VideoCodec.H264, software: true);
+            }
+            catch
+            {
+                Marshal.ReleaseComObject(mft);
+                return null;
+            }
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private MfVideoEncoder(
-        MfNative.IMFActivate activate,
+        MfNative.IMFActivate? activate,
         MfNative.IMFTransform mft,
         int width,
         int height,
         int fps,
         int bitrateMbps,
         Action<byte[], long> onOutput,
-        VideoCodec codec)
+        VideoCodec codec,
+        bool software)
     {
         Codec = codec;
+        IsSoftware = software;
+        Fps = Math.Max(1, fps);
         _activate = activate;
         _mft = mft;
         _onOutput = onOutput;
@@ -702,7 +748,9 @@ public sealed class MfVideoEncoder : IDisposable
         _bitrateMbps = Math.Max(1, bitrateMbps);
         _nv12Buffer = new byte[Width * Height * 3 / 2];
         _faultThreshold = Math.Max(30, fps * 3);
-        Name = MfNative.GetString(activate, MfNative.MFT_FRIENDLY_NAME_Attribute) ?? VideoCodecs.DisplayName(codec);
+        Name = software
+            ? SoftwareEncoderName
+            : (activate is not null ? MfNative.GetString(activate, MfNative.MFT_FRIENDLY_NAME_Attribute) : null) ?? VideoCodecs.DisplayName(codec);
 
         MfNative.IMFAttributes? attrs = null;
         try { _mft.GetAttributes(out attrs); } catch { }
@@ -1045,7 +1093,7 @@ public sealed class MfVideoEncoder : IDisposable
         {
             lock (_codecApiLock)
             {
-                try { _activate.ShutdownObject(); } catch { }
+                try { _activate?.ShutdownObject(); } catch { }
                 if (_eventGenerator != IntPtr.Zero && eventThreadExited) Marshal.Release(_eventGenerator);
                 Marshal.ReleaseComObject(_mft);
             }
@@ -1059,7 +1107,7 @@ public sealed class MfVideoEncoder : IDisposable
     internal static ulong GetU64(MfNative.IMFMediaType mt, Guid k) { mt.GetUINT64(ref k, out var v); return v; }
 }
 
-/// <summary>D3D11 硬件解码出的 NV12 显存纹理的接收方（<see cref="EmbeddedD3D11Renderer"/>）。</summary>
+/// <summary>解码出的 NV12 画面的接收方（<see cref="EmbeddedD3D11Renderer"/>）：硬件解码给显存纹理，H.264 软件解码给内存帧。</summary>
 public interface IVideoFrameSink
 {
     /// <summary>
@@ -1067,12 +1115,23 @@ public interface IVideoFrameSink
     /// 显示区域为左上角 <paramref name="width"/> × <paramref name="height"/>。引用归解码器所有，只在调用期间有效。
     /// </summary>
     void PresentNv12Texture(IntPtr texture, uint subresource, int width, int height);
+
+    /// <summary>
+    /// 呈现软件解码的内存 NV12 帧：Y 平面 <paramref name="planeHeight"/> 行（含对齐填充）、行距 <paramref name="stride"/>，UV 平面紧随其后、行距相同；
+    /// 显示区域为左上角 <paramref name="width"/> × <paramref name="height"/>。<paramref name="data"/> 只在调用期间有效。
+    /// </summary>
+    void PresentNv12Frame(IntPtr data, int stride, int planeHeight, int width, int height);
 }
 
 /// <summary>
-/// Media Foundation H.265 D3D11（DXVA）硬件解码器：解码器 MFT 接受渲染端的 D3D11 设备，解出的画面留在显存，直接交给 <see cref="IVideoFrameSink"/>。
-/// 没有软件解码、没有 H.264：MFT 不接受 D3D11 设备时创建失败；输出样本不是显存纹理时不呈现（观看端按“没有输出”判定故障）。
-/// 显卡是否真有 HEVC Main 解码配置由调用方另行检查（<see cref="WindowsMediaCapabilities.DeviceSupportsDecoderProfile"/>）。
+/// Media Foundation H.265 / H.264 解码器，两种模式：
+/// <list type="bullet">
+///   <item>D3D11（DXVA）硬件解码（<see cref="Create"/>）：解码器 MFT 接受渲染端的 D3D11 设备，解出的画面留在显存，直接交给 <see cref="IVideoFrameSink.PresentNv12Texture"/>；
+///   MFT 不接受 D3D11 设备时创建失败，输出样本不是显存纹理时不呈现（观看端按“没有输出”判定故障）。
+///   显卡是否真有解码配置由调用方另行检查（<see cref="WindowsMediaCapabilities.DeviceSupportsDecoderProfile"/>）。</item>
+///   <item>H.264 软件解码（<see cref="CreateSoftware"/>）：不设 D3D 管理器，系统自带的 Microsoft H.264 解码器输出内存 NV12，
+///   交给 <see cref="IVideoFrameSink.PresentNv12Frame"/>。只在硬件解码不可用时使用。</item>
+/// </list>
 /// </summary>
 public sealed class MfVideoDecoder : IDisposable
 {
@@ -1081,10 +1140,16 @@ public sealed class MfVideoDecoder : IDisposable
     private IntPtr _deviceManager;
     private int _frameW;
     private int _frameH;
+    private int _stride;
+    private bool _mftProvidesSamples;
+    private MfNative.IMFSample? _outSample;
     private bool _disposed;
 
     /// <summary>已经实际输出过显存纹理。</summary>
     public bool IsHardwareOutput { get; private set; }
+
+    /// <summary>软件解码模式（见 <see cref="CreateSoftware"/>）。</summary>
+    public bool IsSoftware { get; }
 
     public int RequestedWidth { get; }
     public int RequestedHeight { get; }
@@ -1106,7 +1171,7 @@ public sealed class MfVideoDecoder : IDisposable
             MfNative.MFT_CATEGORY_VIDEO_DECODER,
             MfNative.MFT_ENUM_FLAG_SYNCMFT | MfNative.MFT_ENUM_FLAG_LOCALMFT | MfNative.MFT_ENUM_FLAG_SORTANDFILTER,
             MfVideoEncoder.OutputSubtypeOf(codec), MfNative.MFVideoFormat_NV12,
-            (activate, mft) => new MfVideoDecoder(activate, mft, width, height, d3dDevice, codec));
+            (activate, mft) => new MfVideoDecoder(activate, mft, width, height, d3dDevice, codec, software: false));
         if (viaEnum is not null) return viaEnum;
 
         var clsid = codec == VideoCodec.H264 ? MfNative.CLSID_CMSH264DecoderMFT : MfNative.CLSID_MSH265DecoderMFT;
@@ -1120,12 +1185,56 @@ public sealed class MfVideoDecoder : IDisposable
         Marshal.Release(pMft);
         try
         {
-            return new MfVideoDecoder(null, transform, width, height, d3dDevice, codec);
+            return new MfVideoDecoder(null, transform, width, height, d3dDevice, codec, software: false);
         }
         catch
         {
             Marshal.ReleaseComObject(transform);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// 创建 H.264 软件解码器（系统自带的 Microsoft H.264 解码器，不设 D3D 管理器，输出内存 NV12）。
+    /// 只支持 H.264（H.265 没有软件回退）；不可用时抛 <see cref="NotSupportedException"/>。
+    /// </summary>
+    public static MfVideoDecoder CreateSoftware(int width, int height, VideoCodec codec = VideoCodec.H264)
+    {
+        if (codec != VideoCodecs.SoftwareCodec)
+        {
+            throw new NotSupportedException($"{VideoCodecs.DisplayName(codec)} 没有软件解码。");
+        }
+        MfNative.EnsureInitialized();
+        var clsid = MfNative.CLSID_CMSH264DecoderMFT;
+        var iid = typeof(MfNative.IMFTransform).GUID;
+        if (MfNative.CoCreateInstance(ref clsid, IntPtr.Zero, 1, ref iid, out IntPtr pMft) < 0 || pMft == IntPtr.Zero)
+        {
+            throw new NotSupportedException("系统没有可用的 H.264 解码组件。");
+        }
+        var transform = (MfNative.IMFTransform)Marshal.GetObjectForIUnknown(pMft);
+        Marshal.Release(pMft);
+        try
+        {
+            return new MfVideoDecoder(null, transform, width, height, IntPtr.Zero, codec, software: true);
+        }
+        catch
+        {
+            Marshal.ReleaseComObject(transform);
+            throw;
+        }
+    }
+
+    /// <summary>能否创建 H.264 软件解码器（实际创建一个 1920×1080 的解码器再释放）。不抛异常。</summary>
+    public static bool ProbeSoftware(VideoCodec codec = VideoCodec.H264)
+    {
+        try
+        {
+            using var probe = CreateSoftware(1920, 1080, codec);
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -1150,10 +1259,12 @@ public sealed class MfVideoDecoder : IDisposable
         int width,
         int height,
         IntPtr d3dDevice,
-        VideoCodec codec)
+        VideoCodec codec,
+        bool software)
     {
         _activate = activate;
         _mft = mft;
+        IsSoftware = software;
         RequestedWidth = width;
         RequestedHeight = height;
         DisplayWidth = width;
@@ -1165,11 +1276,11 @@ public sealed class MfVideoDecoder : IDisposable
         {
             MfNative.IMFAttributes? attrs = null;
             try { _mft.GetAttributes(out attrs); } catch { }
-            if (attrs is null || MfNative.GetUInt32(attrs, MfNative.MF_SA_D3D11_AWARE, 0) == 0)
+            if (!software && (attrs is null || MfNative.GetUInt32(attrs, MfNative.MF_SA_D3D11_AWARE, 0) == 0))
             {
                 throw new NotSupportedException("解码器不支持 D3D11 硬件加速。");
             }
-            MfNative.TrySetUInt32(attrs, MfNative.MF_LOW_LATENCY, 1);
+            if (attrs is not null) MfNative.TrySetUInt32(attrs, MfNative.MF_LOW_LATENCY, 1);
 
             if (_mft is MfNative.ICodecAPI codecApi)
             {
@@ -1178,17 +1289,21 @@ public sealed class MfVideoDecoder : IDisposable
                 try { codecApi.SetValue(ref lowLat, ref vtTrue); } catch { }
             }
 
-            if (MfNative.MFCreateDXGIDeviceManager(out uint token, out IntPtr manager) < 0)
+            // 软件模式不设 D3D 管理器：解码器输出内存 NV12
+            if (!software)
             {
-                throw new NotSupportedException("无法创建 DXGI 设备管理器。");
+                if (MfNative.MFCreateDXGIDeviceManager(out uint token, out IntPtr manager) < 0)
+                {
+                    throw new NotSupportedException("无法创建 DXGI 设备管理器。");
+                }
+                if (MfNative.DeviceManagerReset(manager, d3dDevice, token) < 0 ||
+                    _mft.ProcessMessage(MfNative.MFT_MESSAGE_SET_D3D_MANAGER, manager) < 0)
+                {
+                    Marshal.Release(manager);
+                    throw new NotSupportedException("解码器不接受 D3D11 设备。");
+                }
+                _deviceManager = manager;
             }
-            if (MfNative.DeviceManagerReset(manager, d3dDevice, token) < 0 ||
-                _mft.ProcessMessage(MfNative.MFT_MESSAGE_SET_D3D_MANAGER, manager) < 0)
-            {
-                Marshal.Release(manager);
-                throw new NotSupportedException("解码器不接受 D3D11 设备。");
-            }
-            _deviceManager = manager;
 
             MfNative.MFCreateMediaType(out var inType);
             MfVideoEncoder.SetGuid(inType, MfNative.MF_MT_MAJOR_TYPE, MfNative.MFMediaType_Video);
@@ -1247,8 +1362,32 @@ public sealed class MfVideoDecoder : IDisposable
             DisplayHeight = apH > 0 && apH <= _frameH ? apH : Math.Min(RequestedHeight, _frameH);
             DisplayWidth &= ~1;
             DisplayHeight &= ~1;
+
+            // 内存帧的行距（MF_MT_DEFAULT_STRIDE，缺省为编码宽度）；软件模式的输出样本按新格式重新分配
+            int stride = (int)MfNative.GetUInt32(avail, MfNative.MF_MT_DEFAULT_STRIDE, 0);
+            _stride = stride > 0 && stride >= _frameW ? stride : _frameW;
+            if (IsSoftware) AllocateOutputSample();
             return true;
         }
+    }
+
+    /// <summary>软件模式：解码器不自带输出样本时分配一个内存样本（大小取输出流信息与 NV12 帧大小的较大者）。</summary>
+    private void AllocateOutputSample()
+    {
+        if (_outSample is not null)
+        {
+            Marshal.ReleaseComObject(_outSample);
+            _outSample = null;
+        }
+        _mft.GetOutputStreamInfo(0, out var info);
+        _mftProvidesSamples = (info.dwFlags & MfNative.MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) != 0;
+        if (_mftProvidesSamples) return;
+        uint size = Math.Max(info.cbSize, (uint)(_stride * _frameH * 3 / 2));
+        MfNative.MFCreateSample(out var sample);
+        MfNative.MFCreateMemoryBuffer(size, out var buffer);
+        sample.AddBuffer(buffer);
+        Marshal.ReleaseComObject(buffer);
+        _outSample = sample;
     }
 
     /// <summary>送入一帧码流，把解出的画面交给 sink，返回本次呈现的帧数。</summary>
@@ -1286,13 +1425,23 @@ public sealed class MfVideoDecoder : IDisposable
         }
     }
 
-    /// <summary>取走解码器的输出。D3D11 模式下输出样本由解码器从自己的显存样本池提供（pSample 传空）。</summary>
+    /// <summary>
+    /// 取走解码器的输出。D3D11 模式下输出样本由解码器从自己的显存样本池提供（pSample 传空）；
+    /// 软件模式下解码器不自带样本时传入内存样本（引用计数由下面的 Release 抵消 GetIUnknownForObject 的 AddRef）；
+    /// 每输出一帧换一个新样本：Microsoft H.264 解码器不接受再次传入已写过的样本（ProcessOutput 返回 E_FAIL）。
+    /// </summary>
     private int DrainOutputs(IVideoFrameSink sink)
     {
         int presented = 0;
         for (int i = 0; i < 8; i++)
         {
-            var outBufData = new MfNative.MFT_OUTPUT_DATA_BUFFER { dwStreamID = 0, pSample = IntPtr.Zero };
+            bool callerSample = IsSoftware && !_mftProvidesSamples;
+            if (callerSample && _outSample is null) AllocateOutputSample();
+            var outBufData = new MfNative.MFT_OUTPUT_DATA_BUFFER
+            {
+                dwStreamID = 0,
+                pSample = callerSample && _outSample is not null ? Marshal.GetIUnknownForObject(_outSample) : IntPtr.Zero
+            };
             try
             {
                 int hr = _mft.ProcessOutput(0, 1, ref outBufData, out _);
@@ -1303,6 +1452,12 @@ public sealed class MfVideoDecoder : IDisposable
                 }
                 if (hr < 0 || outBufData.pSample == IntPtr.Zero) break;
                 if (PresentSample(outBufData.pSample, sink)) presented++;
+                if (callerSample && _outSample is not null)
+                {
+                    // 这个样本已写入一帧：下次换新的
+                    Marshal.ReleaseComObject(_outSample);
+                    _outSample = null;
+                }
             }
             finally
             {
@@ -1313,9 +1468,35 @@ public sealed class MfVideoDecoder : IDisposable
         return presented;
     }
 
-    /// <summary>只呈现显存纹理（IMFDXGIBuffer）；其他样本说明解码器没有走硬件，丢弃。</summary>
+    /// <summary>软件模式：锁住内存样本，把 NV12 帧交给 sink。数据不足一帧时不呈现。</summary>
+    private bool PresentMemorySample(IntPtr sample, IVideoFrameSink sink)
+    {
+        IntPtr buffer = MfNative.SampleContiguousBuffer(sample);
+        if (buffer == IntPtr.Zero) return false;
+        try
+        {
+            if (MfNative.BufferLock(buffer, out var data, out uint length) < 0) return false;
+            try
+            {
+                if (length < (long)_stride * _frameH * 3 / 2) return false;
+                sink.PresentNv12Frame(data, _stride, _frameH, DisplayWidth, DisplayHeight);
+                return true;
+            }
+            finally
+            {
+                MfNative.BufferUnlock(buffer);
+            }
+        }
+        finally
+        {
+            Marshal.Release(buffer);
+        }
+    }
+
+    /// <summary>硬件模式只呈现显存纹理（IMFDXGIBuffer）；其他样本说明解码器没有走硬件，丢弃。软件模式见 <see cref="PresentMemorySample"/>。</summary>
     private bool PresentSample(IntPtr sample, IVideoFrameSink sink)
     {
+        if (IsSoftware) return PresentMemorySample(sample, sink);
         IntPtr buffer = MfNative.SampleBuffer(sample);
         if (buffer == IntPtr.Zero) return false;
         try
@@ -1353,6 +1534,11 @@ public sealed class MfVideoDecoder : IDisposable
         try { _mft.ProcessMessage(MfNative.MFT_MESSAGE_NOTIFY_END_OF_STREAM, IntPtr.Zero); } catch { }
         try { _activate?.ShutdownObject(); } catch { }
         Marshal.ReleaseComObject(_mft);
+        if (_outSample is not null)
+        {
+            Marshal.ReleaseComObject(_outSample);
+            _outSample = null;
+        }
         if (_deviceManager != IntPtr.Zero)
         {
             Marshal.Release(_deviceManager);
