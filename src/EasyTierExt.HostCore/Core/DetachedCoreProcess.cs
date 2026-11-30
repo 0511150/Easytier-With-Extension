@@ -29,6 +29,7 @@ public sealed class DetachedCoreProcess : ICoreProcess
     private readonly Func<DetachedCoreProcess, TimeSpan, Task>? _stop;
     private readonly Process? _process;
     private readonly CoreLogTail? _tail;
+    private readonly bool _tailFromEnd;
     private readonly TimeSpan _pollInterval;
     private readonly object _callbackLock = new();
     private readonly CancellationTokenSource _monitorCts = new();
@@ -62,6 +63,7 @@ public sealed class DetachedCoreProcess : ICoreProcess
         ReplayLines = replayLines;
         if (logPath is not null)
         {
+            _tailFromEnd = tailFromEnd;
             _tail = new CoreLogTail(logPath, line => EmitOutput(line), startAtEnd: tailFromEnd);
         }
     }
@@ -83,6 +85,8 @@ public sealed class DetachedCoreProcess : ICoreProcess
     {
         if (_tail is not null)
         {
+            // 先在当前末尾打开日志（从末尾接着读时），再回放末尾几行：否则回放之后、后台第一次打开文件之前写入的行会丢失
+            if (_tailFromEnd) _tail.Poll();
             if (ReplayLines > 0)
             {
                 foreach (var line in CoreLogTail.ReadLastLines(_tail.Path, ReplayLines))
