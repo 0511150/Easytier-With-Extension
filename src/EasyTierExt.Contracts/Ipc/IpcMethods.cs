@@ -26,6 +26,11 @@ public static class IpcMethods
     /// 可执行文件、脚本、快捷方式等不会被直接打开，宿主改为在文件管理器中显示。
     /// </summary>
     public const string UiOpenPath = "ui.openPath";
+    /// <summary>
+    /// 在主窗口顶栏弹出一行临时通知（features 含 <c>notify</c> 时可用，主程序 2.0.3 起）：
+    /// 浮在顶栏上、不改变布局，不论当前显示哪个页面都会显示，几秒后自动消失。
+    /// </summary>
+    public const string UiNotify = "ui.notify";
 
     // Plugin -> Host Notifications
     /// <summary>shared_memory 模式：一帧已写入共享内存（主程序 2.0.0 起；通知，无需响应）。</summary>

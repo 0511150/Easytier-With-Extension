@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
+using EasyTierExt.App.Controls;
 using EasyTierExt.App.Native;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
@@ -575,6 +576,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             {
                 _updateStatusSummary = $"当前 v{res.CurrentVersion}（已是最新）";
                 UpdateBannerPill.IsVisible = false;
+                if (manual) ShowNotification("已是最新版本", UiNotifySeverities.Success);
             }
         }
         catch (Exception ex)
@@ -683,7 +685,22 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         Dispatcher.UIThread.Post(() => _viewportController.OnPluginStopped(pluginId));
     }
 
-    private static readonly string[] ShellFeatures = [HostFeatures.PickFiles, HostFeatures.PickFolder, HostFeatures.OpenPath];
+    private static readonly string[] ShellFeatures = [HostFeatures.PickFiles, HostFeatures.PickFolder, HostFeatures.OpenPath, HostFeatures.Notify];
+
+    /// <summary>顶栏的一行临时通知（测试检查用）。</summary>
+    internal TopBarNotification Notification => TopNotification;
+
+    /// <summary>
+    /// 在顶栏显示一行临时通知（主程序自身的临时提示，例如“已保存”）：不改变布局，新通知替换旧通知。
+    /// <paramref name="durationMs"/> 缺省为 4 秒（error 为 6 秒）。只能在界面线程调用。
+    /// </summary>
+    public void ShowNotification(string text, string severity = UiNotifySeverities.Info, int? durationMs = null) =>
+        TopNotification.Show(null, null, text, severity, TimeSpan.FromMilliseconds(UiNotifyParams.ResolveDurationMs(severity, durationMs)));
+
+    /// <summary>ui.notify：插件通知前缀插件名称，不论当前在哪个页面都显示（参数已由 PluginManager 校验）。</summary>
+    public void ShowPluginNotification(string pluginId, string pluginName, string text, string severity, int durationMs) =>
+        Dispatcher.UIThread.Post(() =>
+            TopNotification.Show("plugin:" + pluginId, pluginName, text, severity, TimeSpan.FromMilliseconds(durationMs)));
 
     /// <summary>同一时间只允许一个插件请求的文件选择框（只在界面线程读写）。</summary>
     private bool _pluginPickerOpen;

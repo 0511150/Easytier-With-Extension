@@ -46,6 +46,28 @@ public sealed record SpeedPageModel(
 /// </summary>
 public static class SpeedTestUi
 {
+    /// <summary>
+    /// 主程序支持 <c>ui.notify</c> 时，“已取消 / 测速失败 / 等待超时”改为一行顶栏通知（随后回到空闲，不在页面上留结果行）；
+    /// 其余状态（含测速完成的结果摘要）返回 null，照常显示在页面上。文本按通知规范精简：一行、不带句号。
+    /// </summary>
+    public static (string Text, string Severity)? OutcomeNotice(SpeedTestSnapshot t) => t.Phase switch
+    {
+        SpeedTestPhase.Cancelled => ("已取消测速", "info"),
+        SpeedTestPhase.Failed when t.TimedOut => (BriefReason(t.Message, "对方未响应测速请求"), "warning"),
+        SpeedTestPhase.Failed => ($"测速失败：{BriefReason(t.Message, "未知错误")}", "error"),
+        _ => null
+    };
+
+    /// <summary>失败原因的第一小句（去掉括号里的补充说明与“，”之后的建议），为空时用 <paramref name="fallback"/>。</summary>
+    public static string BriefReason(string? message, string fallback)
+    {
+        string text = (message ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ').Trim();
+        int cut = text.IndexOfAny(['（', '，', '。', '(']);
+        if (cut > 0) text = text[..cut];
+        text = text.Trim();
+        return text.Length == 0 ? fallback : text;
+    }
+
     public const int LegacyHistoryRows = 20;
     public const int HistoryPageSize = 20;
 

@@ -47,6 +47,8 @@ internal static partial class Program
     private static readonly CollapsiblePanel DevicesPanel = new("btn_devices");
     private static PointerPosition? _lastPointer;
     private static (string Text, long Until)? _notice;
+    /// <summary>临时反馈（连接宿主后创建）：主程序支持时为顶栏通知，否则接在顶部状态行后面显示 8 秒。</summary>
+    private static PluginNotifier? _notices;
     private static bool _hooksWanted;
 
     private static int _dirty;
@@ -91,6 +93,7 @@ internal static partial class Program
             UiAction = PluginHostEvents.ForMenu(MainMenuId, HandleUiActionAsync)
         });
         await _host.ConnectAsync();
+        _notices = new PluginNotifier(_host, (text, _) => SetLegacyNotice(text));
         _networks = await _host.GetNetworksAsync();
         RefreshLocalMonitors();
         _deps = await Task.Run(CheckDependencies);
@@ -229,10 +232,10 @@ internal static partial class Program
                     _hub.Connect(deviceId, endpoint);
                     break;
                 case PairOutcome.Rejected:
-                    SetNotice($"{displayName} 拒绝了添加请求");
+                    SetNotice($"{displayName} 拒绝了添加请求", UiNotifySeverities.Warning);
                     break;
                 default:
-                    SetNotice($"无法连接 {displayName}");
+                    SetNotice($"无法连接 {displayName}", UiNotifySeverities.Error);
                     break;
             }
             MarkDirty(DirtyDevices | DirtyStatus | DirtyLayout);
@@ -709,7 +712,16 @@ internal static partial class Program
 
     private static void MarkDirty(int flags) => Interlocked.Or(ref _dirty, flags);
 
-    private static void SetNotice(string text)
+    /// <summary>
+    /// 一次性提示：主程序支持 <c>ui.notify</c> 时弹出顶栏通知，不改变页面；否则降级为接在顶部状态行后面显示 8 秒。
+    /// </summary>
+    private static void SetNotice(string text, string severity = UiNotifySeverities.Info)
+    {
+        if (_notices is { } notices) notices.Show(text, severity);
+        else SetLegacyNotice(text);
+    }
+
+    private static void SetLegacyNotice(string text)
     {
         _notice = (text, Environment.TickCount64 + 8000);
         MarkDirty(DirtyStatus);

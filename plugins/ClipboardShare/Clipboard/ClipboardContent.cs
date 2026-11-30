@@ -18,11 +18,11 @@ public sealed record ClipboardContent(string? Text, byte[]? Png, byte[]? Dib)
     }
 }
 
-/// <summary>各平台共用的提示文字（与 Windows 版一致）。</summary>
+/// <summary>各平台共用的提示文字（一行、精简，主程序支持时作为顶栏通知显示）。</summary>
 public static class ClipboardMessages
 {
-    public const string Files = "暂不支持同步文件，仅同步文字与图片";
+    public const string Files = "暂不支持同步文件";
     public const string NotRunning = "剪贴板监听未启动";
-    public const string TextTooLarge = "复制的文字超过 20 MB，未记录";
-    public const string ImageTooLarge = "复制的图片超过 20 MB，未记录";
+    public const string TextTooLarge = "文字超过 20 MB，未记录";
+    public const string ImageTooLarge = "图片超过 20 MB，未记录";
 }

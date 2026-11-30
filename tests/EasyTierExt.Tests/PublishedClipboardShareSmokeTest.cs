@@ -43,8 +43,9 @@ public class PublishedClipboardShareSmokeTest
             var items = schema.Sections.SelectMany(s => s.Items).ToList();
             Assert.Contains(items, i => i.Key == "devices_table" && i.Type == "table");
             Assert.Contains(items, i => i.Key == "history" && i.Type == "card_list");
-            Assert.Contains(items, i => i.Key == "ttl" && i.Type == "select");
-            Assert.Contains(items, i => i.Key == "sync_enabled" && i.Type == "switch");
+            // 同步设置默认收起，由顶部“同步设置”按钮展开
+            Assert.Contains(items, i => i.Key == "btn_settings" && i.Type == "button");
+            Assert.DoesNotContain(items, i => i.Key == "sync_enabled");
 
             // 启动后会推送一次设备表与历史
             Assert.True(await bridge.ListsPushed.Task.WaitAsync(TimeSpan.FromSeconds(10)));

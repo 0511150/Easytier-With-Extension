@@ -90,6 +90,62 @@ public static class HostFeatures
 
     /// <summary>支持 <c>ui.openPath</c>（宿主用默认程序打开文件 / 文件夹，或在文件管理器中显示）。</summary>
     public const string OpenPath = "open_path";
+
+    /// <summary>支持 <c>ui.notify</c>（主窗口顶栏的一行临时通知）。</summary>
+    public const string Notify = "notify";
+}
+
+/// <summary>
+/// 插件 → 宿主请求 <c>ui.notify</c>：在主窗口顶栏弹出一行临时通知（类似手机通知，浮在顶栏上，不改变布局）。
+/// 宿主在文字前加上插件名称（“插件名 · 文本”），新通知替换旧通知。返回 <c>{ ok: true }</c>。
+/// </summary>
+public sealed class UiNotifyParams
+{
+    /// <summary>文本的最大长度（字符）；超出部分由宿主截断（末尾加省略号）。</summary>
+    public const int MaxTextLength = 120;
+
+    /// <summary>未指定 <see cref="DurationMs"/> 时的显示时长（毫秒）。</summary>
+    public const int DefaultDurationMs = 4000;
+
+    /// <summary><c>error</c> 级别未指定时长时的显示时长（毫秒）。</summary>
+    public const int ErrorDurationMs = 6000;
+
+    /// <summary>显示时长的下限（毫秒），更短的夹到此值。</summary>
+    public const int MinDurationMs = 1500;
+
+    /// <summary>显示时长的上限（毫秒），更长的夹到此值。</summary>
+    public const int MaxDurationMs = 10000;
+
+    /// <summary>通知文本：一行、精简（建议不超过 20 个汉字），不带时间戳与句号，不重复插件名。宿主去掉换行与控制字符。</summary>
+    [JsonPropertyName("text")]
+    public string Text { get; set; } = string.Empty;
+
+    /// <summary>级别（<see cref="UiNotifySeverities"/>）：<c>info</c>（缺省）/ <c>success</c> / <c>warning</c> / <c>error</c>，未知取值按 <c>info</c> 处理。</summary>
+    [JsonPropertyName("severity")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Severity { get; set; }
+
+    /// <summary>显示时长（毫秒），缺省为 4 秒（<c>error</c> 为 6 秒），夹在 1.5–10 秒之间。</summary>
+    [JsonPropertyName("duration_ms")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DurationMs { get; set; }
+
+    /// <summary>按级别与请求的时长算出实际显示时长（毫秒）。</summary>
+    public static int ResolveDurationMs(string? severity, int? durationMs) =>
+        Math.Clamp(durationMs ?? (severity == UiNotifySeverities.Error ? ErrorDurationMs : DefaultDurationMs), MinDurationMs, MaxDurationMs);
+}
+
+/// <summary><see cref="UiNotifyParams.Severity"/> 的取值。</summary>
+public static class UiNotifySeverities
+{
+    public const string Info = "info";
+    public const string Success = "success";
+    public const string Warning = "warning";
+    public const string Error = "error";
+
+    /// <summary>白名单内的取值原样返回，其余（含缺省、大小写不符）按 <see cref="Info"/> 处理。</summary>
+    public static string Normalize(string? severity) =>
+        severity is Success or Warning or Error ? severity : Info;
 }
 
 /// <summary>插件 → 宿主请求 <c>ui.openPath</c>：用系统默认程序打开本地文件 / 文件夹，或在文件管理器中显示。</summary>

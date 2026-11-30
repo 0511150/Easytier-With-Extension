@@ -54,6 +54,21 @@ public static class FileShareUi
         hasUiFeature(UiFeatures.SectionHeader) && hasUiFeature(UiFeatures.FileList) &&
         hasUiFeature(UiFeatures.DropZone) && hasUiFeature(UiFeatures.PathBar);
 
+    /// <summary>
+    /// 添加分享结果的一行提示（通知规范：精简、不带句号）：“已分享 3 个文件”“已分享 2 个，1 个未添加”“未添加：文件不存在”。
+    /// <paramref name="firstReason"/> 为第一个未添加文件的原因，去掉括号里的补充说明。
+    /// </summary>
+    public static string AddSharesNotice(int added, int skipped, string? firstReason)
+    {
+        if (skipped <= 0) return $"已分享 {added} 个文件";
+        if (added > 0) return $"已分享 {added} 个，{skipped} 个未添加";
+        string reason = firstReason ?? string.Empty;
+        int paren = reason.IndexOf('（');
+        if (paren > 0) reason = reason[..paren];
+        reason = reason.Trim().TrimEnd('。');
+        return reason.Length == 0 ? $"{skipped} 个文件未添加" : skipped == 1 ? $"未添加：{reason}" : $"{skipped} 个未添加：{reason}";
+    }
+
     public static UiPageSchema BuildPage(FileSharePageModel m)
     {
         var sections = new List<UiSection>

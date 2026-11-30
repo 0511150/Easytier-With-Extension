@@ -80,7 +80,31 @@ public sealed class ScreenShareClient : IAsyncDisposable
     /// <summary>
     /// 格式相关的提示（如“观看者 X 不支持 H.265 硬件解码，整场改用 H.264”或“已恢复 H.265”）；连接时与格式变化时更新，没有时为 null。
     /// </summary>
-    public string? CodecNotice { get; private set; }
+    public string? CodecNotice
+    {
+        get => _codecNotice;
+        private set
+        {
+            _codecNotice = value;
+            CodecNoticeSerial++;
+        }
+    }
+    private string? _codecNotice;
+
+    /// <summary>每次设置 <see cref="CodecNotice"/> 都加 1（插件据此判断是否有新的格式提示需要弹出通知）。</summary>
+    public int CodecNoticeSerial { get; private set; }
+
+    /// <summary><see cref="CodecNotice"/> 的一行精简版（顶栏通知用）：“对方使用 H.264”“已恢复 H.265”；没有提示时为 null。</summary>
+    public string? CodecNoticeBrief => CodecNotice is null
+        ? null
+        : _noticeCodec == VideoCodecs.Preference[0]
+            ? $"已恢复 {VideoCodecs.DisplayName(_noticeCodec)}"
+            : $"对方使用 {VideoCodecs.DisplayName(_noticeCodec)}";
+
+    /// <summary>
+    /// 是否把 <see cref="CodecNotice"/> 作为第二行接在 <see cref="RemoteLabel"/> 后面（默认是；主程序支持顶栏通知时插件改为弹出通知并关闭它）。
+    /// </summary>
+    public bool CodecNoticeInLabel { get; set; } = true;
     private int _streamWidth = 1920;
     private int _streamHeight = 1080;
     private int _streamFps;
@@ -566,7 +590,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
         string suffix = _decoding ? $" · {VideoCodecs.DecoderDescriptionOf(_streamCodec)}" : string.Empty;
         if (_waitingForKeyFrame) suffix += $" · {ScreenShareProtocol.WaitingForKeyFrameHint}";
         RemoteLabel = $"正在观看: {_displayLabel} ({_streamWidth}x{_streamHeight}@{_streamFps}fps{suffix})" +
-                      (string.IsNullOrWhiteSpace(CodecNotice) ? string.Empty : "\n" + CodecNotice);
+                      (!CodecNoticeInLabel || string.IsNullOrWhiteSpace(CodecNotice) ? string.Empty : "\n" + CodecNotice);
     }
 
     /// <summary>

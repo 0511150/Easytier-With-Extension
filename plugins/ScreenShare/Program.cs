@@ -45,6 +45,10 @@ internal static partial class Program
     private static string _viewerTargetName = string.Empty;
     private static string? _viewerNotice;
     private static int _exitingViewer;
+    /// <summary>临时反馈（连接宿主后创建）：主程序支持时为顶栏通知，否则为页面上的“观看提示” / 状态行。</summary>
+    private static PluginNotifier? _notices;
+    /// <summary>已弹出通知的格式提示序号（<see cref="ScreenShareClient.CodecNoticeSerial"/>）。</summary>
+    private static int _notifiedCodecSerial;
 
     public static async Task Main(string[] args)
     {
@@ -59,6 +63,7 @@ internal static partial class Program
         // 远控键鼠、画面尺寸 / 可见性与弹出 / 收回通知按到达顺序处理：键鼠乱序会让对方按键卡住，状态乱序会让较早的状态覆盖较新的状态
         _host = new PluginHost(launch, CreateHostEvents(), ScreenShareHostEvents.Ordered);
         await _host.ConnectAsync();
+        _notices = new PluginNotifier(_host, (_, _) => { });
 
         _caps = await capsTask;
         ApplyCapabilityConstraints();
@@ -318,14 +323,43 @@ internal static partial class Program
         }
         catch (ScreenShareConnectException ex)
         {
-            _viewerNotice = ex.Message;
+            SetViewerNotice(ex.Message);
             await ExitViewerModeAsync();
         }
         catch
         {
-            _viewerNotice = ScreenShareProtocol.ConnectFailedMessage;
+            SetViewerNotice(ScreenShareProtocol.ConnectFailedMessage);
             await ExitViewerModeAsync();
         }
+    }
+
+    /// <summary>
+    /// 观看连接失败 / 断开的原因（一次性）：主程序支持 <c>ui.notify</c> 时弹出顶栏通知（精简为一行），页面不再插入“观看提示”；
+    /// 否则降级为列表页顶部的“观看提示”（再次观看时清除）。本机不支持硬件解码属于持续性问题，始终显示在页面上。
+    /// </summary>
+    private static void SetViewerNotice(string message, string? legacyText = null)
+    {
+        if (_notices?.Enabled == true && message != ScreenShareProtocol.NoHardwareDecoderMessage)
+        {
+            _viewerNotice = null;
+            _notices.Show(ScreenShareNotices.Brief(message), UiNotifySeverities.Warning);
+            return;
+        }
+        _viewerNotice = legacyText ?? message;
+    }
+
+    /// <summary>
+    /// 共享端的一次性提示（如“请先选择窗口”“共享窗口已关闭”）：支持通知时弹出通知、状态行保持正常状态；否则写入状态行（下次操作时清除）。
+    /// </summary>
+    private static void SetShareNotice(string text, string severity)
+    {
+        if (_notices?.Enabled == true)
+        {
+            _statusOverride = null;
+            _notices.Show(text, severity);
+            return;
+        }
+        _statusOverride = text;
     }
 
     /// <summary>
@@ -445,7 +479,7 @@ internal static partial class Program
                 if (!_platform.Sources.IsValidWindow(Settings.TargetWindowId))
                 {
                     _sharingEnabled = false;
-                    _statusOverride = "请先在左侧选择要共享的程序窗口";
+                    SetShareNotice(ScreenShareNotices.SelectWindowFirst, UiNotifySeverities.Warning);
                     await RefreshShareStatusUiAsync();
                     _ = RefreshThumbnailsAndPushUiAsync(forceRefresh: true);
                     return;
@@ -497,7 +531,7 @@ internal static partial class Program
     private static async Task OnClientDisconnectedAsync(string reason)
     {
         if (!_inViewerMode) return;
-        _viewerNotice = $"{DateTime.Now:HH:mm} {reason}";
+        SetViewerNotice(reason, $"{DateTime.Now:HH:mm} {reason}");
         await ExitViewerModeAsync();
     }
 
@@ -546,7 +580,8 @@ internal static partial class Program
             }
 
             _viewer = viewer;
-            _client = new ScreenShareClient(viewer, _platform.CreateAudioPlayer());
+            // 主程序支持顶栏通知时，格式变化（改用 H.264 / 恢复 H.265）弹出通知，不再作为第二行接在观看状态后面
+            _client = new ScreenShareClient(viewer, _platform.CreateAudioPlayer()) { CodecNoticeInLabel = _notices?.Enabled != true };
             _client.StateChanged += () => _ = RefreshViewerToolbarAsync();
             _client.Disconnected += reason => _ = OnClientDisconnectedAsync(reason);
             if (host.SupportsPopout)
@@ -584,7 +619,7 @@ internal static partial class Program
     private static async Task HandleCaptureTargetClosedAsync()
     {
         _sharingEnabled = false;
-        _statusOverride = "共享窗口已关闭，已自动停止共享";
+        SetShareNotice(ScreenShareNotices.CaptureTargetClosed, UiNotifySeverities.Warning);
         RefreshSourceListsMetadata();
         await RebuildMainSchemaAsync();
         await PushMetaUpdateAsync();
@@ -918,6 +953,11 @@ internal static partial class Program
     private static async Task RefreshViewerToolbarAsync()
     {
         if (_ipc is null || _client is null || !_inViewerMode) return;
+        if (!_client.CodecNoticeInLabel && _client.CodecNoticeSerial != _notifiedCodecSerial)
+        {
+            _notifiedCodecSerial = _client.CodecNoticeSerial;
+            if (_client.CodecNoticeBrief is { } brief) _notices?.Show(brief);
+        }
         string ctrlLabel = !_client.RemoteAllowsControl
             ? "对方未开启被控"
             : (_client.IsControlling ? "释放远控 (Ctrl+Alt+Esc)" : "申请远控");

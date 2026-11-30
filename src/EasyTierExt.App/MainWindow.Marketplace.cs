@@ -7,6 +7,7 @@ using Avalonia.Media.Immutable;
 using Avalonia.Threading;
 using EasyTierExt.App.Controls;
 using EasyTierExt.App.Native;
+using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Plugins;
@@ -528,6 +529,7 @@ public sealed partial class MainWindow
                     if (enable) await _pluginManager.StartPluginAsync(manifest.Id);
                     RebuildPluginMenus();
                     MarketRerenderIfActive();
+                    ShowNotification($"{(hasUpdate ? "已更新" : "已安装")} {manifest.Name}", UiNotifySeverities.Success);
                     if (refreshedEntry is not null)
                     {
                         // 缓存的插件源列表已过期：后台重新读取，之后其他插件的安装 / 更新按最新的包校验
@@ -624,6 +626,7 @@ public sealed partial class MainWindow
                     _configStore.SavePluginStates(_pluginStates);
                     _marketplace.UninstallPlugin(pluginId);
                     RemovePluginFromSidebar(pluginId);
+                    ShowNotification($"已卸载 {inst.Manifest.Name}", UiNotifySeverities.Success);
                 }
                 catch (Exception ex)
                 {
@@ -716,6 +719,7 @@ public sealed partial class MainWindow
             if (enable) await _pluginManager.StartPluginAsync(manifest.Id);
             RebuildPluginMenus();
             MarketRerenderIfActive();
+            ShowNotification($"已导入 {manifest.Name}", UiNotifySeverities.Success);
         }
         catch (Exception ex)
         {
