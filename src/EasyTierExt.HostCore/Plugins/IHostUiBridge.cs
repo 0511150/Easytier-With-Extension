@@ -48,6 +48,14 @@ public interface IHostUiBridge
     Task<string?> PickFolderAsync(string pluginId, string menuId, string? title) =>
         Task.FromException<string?>(new NotSupportedException("当前宿主不支持选择文件夹。"));
 
+    /// <summary>
+    /// ui.openPath：用默认程序打开文件 / 文件夹（<paramref name="reveal"/> = false）或在文件管理器中显示，返回是否改为“在文件管理器中显示”。
+    /// <paramref name="path"/> 已由 PluginManager 校验为不含控制字符的绝对路径。插件页面未显示或路径不存在时应抛出异常；
+    /// 可执行文件、脚本、快捷方式等不得直接打开（改为在文件管理器中显示）。
+    /// </summary>
+    Task<bool> OpenPathAsync(string pluginId, string menuId, string path, bool reveal) =>
+        Task.FromException<bool>(new NotSupportedException("当前宿主不支持打开文件。"));
+
     /// <summary>插件已停止或退出（可能被调用多次）：界面层应关闭该插件的独立窗口等资源，不必再通知插件。</summary>
     void OnPluginStopped(string pluginId)
     {

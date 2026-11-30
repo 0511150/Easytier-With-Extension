@@ -21,8 +21,14 @@ public static class CoreHelperProtocol
     /// <summary>主程序 → 助手（请求）：启动核心，返回 PID。</summary>
     public const string CoreStart = "core.start";
 
-    /// <summary>主程序 → 助手（请求）：结束核心进程树。</summary>
+    /// <summary>主程序 → 助手（请求）：结束本助手启动的核心进程树。</summary>
     public const string CoreStop = "core.stop";
+
+    /// <summary>
+    /// 主程序 → 助手（请求）：按 PID + 启动时间结束一个 easytier-core（之前的助手 / 主程序启动、已分离运行的核心）。
+    /// 助手确认目标确实是核心程序且启动时间相符才结束，见 <see cref="CoreHelperValidation.ValidateKillTarget"/>。
+    /// </summary>
+    public const string CoreKill = "core.kill";
 
     /// <summary>主程序 → 常驻守护进程（请求）：握手，应答里带守护进程版本（见 <see cref="DaemonHelloResult"/>）。</summary>
     public const string DaemonHello = "daemon.hello";
@@ -285,6 +291,36 @@ public static partial class CoreHelperValidation
         return null;
     }
 
+    /// <summary>
+    /// core.kill 的目标校验（纯函数）：PID 必须大于 1 且不是助手自己；目标仍在运行（<paramref name="actualStartTime"/> 非 null），
+    /// 启动时间与请求一致，且进程名与助手的核心程序名相符（<paramref name="expectedProcessName"/>）。
+    /// 返回 null 表示可以结束；<paramref name="alreadyExited"/> 为 true 表示目标已不在（或 PID 已被复用），不结束任何进程、视为成功。
+    /// </summary>
+    public static string? ValidateKillTarget(int pid, long startTime, long? actualStartTime, string? actualProcessName,
+        string expectedProcessName, int selfPid, out bool alreadyExited)
+    {
+        alreadyExited = false;
+        if (pid <= 1 || pid == selfPid)
+        {
+            return $"PID 无效：{pid}";
+        }
+        if (startTime == 0)
+        {
+            return "缺少进程启动时间，拒绝结束进程";
+        }
+        if (actualStartTime is null || actualStartTime.Value != startTime)
+        {
+            // 进程已退出，或该 PID 已属于另一个进程：什么也不做
+            alreadyExited = true;
+            return null;
+        }
+        if (!CoreProcessInspector.NameMatches(actualProcessName, expectedProcessName))
+        {
+            return $"PID {pid} 不是 {expectedProcessName}（{actualProcessName ?? "未知进程"}），拒绝结束";
+        }
+        return null;
+    }
+
     /// <summary>socket 必须是 <c>&lt;数据目录&gt;/run/core-helper.sock</c>，或备用根目录下 <c>etext-&lt;uid&gt;-&lt;16 位十六进制&gt;/core-helper.sock</c>。</summary>
     public static string? ValidateSocketPath(string socketPath, string dataRoot, string fallbackRoot)
     {
@@ -398,6 +434,40 @@ public sealed class CoreStartResult
 {
     [JsonPropertyName("pid")]
     public int Pid { get; set; }
+
+    /// <summary>进程启动时间（<see cref="CoreProcessInspector.TryGetStartTime"/>）；旧版助手不返回（0）。</summary>
+    [JsonPropertyName("start_time")]
+    public long StartTime { get; set; }
+
+    /// <summary>核心进程名（不含 .exe）。</summary>
+    [JsonPropertyName("process_name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProcessName { get; set; }
+
+    /// <summary>核心日志文件（助手创建、交给主程序的用户读取）；旧版助手不返回（输出经 core.output 转发）。</summary>
+    [JsonPropertyName("log_path"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LogPath { get; set; }
+}
+
+public sealed class CoreKillParams
+{
+    [JsonPropertyName("pid")]
+    public int Pid { get; set; }
+
+    [JsonPropertyName("start_time")]
+    public long StartTime { get; set; }
+
+    [JsonPropertyName("timeout_ms")]
+    public int TimeoutMs { get; set; }
+}
+
+public sealed class CoreKillResult
+{
+    [JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    /// <summary>目标已不在运行（已结束，或本来就已退出 / 身份不符）。</summary>
+    [JsonPropertyName("exited")]
+    public bool Exited { get; set; }
 }
 
 public sealed class CoreStopParams

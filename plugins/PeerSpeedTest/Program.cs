@@ -10,11 +10,9 @@ namespace PeerSpeedTest;
 internal static class Program
 {
     private const string MainMenuId = "main";
-    private const int MaxHistory = 50;
+    private const int MaxHistory = 200;
     private const int PingCount = 20;
     private const int PingIntervalMs = 50;
-    private const string UpColor = "#3B82F6";
-    private const string DownColor = "#9CA3AF";
 
     private static readonly object StateLock = new();
 
@@ -28,18 +26,18 @@ internal static class Program
     private static List<ServicePeerInfo> _servicePeers = [];
     private static readonly Dictionary<string, string> LastResults = new(StringComparer.Ordinal);
 
-    // 本机发起的测速
-    private static CancellationTokenSource? _testCts;
-    private static string? _testingRowId;
-    private static string _phase = string.Empty;
+    // 测速任务生命周期（状态机）与纯界面状态分开：折叠曲线、展开记录、切换页面都不会影响后台测速
+    private static readonly SpeedTestStateMachine Machine = new();
+    private static CancellationTokenSource? _runCts;
+    private static bool? _curveExpanded;
+    private static string? _expandedHistoryId;
 
-    // 曲线数据（保留最近一次测速）
-    private static string _chartPeer = string.Empty;
-    private static PingResult? _ping;
-    private static readonly List<SpeedSample> UpSamples = [];
-    private static readonly List<SpeedSample> DownSamples = [];
-    private static PhaseResult? _upResult;
-    private static PhaseResult? _downResult;
+    // 界面推送：新主程序只推送变化的值；旧主程序在结构变化时重新提交 Schema
+    private static bool _modern;
+    private static readonly SemaphoreSlim RenderGate = new(1, 1);
+    private static int _renderQueued;
+    private static readonly Dictionary<string, string> Pushed = new(StringComparer.Ordinal);
+    private static string? _legacySignature;
 
     // 他人发来的测速请求
     private static readonly ConsentPrompt<ConsentRequest> Consent = new(
@@ -56,176 +54,369 @@ internal static class Program
         _settings = _store.Load<SpeedSettings>("settings.json") ?? new SpeedSettings();
         _settings.Normalize();
         _history = _store.Load<List<HistoryEntry>>("history.json") ?? [];
+        if (AssignHistoryIds(_history)) _store.Save("history.json", _history);
 
         _host = new PluginHost(launch, new PluginHostEvents
         {
-            NetworksChanged = async ev =>
+            NetworksChanged = ev =>
             {
                 _networks = ev.Networks;
                 ApplyServerBindings();
-                await RefreshStatusAsync();
+                RequestRender();
+                return Task.CompletedTask;
             },
-            DiscoveryUpdated = async ev =>
+            DiscoveryUpdated = ev =>
             {
                 _servicePeers = ev.ServicePeers;
-                await RefreshPeersTableAsync();
+                RequestRender();
+                return Task.CompletedTask;
             },
             UiAction = PluginHostEvents.ForMenu(MainMenuId, HandleUiActionAsync)
         });
         await _host.ConnectAsync();
+        _modern = SpeedTestUi.SupportsModern(_host.HasUiFeature);
         _networks = await _host.GetNetworksAsync();
 
         // 自己正在测速或已有待确认请求时直接拒绝，避免两路测速互相干扰
         _server = new SpeedTestServer((request, ct) => Consent.AskAsync(
-            request, TimeSpan.FromMilliseconds(SpeedProtocol.ConsentTimeoutMs), ct, canAsk: () => _testCts is null));
-        _server.ActivityChanged += () => _ = Quietly.RunAsync(RefreshStatusAsync);
+            request, TimeSpan.FromMilliseconds(SpeedProtocol.ConsentTimeoutMs), ct, canAsk: () => !Machine.IsActive));
+        _server.ActivityChanged += RequestRender;
         ApplyServerBindings();
 
-        await _host.SetSchemaAsync(MainMenuId, BuildSchema());
-        await _host.RegisterDiscoveryAsync(SpeedProtocol.DefaultPort, new { v = SpeedProtocol.Version });
+        await RebuildSchemaAsync();
+        await _host.RegisterDiscoveryAsync(SpeedProtocol.DefaultPort, new Dictionary<string, object>
+        {
+            ["v"] = SpeedProtocol.Version,
+            [SpeedProtocol.MetaMaxStreams] = SpeedProtocol.MaxStreams
+        });
         _servicePeers = await _host.GetServicePeersAsync();
-        await RefreshAllAsync();
+        RequestRender();
 
         await _host.Exited;
 
-        _testCts?.Cancel();
+        lock (StateLock) _runCts?.Cancel();
         Consent.Cancel();
         await _server.DisposeAsync();
         await _host.DisposeAsync();
     }
+
+    private static bool AssignHistoryIds(List<HistoryEntry> history)
+    {
+        bool changed = false;
+        foreach (var h in history.Where(h => string.IsNullOrEmpty(h.Id)))
+        {
+            h.Id = Guid.NewGuid().ToString("N")[..12];
+            changed = true;
+        }
+        return changed;
+    }
+
+    // ---------------- 用户操作 ----------------
 
     private static async Task HandleUiActionAsync(EventUiActionParams ev)
     {
         if (Consent.TryHandleAction(ev.Key)) return;
         switch (ev.Key)
         {
-            case "peers_table" when ev.Action == "test" && !string.IsNullOrEmpty(ev.RowId):
+            // 节点行“测速”：新主程序从弹出菜单带回线程数，直接开始；旧主程序没有 value，进入页面内的配置行
+            case SpeedTestUi.KeyPeers or SpeedTestUi.KeyPeersTable when ev.Action == SpeedTestUi.ActionTest && !string.IsNullOrEmpty(ev.RowId):
             {
                 var peer = _servicePeers.FirstOrDefault(p => RowId(p) == ev.RowId);
-                if (peer is not null) StartTest(peer);
+                if (peer is null) break;
+                int? streams = ParseStreams(ev.Value);
+                if (streams is { } n) StartTest(peer, n);
+                else Configure(peer);
                 break;
             }
-            case "streams" when ev.Value is { ValueKind: JsonValueKind.Number } v:
-                _settings.Streams = v.GetInt32();
-                _settings.Normalize();
+            case SpeedTestUi.KeyTask:
+                HandleTaskAction(ev.Action);
+                break;
+            case SpeedTestUi.KeyIncoming when ev.Action == SpeedTestUi.TaskAbort:
+                _server?.AbortSession();
+                break;
+            case SpeedTestUi.KeyMetrics when ev.Action == SpeedTestUi.TaskToggleChart:
+            case SpeedTestUi.KeyToggleChart:
+                ToggleChart();
+                break;
+            case SpeedTestUi.KeyHistory when ev.Action == SpeedTestUi.ActionToggle && !string.IsNullOrEmpty(ev.RowId):
+                lock (StateLock) _expandedHistoryId = _expandedHistoryId == ev.RowId ? null : ev.RowId;
+                break;
+            case SpeedTestUi.KeyStreams when ParseStreams(ev.Value) is { } chosen:
+                lock (StateLock) _settings.Streams = chosen;
                 _store.Save("settings.json", _settings);
                 break;
-            case "btn_cancel":
-                if (_testCts is not null) _testCts.Cancel();
-                else _server?.AbortSession();
+            case SpeedTestUi.KeyStart:
+                StartConfigured(_settings.Streams);
                 break;
-            case "btn_clear_history":
-                lock (StateLock) _history.Clear();
+            case SpeedTestUi.KeyCancel:
+                // 旧布局的“取消 / 停止测速 / 中止被测速”共用一个按钮
+                if (!CancelOwn()) _server?.AbortSession();
+                break;
+            case SpeedTestUi.KeyDismiss:
+                lock (StateLock) Machine.Dismiss();
+                break;
+            case SpeedTestUi.KeyRefresh:
+                _servicePeers = await _host!.GetServicePeersAsync();
+                break;
+            case SpeedTestUi.KeyClearHistory:
+                lock (StateLock)
+                {
+                    _history.Clear();
+                    _expandedHistoryId = null;
+                }
                 _store.Save("history.json", _history);
-                await RefreshHistoryAsync();
                 break;
+        }
+        RequestRender();
+    }
+
+    private static void HandleTaskAction(string action)
+    {
+        if (action.StartsWith(SpeedTestUi.TaskStreamsPrefix, StringComparison.Ordinal) &&
+            int.TryParse(action.AsSpan(SpeedTestUi.TaskStreamsPrefix.Length), out int n))
+        {
+            StartConfigured(n);
+            return;
+        }
+        switch (action)
+        {
+            case SpeedTestUi.TaskCancel or SpeedTestUi.TaskStop:
+                CancelOwn();
+                break;
+            case SpeedTestUi.TaskDismiss:
+                lock (StateLock) Machine.Dismiss();
+                break;
+            case SpeedTestUi.TaskRetry:
+            {
+                ServicePeerInfo? peer;
+                int streams;
+                lock (StateLock)
+                {
+                    peer = Machine.Target is { } t ? _servicePeers.FirstOrDefault(p => RowId(p) == t.PeerId) : null;
+                    streams = Machine.RequestedStreams > 0 ? Machine.RequestedStreams : _settings.Streams;
+                }
+                if (peer is not null) StartTest(peer, streams);
+                break;
+            }
+        }
+    }
+
+    private static int? ParseStreams(JsonElement? value) => value switch
+    {
+        { ValueKind: JsonValueKind.Number } v when v.TryGetInt32(out int n) => SpeedTestStateMachine.NormalizeStreams(n),
+        { ValueKind: JsonValueKind.String } s when int.TryParse(s.GetString(), out int n) => SpeedTestStateMachine.NormalizeStreams(n),
+        _ => null
+    };
+
+    private static void ToggleChart()
+    {
+        lock (StateLock)
+        {
+            bool visible = SpeedTestUi.ChartVisible(BuildModel(DateTime.Now));
+            _curveExpanded = !visible;
         }
     }
 
     // ---------------- 发起方：测速流程 ----------------
 
-    private static void StartTest(ServicePeerInfo peer)
+    private static bool BusyElsewhere => Consent.IsPending || _server?.CurrentSession is not null;
+
+    private static SpeedTestTarget ToTarget(ServicePeerInfo p) => new(
+        RowId(p), p.Hostname, p.Ipv4, p.RouteType, p.NetworkName, SpeedFormat.Latency(p.LatencyMs), MaxStreams(p));
+
+    /// <summary>对端声明的线程上限（<c>meta.max_streams</c>）；v2 对端没有该字段时按 8 线程（服务端最多同时 32 条数据连接）。</summary>
+    internal static int MaxStreams(ServicePeerInfo p) =>
+        p.Meta.ValueKind == JsonValueKind.Object && p.Meta.TryGetProperty(SpeedProtocol.MetaMaxStreams, out var v) &&
+        v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out int n)
+            ? Math.Clamp(n, 1, SpeedProtocol.MaxStreams)
+            : SpeedProtocol.MaxStreams;
+
+    private static bool Compatible(ServicePeerInfo p) => ServicePeerMeta.Version(p, fallback: 1) >= SpeedProtocol.Version;
+
+    private static void Configure(ServicePeerInfo peer)
     {
+        if (!Compatible(peer) || BusyElsewhere) return;
+        lock (StateLock) Machine.Configure(ToTarget(peer));
+    }
+
+    private static void StartTest(ServicePeerInfo peer, int streams)
+    {
+        if (!Compatible(peer) || BusyElsewhere) return;
+        lock (StateLock)
+        {
+            if (!Machine.Configure(ToTarget(peer))) return;
+        }
+        StartConfigured(streams);
+    }
+
+    /// <summary>从配置状态开始测速：记住线程选择，把耗时的测速放到后台（不占用 IPC 事件处理，“停止”随时可用）。</summary>
+    private static void StartConfigured(int streams)
+    {
+        int runId;
+        SpeedTestTarget target;
         CancellationToken token;
         lock (StateLock)
         {
-            if (_testCts is not null || Consent.IsPending || _server?.CurrentSession is not null) return;
-            _testCts = new CancellationTokenSource();
-            token = _testCts.Token;
-            _testingRowId = RowId(peer);
-            _phase = "等待对方同意（最多 30 秒）";
-            _chartPeer = $"{peer.Hostname}（{peer.Ipv4}）";
-            _ping = null;
-            _upResult = _downResult = null;
-            UpSamples.Clear();
-            DownSamples.Clear();
+            if (BusyElsewhere)
+            {
+                Machine.CancelConfigure();
+                return;
+            }
+            if (Machine.Target is not { } t || Machine.Start(streams, DateTime.Now) is not { } id) return;
+            runId = id;
+            target = t;
+            _settings.Streams = Machine.RequestedStreams;
+            _curveExpanded = null;
+            _runCts?.Dispose();
+            _runCts = new CancellationTokenSource();
+            token = _runCts.Token;
         }
-        // 测速耗时较长，不能占用 IPC 事件处理（否则“停止测速”收不到）
-        _ = Task.Run(() => RunTestAsync(peer, token));
+        _store.Save("settings.json", _settings);
+        var peer = _servicePeers.FirstOrDefault(p => RowId(p) == target.PeerId);
+        _ = Task.Run(() => RunTestAsync(peer, target, runId, Machine.Streams, token));
+        _ = Task.Run(() => PendingTickerAsync(runId, token));
     }
 
-    private static async Task RunTestAsync(ServicePeerInfo peer, CancellationToken ct)
+    /// <summary>取消本机的测速（配置中则放弃配置）。没有本机测速时返回 false。</summary>
+    private static bool CancelOwn()
     {
-        int streams = _settings.Streams;
+        lock (StateLock)
+        {
+            if (Machine.Phase == SpeedTestPhase.Configuring) return Machine.CancelConfigure();
+            if (!Machine.IsActive) return false;
+            Machine.Cancel();
+            _runCts?.Cancel();
+            return true;
+        }
+    }
+
+    /// <summary>等待同意期间每秒刷新倒计时，并做兜底超时检查。</summary>
+    private static async Task PendingTickerAsync(int runId, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(1000, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            lock (StateLock)
+            {
+                if (Machine.RunId != runId || Machine.Phase != SpeedTestPhase.Pending) return;
+                if (Machine.CheckTimeout(DateTime.Now)) _runCts?.Cancel();
+            }
+            RequestRender();
+        }
+    }
+
+    private static async Task RunTestAsync(ServicePeerInfo? peer, SpeedTestTarget target, int runId, int streams, CancellationToken ct)
+    {
         var entry = new HistoryEntry
         {
+            Id = Guid.NewGuid().ToString("N")[..12],
             Time = DateTime.Now,
-            NetworkName = peer.NetworkName,
-            Hostname = peer.Hostname,
-            Ipv4 = peer.Ipv4,
-            RouteType = peer.RouteType,
+            NetworkName = target.NetworkName,
+            Hostname = target.Hostname,
+            Ipv4 = target.Ipv4,
+            RouteType = target.RouteType,
             Streams = streams
         };
+        var upSamples = new List<SpeedSample>();
+        var downSamples = new List<SpeedSample>();
 
-        await Quietly.RunAsync(RefreshAllAsync);
+        RequestRender();
+        bool accepted = false;
         try
         {
-            if (!IPAddress.TryParse(peer.Ipv4, out var target))
+            if (!IPAddress.TryParse(target.Ipv4, out var ip))
                 throw new SpeedTestException("对方虚拟 IP 无效");
-            var network = _networks.FirstOrDefault(n => n.NetworkId == peer.NetworkId);
+            var network = _networks.FirstOrDefault(n => n.NetworkId == peer?.NetworkId);
             IPAddress? local = HostNetworks.ParseAddress(network?.Ipv4);
             string myName = string.IsNullOrWhiteSpace(network?.Hostname) ? Environment.MachineName : network!.Hostname;
 
-            await using var client = new SpeedTestClient(target, peer.Port > 0 ? peer.Port : SpeedProtocol.DefaultPort, local);
+            await using var client = new SpeedTestClient(ip, peer is { Port: > 0 } ? peer.Port : SpeedProtocol.DefaultPort, local);
             await client.RequestSessionAsync(myName, ct);
+            accepted = true;
+            lock (StateLock) Machine.Accept(runId);
+            RequestRender();
 
-            await SetPhaseAsync("延迟测试");
             var ping = await client.PingAsync(PingCount, PingIntervalMs, ct);
             if (ping.Received == 0) throw new SpeedTestException("延迟测试无响应");
-            lock (StateLock) _ping = ping;
+            lock (StateLock) Machine.SetPing(runId, ping);
             entry.PingMs = ping.AvgMs;
             entry.JitterMs = ping.JitterMs;
 
-            await SetPhaseAsync("上传测试");
-            var up = await client.UploadAsync(streams, SpeedProtocol.PhaseDurationMs, s => OnSample(UpSamples, s), ct);
-            lock (StateLock) _upResult = up;
+            Advance(runId, SpeedTestStage.Upload);
+            var up = await client.UploadAsync(streams, SpeedProtocol.PhaseDurationMs, s => OnSample(runId, SpeedTestStage.Upload, upSamples, s), ct);
+            lock (StateLock) Machine.SetUpload(runId, up);
             entry.UpMbps = up.AverageBps / 1e6;
             entry.SentBytes = up.TotalBytes;
 
-            await SetPhaseAsync("下载测试");
-            var down = await client.DownloadAsync(streams, SpeedProtocol.PhaseDurationMs, s => OnSample(DownSamples, s), ct);
-            lock (StateLock) _downResult = down;
+            Advance(runId, SpeedTestStage.Download);
+            var down = await client.DownloadAsync(streams, SpeedProtocol.PhaseDurationMs, s => OnSample(runId, SpeedTestStage.Download, downSamples, s), ct);
+            lock (StateLock) Machine.SetDownload(runId, down);
             entry.DownMbps = down.AverageBps / 1e6;
             entry.ReceivedBytes = down.TotalBytes;
+
+            lock (StateLock) Machine.Complete(runId);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            entry.Error = "已取消";
+            lock (StateLock)
+            {
+                // 用户取消时状态机已是“已取消”；兜底超时时已是“失败”
+                if (Machine.RunId == runId && Machine.IsActive) Machine.Cancel(runId);
+                entry.Error = Machine.RunId == runId && Machine.Phase == SpeedTestPhase.Failed ? Machine.Message : "已取消";
+            }
         }
         catch (SpeedTestException ex)
         {
             entry.Error = ex.Message;
+            lock (StateLock)
+            {
+                if (ex.IsTimeout && !accepted) Machine.Timeout(runId, ex.Message);
+                else Machine.Fail(runId, ex.Message);
+            }
         }
         catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or InvalidDataException or TimeoutException)
         {
             entry.Error = "连接中断";
+            lock (StateLock) Machine.Fail(runId, entry.Error);
         }
+
+        // 只保存实际采到的数据：失败 / 取消时保留已经采到的部分，没有采样的方向不保存
+        entry.UpCurve = HistoryEntry.ToCurve(upSamples);
+        entry.DownCurve = HistoryEntry.ToCurve(downSamples);
 
         lock (StateLock)
         {
             _history.Insert(0, entry);
             if (_history.Count > MaxHistory) _history.RemoveRange(MaxHistory, _history.Count - MaxHistory);
-            LastResults[RowId(peer)] = entry.Summary();
-            _testCts?.Dispose();
-            _testCts = null;
-            _testingRowId = null;
-            _phase = entry.Error ?? "完成";
+            for (int i = HistoryEntry.MaxCurves; i < _history.Count; i++)
+            {
+                _history[i].UpCurve = null;
+                _history[i].DownCurve = null;
+            }
+            LastResults[target.PeerId] = entry.Summary();
         }
         _store.Save("history.json", _history);
-        await Quietly.RunAsync(RefreshAllAsync);
+        RequestRender();
     }
 
-    private static void OnSample(List<SpeedSample> target, SpeedSample sample)
+    private static void Advance(int runId, SpeedTestStage stage)
     {
-        lock (StateLock) target.Add(sample);
-        _ = Quietly.RunAsync(PushChartAsync);
+        lock (StateLock) Machine.Advance(runId, stage);
+        RequestRender();
     }
 
-    private static async Task SetPhaseAsync(string phase)
+    private static void OnSample(int runId, SpeedTestStage stage, List<SpeedSample> own, SpeedSample sample)
     {
-        _phase = phase;
-        await Quietly.RunAsync(RefreshStatusAsync);
-        await Quietly.RunAsync(PushChartAsync);
+        own.Add(sample);
+        lock (StateLock) Machine.AddSample(runId, stage, sample);
+        RequestRender();
     }
 
     // ---------------- 服务端 ----------------
@@ -235,335 +426,99 @@ internal static class Program
         _server?.SetBindAddresses(HostNetworks.RunningAddresses(_networks));
     }
 
-    // ---------------- UI ----------------
+    // ---------------- 界面 ----------------
 
-    private static async Task RefreshAllAsync()
+    private static SpeedPageModel BuildModel(DateTime now)
     {
-        await RefreshStatusAsync();
-        await RefreshPeersTableAsync();
-        await PushChartAsync();
-        await RefreshHistoryAsync();
+        // 调用方持有 StateLock
+        var peers = _servicePeers
+            .OrderBy(p => p.NetworkName, StringComparer.CurrentCulture)
+            .ThenBy(p => p.Hostname, StringComparer.CurrentCulture)
+            .Select(p => new PeerView(RowId(p), p.NetworkName, p.Hostname, p.Ipv4, p.RouteType, SpeedFormat.Latency(p.LatencyMs),
+                Compatible(p), MaxStreams(p), LastResults.GetValueOrDefault(RowId(p))))
+            .ToList();
+
+        IncomingView? incoming = _server?.CurrentSession is { } s ? new IncomingView(s.Hostname, s.RemoteIp.ToString()) : null;
+        string? notice = _server?.LastBindError is { } err ? $"本机测速服务异常：{err}"
+            : (_server?.ListeningCount ?? 0) == 0 ? "暂无在线虚拟网络" : null;
+
+        return new SpeedPageModel(Machine.Snapshot(), peers, incoming, BusyElsewhere, notice, _history.ToList(),
+            _curveExpanded, _expandedHistoryId, _settings.Streams, now);
     }
 
-    private static async Task RebuildSchemaAsync()
+    /// <summary>请求刷新界面：多次请求合并为一次，按顺序执行。</summary>
+    private static void RequestRender()
     {
-        if (_host is not { IsConnected: true }) return;
-        await _host.SetSchemaAsync(MainMenuId, BuildSchema());
-        await RefreshAllAsync();
-    }
-
-    private static bool Busy => _testCts is not null || Consent.IsPending || _server?.CurrentSession is not null;
-
-    private static string BuildStatusText()
-    {
-        if (_testingRowId is not null)
-            return $"正在测速 {_chartPeer} · {_phase}";
-        if (_server?.CurrentSession is { } s)
-            return $"正在被 {s.Hostname}（{s.RemoteIp}）测速，可随时中止";
-        if (Consent.Current is { } p)
-            return $"收到 {p.Hostname} 的测速请求，请在上方确认";
-        if (_server?.LastBindError is { } err)
-            return $"本机测速服务异常：{err}";
-        if ((_server?.ListeningCount ?? 0) == 0)
-            return "暂无在线虚拟网络";
-        return string.IsNullOrEmpty(_phase)
-            ? "空闲 · 点击节点右侧的“测速”开始，需对方同意"
-            : $"空闲 · 上次测速：{_phase}";
-    }
-
-    private static Task RefreshStatusAsync()
-    {
-        bool testing = _testCts is not null;
-        bool beingTested = !testing && _server?.CurrentSession is not null;
-        return UpdateValuesAsync(new()
+        if (Interlocked.Exchange(ref _renderQueued, 1) == 1) return;
+        _ = Task.Run(async () =>
         {
-            ["status"] = BuildStatusText(),
-            ["btn_cancel"] = new
+            await RenderGate.WaitAsync();
+            try
             {
-                label = beingTested ? "中止被测速" : "停止测速",
-                disabled = !testing && !beingTested,
-                danger = testing || beingTested
+                Interlocked.Exchange(ref _renderQueued, 0);
+                await Quietly.RunAsync(RenderNowAsync);
+            }
+            finally
+            {
+                RenderGate.Release();
             }
         });
     }
 
-    private static async Task RefreshPeersTableAsync()
+    private static async Task RenderNowAsync()
     {
-        string? testing = _testingRowId;
-        bool busy = Busy;
-        Dictionary<string, string> lastResults;
-        lock (StateLock) lastResults = new Dictionary<string, string>(LastResults);
-        var rows = _servicePeers
-            .OrderBy(p => p.NetworkName, StringComparer.CurrentCulture)
-            .ThenBy(p => p.Hostname, StringComparer.CurrentCulture)
-            .Select(p =>
+        if (_host is not { IsConnected: true }) return;
+        SpeedPageModel model;
+        lock (StateLock) model = BuildModel(DateTime.Now);
+
+        if (!_modern)
+        {
+            string signature = SpeedTestUi.StructureSignature(model);
+            if (signature != _legacySignature)
             {
-                string id = RowId(p);
-                bool compatible = ServicePeerMeta.Version(p, fallback: 1) >= SpeedProtocol.Version;
-                string state = id == testing ? "测速中" : compatible ? "可测速" : "对方版本过旧";
-                return new Dictionary<string, object?>
-                {
-                    ["row_id"] = id,
-                    ["network_name"] = p.NetworkName,
-                    ["hostname"] = p.Hostname,
-                    ["ipv4"] = p.Ipv4,
-                    ["route_type"] = string.IsNullOrEmpty(p.RouteType) ? "-" : p.RouteType.ToUpperInvariant(),
-                    ["latency"] = FormatLatency(p.LatencyMs),
-                    ["state"] = state,
-                    ["last_result"] = lastResults.GetValueOrDefault(id, "-"),
-                    ["can_test"] = compatible && !busy
-                };
-            })
-            .ToList();
-        await UpdateValuesAsync(new() { ["peers_table"] = rows });
+                _legacySignature = signature;
+                await _host.SetSchemaAsync(MainMenuId, SpeedTestUi.BuildSchema(model, false, Consent.BuildSection("测速请求")));
+                Pushed.Clear();
+            }
+        }
+        await PushValuesAsync(SpeedTestUi.BuildValues(model, _modern));
     }
 
-    private static Task PushChartAsync() => UpdateValuesAsync(new() { ["chart"] = BuildChartValue() });
-
-    private static object BuildChartValue()
+    private static async Task PushValuesAsync(Dictionary<string, object?> values)
     {
-        lock (StateLock)
+        var changed = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var (key, value) in values)
         {
-            static string Legend(List<SpeedSample> samples, PhaseResult? result) =>
-                result is not null ? FormatBps(result.AverageBps)
-                : samples.Count > 0 ? FormatBps(samples[^1].Bps)
-                : "-";
-
-            string subtitle;
-            if (string.IsNullOrEmpty(_chartPeer))
-            {
-                subtitle = "上传 15 秒 + 下载 15 秒，每 100 毫秒采样；结果取每个方向最后 5 秒的平均值";
-            }
-            else
-            {
-                var parts = new List<string> { _chartPeer };
-                if (_ping is { } ping) parts.Add($"延迟 {FormatNumber(ping.AvgMs)} ms · 抖动 {FormatNumber(ping.JitterMs)} ms");
-                double upPeak = UpSamples.Count > 0 ? UpSamples.Max(s => s.Bps) : 0;
-                double downPeak = DownSamples.Count > 0 ? DownSamples.Max(s => s.Bps) : 0;
-                if (upPeak > 0 || downPeak > 0) parts.Add($"峰值 ↑ {FormatBps(upPeak)} ↓ {FormatBps(downPeak)}");
-                subtitle = string.Join(" · ", parts);
-            }
-
-            return new
-            {
-                subtitle,
-                x_max = SpeedProtocol.PhaseDurationMs / 1000,
-                x_unit = "s",
-                y_format = "bps",
-                series = new object[]
-                {
-                    new
-                    {
-                        name = "上传", icon = "↑", color = UpColor, mark = _upResult?.AverageBps,
-                        legend = Legend(UpSamples, _upResult),
-                        points = UpSamples.Select(s => new[] { s.Seconds, s.Bps }).ToList()
-                    },
-                    new
-                    {
-                        name = "下载", icon = "↓", color = DownColor, mark = _downResult?.AverageBps,
-                        legend = Legend(DownSamples, _downResult),
-                        points = DownSamples.Select(s => new[] { s.Seconds, s.Bps }).ToList()
-                    }
-                },
-                stats = new object[]
-                {
-                    new { label = "已发送", weight = 1, value = _upResult is null ? "-" : FormatBytes(_upResult.TotalBytes) },
-                    new { label = "已接收", weight = 1, value = _downResult is null ? "-" : FormatBytes(_downResult.TotalBytes) },
-                    new
-                    {
-                        label = "后 5 秒均值",
-                        weight = 2,
-                        value = $"↑ {(_upResult is null ? "-" : FormatBps(_upResult.AverageBps))}  ↓ {(_downResult is null ? "-" : FormatBps(_downResult.AverageBps))}"
-                    }
-                }
-            };
+            string json = JsonSerializer.Serialize(value);
+            if (Pushed.TryGetValue(key, out var old) && old == json) continue;
+            Pushed[key] = json;
+            changed[key] = value;
         }
+        if (changed.Count > 0) await UpdateValuesAsync(changed);
     }
 
-    private static async Task RefreshHistoryAsync()
+    /// <summary>重新提交整页 Schema（启动、对端请求确认出现 / 消失时）。</summary>
+    private static async Task RebuildSchemaAsync()
     {
-        List<Dictionary<string, object?>> rows;
-        lock (StateLock)
+        if (_host is not { IsConnected: true }) return;
+        await RenderGate.WaitAsync();
+        try
         {
-            rows = _history.Select((h, i) => new Dictionary<string, object?>
-            {
-                ["row_id"] = i.ToString(),
-                ["time"] = h.Time.ToString("MM-dd HH:mm:ss"),
-                ["peer"] = $"{h.Hostname} ({h.Ipv4})",
-                ["route_type"] = string.IsNullOrEmpty(h.RouteType) ? "-" : h.RouteType.ToUpperInvariant(),
-                ["ping"] = h.PingMs is { } ping ? $"{FormatNumber(ping)} / {FormatNumber(h.JitterMs ?? 0)} ms" : "-",
-                ["up"] = h.UpMbps is { } u ? FormatRate(u) : "-",
-                ["down"] = h.DownMbps is { } d ? FormatRate(d) : "-",
-                ["note"] = h.Error ?? $"{h.Streams} 线程"
-            }).ToList();
+            SpeedPageModel model;
+            lock (StateLock) model = BuildModel(DateTime.Now);
+            _legacySignature = SpeedTestUi.StructureSignature(model);
+            await _host.SetSchemaAsync(MainMenuId, SpeedTestUi.BuildSchema(model, _modern, Consent.BuildSection("测速请求")));
+            Pushed.Clear();
+            await PushValuesAsync(SpeedTestUi.BuildValues(model, _modern));
         }
-        await UpdateValuesAsync(new() { ["history_table"] = rows });
+        finally
+        {
+            RenderGate.Release();
+        }
     }
 
     private static Task UpdateValuesAsync(Dictionary<string, object?> values) =>
         _host?.UpdateValuesAsync(MainMenuId, values) ?? Task.CompletedTask;
 
-    private static UiPageSchema BuildSchema()
-    {
-        var sections = new List<UiSection>();
-
-        if (Consent.BuildSection("测速请求") is { } consent) sections.Add(consent);
-
-        sections.Add(new UiSection
-        {
-            Id = "peers",
-            Title = "组网内可测速节点",
-            Items =
-            [
-                new UiItem
-                {
-                    Key = "peers_table",
-                    Type = "table",
-                    Label = "在线节点",
-                    Placeholder = "暂无发现组网内运行对端测速的节点",
-                    Columns =
-                    [
-                        new() { Key = "network_name", Label = "所属网络" },
-                        new() { Key = "hostname", Label = "节点名称" },
-                        new() { Key = "ipv4", Label = "虚拟 IP" },
-                        new() { Key = "route_type", Label = "链路" },
-                        new() { Key = "latency", Label = "延迟" },
-                        new() { Key = "state", Label = "状态" },
-                        new() { Key = "last_result", Label = "最近结果" }
-                    ],
-                    RowActions =
-                    [
-                        new()
-                        {
-                            Id = "test",
-                            Label = "测速",
-                            WhenKey = "can_test",
-                            WhenEquals = JsonSerializer.SerializeToElement(true)
-                        }
-                    ],
-                    Rows = []
-                }
-            ]
-        });
-
-        sections.Add(new UiSection
-        {
-            Id = "speed",
-            Title = "测速",
-            Items =
-            [
-                new UiItem
-                {
-                    Key = "chart",
-                    Type = "chart",
-                    Label = "速率曲线",
-                    Value = JsonSerializer.SerializeToElement(BuildChartValue())
-                },
-                new UiItem
-                {
-                    Key = "status",
-                    Type = "status",
-                    Label = "当前状态",
-                    Value = JsonSerializer.SerializeToElement(BuildStatusText())
-                },
-                new UiItem
-                {
-                    Key = "streams",
-                    Type = "segmented",
-                    Label = "并发线程",
-                    Subtitle = "多线程更容易跑满带宽，单线程更接近单个应用的实际速度",
-                    Value = JsonSerializer.SerializeToElement(_settings.Streams),
-                    Options = [UiValues.Option("1", 1), UiValues.Option("4", 4), UiValues.Option("8", 8)]
-                },
-                new UiItem { Key = "btn_cancel", Type = "button", Label = "停止测速", Disabled = true }
-            ]
-        });
-
-        sections.Add(new UiSection
-        {
-            Id = "history",
-            Title = "测速记录",
-            Items =
-            [
-                new UiItem
-                {
-                    Key = "history_table",
-                    Type = "table",
-                    Label = "最近记录",
-                    Placeholder = "暂无测速记录",
-                    Columns =
-                    [
-                        new() { Key = "time", Label = "时间" },
-                        new() { Key = "peer", Label = "节点" },
-                        new() { Key = "route_type", Label = "链路" },
-                        new() { Key = "ping", Label = "延迟 / 抖动" },
-                        new() { Key = "up", Label = "上传（后 5 秒）" },
-                        new() { Key = "down", Label = "下载（后 5 秒）" },
-                        new() { Key = "note", Label = "备注" }
-                    ],
-                    Rows = []
-                },
-                new UiItem { Key = "btn_clear_history", Type = "button", Label = "清空记录" }
-            ]
-        });
-
-        return new UiPageSchema { Sections = sections };
-    }
-
-    // ---------------- 工具方法 ----------------
-
     private static string RowId(ServicePeerInfo p) => $"{p.NetworkId}|{p.Ipv4}";
-
-    private static string FormatLatency(string? raw) =>
-        double.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var ms)
-            ? $"{ms:0.#} ms"
-            : string.IsNullOrWhiteSpace(raw) ? "-" : raw;
-
-    internal static string FormatNumber(double value) => UiNumberFormat.Number(value);
-
-    internal static string FormatRate(double mbps) =>
-        Math.Round(mbps) >= 1000 ? $"{FormatNumber(mbps / 1000)} Gbps" : $"{FormatNumber(mbps)} Mbps";
-
-    private static string FormatBps(double bps) => FormatRate(bps / 1e6);
-
-    private static string FormatBytes(long bytes) => UiNumberFormat.Scaled(bytes, 1024, ["B", "KB", "MB", "GB", "TB"]);
-}
-
-internal sealed class SpeedSettings
-{
-    public int Streams { get; set; } = 4;
-
-    public void Normalize()
-    {
-        if (Streams is not (1 or 4 or 8)) Streams = 4;
-    }
-}
-
-internal sealed class HistoryEntry
-{
-    public DateTime Time { get; set; }
-    public string NetworkName { get; set; } = string.Empty;
-    public string Hostname { get; set; } = string.Empty;
-    public string Ipv4 { get; set; } = string.Empty;
-    public string RouteType { get; set; } = string.Empty;
-    public int Streams { get; set; }
-    public double? PingMs { get; set; }
-    public double? JitterMs { get; set; }
-    /// <summary>上传最后 5 秒均值（Mbps）。</summary>
-    public double? UpMbps { get; set; }
-    /// <summary>下载最后 5 秒均值（Mbps）。</summary>
-    public double? DownMbps { get; set; }
-    public long? SentBytes { get; set; }
-    public long? ReceivedBytes { get; set; }
-    public string? Error { get; set; }
-
-    public string Summary()
-    {
-        var parts = new List<string>();
-        if (UpMbps is { } u) parts.Add($"↑ {Program.FormatRate(u)}");
-        if (DownMbps is { } d) parts.Add($"↓ {Program.FormatRate(d)}");
-        if (parts.Count == 0 && PingMs is { } p) parts.Add($"{Program.FormatNumber(p)} ms");
-        if (Error is not null) parts.Add(Error);
-        return string.Join(" · ", parts);
-    }
 }

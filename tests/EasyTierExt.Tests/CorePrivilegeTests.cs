@@ -155,6 +155,8 @@ public class CorePrivilegeTests
         Assert.Contains("<string>/Library/PrivilegedHelperTools/com.easytier-ext.corehelper/EasyTierClient</string><string>--core-daemon</string><string>--uid</string><string>501</string><string>--version</string><string>2.0.1&amp;&lt;x&gt;</string>", plist);
         Assert.Contains("<key>RunAtLoad</key><true/>", plist);
         Assert.Contains("<key>KeepAlive</key><true/>", plist);
+        // 守护进程退出 / 重装时 launchd 不结束已分离的核心
+        Assert.Contains("<key>AbandonProcessGroup</key><true/>", plist);
         Assert.DoesNotContain('\n', plist);
         System.Xml.Linq.XDocument.Parse(plist.Replace("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">", string.Empty));
     }
@@ -296,14 +298,15 @@ public class CorePrivilegeTests
         Assert.False(host.RequiresElevationPrompt);
 
         var outputs = new ConcurrentQueue<(string Line, bool IsError)>();
-        var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exited = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var proc = await host.StartAsync(env.Request("neta", Scripts.ShortLived,
             (line, isError) => outputs.Enqueue((line.Trim(), isError)), code => exited.TrySetResult(code))).WaitAsync(Timeout);
         Assert.True(host.IsConnected);
         Assert.True(proc.Id > 0);
         Assert.Equal(3, await exited.Task.WaitAsync(Timeout));
-        Assert.Equal(["line1", "line3"], outputs.Where(o => !o.IsError).Select(o => o.Line));
-        Assert.Equal(["line2"], outputs.Where(o => o.IsError).Select(o => o.Line));
+        // stdout / stderr 一起写入日志文件（守护进程模式写在私有目录根下的 etext-cores-<uid>）
+        Assert.Equal(["line1", "line2", "line3"], outputs.Select(o => o.Line));
+        Assert.StartsWith(Path.Combine(env.PrivateRoot, CoreHelperServer.CoreLogDirectoryPrefix + "501"), proc.LogPath);
         // 配置经私有目录的副本交给核心
         Assert.True(env.Starter.Requests.TryDequeue(out var req));
         Assert.StartsWith(env.PrivateRoot, req.Args[1]);
@@ -311,7 +314,7 @@ public class CorePrivilegeTests
         Assert.Null(host.DaemonFailure);
 
         var readyB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var exitedB = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exitedB = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var procB = await host.StartAsync(env.Request("netb", Scripts.LongRunning,
             (line, _) => { if (line.Trim() == "ready") readyB.TrySetResult(); }, code => exitedB.TrySetResult(code))).WaitAsync(Timeout);
         await readyB.Task.WaitAsync(Timeout);
@@ -326,7 +329,7 @@ public class CorePrivilegeTests
     }
 
     [Fact]
-    public async Task Daemon_StopsConnectionsCores_WhenClientDisconnects_AndKeepsRunning()
+    public async Task Daemon_StopsConnectionsCoresOnShutdown_KeepsThemOnDetach_AndKeepsRunning()
     {
         using var env = new DaemonEnv(501, _ => 501);
         await env.StartAsync();
@@ -338,10 +341,28 @@ public class CorePrivilegeTests
         await ready.Task.WaitAsync(Timeout);
         using var watch = Process.GetProcessById(proc.Id);
 
+        // 正常释放（helper.shutdown）：结束本连接启动的核心
         await host.DisposeAsync();
         Assert.True(watch.WaitForExit(10000));
         // 守护进程仍在服务
         Assert.Equal("2.0.1", await CoreDaemonClient.TryGetVersionAsync(env.SocketPath, Timeout));
+
+        // 更新后重启：只断开连接，核心继续运行；新的连接按 PID + 启动时间结束它（core.kill）
+        var detaching = env.CreateHost("2.0.1");
+        var ready2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var kept = await detaching.StartAsync(env.Request("netd", Scripts.LongRunning,
+            (line, _) => { if (line.Trim() == "ready") ready2.TrySetResult(); })).WaitAsync(Timeout);
+        await ready2.Task.WaitAsync(Timeout);
+        using var watchKept = Process.GetProcessById(kept.Id);
+        var identity = new CoreProcessIdentity(kept.Id, kept.StartTime, kept.ProcessName);
+        detaching.KeepCoresOnDispose();
+        await detaching.DisposeAsync();
+        Assert.False(watchKept.WaitForExit(1500));
+        Assert.True(CoreProcessInspector.Matches(identity));
+
+        await using var next = env.CreateHost("2.0.1");
+        await next.KillDetachedAsync(identity, TimeSpan.FromSeconds(5));
+        Assert.True(watchKept.WaitForExit(10000));
     }
 
     [Fact]
@@ -425,7 +446,7 @@ public class CorePrivilegeTests
 
         public static string LongRunning => OperatingSystem.IsWindows()
             ? "echo ready&ping -n 120 127.0.0.1>nul"
-            : "echo ready; exec sleep 120";
+            : "echo ready; while :; do sleep 1; done";
     }
 
     private sealed class FailingLauncher : ICoreHelperLauncher
@@ -442,34 +463,6 @@ public class CorePrivilegeTests
         }
 
         public string DescribeFailure(CoreHelperLaunchResult result) => "失败";
-    }
-
-    private sealed class FakeCoreStarter
-    {
-        public ConcurrentQueue<(string FileName, string[] Args, string WorkingDirectory)> Requests { get; } = new();
-
-        public Process? Start(ProcessStartInfo psi)
-        {
-            Requests.Enqueue((psi.FileName, [.. psi.ArgumentList], psi.WorkingDirectory));
-            var script = File.ReadAllText(psi.ArgumentList[1]).Trim();
-            var fake = new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = psi.RedirectStandardOutput,
-                RedirectStandardError = psi.RedirectStandardError,
-                StandardOutputEncoding = psi.StandardOutputEncoding,
-                StandardErrorEncoding = psi.StandardErrorEncoding,
-                WorkingDirectory = psi.WorkingDirectory
-            };
-            if (OperatingSystem.IsWindows())
-            {
-                fake.ArgumentList.Add("/d");
-            }
-            fake.ArgumentList.Add(OperatingSystem.IsWindows() ? "/c" : "-c");
-            fake.ArgumentList.Add(script);
-            return Process.Start(fake);
-        }
     }
 
     /// <summary>在进程内运行真正的 <see cref="CoreDaemon"/>（假核心、可注入的对端 uid），socket 放在临时目录。</summary>
@@ -498,7 +491,8 @@ public class CorePrivilegeTests
                 ServerOptions = new CoreHelperServerOptions
                 {
                     CoreExePath = Path.Combine(CoreDir, PlatformInfo.CoreExeName),
-                    StartProcess = Starter.Start,
+                    StartDetached = Starter.Start,
+            CoreProcessName = FakeCore.ProcessName,
                     TargetRid = "linux-x64",
                     PrivateDirectoryRoot = PrivateRoot
                 }
@@ -526,7 +520,7 @@ public class CorePrivilegeTests
             new(CoreDir, DataRoot, launcher ?? new FailingLauncher(),
                 daemonSocketPath: withDaemon ? SocketPath : null, expectedDaemonVersion: expectedVersion);
 
-        public CoreLaunchRequest Request(string networkId, string script, Action<string, bool>? onOutput = null, Action<int>? onExited = null)
+        public CoreLaunchRequest Request(string networkId, string script, Action<string, bool>? onOutput = null, Action<int?>? onExited = null)
         {
             var path = Path.Combine(CoreHelperProtocol.GetNetworksConfigDirectory(DataRoot), networkId.Replace('!', '_').Replace(' ', '_') + ".toml");
             File.WriteAllText(path, script);

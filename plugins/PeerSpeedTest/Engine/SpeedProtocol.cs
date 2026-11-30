@@ -36,6 +36,17 @@ public static class SpeedProtocol
     public const int SampleIntervalMs = 100;
     public const int ConsentTimeoutMs = 30_000;
 
+    /// <summary>
+    /// 并发线程（数据连接数）可选值。协议 v2 起每个线程是一条独立的数据连接，被测方最多同时服务 <see cref="SpeedTestServer.MaxConcurrentConnections"/> 条，
+    /// 所以 v2 对端都支持 8 线程；发现元数据可带 <c>max_streams</c> 声明上限（缺省按 <see cref="MaxStreams"/>），发起方按上限降级。
+    /// </summary>
+    public static readonly int[] StreamOptions = [1, 4, 8];
+
+    public const int MaxStreams = 8;
+
+    /// <summary>发现元数据里的线程上限字段。</summary>
+    public const string MetaMaxStreams = "max_streams";
+
     public const int MinDurationMs = 1_000;
     public const int MaxDurationMs = 30_000;
     public const int BufferSize = 128 * 1024;
@@ -110,4 +121,8 @@ public sealed class SpeedReply
 /// <summary>被测方收到的测速请求。</summary>
 public sealed record ConsentRequest(string Hostname, System.Net.IPAddress RemoteIp);
 
-public sealed class SpeedTestException(string message, Exception? inner = null) : Exception(message, inner);
+/// <summary>测速失败；<see cref="IsTimeout"/> 表示等待对方同意或响应超时。</summary>
+public sealed class SpeedTestException(string message, Exception? inner = null, bool isTimeout = false) : Exception(message, inner)
+{
+    public bool IsTimeout { get; } = isTimeout;
+}

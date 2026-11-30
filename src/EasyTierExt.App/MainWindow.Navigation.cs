@@ -4,6 +4,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using EasyTierExt.App.Controls;
 using EasyTierExt.Contracts.Models;
+using EasyTierExt.HostCore.Plugins;
 
 namespace EasyTierExt.App;
 
@@ -21,25 +22,22 @@ public sealed partial class MainWindow
         AddNavButton(MarketMenuPanel, "market:main", "插件中心");
     }
 
-    private void RebuildPluginMenus()
+    private void AddNavButton(StackPanel parent, string route, string title)
     {
-        while (PluginMenuPanel.Children.Count > 1)
+        var border = CreateNavRow(title);
+        border.PointerPressed += (_, e) =>
         {
-            PluginMenuPanel.Children.RemoveAt(1);
-        }
-        foreach (var key in _navButtons.Keys.Where(k => k.StartsWith("plugin:", StringComparison.Ordinal)).ToList())
-        {
-            _navButtons.Remove(key);
-        }
-
-        foreach (var (pluginId, menu) in _pluginManager.GetActivePluginMenus())
-        {
-            AddNavButton(PluginMenuPanel, $"plugin:{pluginId}:{menu.Id}", menu.Title);
-        }
-        HighlightActiveNav();
+            if (e.GetCurrentPoint(border).Properties.IsLeftButtonPressed)
+            {
+                NavigateTo(route);
+            }
+        };
+        _navButtons[route] = border;
+        parent.Children.Add(border);
     }
 
-    private void AddNavButton(StackPanel parent, string route, string title)
+    /// <summary>导航项外观：左侧指示条（选中时紫色）+ 标题，结构供 <see cref="HighlightActiveNav"/> 使用。</summary>
+    private static Border CreateNavRow(string title)
     {
         var border = new Border
         {
@@ -74,16 +72,7 @@ public sealed partial class MainWindow
         row.Children.Add(indicator);
         row.Children.Add(text);
         border.Child = row;
-
-        border.PointerPressed += (_, e) =>
-        {
-            if (e.GetCurrentPoint(border).Properties.IsLeftButtonPressed)
-            {
-                NavigateTo(route);
-            }
-        };
-        _navButtons[route] = border;
-        parent.Children.Add(border);
+        return border;
     }
 
     private void HighlightActiveNav()
@@ -171,7 +160,8 @@ public sealed partial class MainWindow
                 if (parts.Length == 3)
                 {
                     var plugin = _pluginManager.GetInstalledPlugins().FirstOrDefault(p => p.Manifest.Id == parts[1]);
-                    var menuTitle = plugin?.Manifest.Menus.FirstOrDefault(m => m.Id == parts[2])?.Title ?? parts[2];
+                    var menu = plugin?.Manifest.Menus.FirstOrDefault(m => m.Id == parts[2]);
+                    var menuTitle = plugin is not null && menu is not null ? PluginMenuTitles.Display(plugin.Manifest, menu) : parts[2];
                     PageTitleText.Text = menuTitle;
                     RenderPluginPage(parts[1], parts[2]);
                 }

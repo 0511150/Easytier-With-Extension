@@ -21,7 +21,6 @@ public sealed record ClipboardContent(string? Text, byte[]? Png, byte[]? Dib)
 /// <summary>各平台共用的提示文字（与 Windows 版一致）。</summary>
 public static class ClipboardMessages
 {
-    public const string Sensitive = "复制的内容被来源程序标记为敏感（如密码），未记录也未同步";
     public const string Files = "暂不支持同步文件，仅同步文字与图片";
     public const string NotRunning = "剪贴板监听未启动";
     public const string TextTooLarge = "复制的文字超过 20 MB，未记录";

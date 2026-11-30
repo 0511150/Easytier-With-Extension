@@ -30,11 +30,10 @@ public static class CoreProcessHosts
     /// Windows → 直接启动；Unix 且已是 root → 直接启动；Linux 且 easytier-core 带文件能力（security.capability）→ 直接启动；
     /// macOS 且常驻特权助手可用 → 经常驻助手；其余 → 一次性特权助手。可用 <see cref="ModeEnvironmentVariable"/> 覆盖。
     /// </summary>
-    public static ICoreProcessHost CreateForCurrentPlatform(string coreDirectory, string dataRootDirectory, IChildProcessGuard guard)
+    public static ICoreProcessHost CreateForCurrentPlatform(string coreDirectory, string dataRootDirectory)
     {
         ArgumentNullException.ThrowIfNull(coreDirectory);
         ArgumentNullException.ThrowIfNull(dataRootDirectory);
-        ArgumentNullException.ThrowIfNull(guard);
 
         var coreExePath = Path.Combine(coreDirectory, PlatformInfo.CoreExeName);
         var daemonSocket = OperatingSystem.IsMacOS() ? CoreDaemonPaths.GetSocketPath(CoreNative.GetUid()) : null;
@@ -48,7 +47,7 @@ public static class CoreProcessHosts
 
         return decision.Mode switch
         {
-            CoreLaunchMode.Local => new LocalCoreProcessHost(coreDirectory, guard, decision.Description),
+            CoreLaunchMode.Local => new LocalCoreProcessHost(coreDirectory, decision.Description),
             CoreLaunchMode.Daemon => new HelperCoreProcessHost(coreDirectory, dataRootDirectory, CoreHelperLaunchers.CreateForCurrentPlatform(),
                 daemonSocketPath: daemonSocket, expectedDaemonVersion: CorePrivilegeSetup.CurrentAppVersion),
             _ => new HelperCoreProcessHost(coreDirectory, dataRootDirectory, CoreHelperLaunchers.CreateForCurrentPlatform())

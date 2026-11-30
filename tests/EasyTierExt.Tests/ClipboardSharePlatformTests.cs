@@ -99,10 +99,10 @@ public class ClipboardShareLinuxCommandTests
     }
 
     [Fact]
-    public void Choose_SensitiveAndFiles_FollowWindowsRules()
+    public void Choose_PasswordHintIsIgnored_AndFilesFollowWindowsRules()
     {
-        // KeePassXC 等附带的标记：即使有文字也不同步
-        Assert.Equal(ClipboardFormatKind.Sensitive,
+        // 密码管理器附带的标记不影响同步：照常按文字同步
+        Assert.Equal(ClipboardFormatKind.Text,
             LinuxClipboardFormats.Choose(["UTF8_STRING", "text/plain;charset=utf-8", "x-kde-passwordManagerHint"]).Kind);
 
         // 文件管理器复制文件：同时提供的路径文字不同步
@@ -336,7 +336,7 @@ public class ClipboardShareChangeTrackerTests
         Assert.Equal(ClipEntry.FromText("同一段文字", now, "dev", "A").Id, ClipboardChangeTracker.TextKey("同一段文字"));
         byte[] png = PngCodec.Encode(new byte[4 * 4], 2, 2);
         Assert.Equal(ClipEntry.FromImage(png, 2, 2, now, "dev", "A").Id, ClipboardChangeTracker.ImageKey(png));
-        Assert.NotEqual(ClipboardChangeTracker.StateKey(ClipboardFormatKind.Sensitive, "t", "1"), ClipboardChangeTracker.StateKey(ClipboardFormatKind.Sensitive, "t", "2"));
+        Assert.NotEqual(ClipboardChangeTracker.StateKey(ClipboardFormatKind.Files, "t", "1"), ClipboardChangeTracker.StateKey(ClipboardFormatKind.Files, "t", "2"));
     }
 }
 
@@ -606,10 +606,9 @@ public class ClipboardShareMacFormatTests
     public void Choose_FollowsWindowsOrder()
     {
         Assert.Equal(ClipboardFormatKind.Own, MacPasteboardFormats.Choose([MacPasteboardFormats.Utf8PlainText, MacPasteboardFormats.OwnMarker]).Kind);
-        Assert.Equal(ClipboardFormatKind.Sensitive,
+        // 密码管理器的隐藏标记不影响同步
+        Assert.Equal(ClipboardFormatKind.Text,
             MacPasteboardFormats.Choose(["public.utf8-plain-text", "org.nspasteboard.ConcealedType"]).Kind);
-        Assert.Equal(ClipboardFormatKind.Sensitive,
-            MacPasteboardFormats.Choose(["public.utf8-plain-text", "org.nspasteboard.TransientType"]).Kind);
         // Finder 复制文件时也会附带文件名文字
         Assert.Equal(ClipboardFormatKind.Files,
             MacPasteboardFormats.Choose(["public.file-url", "public.utf8-plain-text", "public.tiff"]).Kind);
@@ -924,9 +923,9 @@ public class ClipboardShareLinuxBackendTests
         var current = await backend.ReadAsync();
         Assert.Equal("来自其他设备", current?.Text);
 
-        // 敏感内容与文件只提示一次
+        // 密码管理器复制的密码照常同步；文件只提示一次
         runner.UserCopy(FakeClipboardRunner.Offer("UTF8_STRING", "p@ss"), FakeClipboardRunner.Offer("x-kde-passwordManagerHint", "secret"));
-        Assert.Equal(ClipboardMessages.Sensitive, events.Next());
+        Assert.Equal("p@ss", Assert.IsType<ClipboardContent>(events.Next()).Text);
         events.AssertQuiet();
         runner.UserCopy(FakeClipboardRunner.Offer("x-special/gnome-copied-files", "copy\nfile:///tmp/a"), FakeClipboardRunner.Offer("UTF8_STRING", "/tmp/a"));
         Assert.Equal(ClipboardMessages.Files, events.Next());

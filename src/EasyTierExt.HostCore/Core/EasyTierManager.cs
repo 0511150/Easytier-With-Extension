@@ -16,6 +16,7 @@ public sealed class EasyTierManager : IAsyncDisposable
     private readonly string _coreExePath;
     private readonly string _cliExePath;
     private readonly string _runtimeConfigDir;
+    private readonly string _coresDir;
     private readonly IChildProcessGuard _jobObject;
     private readonly ICoreProcessHost _coreHost;
     private readonly bool _ownsCoreHost;
@@ -24,6 +25,7 @@ public sealed class EasyTierManager : IAsyncDisposable
     private readonly object _portLock = new();
     private int _nextRpcPort = 15890;
     private bool _disposed;
+    private volatile bool _keepCoresOnDispose;
 
     public event Action<List<HostNetworkStatus>>? NetworksChanged;
     public event Action<string, List<HostPeerInfo>>? PeersUpdated;
@@ -33,9 +35,10 @@ public sealed class EasyTierManager : IAsyncDisposable
     public event Action<UnexpectedCoreExit>? CoreExitedUnexpectedly;
 
     /// <param name="baseDirectory">程序目录（核心默认位于其下的 core 目录）。</param>
-    /// <param name="jobObject">托管由主程序直接启动的子进程（配置检查、直接启动的核心）。</param>
+    /// <param name="jobObject">托管由主程序直接启动的短命子进程（配置检查）。核心以分离方式启动，不交给它托管。</param>
     /// <param name="coreDirOverride">核心目录（测试用）。</param>
-    /// <param name="dataRootDirectory">数据目录：运行时配置写入其下的 config/networks，特权助手的 socket 位于其下的 run。</param>
+    /// <param name="dataRootDirectory">数据目录：运行时配置写入其下的 config/networks，特权助手的 socket 位于其下的 run，
+    /// 核心的运行记录与日志位于其下的 run/cores。</param>
     /// <param name="coreHost">启动核心的方式；为 null 时按平台与权限选择（<see cref="CoreProcessHosts.CreateForCurrentPlatform"/>），并随本对象释放。</param>
     public EasyTierManager(
         string baseDirectory,
@@ -47,9 +50,10 @@ public sealed class EasyTierManager : IAsyncDisposable
         var coreDir = coreDirOverride ?? Path.Combine(baseDirectory, "core");
         var dataRoot = dataRootDirectory ?? baseDirectory;
         _runtimeConfigDir = Path.Combine(dataRoot, "config", "networks");
+        _coresDir = CoreRunFiles.GetDirectory(dataRoot);
         _jobObject = jobObject;
         _ownsCoreHost = coreHost is null;
-        _coreHost = coreHost ?? CoreProcessHosts.CreateForCurrentPlatform(coreDir, dataRoot, jobObject);
+        _coreHost = coreHost ?? CoreProcessHosts.CreateForCurrentPlatform(coreDir, dataRoot);
         _coreExePath = _coreHost.CoreExePath;
         _cliExePath = _coreHost.CliExePath;
     }
@@ -188,6 +192,7 @@ public sealed class EasyTierManager : IAsyncDisposable
                 ConfigPath = configPath,
                 RpcPort = rpcPort,
                 DevName = devName,
+                LogPath = CoreRunFiles.GetLogPath(_coresDir, networkId),
                 OnOutput = (line, isError) => inst.Post(() => AppendLog(networkId, isError ? $"[ERR] {line}" : line)),
                 OnExited = exitCode => inst.Post(() => OnCoreExited(inst, exitCode, allProfilesProvider))
             });
@@ -203,6 +208,7 @@ public sealed class EasyTierManager : IAsyncDisposable
 
         inst.Core = core;
         _instances[networkId] = inst;
+        TryWriteRunRecord(inst, core, configPath);
 
         AppendLog(networkId, FormatStartLogLine(profile.DisplayName, devName, rpcPort, core.Id, _coreHost.Description, OperatingSystem.IsWindows()));
         inst.OpenGate();
@@ -235,14 +241,18 @@ public sealed class EasyTierManager : IAsyncDisposable
             ? $"[Host] 启动实例 {displayName} (网卡 {devName ?? "系统分配"}, RPC 127.0.0.1:{rpcPort}, PID={pid})"
             : $"[Host] 启动实例 {displayName} (网卡 {devName ?? "系统分配"}, RPC 127.0.0.1:{rpcPort}, PID={pid}, 启动方式 {launchDescription})";
 
-    private void OnCoreExited(RunningInstance inst, int exitCode, Func<IReadOnlyList<NetworkProfile>> allProfilesProvider)
+    private void OnCoreExited(RunningInstance inst, int? exitCode, Func<IReadOnlyList<NetworkProfile>> allProfilesProvider)
     {
         var networkId = inst.Profile.NetworkId;
-        AppendLog(networkId, $"[Host] 核心进程已退出 (Code={exitCode})");
+        AppendLog(networkId, exitCode is { } code ? $"[Host] 核心进程已退出 (Code={code})" : "[Host] 核心进程已退出（退出码未知）");
         inst.CancelPolling();
         // 只移除本实例：同一网络可能已经重新启动。移除成功说明不是用户停止的（停止时先移除实例）
         bool unexpected = _instances.TryRemove(new KeyValuePair<string, RunningInstance>(networkId, inst));
-        if (unexpected) DeleteRuntimeConfig(networkId);
+        if (unexpected)
+        {
+            DeleteRuntimeConfig(networkId);
+            CoreRunFiles.Delete(_coresDir, networkId);
+        }
         NetworksChanged?.Invoke(GetNetworkStatuses(allProfilesProvider()));
         PeersUpdated?.Invoke(networkId, []);
         if (unexpected && !_disposed)
@@ -265,21 +275,34 @@ public sealed class EasyTierManager : IAsyncDisposable
         }
 
         inst.CancelPolling();
+        bool stillRunning = false;
         try
         {
             if (inst.Core is { HasExited: false } core)
             {
                 await core.StopAsync(TimeSpan.FromSeconds(3));
+                stillRunning = !core.HasExited;
             }
         }
         catch
         {
+            stillRunning = inst.Core is { HasExited: false };
         }
         finally
         {
             inst.Cts.Dispose();
         }
 
+        if (stillRunning)
+        {
+            // 没能结束（例如拒绝了管理员授权）：保留运行记录，下次启动时接管，可以再次停止
+            inst.Core?.Detach();
+            AppendLog(networkId, "[Host] 未能结束核心进程，它仍在运行；重新启动本程序后可以再次停止");
+        }
+        else
+        {
+            CoreRunFiles.Delete(_coresDir, networkId);
+        }
         AppendLog(networkId, "[Host] 实例已停止");
         NetworksChanged?.Invoke(GetNetworkStatuses(allProfilesProvider()));
         PeersUpdated?.Invoke(networkId, []);
@@ -526,18 +549,226 @@ public sealed class EasyTierManager : IAsyncDisposable
         LogAppended?.Invoke(networkId, formatted);
     }
 
+    /// <summary>
+    /// 之后的 <see cref="DisposeAsync"/> 不停止网络：核心继续运行，运行记录与运行时配置保留，由下次启动的主程序接管。
+    /// 只用于“更新后重启”；托盘“退出”与正常关闭照旧停止全部网络。
+    /// </summary>
+    public void KeepCoresRunningOnDispose()
+    {
+        _keepCoresOnDispose = true;
+        _coreHost.KeepCoresOnDispose();
+    }
+
+    /// <summary>该网络的核心是否正在运行（含接管的核心）。</summary>
+    public bool IsNetworkRunning(string networkId) => _instances.TryGetValue(networkId, out var inst) && inst.IsRunning;
+
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
         _disposed = true;
-        foreach (var id in _instances.Keys.ToList())
+        if (_keepCoresOnDispose)
         {
-            await StopNetworkAsync(id, () => []);
+            foreach (var inst in _instances.Values.ToList())
+            {
+                inst.CancelPolling();
+                inst.Core?.Detach();
+            }
+            _instances.Clear();
+        }
+        else
+        {
+            foreach (var id in _instances.Keys.ToList())
+            {
+                await StopNetworkAsync(id, () => []);
+            }
         }
         if (_ownsCoreHost)
         {
             await _coreHost.DisposeAsync();
         }
+    }
+
+    // ---------------- 分离运行的核心：运行记录与接管 ----------------
+
+    /// <summary>接管时从日志文件末尾回放的行数。</summary>
+    public const int AdoptReplayLines = 100;
+
+    private void TryWriteRunRecord(RunningInstance inst, ICoreProcess core, string configPath)
+    {
+        if (core.StartTime == 0 || core.Id <= 0 || string.IsNullOrEmpty(core.ProcessName))
+        {
+            // 身份未知（旧版助手、测试替身）：不写记录，主程序退出后也无法接管
+            return;
+        }
+        try
+        {
+            CoreRunFiles.Write(_coresDir, new CoreRunRecord
+            {
+                NetworkId = inst.Profile.NetworkId,
+                Pid = core.Id,
+                StartTime = core.StartTime,
+                ProcessName = core.ProcessName,
+                CoreExePath = _coreExePath,
+                CoreVersion = CurrentCoreVersion,
+                RpcPort = inst.RpcPort,
+                DevName = inst.DevName,
+                ConfigPath = configPath,
+                ConfigToml = inst.StartedConfigToml,
+                ConfigSha256 = CoreRunFiles.Sha256Hex(inst.StartedConfigToml),
+                LogPath = core.LogPath,
+                LaunchMode = _coreHost.Description,
+                ClientVersion = Update.ClientUpdateService.GetCurrentVersion(),
+                StartedAtUtc = inst.StartTimeUtc
+            });
+        }
+        catch (Exception ex)
+        {
+            AppendLog(inst.Profile.NetworkId, $"[Host] 写入运行记录失败（本程序退出后将无法接管该核心）：{ex.Message}");
+        }
+    }
+
+    private string? _currentCoreVersion;
+
+    /// <summary>当前包里核心程序文件的指纹（缓存）。</summary>
+    private string? CurrentCoreVersion => _currentCoreVersion ??= CoreRunFiles.TryGetFileFingerprint(_coreExePath);
+
+    /// <summary>
+    /// 启动时调用：接管上次运行（更新前的主程序、崩溃的主程序）留下、仍在运行的核心。
+    /// 读取 <c>run/cores/*.json</c> 记录，校验进程仍在且启动时间、进程名相符后建立“已接管”的实例：
+    /// 回放日志文件末尾若干行并持续读取，状态照常经 easytier-cli 查询，退出按 PID + 启动时间轮询（退出码未知）。
+    /// 记录无效或核心已退出时清理记录与运行时配置；对应网络已被删除时结束该核心。配置在运行期间被修改、或核心程序已更新时只写日志提示，不重启。
+    /// 同时清理更新留下的、已不再被占用的旧核心文件（<c>*.old-*</c>）。任何失败都不会抛出。
+    /// </summary>
+    public async Task<CoreAdoptionReport> AdoptRunningCoresAsync(Func<IReadOnlyList<NetworkProfile>> allProfilesProvider)
+    {
+        var adopted = new List<string>();
+        var notes = new List<string>();
+        try
+        {
+            if (Path.GetDirectoryName(_coreExePath) is { Length: > 0 } coreDir)
+            {
+                CoreRunFiles.CleanupUpdateLeftovers(coreDir);
+            }
+        }
+        catch
+        {
+        }
+
+        foreach (var file in CoreRunFiles.ListRecordFiles(_coresDir))
+        {
+            try
+            {
+                var fileId = Path.GetFileNameWithoutExtension(file);
+                var record = CoreRunFiles.TryRead(file);
+                bool matches = record is not null && CoreProcessInspector.Matches(record.Identity);
+                var profile = record is null ? null : allProfilesProvider().FirstOrDefault(p => p.NetworkId == record.NetworkId);
+                var decision = CoreAdoption.Decide(record, matches, profile, record is not null && _instances.ContainsKey(record.NetworkId), CurrentCoreVersion);
+                switch (decision.Action)
+                {
+                    case CoreAdoptAction.Adopt:
+                        AdoptOne(record!, profile!, decision, allProfilesProvider);
+                        adopted.Add(record!.NetworkId);
+                        break;
+                    case CoreAdoptAction.StopOrphan:
+                        try
+                        {
+                            await _coreHost.KillDetachedAsync(record!.Identity, TimeSpan.FromSeconds(3));
+                        }
+                        catch (Exception ex)
+                        {
+                            notes.Add($"已删除的网络仍有核心在运行（PID {record!.Pid}），未能结束：{ex.Message}");
+                        }
+                        CoreRunFiles.Delete(_coresDir, record!.NetworkId);
+                        DeleteRuntimeConfig(record.NetworkId);
+                        break;
+                    case CoreAdoptAction.DiscardExited:
+                        CoreRunFiles.Delete(_coresDir, record!.NetworkId);
+                        DeleteRuntimeConfig(record.NetworkId);
+                        if (profile is not null)
+                        {
+                            AppendLog(record.NetworkId, "[Host] 上次运行的核心已不在运行，已清理运行记录");
+                        }
+                        break;
+                    case CoreAdoptAction.DiscardInvalid:
+                        CorePrivateFiles.TryDelete(file);
+                        if (CoreHelperValidation.ValidateNetworkId(fileId) is null)
+                        {
+                            DeleteRuntimeConfig(fileId);
+                        }
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                notes.Add($"接管运行中的核心失败：{ex.Message}");
+            }
+        }
+
+        if (adopted.Count > 0)
+        {
+            try
+            {
+                NetworksChanged?.Invoke(GetNetworkStatuses(allProfilesProvider()));
+            }
+            catch
+            {
+            }
+        }
+        return new CoreAdoptionReport(adopted, notes);
+    }
+
+    private void AdoptOne(CoreRunRecord record, NetworkProfile profile, CoreAdoptDecision decision, Func<IReadOnlyList<NetworkProfile>> allProfilesProvider)
+    {
+        var networkId = record.NetworkId;
+        var inst = new RunningInstance(profile, record.RpcPort, record.DevName, new CancellationTokenSource(),
+            record.ConfigToml, record.StartedAtUtc == default ? DateTime.UtcNow : record.StartedAtUtc);
+        var identity = record.Identity;
+        var waitable = TryOpenWaitableProcess(identity);
+        var core = new DetachedCoreProcess(identity, record.LogPath,
+            (line, _) => inst.Post(() => AppendLog(networkId, line)),
+            exitCode => inst.Post(() => OnCoreExited(inst, exitCode, allProfilesProvider)),
+            waitable is not null ? CoreExitMonitor.WaitHandle : CoreExitMonitor.PollIdentity, waitable,
+            stop: (p, timeout) => _coreHost.KillDetachedAsync(p.Identity, timeout),
+            tailFromEnd: true, replayLines: AdoptReplayLines);
+        inst.Core = core;
+        _instances[networkId] = inst;
+
+        AppendLog(networkId, $"[Host] 已接管运行中的核心 {profile.DisplayName} (网卡 {record.DevName ?? "系统分配"}, RPC 127.0.0.1:{record.RpcPort}, PID={record.Pid}, 启动方式 {record.LaunchMode}, 启动于 {record.StartedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss})");
+        if (decision.ConfigChanged)
+        {
+            AppendLog(networkId, "[Host] 该网络的配置在核心运行期间已修改，重新连接该网络后生效");
+        }
+        if (decision.CoreUpdated)
+        {
+            AppendLog(networkId, "[Host] 核心已更新：当前运行的仍是旧版本核心，重新启动该网络后生效");
+        }
+        core.Begin();
+        inst.OpenGate();
+        _ = Task.Run(() => PollLoopAsync(inst, allProfilesProvider));
+    }
+
+    /// <summary>Windows：按 PID 打开进程对象（打开后再确认身份，避免 PID 复用），可以等待退出并取得退出码；其他平台返回 null（轮询）。</summary>
+    private static Process? TryOpenWaitableProcess(CoreProcessIdentity identity)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+        Process? p = null;
+        try
+        {
+            p = Process.GetProcessById(identity.Pid);
+            _ = p.SafeHandle;
+            if (CoreProcessInspector.Matches(identity))
+            {
+                return p;
+            }
+        }
+        catch
+        {
+        }
+        p?.Dispose();
+        return null;
     }
 
     private sealed class RunningInstance
@@ -549,16 +780,18 @@ public sealed class EasyTierManager : IAsyncDisposable
         private string _lastPeersSignature = string.Empty;
         private int _lastRemotePeerCount = -1;
 
-        public RunningInstance(NetworkProfile profile, int rpcPort, string? devName, CancellationTokenSource cts)
+        /// <param name="startedConfigToml">核心启动时的配置；接管时来自运行记录，否则为当前配置。</param>
+        public RunningInstance(NetworkProfile profile, int rpcPort, string? devName, CancellationTokenSource cts,
+            string? startedConfigToml = null, DateTime? startTimeUtc = null)
         {
             Profile = profile;
             RpcPort = rpcPort;
             DevName = devName;
             Cts = cts;
             Token = cts.Token;
-            StartTimeUtc = DateTime.UtcNow;
+            StartTimeUtc = startTimeUtc ?? DateTime.UtcNow;
             Hostname = profile.Hostname;
-            StartedConfigToml = profile.ConfigToml;
+            StartedConfigToml = startedConfigToml ?? profile.ConfigToml;
             _peers =
             [
                 new HostPeerInfo
@@ -742,5 +975,14 @@ public sealed class EasyTierManager : IAsyncDisposable
     }
 }
 
-/// <summary>核心意外退出：网络、退出码与退出前的最后几行日志（不含“核心进程已退出”这一行）。</summary>
-public sealed record UnexpectedCoreExit(string NetworkId, string DisplayName, int ExitCode, IReadOnlyList<string> RecentLogs);
+/// <summary>
+/// 核心意外退出：网络、退出码与退出前的最后几行日志（不含“核心进程已退出”这一行）。
+/// 退出码为 null 表示未知（接管的核心、特权助手已断开的核心不是本进程的子进程，取不到退出码）。
+/// </summary>
+public sealed record UnexpectedCoreExit(string NetworkId, string DisplayName, int? ExitCode, IReadOnlyList<string> RecentLogs)
+{
+    /// <summary>提示文案里的退出码部分：“退出码 3”或“退出码未知”。</summary>
+    public string ExitCodeText => DescribeExitCode(ExitCode);
+
+    public static string DescribeExitCode(int? exitCode) => exitCode is { } code ? $"退出码 {code}" : "退出码未知";
+}

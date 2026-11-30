@@ -40,7 +40,7 @@
 - **Windows**：程序以管理员身份运行（启动时立即提权，默认只在第一次弹 UAC），用 WinTUN 创建网卡。
 - **Linux**：界面以普通用户运行。已是 root，或 `core/easytier-core` 带有 `cap_net_admin` 文件能力时直接启动核心；否则在**第一次启动网络**时通过 `pkexec` 弹出一次系统授权，由同一个可执行文件以 `--core-helper` 运行的特权助手负责启动、停止核心。也可以执行 `sudo setcap cap_net_admin,cap_net_raw+ep <安装目录>/core/easytier-core`（`install.sh --setcap` 会代劳）永久授权。
 - **macOS**：界面以普通用户运行，第一次启动网络时通过 `osascript` 弹出管理员密码窗口启动特权助手。屏幕共享、共享鼠标还需要在“系统设置 → 隐私与安全性”里授予**屏幕录制 / 辅助功能 / 输入监控**权限。
-- 特权助手通过数据目录 `run/` 下的 Unix Domain Socket（令牌鉴权）与界面通信，界面退出时助手会结束全部核心并退出。`easytier-cli` 状态查询与配置校验不需要特权，始终由界面进程直接执行。
+- 特权助手通过数据目录 `run/` 下的 Unix Domain Socket（令牌鉴权）与界面通信。界面正常退出时停止全部网络，助手随之退出；界面为更新而重启或意外崩溃时核心继续运行，下次启动的界面会接管它。`easytier-cli` 状态查询与配置校验不需要特权，始终由界面进程直接执行。
 
 ## 核心特性
 
@@ -53,7 +53,7 @@
 - **普通设置**：依次为配置名称、Peer 地址（多个用逗号分隔，留空即独立建网）、网络名称、网络密钥、节点名、地址（`DHCP 自动获取` / `静态 IPv4`）、协议（`Default` / `KCP` / `QUIC`）、联机兼容（默认开启：为子网代理和 KCP 代理开启用户网络栈，并绑定物理网卡）。
 - **客户端全局设置**：
   - 提供**开机自启动**开关，与系统托盘右键菜单双向同步（`--autostart` 静默启动并驻留托盘，后台自动连接已开启“随软件自动启动”的网络）。Windows 通过任务计划程序（`EasyTierWithExtension_AutoStart`，`HighestAvailable` 权限）免 UAC 启动；Linux 写入 XDG autostart（`~/.config/autostart/easytier-with-extension.desktop`）；macOS 使用用户级 LaunchAgent。
-  - 内置 **GitHub 在线更新**（`0511150/Easytier_Extension_v2`）：启动时后台检查最新 GitHub Release，按当前平台选择更新包（Windows / macOS 为 `.zip`，Linux 为 `.tar.gz`），支持一键下载更新（自动复用 GitHub 下载加速前缀并校验 `SHA256`）、覆盖替换并重启客户端。
+  - 内置 **GitHub 在线更新**（`0511150/Easytier_Extension_v2`）：启动时后台检查最新 GitHub Release，按当前平台选择更新包（Windows / macOS 为 `.zip`，Linux 为 `.tar.gz`），支持一键下载更新（自动复用 GitHub 下载加速前缀并校验 `SHA256`）、覆盖替换并重启客户端（运行中的网络不断线）。
 - **高级设置**：直接编辑该网络的 EasyTier config（TOML），与普通设置双向同步，保存时由核心校验；可在 [配置助手](https://easytier.cn/assistant/) 中调整配置后粘贴。旧版的子网代理、监听地址、加密、MTU 等设置会自动迁移到 config 中。
 - **TUN 网卡名称**：Windows 固定默认为 `EasyTier_With_Extension`；Linux 默认为 `easytier_ext`（总长度不超过 15 字节）；多个网络同时运行时，后启动的自动追加 `_2`、`_3`。macOS 不指定名称，由系统分配 `utunN`。
 - **默认不监听端口**：新建网络的 `listeners` 为空，多个网络可同时连接（各自都监听 11010 时只有第一个能启动）。本机仍可主动连接服务器并与其他节点打洞直连；如需让其他节点主动直连本机，可在高级设置中添加监听，例如 `listeners = ["tcp://0.0.0.0:11020", "udp://0.0.0.0:11020"]`，多个网络请使用不同端口。旧版自动写入的 11010 默认监听会在升级后自动关闭一次。
@@ -62,7 +62,8 @@
 
 ### 3. 系统托盘与进程守护
 - 点击窗口关闭按钮默认最小化到系统托盘，右键托盘菜单支持打开主窗口、切换开机自启动与彻底退出。Linux 上需要桌面环境提供系统托盘（StatusNotifier / AppIndicator，GNOME 需安装对应扩展）；检测不到托盘时关闭窗口会直接退出，避免程序找不回来。
-- 所有 EasyTier 核心实例及插件子进程由宿主托管：Windows 使用 **Job Object**；Linux / macOS 记录进程树，主程序退出或收到 SIGTERM 时结束全部子进程，下次启动还会清理残留，避免遗留进程。
+- 插件子进程由宿主托管：Windows 使用 **Job Object**；Linux / macOS 记录进程树，主程序退出或收到 SIGTERM 时结束全部子进程，下次启动还会清理残留，避免遗留进程。
+- EasyTier 核心与界面解耦：核心以分离方式运行，输出写入数据目录 `run/cores/` 下的日志文件（经特权助手启动的 root 核心写在 `/run`（macOS `/var/run`）`/etext-cores-<uid>/`）。托盘“退出”与正常关闭会停止全部网络；**在线更新后**只重启界面与插件，核心不断线，新界面启动后自动接管（日志、状态照常显示），新版本核心在重新启动该网络后生效；界面意外崩溃时核心同样继续运行、下次启动接管。
 
 ### 4. 插件中心与独立进程扩展体系
 - **插件中心与多源订阅**：
@@ -107,7 +108,8 @@ Easytier_With_Extension/
 ├── plugins/                        # 通过插件市场或本地导入安装的插件
 ├── plugins_data/
 │   └── <plugin_id>/                # 各插件持久化数据（通过 --data-dir 传入）
-└── run/                            # Linux / macOS：特权助手的 Unix Domain Socket 与令牌
+└── run/                            # 运行时文件（Linux / macOS：特权助手的 Unix Domain Socket 与令牌）
+    └── cores/                      # 运行中核心的运行记录（<网络>.json）与日志（<网络>.log，上一次的为 .log.1）
 ```
 
 ---

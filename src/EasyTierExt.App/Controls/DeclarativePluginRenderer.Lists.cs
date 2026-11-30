@@ -1,0 +1,861 @@
+using System.Collections.ObjectModel;
+using System.Text.Json;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Shapes;
+using Avalonia.Controls.Templates;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using EasyTierExt.Contracts.Ipc;
+using EasyTierExt.Contracts.Models;
+
+namespace EasyTierExt.App.Controls;
+
+/// <summary>
+/// 任务类界面组件（主程序 <c>ui_features</c> 含 <c>item_list</c> / <c>activity</c> / <c>metrics</c> / <c>row_action_menu</c> /
+/// <c>table_paging</c> / <c>table_row_detail</c> 时由插件启用）：紧凑列表、任务状态行、大号指标行、带菜单的行操作，
+/// 以及可分页、可展开详情、可虚拟化滚动的表格。
+/// </summary>
+public sealed partial class DeclarativePluginRenderer
+{
+    private static readonly Color StripeBackground = Color.FromArgb(255, 30, 30, 35);
+    private static readonly Color LinkColor = Color.FromArgb(255, 96, 165, 250);
+
+    /// <summary>指标 / 列表状态文字的颜色：accent 蓝、success 绿、warning 橙、error 红、muted 灰，其余为标题色。</summary>
+    private static Color MetricTone(string? tone) => tone?.ToLowerInvariant() switch
+    {
+        UiTones.Accent or "info" => LinkColor,
+        UiTones.Success => Color.FromArgb(255, 52, 211, 153),
+        UiTones.Warning => WarningColor,
+        UiTones.Error => ErrorColor,
+        UiTones.Muted => TextSecondary,
+        _ => TextTitle
+    };
+
+    private void RaiseRow(string pluginId, string menuId, string key, string action, string? rowId, JsonElement? value) =>
+        _ = _onUiAction(pluginId, menuId, new EventUiActionParams
+        {
+            MenuId = menuId,
+            Key = key,
+            Action = action,
+            RowId = rowId,
+            Value = value
+        });
+
+    // ---------------- 行操作按钮（style / menu） ----------------
+
+    /// <summary>
+    /// 行操作按钮：<c>accent</c> / <c>success</c> / <c>danger</c> 实心，<c>link</c> 为蓝色文字，<c>outline</c> 描边。
+    /// 有菜单（行数据 <c>menus[id]</c> 优先，其次操作的 <c>menu</c>）时点击在按钮下方弹出，选中后回传菜单项 id 作为 value。
+    /// </summary>
+    private static Button CreateRowActionButton(UiRowAction act, string? style, JsonElement? menu, Action<JsonElement?> raise)
+    {
+        var btn = CreateActionButton(act.Label, style, act.Icon);
+        btn.Tag = act.Id;
+        if (string.Equals(style, UiItemStyles.Link, StringComparison.OrdinalIgnoreCase))
+        {
+            // 列表里的文字链接用强调色、不加下划线（如“重新测速”）
+            btn.Foreground = Brush(LinkColor);
+            if (btn.Content is TextBlock tb) tb.TextDecorations = null;
+            btn.Height = 30;
+            btn.Padding = new Thickness(4, 0, 4, 0);
+        }
+        if (menu is { ValueKind: JsonValueKind.Array } items && items.GetArrayLength() > 0)
+        {
+            // 菜单挂在按钮上：左键点击与右键都在按钮下方弹出（轻量浮层，不占页面空间）
+            var popup = new ContextMenu { Placement = PlacementMode.BottomEdgeAlignedRight };
+            foreach (var mi in ScreenLayoutView.BuildMenuItems(items, id =>
+            {
+                popup.Close();
+                raise(JsonSerializer.SerializeToElement(id));
+            }))
+            {
+                popup.Items.Add(mi);
+            }
+            if (popup.Items.Count > 0)
+            {
+                btn.ContextMenu = popup;
+                btn.Click += (_, _) => popup.Open(btn);
+                return btn;
+            }
+        }
+        btn.Click += (_, _) => raise(null);
+        return btn;
+    }
+
+    private static JsonElement? RowMenu(UiRowAction act, Func<string, JsonElement?> getValue)
+    {
+        if (getValue("menus") is { ValueKind: JsonValueKind.Object } menus && menus.TryGetProperty(act.Id, out var own) && own.ValueKind == JsonValueKind.Array)
+            return own;
+        return act.Menu is { ValueKind: JsonValueKind.Array } m ? m : null;
+    }
+
+    // ---------------- 紧凑列表（item_list） ----------------
+
+    /// <summary>
+    /// 紧凑列表：每行一个圆角块，左侧状态圆点 + 标题，下方说明，右侧状态文字与行操作（<c>row_actions</c>，按 <c>when_key</c> 过滤）。
+    /// value 为行数组 <c>[{ id, title, subtitle?, dot?, status?, menus?, ...条件字段 }]</c>；没有行时显示 <c>placeholder</c>（省略时什么都不显示）。
+    /// </summary>
+    private Control CreateItemList(string pluginId, string menuId, UiItem item, JsonElement? initial)
+    {
+        var actions = item.RowActions ?? [];
+        var root = new StackPanel { Spacing = 8 };
+        var placeholder = WrapText(item.Placeholder ?? string.Empty, 13, TextMuted);
+        var listPanel = new StackPanel { Spacing = 8 };
+        root.Children.Add(placeholder);
+        root.Children.Add(listPanel);
+        var cache = new Dictionary<string, (string Signature, Control Element)>(StringComparer.Ordinal);
+
+        Control BuildRow(JsonElement row, string id)
+        {
+            JsonElement? Get(string key) => row.TryGetProperty(key, out var v) ? v : null;
+
+            var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            if (GetJsonString(row, "dot") is { Length: > 0 } dot)
+            {
+                titleLine.Children.Add(new Ellipse
+                {
+                    Width = 8,
+                    Height = 8,
+                    Fill = Brush(MetricTone(dot)),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            titleLine.Children.Add(new TextBlock
+            {
+                Text = GetJsonString(row, "title") ?? string.Empty,
+                FontSize = 14,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = Brush(TextTitle),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var content = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+            content.Children.Add(titleLine);
+            if (GetJsonString(row, "subtitle") is { Length: > 0 } subtitle)
+            {
+                content.Children.Add(new TextBlock
+                {
+                    Text = subtitle,
+                    FontSize = 12.5,
+                    Foreground = Brush(TextSecondary),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Margin = new Thickness(titleLine.Children.Count > 1 ? 16 : 0, 0, 0, 0)
+                });
+            }
+
+            var right = new FlowPanel { ColumnSpacing = 10, RowSpacing = 6, AlignRight = true };
+            string statusText = string.Empty;
+            string? tone = null;
+            if (Get("status") is { } st)
+            {
+                if (st.ValueKind == JsonValueKind.Object)
+                {
+                    statusText = GetJsonString(st, "text") ?? string.Empty;
+                    tone = GetJsonString(st, "tone");
+                }
+                else
+                {
+                    statusText = FormatJsonValue(st);
+                }
+            }
+            if (statusText.Length > 0)
+            {
+                right.Children.Add(new TextBlock
+                {
+                    Text = statusText,
+                    FontSize = 13,
+                    Foreground = Brush(tone is null ? TextSecondary : MetricTone(tone)),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    MaxWidth = 260
+                });
+            }
+            foreach (var act in actions)
+            {
+                if (!RowActionVisible(act, Get)) continue;
+                var btn = CreateRowActionButton(act, act.Style, RowMenu(act, Get),
+                    value => RaiseRow(pluginId, menuId, item.Key, act.Id, id, value));
+                if (!string.Equals(act.Style, UiItemStyles.Link, StringComparison.OrdinalIgnoreCase)) btn.MinWidth = 72;
+                right.Children.Add(btn);
+            }
+
+            return new Border
+            {
+                Background = Brush(PaneBackground),
+                BorderBrush = Brush(PaneBorder),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(14, 10, 12, 10),
+                Tag = id,
+                Child = new LabeledRow(content, right) { LabelMinWidth = 140, MinRowHeight = 36, Spacing = 12, StackSpacing = 8 }
+            };
+        }
+
+        void Apply(JsonElement? v)
+        {
+            JsonElement? list = v switch
+            {
+                { ValueKind: JsonValueKind.Array } arr => arr,
+                { ValueKind: JsonValueKind.Object } obj when obj.TryGetProperty("rows", out var r) => r,
+                _ => null
+            };
+            if (list is not { ValueKind: JsonValueKind.Array } rows) return;
+
+            var wanted = new List<Control>();
+            var kept = new HashSet<string>(StringComparer.Ordinal);
+            int index = 0;
+            foreach (var row in rows.EnumerateArray())
+            {
+                if (row.ValueKind != JsonValueKind.Object) continue;
+                string id = GetJsonString(row, "id") ?? $"#{index}";
+                index++;
+                if (!kept.Add(id)) continue;
+                string signature = row.GetRawText();
+                if (!cache.TryGetValue(id, out var entry) || entry.Signature != signature)
+                {
+                    entry = (signature, BuildRow(row.Clone(), id));
+                    cache[id] = entry;
+                }
+                wanted.Add(entry.Element);
+            }
+            foreach (var stale in cache.Keys.Where(k => !kept.Contains(k)).ToList()) cache.Remove(stale);
+
+            bool unchanged = listPanel.Children.Count == wanted.Count &&
+                             wanted.Select((e, i) => ReferenceEquals(listPanel.Children[i], e)).All(same => same);
+            if (!unchanged)
+            {
+                listPanel.Children.Clear();
+                foreach (var el in wanted) listPanel.Children.Add(el);
+            }
+            listPanel.IsVisible = wanted.Count > 0;
+            placeholder.IsVisible = wanted.Count == 0 && !string.IsNullOrWhiteSpace(item.Placeholder);
+        }
+
+        listPanel.IsVisible = false;
+        placeholder.IsVisible = !string.IsNullOrWhiteSpace(item.Placeholder);
+        Apply(initial ?? (item.Rows is { } r0 ? JsonSerializer.SerializeToElement(r0) : null));
+        _updaters[item.Key] = v => Apply(v);
+        return WithOptionalHeader(item, root);
+    }
+
+    // ---------------- 任务状态行（activity） ----------------
+
+    /// <summary>
+    /// 任务状态行：左侧转圈（<c>busy</c>）或状态图标（<c>severity</c>），文字与说明，可选进度条（<c>progress</c> 0~100），右侧按钮（<c>actions: [{ id, label, style? }]</c>，
+    /// 点击回传 <c>action: &lt;id&gt;</c>）。刷新值为 string（只换文字）或完整对象。
+    /// </summary>
+    private Control CreateActivity(string pluginId, string menuId, UiItem item, JsonElement? initial)
+    {
+        var spinner = new BusySpinner { Width = 20, Height = 20, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
+        var glyph = new TextBlock { FontSize = 15, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
+        var text = new TextBlock { FontSize = 13.5, FontWeight = FontWeight.SemiBold, Foreground = Brush(TextTitle), TextWrapping = TextWrapping.Wrap };
+        var sub = WrapText(string.Empty, 12, TextSecondary);
+        var bar = new ProgressBar { Minimum = 0, Maximum = 100, Height = 5, MinHeight = 5, MinWidth = 0, Margin = new Thickness(0, 6, 0, 0), IsVisible = false };
+        var textStack = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        textStack.Children.Add(text);
+        textStack.Children.Add(sub);
+        textStack.Children.Add(bar);
+
+        var left = new Grid { ColumnSpacing = 12 };
+        left.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        left.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(1, GridUnitType.Star)));
+        var indicator = new Panel { VerticalAlignment = VerticalAlignment.Center };
+        indicator.Children.Add(spinner);
+        indicator.Children.Add(glyph);
+        left.Children.Add(indicator);
+        Grid.SetColumn(textStack, 1);
+        left.Children.Add(textStack);
+
+        var buttons = new FlowPanel { ColumnSpacing = 8, RowSpacing = 8, AlignRight = true };
+        string actionsSignature = string.Empty;
+
+        void Apply(JsonElement? v)
+        {
+            if (v is { ValueKind: JsonValueKind.String } s)
+            {
+                text.Text = s.GetString();
+                return;
+            }
+            if (v is not { ValueKind: JsonValueKind.Object } o) return;
+            text.Text = GetJsonString(o, "text") ?? string.Empty;
+            string? subText = GetJsonString(o, "sub");
+            sub.Text = subText ?? string.Empty;
+            sub.IsVisible = !string.IsNullOrEmpty(subText);
+
+            bool busy = o.TryGetProperty("busy", out var b) && b.ValueKind == JsonValueKind.True;
+            string? severity = GetJsonString(o, "severity");
+            spinner.IsVisible = busy;
+            glyph.IsVisible = !busy && severity is not null;
+            if (glyph.IsVisible)
+            {
+                glyph.Text = AlertGlyph(severity);
+                glyph.Foreground = Brush(AlertColor(severity));
+            }
+            indicator.IsVisible = spinner.IsVisible || glyph.IsVisible;
+
+            if (o.TryGetProperty("progress", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out double pv))
+            {
+                bar.IsVisible = true;
+                bar.IsIndeterminate = pv < 0;
+                if (pv >= 0) bar.Value = Math.Clamp(pv, 0, 100);
+            }
+            else
+            {
+                bar.IsVisible = false;
+            }
+
+            string signature = o.TryGetProperty("actions", out var acts) ? acts.GetRawText() : string.Empty;
+            if (signature != actionsSignature)
+            {
+                actionsSignature = signature;
+                buttons.Children.Clear();
+                if (acts.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var a in acts.EnumerateArray())
+                    {
+                        string? id = GetJsonString(a, "id");
+                        string? label = GetJsonString(a, "label");
+                        if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(label)) continue;
+                        var btn = CreateActionButton(label, GetJsonString(a, "style"), null);
+                        btn.Tag = id;
+                        btn.MinWidth = 64;
+                        btn.IsEnabled = !(a.TryGetProperty("disabled", out var d) && d.ValueKind == JsonValueKind.True);
+                        btn.Click += (_, _) => RaiseRow(pluginId, menuId, item.Key, id, null, null);
+                        buttons.Children.Add(btn);
+                    }
+                }
+            }
+            buttons.IsVisible = buttons.Children.Count > 0;
+        }
+
+        Apply(initial);
+        _updaters[item.Key] = v => Apply(v);
+        return new Border
+        {
+            Background = Brush(PaneBackground),
+            BorderBrush = Brush(PaneBorder),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14, 12, 14, 12),
+            Child = new LabeledRow(left, buttons) { LabelMinWidth = 180, MinRowHeight = 36, Spacing = 12, StackSpacing = 10 }
+        };
+    }
+
+    // ---------------- 大号指标行（metrics） ----------------
+
+    /// <summary>
+    /// 大号指标行：可选标题行（<c>severity</c> 圆点 + <c>title</c>，右侧文字操作 <c>actions</c>），下方等宽分列的指标
+    /// <c>items: [{ label, value, unit?, tone? }]</c>（数字大号、单位小号），可选 <c>note</c> 小字说明。
+    /// 指标数量与标签不变时原地更新文字（实时刷新不闪烁）。
+    /// </summary>
+    private Control CreateMetrics(string pluginId, string menuId, UiItem item, JsonElement? initial)
+    {
+        var dot = new Ellipse { Width = 8, Height = 8, VerticalAlignment = VerticalAlignment.Center };
+        var title = new TextBlock { FontSize = 13.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        titleLine.Children.Add(dot);
+        titleLine.Children.Add(title);
+        var links = new FlowPanel { ColumnSpacing = 8, RowSpacing = 4, AlignRight = true };
+        var header = new LabeledRow(titleLine, links) { LabelMinWidth = 120, MinRowHeight = 24, Spacing = 12, StackSpacing = 4 };
+        var cells = new UniformWrapPanel { MinItemWidth = 120, ColumnSpacing = 16, RowSpacing = 10 };
+        var note = WrapText(string.Empty, 12, TextMuted);
+        var stack = new StackPanel { Spacing = 10 };
+        stack.Children.Add(header);
+        stack.Children.Add(cells);
+        stack.Children.Add(note);
+
+        string cellsSignature = "\0";
+        string linksSignature = "\0";
+        var valueBlocks = new List<(TextBlock Value, TextBlock Unit)>();
+
+        void Apply(JsonElement? v)
+        {
+            if (v is not { ValueKind: JsonValueKind.Object } o) return;
+            string? titleText = GetJsonString(o, "title");
+            string? severity = GetJsonString(o, "severity");
+            title.Text = titleText ?? string.Empty;
+            title.Foreground = Brush(severity is null ? TextTitle : MetricTone(severity == "info" ? UiTones.Accent : severity));
+            dot.Fill = Brush(MetricTone(severity == "info" ? UiTones.Accent : severity));
+            dot.IsVisible = severity is not null && !string.IsNullOrEmpty(titleText);
+
+            string ls = o.TryGetProperty("actions", out var acts) ? acts.GetRawText() : string.Empty;
+            if (ls != linksSignature)
+            {
+                linksSignature = ls;
+                links.Children.Clear();
+                if (acts.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var a in acts.EnumerateArray())
+                    {
+                        string? id = GetJsonString(a, "id");
+                        string? label = GetJsonString(a, "label");
+                        if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(label)) continue;
+                        var btn = CreateActionButton(label, null, null, textButton: true);
+                        btn.Tag = id;
+                        btn.Foreground = Brush(LinkColor);
+                        btn.Height = 26;
+                        btn.Click += (_, _) => RaiseRow(pluginId, menuId, item.Key, id, null, null);
+                        links.Children.Add(btn);
+                    }
+                }
+            }
+            header.IsVisible = !string.IsNullOrEmpty(titleText) || links.Children.Count > 0;
+
+            var entries = new List<(string Label, string Value, string Unit, string? Tone)>();
+            if (o.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var e in items.EnumerateArray())
+                {
+                    if (e.ValueKind != JsonValueKind.Object) continue;
+                    entries.Add((GetJsonString(e, "label") ?? string.Empty, GetJsonString(e, "value") ?? "-",
+                        GetJsonString(e, "unit") ?? string.Empty, GetJsonString(e, "tone")));
+                }
+            }
+            string cs = string.Join("\n", entries.Select(e => e.Label));
+            if (cs != cellsSignature)
+            {
+                cellsSignature = cs;
+                cells.Children.Clear();
+                valueBlocks.Clear();
+                foreach (var e in entries)
+                {
+                    var cell = new StackPanel { Spacing = 2 };
+                    cell.Children.Add(new TextBlock { Text = e.Label, FontSize = 12, Foreground = Brush(TextSecondary), TextTrimming = TextTrimming.CharacterEllipsis });
+                    var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+                    var value = new TextBlock { FontSize = 26, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Bottom };
+                    var unit = new TextBlock { FontSize = 12, Foreground = Brush(TextSecondary), VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 5) };
+                    line.Children.Add(value);
+                    line.Children.Add(unit);
+                    cell.Children.Add(line);
+                    cells.Children.Add(cell);
+                    valueBlocks.Add((value, unit));
+                }
+            }
+            for (int i = 0; i < entries.Count && i < valueBlocks.Count; i++)
+            {
+                valueBlocks[i].Value.Text = entries[i].Value;
+                valueBlocks[i].Value.Foreground = Brush(MetricTone(entries[i].Tone));
+                valueBlocks[i].Unit.Text = entries[i].Unit;
+                valueBlocks[i].Unit.IsVisible = entries[i].Unit.Length > 0;
+            }
+            cells.IsVisible = entries.Count > 0;
+
+            string? noteText = GetJsonString(o, "note");
+            note.Text = noteText ?? string.Empty;
+            note.IsVisible = !string.IsNullOrEmpty(noteText);
+        }
+
+        Apply(initial);
+        _updaters[item.Key] = v => Apply(v);
+        return new Border
+        {
+            Background = Brush(PaneBackground),
+            BorderBrush = Brush(PaneBorder),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(16, 12, 16, 14),
+            Child = stack
+        };
+    }
+
+    // ---------------- 扩展表格（page_size / expandable / 行操作菜单 / 填充分组） ----------------
+
+    /// <summary>需要扩展表格的情况：分页、可展开、行操作带菜单，或位于填充分组的最后一项。</summary>
+    private bool NeedsRichTable(UiItem item) =>
+        item.PageSize is > 0 || item.Expandable || InFillSlot ||
+        (item.RowActions?.Any(a => a.Menu is { ValueKind: JsonValueKind.Array }) ?? false);
+
+    /// <summary>每页 / 行数上限（防止插件下发的 page_size 过大）。</summary>
+    private const int MaxPageSize = 200;
+
+    /// <summary>
+    /// 扩展表格：行间隔底色，点击可展开详情（<c>expandable</c>，行数据 <c>detail</c> 存在时展开，带过渡动画），
+    /// <c>page_size</c> 分页；位于填充分组时改为撑满剩余高度的虚拟化滚动列表（只布局可见行）。
+    /// </summary>
+    private Control CreateRichTable(string pluginId, string menuId, UiItem item, JsonElement? initial)
+    {
+        const double minColumnWidth = 96;
+        var columns = item.Columns ?? [];
+        var actions = item.RowActions ?? [];
+        bool fill = InFillSlot;
+        int pageSize = Math.Clamp(item.PageSize ?? 0, 0, MaxPageSize);
+        double actionsWidth = actions.Count > 0 ? actions.Count * 72 + (actions.Count - 1) * 6 : 0;
+        double chevronWidth = item.Expandable ? 22 : 0;
+        double minTableWidth = columns.Count * minColumnWidth + actionsWidth + chevronWidth + 24;
+
+        Grid ColumnsGrid()
+        {
+            var g = new Grid();
+            foreach (var _ in columns) g.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(1, GridUnitType.Star)));
+            if (actions.Count > 0) g.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(actionsWidth)));
+            if (chevronWidth > 0) g.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(chevronWidth)));
+            return g;
+        }
+
+        TextBlock Cell(string text, bool header) => new()
+        {
+            Text = text,
+            FontSize = header ? 12 : 13,
+            FontWeight = header ? FontWeight.SemiBold : FontWeight.Normal,
+            Foreground = Brush(header ? TextSecondary : TextNormal),
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+
+        // 表头
+        var headerGrid = ColumnsGrid();
+        for (int c = 0; c < columns.Count; c++)
+        {
+            var h = Cell(columns[c].Label, true);
+            Grid.SetColumn(h, c);
+            headerGrid.Children.Add(h);
+        }
+        var headerBorder = new Border { Padding = new Thickness(12, 4, 12, 4), Child = headerGrid };
+
+        var placeholder = WrapText(string.IsNullOrWhiteSpace(item.Placeholder) ? "暂无数据" : item.Placeholder!, 13, TextMuted);
+        placeholder.Margin = new Thickness(12, 8, 12, 8);
+
+        // 行容器：填充分组用虚拟化列表，否则为普通纵向排列 + 分页
+        var rowItems = new ObservableCollection<Control>();
+        Control rowsHost;
+        StackPanel? pagePanel = null;
+        if (fill)
+        {
+            var list = new ItemsControl
+            {
+                ItemsSource = rowItems,
+                ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel())
+            };
+            rowsHost = new ScrollViewer
+            {
+                Content = list,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+        }
+        else
+        {
+            pagePanel = new StackPanel { Spacing = 0 };
+            rowsHost = pagePanel;
+        }
+
+        var prev = new Button { Content = "上一页", MinWidth = 0, Padding = new Thickness(10, 3, 10, 3), FontSize = 12 };
+        var next = new Button { Content = "下一页", MinWidth = 0, Padding = new Thickness(10, 3, 10, 3), FontSize = 12 };
+        var pageText = new TextBlock { FontSize = 12, Foreground = Brush(TextSecondary), VerticalAlignment = VerticalAlignment.Center };
+        var pager = new FlowPanel { ColumnSpacing = 8, RowSpacing = 6, AlignRight = true, IsVisible = false, Margin = new Thickness(0, 6, 0, 0) };
+        pager.Children.Add(pageText);
+        pager.Children.Add(prev);
+        pager.Children.Add(next);
+
+        var body = new Grid();
+        body.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        body.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        body.RowDefinitions.Add(new RowDefinition(fill ? new GridLength(1, GridUnitType.Star) : GridLength.Auto));
+        body.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        body.Children.Add(headerBorder);
+        Grid.SetRow(placeholder, 1);
+        body.Children.Add(placeholder);
+        Grid.SetRow(rowsHost, 2);
+        body.Children.Add(rowsHost);
+        Grid.SetRow(pager, 3);
+        body.Children.Add(pager);
+        body.Width = minTableWidth;
+
+        var scroller = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = body
+        };
+        scroller.SizeChanged += (_, e) => body.Width = Math.Max(minTableWidth, e.NewSize.Width);
+
+        var views = new Dictionary<string, TableRowView>(StringComparer.Ordinal);
+        List<(string Id, JsonElement Row)> rows = [];
+        int page = 0;
+
+        TableRowView ViewFor(string id)
+        {
+            if (!views.TryGetValue(id, out var view))
+            {
+                view = new TableRowView(id, columns, actions, ColumnsGrid, Cell, chevronWidth > 0,
+                    (action, value) => RaiseRow(pluginId, menuId, item.Key, action, id, value));
+                views[id] = view;
+            }
+            return view;
+        }
+
+        void Show()
+        {
+            int pages = pageSize > 0 && !fill ? Math.Max(1, (rows.Count + pageSize - 1) / pageSize) : 1;
+            page = Math.Clamp(page, 0, pages - 1);
+            var shown = pageSize > 0 && !fill ? rows.Skip(page * pageSize).Take(pageSize).ToList() : rows;
+            var wanted = new List<Control>(shown.Count);
+            for (int i = 0; i < shown.Count; i++)
+            {
+                var view = ViewFor(shown[i].Id);
+                view.Update(shown[i].Row, i % 2 == 0);
+                wanted.Add(view.Root);
+            }
+
+            if (fill)
+            {
+                // 行控件就是列表项（虚拟化面板只布局可见的行）。只有新增 / 删除位于末尾、或原位替换时增量修改，
+                // 保持滚动位置；顺序变化（如新记录插到最前）时整体替换
+                var current = rowItems.Select((c, i) => (c, i)).ToDictionary(x => x.c, x => x.i);
+                bool reorder = wanted.Select((c, i) => current.TryGetValue(c, out int at) && at != i).Any(moved => moved);
+                if (reorder)
+                {
+                    rowItems.Clear();
+                    foreach (var el in wanted) rowItems.Add(el);
+                }
+                else
+                {
+                    while (rowItems.Count > wanted.Count) rowItems.RemoveAt(rowItems.Count - 1);
+                    for (int i = 0; i < wanted.Count; i++)
+                    {
+                        if (i >= rowItems.Count) rowItems.Add(wanted[i]);
+                        else if (!ReferenceEquals(rowItems[i], wanted[i])) rowItems[i] = wanted[i];
+                    }
+                }
+            }
+            else
+            {
+                bool unchanged = pagePanel!.Children.Count == wanted.Count &&
+                                 wanted.Select((e, i) => ReferenceEquals(pagePanel.Children[i], e)).All(same => same);
+                if (!unchanged)
+                {
+                    pagePanel.Children.Clear();
+                    foreach (var el in wanted)
+                    {
+                        DetachFromParent(el);
+                        pagePanel.Children.Add(el);
+                    }
+                }
+            }
+
+            placeholder.IsVisible = rows.Count == 0;
+            rowsHost.IsVisible = rows.Count > 0;
+            pager.IsVisible = pages > 1;
+            pageText.Text = $"第 {page + 1} / {pages} 页 · 共 {rows.Count} 条";
+            prev.IsEnabled = page > 0;
+            next.IsEnabled = page < pages - 1;
+        }
+
+        void Apply(JsonElement? v)
+        {
+            if (v is not { ValueKind: JsonValueKind.Array } arr) return;
+            var list = new List<(string, JsonElement)>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            int index = 0;
+            foreach (var r in arr.EnumerateArray())
+            {
+                if (r.ValueKind != JsonValueKind.Object) continue;
+                string id = r.TryGetProperty("row_id", out var rid) && rid.ValueKind != JsonValueKind.Null ? FormatJsonValue(rid) : $"#{index}";
+                index++;
+                if (!seen.Add(id)) continue;
+                list.Add((id, r.Clone()));
+            }
+            rows = list;
+            foreach (var stale in views.Keys.Where(k => !seen.Contains(k)).ToList()) views.Remove(stale);
+            Show();
+        }
+
+        prev.Click += (_, _) => { page--; Show(); };
+        next.Click += (_, _) => { page++; Show(); };
+
+        Apply(initial ?? (item.Rows is { } r0 ? JsonSerializer.SerializeToElement(r0) : null));
+        if (rows.Count == 0) Show();
+        _updaters[item.Key] = v => Apply(v);
+        return WithOptionalTableHeader(item, scroller);
+    }
+
+    /// <summary>扩展表格的一行：单元格与详情分别比较，只有变化的部分重建；详情展开 / 收起带过渡动画。</summary>
+    internal sealed class TableRowView
+    {
+        private readonly string _id;
+        private readonly IReadOnlyList<UiTableColumn> _columns;
+        private readonly IReadOnlyList<UiRowAction> _actions;
+        private readonly Func<Grid> _newGrid;
+        private readonly Func<string, bool, TextBlock> _cell;
+        private readonly bool _expandable;
+        private readonly Action<string, JsonElement?> _raise;
+        private readonly Border _rowBorder;
+        private readonly Border _detailBox;
+        private readonly RevealHost _detail;
+        private readonly TextBlock? _chevron;
+        private string? _cellsSignature;
+        private string? _detailSignature;
+
+        public StackPanel Root { get; }
+
+        internal bool Expanded => _detail.TargetVisible;
+
+        public TableRowView(string id, IReadOnlyList<UiTableColumn> columns, IReadOnlyList<UiRowAction> actions, Func<Grid> newGrid,
+            Func<string, bool, TextBlock> cell, bool expandable, Action<string, JsonElement?> raise)
+        {
+            _id = id;
+            _columns = columns;
+            _actions = actions;
+            _newGrid = newGrid;
+            _cell = cell;
+            _expandable = expandable;
+            _raise = raise;
+            _rowBorder = new Border { Padding = new Thickness(12, 0, 12, 0), MinHeight = 34, CornerRadius = new CornerRadius(4) };
+            if (expandable)
+            {
+                _chevron = new TextBlock { Text = "⌄", FontSize = 13, Foreground = Brush(TextSecondary), VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+                _rowBorder.Cursor = new Cursor(StandardCursorType.Hand);
+                _rowBorder.PointerReleased += (_, e) =>
+                {
+                    if (e.InitialPressMouseButton != MouseButton.Left) return;
+                    // 点击行内按钮时不切换展开
+                    if (e.Source is Visual src && src.FindAncestorOfType<Button>(includeSelf: true) is not null) return;
+                    _raise("toggle", null);
+                };
+            }
+            _detailBox = new Border
+            {
+                Background = Brush(PaneBackground),
+                BorderBrush = Brush(PaneBorder),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(14, 12, 14, 12),
+                Margin = new Thickness(0, 4, 0, 6)
+            };
+            _detail = new RevealHost(_detailBox, false);
+            Root = new StackPanel { Spacing = 0, Tag = id, Margin = new Thickness(0, 0, 0, 3) };
+            Root.Children.Add(_rowBorder);
+            Root.Children.Add(_detail);
+        }
+
+        public void Update(JsonElement row, bool stripe)
+        {
+            _rowBorder.Background = Brush(stripe ? StripeBackground : Colors.Transparent);
+            string cellsSignature = string.Join("\u0001", _columns.Select(c => row.TryGetProperty(c.Key, out var v) ? v.GetRawText() : string.Empty)) +
+                                    "\u0002" + string.Join("\u0001", _actions.Select(a => RowActionVisible(a, k => row.TryGetProperty(k, out var v) ? v : null)
+                                        ? a.Id + (RowMenu(a, k => row.TryGetProperty(k, out var v) ? v : null)?.GetRawText() ?? string.Empty) : string.Empty));
+            if (cellsSignature != _cellsSignature)
+            {
+                _cellsSignature = cellsSignature;
+                var grid = _newGrid();
+                for (int c = 0; c < _columns.Count; c++)
+                {
+                    var tb = _cell(row.TryGetProperty(_columns[c].Key, out var cv) ? FormatJsonValue(cv) : "-", false);
+                    if ((tb.Text?.Length ?? 0) > 8) ToolTip.SetTip(tb, tb.Text);
+                    tb.Margin = new Thickness(0, 8, 8, 8);
+                    Grid.SetColumn(tb, c);
+                    grid.Children.Add(tb);
+                }
+                int next = _columns.Count;
+                if (_actions.Count > 0)
+                {
+                    var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+                    JsonElement? Get(string k) => row.TryGetProperty(k, out var v) ? v.Clone() : null;
+                    foreach (var act in _actions)
+                    {
+                        if (!RowActionVisible(act, Get)) continue;
+                        var btn = CreateRowActionButton(act, act.Style, RowMenu(act, Get), value => _raise(act.Id, value));
+                        btn.Height = 28;
+                        btn.FontSize = 12;
+                        btn.Padding = new Thickness(10, 0, 10, 0);
+                        btn.MaxWidth = 72;
+                        panel.Children.Add(btn);
+                    }
+                    Grid.SetColumn(panel, next++);
+                    grid.Children.Add(panel);
+                }
+                if (_chevron is not null)
+                {
+                    DetachFromParent(_chevron);
+                    Grid.SetColumn(_chevron, next);
+                    grid.Children.Add(_chevron);
+                }
+                _rowBorder.Child = grid;
+            }
+
+            JsonElement? detail = row.TryGetProperty("detail", out var d) && d.ValueKind == JsonValueKind.Object ? d : null;
+            string detailSignature = detail?.GetRawText() ?? string.Empty;
+            if (detailSignature != _detailSignature)
+            {
+                _detailSignature = detailSignature;
+                if (detail is { } dv) _detailBox.Child = BuildDetail(dv);
+                _detail.SetVisible(_expandable && detail is not null);
+                if (_chevron is not null) _chevron.Text = detail is not null ? "⌃" : "⌄";
+            }
+        }
+
+        private Control BuildDetail(JsonElement detail)
+        {
+            var stack = new StackPanel { Spacing = 10 };
+            if (detail.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
+            {
+                var kv = new UniformWrapPanel { MinItemWidth = 150, ColumnSpacing = 16, RowSpacing = 10 };
+                foreach (var (label, value, _, _) in ParseEntries(items))
+                {
+                    var cell = new StackPanel { Spacing = 2 };
+                    cell.Children.Add(WrapText(label, 11.5, TextSecondary));
+                    cell.Children.Add(SelectableText(value, 13, TextNormal));
+                    kv.Children.Add(cell);
+                }
+                stack.Children.Add(kv);
+            }
+            if (detail.TryGetProperty("chart", out var chart) && chart.ValueKind == JsonValueKind.Object)
+            {
+                stack.Children.Add(new TrafficChartView(new UiItem { Key = _id + ":chart", Type = "chart" }, chart.Clone()).Root);
+            }
+            if (GetJsonString(detail, "note") is { Length: > 0 } note)
+            {
+                stack.Children.Add(WrapText(note, 12, TextMuted));
+            }
+            return stack;
+        }
+    }
+}
+
+/// <summary>转圈的加载指示（只在显示于界面上时转动）。</summary>
+internal sealed class BusySpinner : Control
+{
+    private DispatcherTimer? _timer;
+    private double _angle;
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        _timer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, (_, _) =>
+        {
+            _angle = (_angle + 12) % 360;
+            InvalidateVisual();
+        });
+        _timer.Start();
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        _timer?.Stop();
+    }
+
+    public override void Render(DrawingContext context)
+    {
+        double size = Math.Min(Bounds.Width, Bounds.Height);
+        if (size <= 4) return;
+        double r = size / 2 - 2;
+        var center = new Point(Bounds.Width / 2, Bounds.Height / 2);
+        context.DrawEllipse(null, new Pen(new SolidColorBrush(Color.FromArgb(60, 96, 165, 250)), 2.5), center, r, r);
+        var geo = new StreamGeometry();
+        using (var g = geo.Open())
+        {
+            double a0 = _angle * Math.PI / 180, a1 = (_angle + 100) * Math.PI / 180;
+            g.BeginFigure(new Point(center.X + r * Math.Cos(a0), center.Y + r * Math.Sin(a0)), false);
+            g.ArcTo(new Point(center.X + r * Math.Cos(a1), center.Y + r * Math.Sin(a1)), new Size(r, r), 0, false, SweepDirection.Clockwise);
+            g.EndFigure(false);
+        }
+        context.DrawGeometry(null, new Pen(new SolidColorBrush(Color.FromArgb(255, 96, 165, 250)), 2.5, lineCap: PenLineCap.Round), geo);
+    }
+}

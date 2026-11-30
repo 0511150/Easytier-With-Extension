@@ -64,15 +64,14 @@ public class CoreHelperTests
             LocalCoreProcessHost.BuildArguments("/data/a.toml", 15890, null));
 
         var coreDir = Path.Combine(Path.GetTempPath(), "et-core-dir");
-        var psi = LocalCoreProcessHost.CreateStartInfo(Path.Combine(coreDir, PlatformInfo.CoreExeName), "/data/a.toml", 15890, "x");
-        Assert.Equal(coreDir, psi.WorkingDirectory);
-        Assert.False(psi.UseShellExecute);
-        Assert.True(psi.CreateNoWindow && psi.RedirectStandardOutput && psi.RedirectStandardError);
-        Assert.Equal(Encoding.UTF8.WebName, psi.StandardOutputEncoding!.WebName);
-        Assert.Equal(Encoding.UTF8.WebName, psi.StandardErrorEncoding!.WebName);
+        var log = Path.Combine(coreDir, "x.log");
+        var spec = LocalCoreProcessHost.CreateLaunchSpec(Path.Combine(coreDir, PlatformInfo.CoreExeName), "/data/a.toml", 15890, "x", log);
+        Assert.Equal(coreDir, spec.WorkingDirectory);
+        Assert.Equal(Path.Combine(coreDir, PlatformInfo.CoreExeName), spec.FileName);
+        Assert.Equal(["-c", "/data/a.toml", "-r", "127.0.0.1:15890", "--dev-name", "x", "--disable-env-parsing"], spec.Arguments);
+        Assert.Equal(log, spec.LogPath);
 
-        using var guard = ChildProcessGuard.CreateForCurrentPlatform();
-        var host = new LocalCoreProcessHost(coreDir, guard);
+        var host = new LocalCoreProcessHost(coreDir);
         Assert.Equal(Path.Combine(coreDir, PlatformInfo.CoreExeName), host.CoreExePath);
         Assert.Equal(Path.Combine(coreDir, PlatformInfo.CliExeName), host.CliExePath);
         Assert.False(host.IsCoreAvailable);
@@ -325,20 +324,23 @@ public class CoreHelperTests
             Assert.True(host.IsCoreAvailable);
             Assert.False(host.IsConnected);
 
-            // 短命核心：stdout / stderr 各自保持顺序，输出全部到达后才回调退出（只回调一次）
+            // 短命核心：stdout / stderr 一起写入日志文件（不经管道），读完日志才回调退出（只回调一次），退出码来自助手
             var configA = env.WriteConfig("neta", Scripts.ShortLived);
             var outputs = new ConcurrentQueue<(string Line, bool IsError)>();
-            var exitedA = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var exitedA = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
             int exitCallsA = 0;
             var procA = await host.StartAsync(Request("neta", configA, 15999, "et_test",
                 (line, isError) => outputs.Enqueue((line.Trim(), isError)),
                 code => { Interlocked.Increment(ref exitCallsA); exitedA.TrySetResult(code); })).WaitAsync(Timeout);
             Assert.True(host.IsConnected);
             Assert.True(procA.Id > 0);
+            Assert.NotEqual(0, procA.StartTime);
             Assert.Equal(3, await exitedA.Task.WaitAsync(Timeout));
             Assert.True(procA.HasExited);
-            Assert.Equal(["line1", "line3"], outputs.Where(o => !o.IsError).Select(o => o.Line));
-            Assert.Equal(["line2"], outputs.Where(o => o.IsError).Select(o => o.Line));
+            Assert.Equal(["line1", "line2", "line3"], outputs.Select(o => o.Line));
+            Assert.All(outputs, o => Assert.False(o.IsError));
+            // 非 root 的助手（测试）把日志写在数据目录的 run/cores 下
+            Assert.Equal(CoreRunFiles.GetLogPath(CoreRunFiles.GetDirectory(env.DataRoot), "neta"), procA.LogPath);
 
             // 核心路径固定为助手配置的路径，命令行与原版一致
             Assert.True(env.Starter.Requests.TryDequeue(out var requestA));
@@ -357,7 +359,7 @@ public class CoreHelperTests
             // 长时间运行的核心：StopAsync 返回时进程树已结束、退出已回调
             var configB = env.WriteConfig("netb", Scripts.LongRunning);
             var readyB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var exitedB = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var exitedB = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
             int exitCallsB = 0;
             var procB = await host.StartAsync(Request("netb", configB, 16000, null,
                 (line, _) => { if (line.Trim() == "ready") readyB.TrySetResult(); },
@@ -399,7 +401,7 @@ public class CoreHelperTests
         using var env = new HelperEnv();
         var launcher = new InProcessLauncher(env.Options());
         await using var host = new HelperCoreProcessHost(env.CoreDir, env.DataRoot, launcher);
-        var exits = new[] { new TaskCompletionSource<int>(), new TaskCompletionSource<int>() };
+        var exits = new[] { new TaskCompletionSource<int?>(), new TaskCompletionSource<int?>() };
         await Task.WhenAll(
             host.StartAsync(Request("neta", env.WriteConfig("neta", Scripts.ShortLived), onExited: c => exits[0].TrySetResult(c))),
             host.StartAsync(Request("netb", env.WriteConfig("netb", Scripts.ShortLived), onExited: c => exits[1].TrySetResult(c)))).WaitAsync(Timeout);
@@ -451,7 +453,8 @@ public class CoreHelperTests
         var launcher = new InProcessLauncher(new CoreHelperServerOptions
         {
             CoreExePath = baseOptions.CoreExePath,
-            StartProcess = baseOptions.StartProcess,
+            StartDetached = baseOptions.StartDetached,
+            CoreProcessName = baseOptions.CoreProcessName,
             IsParentAlive = baseOptions.IsParentAlive,
             ParentCheckInterval = baseOptions.ParentCheckInterval,
             TargetRid = baseOptions.TargetRid,
@@ -461,7 +464,7 @@ public class CoreHelperTests
         try
         {
             var config = env.WriteConfig("neta", Scripts.ShortLived);
-            var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var exited = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
             await host.StartAsync(Request("neta", config, onExited: c => exited.TrySetResult(c))).WaitAsync(Timeout);
             // 假核心执行的是副本里的脚本：退出码一致说明内容来自主程序发来的 config_text
             Assert.Equal(3, await exited.Task.WaitAsync(Timeout));
@@ -589,7 +592,7 @@ public class CoreHelperTests
     }
 
     [Fact]
-    public async Task Helper_StopsCoresAndExits_WhenParentGone_ThenHostRelaunches()
+    public async Task Helper_ExitsWhenParentGone_CoreKeepsRunning_ThenStoppedViaNewHelper()
     {
         using var env = new HelperEnv();
         int parentAlive = 1;
@@ -597,44 +600,54 @@ public class CoreHelperTests
         await using var host = new HelperCoreProcessHost(env.CoreDir, env.DataRoot, launcher);
 
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exited = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
         int exitCalls = 0;
         var proc = await host.StartAsync(Request("netb", env.WriteConfig("netb", Scripts.LongRunning), 16000, null,
             (line, _) => { if (line.Trim() == "ready") ready.TrySetResult(); },
             code => { Interlocked.Increment(ref exitCalls); exited.TrySetResult(code); })).WaitAsync(Timeout);
         await ready.Task.WaitAsync(Timeout);
 
+        // 主程序“消失”：助手退出，核心以分离方式运行，不受影响
         using var watch = Process.GetProcessById(proc.Id);
         Volatile.Write(ref parentAlive, 0);
-        await exited.Task.WaitAsync(Timeout);
         Assert.Equal(CoreHelperServer.ExitOk, await launcher.LastRun!.WaitAsync(Timeout));
         Assert.Equal("parent-exited", launcher.LastServerStopReason());
-        Assert.True(watch.WaitForExit(10000));
         await WaitUntilAsync(() => !host.IsConnected);
-        Assert.Equal(1, exitCalls);
+        Assert.False(watch.WaitForExit(1500));
+        Assert.False(proc.HasExited);
+        Assert.Equal(0, exitCalls);
 
-        // 助手已退出：下次启动重新提权
+        // 结束它：重新提权连接助手，按 PID + 启动时间发送 core.kill；退出由轮询发现，退出码未知
         Volatile.Write(ref parentAlive, 1);
-        var exitedA = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await proc.StopAsync(TimeSpan.FromSeconds(5));
+        Assert.True(watch.WaitForExit(10000));
+        Assert.Null(await exited.Task.WaitAsync(Timeout));
+        Assert.True(proc.HasExited);
+        Assert.Equal(1, exitCalls);
+        Assert.Equal(2, launcher.LaunchCount);
+
+        // 新的助手照常启动核心
+        var exitedA = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
         await host.StartAsync(Request("neta", env.WriteConfig("neta", Scripts.ShortLived), onExited: c => exitedA.TrySetResult(c))).WaitAsync(Timeout);
         Assert.Equal(3, await exitedA.Task.WaitAsync(Timeout));
         Assert.Equal(2, launcher.LaunchCount);
     }
 
     [Fact]
-    public async Task Host_AbruptHelperDisconnect_ExitsInstancesWithMinusOne_AndRestoresNotificationOrder()
+    public async Task Host_OldHelperWithoutStartTime_DisconnectEndsInstancesWithUnknownCode_AndRestoresNotificationOrder()
     {
         using var env = new HelperEnv();
         var launcher = new ScriptedHelperLauncher();
         await using var host = new HelperCoreProcessHost(env.CoreDir, env.DataRoot, launcher);
         var outputs = new ConcurrentQueue<string>();
-        var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exited = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
         int exitCalls = 0;
         var proc = await host.StartAsync(Request("netd", env.WriteConfig("netd", "x"), onOutput: (line, _) => outputs.Enqueue(line),
             onExited: code => { Interlocked.Increment(ref exitCalls); exited.TrySetResult(code); })).WaitAsync(Timeout);
         Assert.Equal(ScriptedHelperLauncher.FakePid, proc.Id);
 
-        Assert.Equal(-1, await exited.Task.WaitAsync(Timeout));
+        // 旧版助手不返回启动时间：断开后无法确认进程身份，按已退出（退出码未知）处理
+        Assert.Null(await exited.Task.WaitAsync(Timeout));
         Assert.True(proc.HasExited);
         // 乱序发出的通知按 seq 还原；其他 PID 的通知不会串到当前实例
         Assert.Equal(["first", "second"], outputs);
@@ -646,51 +659,121 @@ public class CoreHelperTests
     }
 
     [Fact]
-    public async Task Server_KillsCores_WhenConnectionDrops()
+    public async Task Server_KeepsCoresWhenConnectionDrops_AndKillsOnlyVerifiedCoresOnRequest()
     {
         using var env = new HelperEnv();
         Directory.CreateDirectory(env.RunDir);
-        var socketPath = Path.Combine(env.RunDir, CoreHelperProtocol.SocketFileName);
-        var tokenPath = Path.Combine(env.RunDir, CoreHelperProtocol.BuildTokenFileName("0123456789abcdef"));
-        // 令牌须为主程序生成的格式（64 位小写十六进制），见 CoreHelperValidation.IsValidToken
-        var testToken = new string('a', 64);
-        File.WriteAllText(tokenPath, testToken + "\n");
 
-        using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-        listener.Bind(new UnixDomainSocketEndPoint(socketPath));
-        listener.Listen(1);
-        var args = CoreHelperProtocol.BuildHelperArguments(socketPath, tokenPath, Environment.ProcessId, env.DataRoot);
-        var run = Task.Run(() => CoreHelperEntry.RunAsync(args, env.Options()));
-
-        using var accepted = await listener.AcceptAsync().WaitAsync(Timeout);
-        Assert.False(File.Exists(tokenPath));
-        var stream = new NetworkStream(accepted, ownsSocket: false);
-        var conn = new JsonRpcPipeConnection(stream);
-        string? receivedToken = null;
-        conn.Start((method, p) =>
+        CoreStartResult started;
+        await using (var first = await ServerConnection.ConnectAsync(env, "0123456789abcdef", new string('a', 64)))
         {
-            Assert.Equal(CoreHelperProtocol.HelperHello, method);
-            receivedToken = p?.Deserialize<HelperHelloParams>(IpcJsonContext.Options)?.Token;
-            return Task.FromResult<object?>(new HelperOkResult { Ok = true });
-        }, null);
+            started = (await first.Connection.SendRequestAsync<CoreStartResult>(CoreHelperProtocol.CoreStart, new CoreStartParams
+            {
+                NetworkId = "netc",
+                ConfigPath = env.WriteConfig("netc", Scripts.LongRunning),
+                RpcPort = 20000,
+                DevName = "et_c"
+            }).WaitAsync(Timeout))!;
+            Assert.Equal(new string('a', 64), first.ReceivedToken);
+            Assert.NotEqual(0, started.StartTime);
+            Assert.Equal(CoreRunFiles.GetLogPath(CoreRunFiles.GetDirectory(env.DataRoot), "netc"), started.LogPath);
+        }
+        // 模拟主程序崩溃：连接直接断开（释放时等待助手退出）。核心继续运行
+        using var core = Process.GetProcessById(started.Pid);
+        Assert.False(core.WaitForExit(1500));
 
-        var started = await conn.SendRequestAsync<CoreStartResult>(CoreHelperProtocol.CoreStart, new CoreStartParams
+        await using var second = await ServerConnection.ConnectAsync(env, "fedcba9876543210", new string('b', 64));
+        // 启动时间不符（PID 已被复用）：什么也不结束
+        var stale = await second.Connection.SendRequestAsync<CoreKillResult>(CoreHelperProtocol.CoreKill,
+            new CoreKillParams { Pid = started.Pid, StartTime = started.StartTime + 1, TimeoutMs = 2000 }).WaitAsync(Timeout);
+        Assert.True(stale!.Exited);
+        Assert.False(core.HasExited);
+
+        // 不是核心程序的进程：拒绝
+        var otherPsi = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("ping.exe", "-n 30 127.0.0.1")
+            : new ProcessStartInfo("/bin/sleep", "30");
+        otherPsi.UseShellExecute = false;
+        otherPsi.CreateNoWindow = true;
+        otherPsi.RedirectStandardOutput = true;
+        using var other = Process.Start(otherPsi)!;
+        try
         {
-            NetworkId = "netc",
-            ConfigPath = env.WriteConfig("netc", Scripts.LongRunning),
-            RpcPort = 20000,
-            DevName = "et_c"
-        }).WaitAsync(Timeout);
-        Assert.Equal(testToken, receivedToken);
-        using var core = Process.GetProcessById(started!.Pid);
+            var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => second.Connection.SendRequestAsync<CoreKillResult>(CoreHelperProtocol.CoreKill,
+                new CoreKillParams { Pid = other.Id, StartTime = CoreProcessInspector.TryGetStartTime(other.Id)!.Value, TimeoutMs = 2000 }).WaitAsync(Timeout));
+            Assert.Contains("拒绝结束", refused.Message);
+            Assert.False(other.HasExited);
+        }
+        finally
+        {
+            try { other.Kill(); } catch { }
+        }
 
-        // 模拟主程序崩溃：连接直接断开
-        accepted.Shutdown(SocketShutdown.Both);
-        await conn.DisposeAsync();
-        stream.Dispose();
-
-        Assert.Equal(CoreHelperServer.ExitOk, await run.WaitAsync(Timeout));
+        // 身份相符：结束
+        var killed = await second.Connection.SendRequestAsync<CoreKillResult>(CoreHelperProtocol.CoreKill,
+            new CoreKillParams { Pid = started.Pid, StartTime = started.StartTime, TimeoutMs = 5000 }).WaitAsync(Timeout);
+        Assert.True(killed!.Exited);
         Assert.True(core.WaitForExit(10000));
+    }
+
+    /// <summary>直接与进程内运行的助手（CoreHelperEntry.RunAsync）对话；释放时模拟主程序崩溃（直接断开）并等待助手退出。</summary>
+    private sealed class ServerConnection : IAsyncDisposable
+    {
+        private readonly Socket _listener;
+        private readonly Socket _accepted;
+        private readonly NetworkStream _stream;
+        private readonly Task<int> _run;
+
+        private ServerConnection(Socket listener, Socket accepted, NetworkStream stream, JsonRpcPipeConnection connection, Task<int> run)
+        {
+            _listener = listener;
+            _accepted = accepted;
+            _stream = stream;
+            Connection = connection;
+            _run = run;
+        }
+
+        public JsonRpcPipeConnection Connection { get; }
+        public string? ReceivedToken { get; private set; }
+
+        public static async Task<ServerConnection> ConnectAsync(HelperEnv env, string tokenId, string token)
+        {
+            var socketPath = Path.Combine(env.RunDir, CoreHelperProtocol.SocketFileName);
+            var tokenPath = Path.Combine(env.RunDir, CoreHelperProtocol.BuildTokenFileName(tokenId));
+            // 令牌须为主程序生成的格式（64 位小写十六进制），见 CoreHelperValidation.IsValidToken
+            File.WriteAllText(tokenPath, token + "\n");
+            try { File.Delete(socketPath); } catch { }
+            var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            listener.Bind(new UnixDomainSocketEndPoint(socketPath));
+            listener.Listen(1);
+            var args = CoreHelperProtocol.BuildHelperArguments(socketPath, tokenPath, Environment.ProcessId, env.DataRoot);
+            var run = Task.Run(() => CoreHelperEntry.RunAsync(args, env.Options()));
+            var accepted = await listener.AcceptAsync().WaitAsync(Timeout);
+            Assert.False(File.Exists(tokenPath));
+            var stream = new NetworkStream(accepted, ownsSocket: false);
+            var conn = new JsonRpcPipeConnection(stream);
+            var result = new ServerConnection(listener, accepted, stream, conn, run);
+            var hello = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            conn.Start((method, p) =>
+            {
+                Assert.Equal(CoreHelperProtocol.HelperHello, method);
+                result.ReceivedToken = p?.Deserialize<HelperHelloParams>(IpcJsonContext.Options)?.Token;
+                hello.TrySetResult();
+                return Task.FromResult<object?>(new HelperOkResult { Ok = true });
+            }, null);
+            await hello.Task.WaitAsync(Timeout);
+            return result;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            try { _accepted.Shutdown(SocketShutdown.Both); } catch { }
+            await Connection.DisposeAsync();
+            _stream.Dispose();
+            _accepted.Dispose();
+            _listener.Dispose();
+            Assert.Equal(CoreHelperServer.ExitOk, await _run.WaitAsync(Timeout));
+        }
     }
 
     [Fact]
@@ -805,7 +888,7 @@ public class CoreHelperTests
 
         fakeHost.LastProcess!.Exit(3);
         var exit = Assert.Single(exits);
-        Assert.Equal(("mc", "MC", 3), (exit.NetworkId, exit.DisplayName, exit.ExitCode));
+        Assert.Equal(("mc", "MC", (int?)3), (exit.NetworkId, exit.DisplayName, exit.ExitCode));
         Assert.Contains(exit.RecentLogs, l => l.EndsWith("] early-output", StringComparison.Ordinal));
         Assert.DoesNotContain(exit.RecentLogs, l => l.Contains("核心进程已退出 (Code=3)"));
         Assert.False(File.Exists(Path.Combine(env.NetworksDir, "mc.toml")));  // 不把密钥留在磁盘上
@@ -818,7 +901,7 @@ public class CoreHelperTests
     // ---------------- 辅助 ----------------
 
     private static CoreLaunchRequest Request(string networkId, string configPath, int port = 15999, string? dev = null,
-        Action<string, bool>? onOutput = null, Action<int>? onExited = null) => new()
+        Action<string, bool>? onOutput = null, Action<int?>? onExited = null) => new()
         {
             NetworkId = networkId,
             ConfigPath = configPath,
@@ -878,7 +961,7 @@ public class CoreHelperTests
         /// <summary>输出 ready 后长时间运行。</summary>
         public static string LongRunning => OperatingSystem.IsWindows()
             ? "echo ready&ping -n 120 127.0.0.1>nul"
-            : "echo ready; exec sleep 120";
+            : "echo ready; while :; do sleep 1; done";
     }
 
     /// <summary>测试用的数据目录与假核心目录。</summary>
@@ -915,7 +998,8 @@ public class CoreHelperTests
         public CoreHelperServerOptions Options(Func<int, bool>? isParentAlive = null) => new()
         {
             CoreExePath = CoreExe,
-            StartProcess = Starter.Start,
+            StartDetached = Starter.Start,
+            CoreProcessName = FakeCore.ProcessName,
             IsParentAlive = isParentAlive ?? (_ => true),
             ParentCheckInterval = TimeSpan.FromMilliseconds(200),
             TargetRid = "linux-x64"
@@ -938,35 +1022,6 @@ public class CoreHelperTests
                     Thread.Sleep(200);
                 }
             }
-        }
-    }
-
-    /// <summary>记录助手构造的核心启动参数，实际运行配置文件里的 shell 脚本。</summary>
-    private sealed class FakeCoreStarter
-    {
-        public ConcurrentQueue<(string FileName, string[] Args, string WorkingDirectory)> Requests { get; } = new();
-
-        public Process? Start(ProcessStartInfo psi)
-        {
-            Requests.Enqueue((psi.FileName, [.. psi.ArgumentList], psi.WorkingDirectory));
-            var script = File.ReadAllText(psi.ArgumentList[1]).Trim();
-            var fake = new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = psi.RedirectStandardOutput,
-                RedirectStandardError = psi.RedirectStandardError,
-                StandardOutputEncoding = psi.StandardOutputEncoding,
-                StandardErrorEncoding = psi.StandardErrorEncoding,
-                WorkingDirectory = psi.WorkingDirectory
-            };
-            if (OperatingSystem.IsWindows())
-            {
-                fake.ArgumentList.Add("/d");
-            }
-            fake.ArgumentList.Add(OperatingSystem.IsWindows() ? "/c" : "-c");
-            fake.ArgumentList.Add(script);
-            return Process.Start(fake);
         }
     }
 

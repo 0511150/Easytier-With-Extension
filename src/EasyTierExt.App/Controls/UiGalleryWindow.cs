@@ -13,7 +13,7 @@ namespace EasyTierExt.App.Controls;
 /// 控件预览窗口（EasyTierClient --ui-gallery）：用示例 Schema 渲染全部声明式控件，
 /// 供插件开发者查看效果，也用于检查各种窗口宽度下的布局。不加载配置、不启动网络与插件。
 /// </summary>
-public sealed class UiGalleryWindow : Window
+public sealed partial class UiGalleryWindow : Window
 {
     private const string PluginId = "ui-gallery";
     private const string MenuId = "main";
@@ -278,9 +278,108 @@ public sealed class UiGalleryWindow : Window
                             })
                         }
                     ]
-                }
+                },
+                .. FileSections(),
+                .. TaskSections()
             ]
         };
+    }
+
+    /// <summary>
+    /// 文件类组件示例（section_header / file_list / drop_zone / path_bar）：页面标题行、带操作区的卡片标题、拖放区、文件列表与路径行。
+    /// 布局与官方插件“文件分享”相同。
+    /// </summary>
+    internal static UiSection[] FileSections()
+    {
+        static object Row(string id, string title, string subtitle, object status, object[] actions, object[]? menu = null, double? progress = null) =>
+            new { id, title, subtitle, status, actions, menu, progress };
+        var shareMenu = new object[]
+        {
+            new { id = "edit", label = "修改分享对象" },
+            new { id = "reveal", label = "在文件夹中显示" },
+            new { separator = true },
+            new { id = "remove", label = "取消分享" }
+        };
+
+        return
+        [
+            new UiSection
+            {
+                Id = "fs_header",
+                Title = "文件分享",
+                Icon = UiIconNames.Folder,
+                Layout = "header",
+                Items =
+                [
+                    new UiItem { Key = "fs_net", Type = "status", Icon = UiIconNames.CheckCircle, Severity = "success", Value = J("在线网络：1") },
+                    new UiItem { Key = "fs_device", Type = "status", Column = "right", Value = J("GAMING") }
+                ]
+            },
+            new UiSection
+            {
+                Id = "fs_share",
+                Title = "我分享的文件",
+                Icon = UiIconNames.Upload,
+                HeaderItems = [new UiItem { Key = "fs_add", Type = "button", Label = "分享文件", Icon = UiIconNames.Plus, Style = UiItemStyles.Accent }],
+                Items =
+                [
+                    new UiItem
+                    {
+                        Key = "fs_drop", Type = "drop_zone", Label = "将文件拖到这里，或点击选择文件", Placeholder = "分享设置",
+                        Menu = J(new object[]
+                        {
+                            new { label = "新分享默认给", disabled = true },
+                            new { id = "aud_all", label = "所有人", @checked = true },
+                            new { id = "aud_devices", label = "指定设备…", @checked = false }
+                        })
+                    },
+                    new UiItem
+                    {
+                        Key = "fs_shares", Type = "file_list",
+                        Value = J(new[]
+                        {
+                            Row("s1", "季度汇报.pptx", "36 MB · 所有人", new { text = "在线", tone = UiTones.Success }, [], shareMenu),
+                            Row("s2", "旧版本安装包.zip", "1.2 GB · LAPTOP、DESKTOP-PC", new { text = "离线（文件已移动或删除）", tone = UiTones.Warning }, [], shareMenu)
+                        })
+                    }
+                ]
+            },
+            new UiSection
+            {
+                Id = "fs_incoming",
+                Title = "接收文件",
+                Icon = UiIconNames.Download,
+                HeaderItems =
+                [
+                    new UiItem { Key = "fs_pending", Type = "badge", Severity = "info", Value = J("2 个待下载") },
+                    new UiItem { Key = "fs_refresh", Type = "icon_button", Label = "刷新", Icon = UiIconNames.Refresh },
+                    new UiItem { Key = "fs_all", Type = "button", Label = "全部下载", Style = UiItemStyles.Accent }
+                ],
+                Items =
+                [
+                    new UiItem
+                    {
+                        Key = "fs_files", Type = "file_list", Placeholder = "暂时没有分享给你的文件",
+                        Value = J(new[]
+                        {
+                            Row("r1", "项目资料.zip", "128 MB · DESKTOP-PC", new { text = "待下载", tone = UiTones.Muted }, [new { id = "download", label = "下载", style = UiItemStyles.Accent }]),
+                            Row("r2", "设计稿.png", "8.4 MB · LAPTOP", new { text = "42% · 3.2 MB/s", tone = UiTones.Accent }, [new { id = "cancel", label = "取消", style = UiItemStyles.Outline }], progress: 42),
+                            Row("r3", "说明文档.pdf", "2.1 MB · DESKTOP-PC", new { text = "已完成", tone = UiTones.Success }, [new { id = "open", label = "打开", style = UiItemStyles.Outline }], [new { id = "reveal", label = "在文件夹中显示" }]),
+                            Row("r4", "录屏.mp4", "860 MB · LAPTOP", new { text = "分享者暂时无法连接", tone = UiTones.Error }, [])
+                        })
+                    },
+                    new UiItem
+                    {
+                        Key = "fs_dir", Type = "path", Label = "保存至", Value = J(@"D:\Win\Downloads"),
+                        RowActions =
+                        [
+                            new() { Id = "change", Label = "更改", Style = UiItemStyles.Link },
+                            new() { Id = "open_dir", Label = "打开目录", Icon = UiIconNames.External }
+                        ]
+                    }
+                ]
+            }
+        ];
     }
 
     private static Dictionary<string, JsonElement> Row(string id, string net, string host, string ip, string route, string lat, string state, string last, bool sharing) => new()

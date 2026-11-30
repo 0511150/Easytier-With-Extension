@@ -48,6 +48,12 @@ public sealed class PluginManager : IAsyncDisposable
         _discovery.DiscoveryUpdated += OnDiscoveryUpdated;
     }
 
+    /// <summary>
+    /// 启动插件进程之前调用（参数为入口可执行文件完整路径与插件名称），例如 Windows 上先添加防火墙放行规则，
+    /// 避免插件第一次监听时弹出系统防火墙提示。失败不影响启动。
+    /// </summary>
+    public Func<string, string, Task>? BeforeLaunchProgram { get; set; }
+
     /// <summary>传给插件的 <c>--pipe</c> 参数（所有平台都是 <c>\\.\pipe\&lt;name&gt;</c>，见 <see cref="PipeEndpoint"/>）。</summary>
     public string PipeFullName => PipeEndpoint.ToArgument(_pipeName);
 
@@ -155,6 +161,18 @@ public sealed class PluginManager : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // 不是本人所有的文件无法修改权限；若确实缺少可执行位，下面的 Process.Start 会给出明确错误
+        }
+
+        if (BeforeLaunchProgram is { } beforeLaunch)
+        {
+            try
+            {
+                await beforeLaunch(entryExe, info.Manifest.Name).ConfigureAwait(false);
+            }
+            catch
+            {
+                // 例如防火墙规则添加失败：插件照常启动
+            }
         }
 
         var token = Guid.NewGuid().ToString("N");
@@ -572,6 +590,19 @@ public sealed class PluginManager : IAsyncDisposable
                     return new UiPickFolderResult { Path = path };
                 }
 
+                case IpcMethods.UiOpenPath:
+                {
+                    var req = @params?.Deserialize<UiOpenPathParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少打开路径参数。");
+                    if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
+                    {
+                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                    }
+                    var path = ValidateOpenPath(req.Path);
+                    bool revealed = await _uiBridge.OpenPathAsync(authenticatedPluginId, req.MenuId, path, req.Reveal);
+                    return new UiOpenPathResult { Revealed = revealed };
+                }
+
                 default:
                     throw new MissingMethodException($"未知的 IPC 方法: {method}");
             }
@@ -726,6 +757,30 @@ public sealed class PluginManager : IAsyncDisposable
             info.Length < ViewportSharedBuffer.HeaderSize)
         {
             throw new ArgumentException($"viewport 共享内存文件不存在或不是普通文件：{fullPath}");
+        }
+        return fullPath;
+    }
+
+    /// <summary>
+    /// ui.openPath 的 path：本地绝对路径，不含控制字符，不超过 <see cref="UiOpenPathParams.MaxPathLength"/> 字；
+    /// Windows 上拒绝 UNC 网络路径与 <c>\\?\</c> / <c>\\.\</c> 设备路径（避免向网络主机发起认证或打开设备），且必须是已存在的文件或文件夹。
+    /// 返回规范化后的完整路径。
+    /// </summary>
+    public static string ValidateOpenPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.Length > UiOpenPathParams.MaxPathLength || path.Any(char.IsControl) ||
+            !Path.IsPathFullyQualified(path))
+        {
+            throw new ArgumentException("路径必须是本地绝对路径。");
+        }
+        if (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal) && OperatingSystem.IsWindows())
+        {
+            throw new ArgumentException("不支持打开网络路径或设备路径。");
+        }
+        var fullPath = Path.GetFullPath(path);
+        if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
+        {
+            throw new ArgumentException("文件或文件夹不存在（可能已被移动或删除）。");
         }
         return fullPath;
     }

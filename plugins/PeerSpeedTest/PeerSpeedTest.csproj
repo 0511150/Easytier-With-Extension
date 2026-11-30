@@ -9,8 +9,12 @@
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>PeerSpeedTest</AssemblyName>
     <RootNamespace>PeerSpeedTest</RootNamespace>
-    <Version>2.0.0</Version>
+    <Version>2.0.1</Version>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="EasyTierExt.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\EasyTierExt.Contracts\EasyTierExt.Contracts.csproj" />

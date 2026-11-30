@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using EasyTierExt.Contracts.Models;
+using EasyTierExt.HostCore.Core;
 using EasyTierExt.HostCore.Platform;
 using EasyTierExt.HostCore.Plugins;
 
@@ -552,13 +553,52 @@ $src = '{{src}}'
 $dst = '{{dst}}'
 $stage = '{{stage}}'
 $marker = '{{marker}}'
+$stamp = Get-Date -Format 'yyyyMMddHHmmss'
+
+# 核心与主程序解耦：更新时运行中的 easytier-core 继续运行，它和它加载的 DLL / 驱动（wintun.dll、WinDivert 等）被占用，不能覆盖。
+# 内容相同的文件不复制（从暂存区删掉，robocopy 不再碰它）；内容不同且被占用的先改名为 <文件名>{{CoreRunFiles.UpdateLeftoverMarker}}<时间戳>
+# （Windows 允许给运行中的程序和已加载的 DLL 改名），再复制新文件。运行中的核心继续使用旧文件，重新启动该网络后换成新核心；
+# 新版主程序启动时删除已不再被占用的旧文件
+function Get-Sha256([string]$path) {
+    # 以共享读写删除的方式打开：运行中的程序与已加载的 DLL 也能读取
+    $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { return [System.BitConverter]::ToString($sha.ComputeHash($fs)) } finally { $sha.Dispose() }
+    } finally { $fs.Dispose() }
+}
+function Test-Locked([string]$path) {
+    try { $fs = [System.IO.File]::Open($path, 'Open', 'ReadWrite', 'None'); $fs.Close(); return $false } catch { return $true }
+}
+function Move-Aside([string]$path) {
+    try { Rename-Item -LiteralPath $path -NewName ((Split-Path -Leaf $path) + '{{CoreRunFiles.UpdateLeftoverMarker}}' + $stamp) -Force -ErrorAction Stop } catch { }
+}
+$srcCore = Join-Path $src 'core'
+$dstCore = Join-Path $dst 'core'
+if (Test-Path -LiteralPath $srcCore) {
+    Get-ChildItem -LiteralPath $srcCore -File -Recurse | ForEach-Object {
+        $rel = $_.FullName.Substring($srcCore.Length).TrimStart('\')
+        $old = Join-Path $dstCore $rel
+        if (Test-Path -LiteralPath $old -PathType Leaf) {
+            $same = $false
+            try { $same = (Get-Sha256 $_.FullName) -eq (Get-Sha256 $old) } catch { }
+            if ($same) {
+                Remove-Item -LiteralPath $_.FullName -Force
+            } elseif (Test-Locked $old) {
+                Move-Aside $old
+            }
+        }
+    }
+}
 
 & robocopy $src $dst /E /IS /IT /R:10 /W:1 /NFL /NDL /NJH /NJS | Out-Null
 $rc = $LASTEXITCODE
 
-# x64 版换成 ARM64 版时（Windows on ARM）：新包没有 WinDivert64.sys（WinDivert 不支持 ARM64），删掉旧的 x64 驱动
-if (-not (Test-Path -LiteralPath (Join-Path $src 'core\WinDivert64.sys'))) {
-    Remove-Item -LiteralPath (Join-Path $dst 'core\WinDivert64.sys') -Force -ErrorAction SilentlyContinue
+# x64 版换成 ARM64 版时（Windows on ARM）：新包没有 WinDivert64.sys（WinDivert 不支持 ARM64），删掉旧的 x64 驱动（仍被占用时改名，下次启动再删）
+$oldDriver = Join-Path $dst 'core\WinDivert64.sys'
+if (-not (Test-Path -LiteralPath (Join-Path $src 'core\WinDivert64.sys')) -and (Test-Path -LiteralPath $oldDriver)) {
+    Remove-Item -LiteralPath $oldDriver -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $oldDriver) { Move-Aside $oldDriver }
 }
 
 $exe = Join-Path $dst 'EasyTierClient.exe'
@@ -659,6 +699,7 @@ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
         L("sleep 1");
         L();
         L("# 先删除将被替换的文件再复制：新文件使用新的 inode，不会改写仍被占用或已缓存签名的旧文件");
+        L("# （更新时核心继续运行：运行中的 easytier-core 仍使用已删除的旧 inode，不会因原地写入而 ETXTBSY）");
         L("overwrite() {");
         L("  (cd \"$src\" && find . ! -type d -print) | while IFS= read -r f; do");
         L("    rm -f \"$dst/$f\"");

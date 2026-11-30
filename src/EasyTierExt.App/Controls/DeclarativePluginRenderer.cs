@@ -20,7 +20,7 @@ namespace EasyTierExt.App.Controls;
 /// 把插件提交的声明式 Schema 渲染为 Avalonia 界面。所有控件都按可用宽度自适应：
 /// 标签与控件放不下时自动上下排列，按钮组与卡片自动换行，表格过宽时横向滚动，任何窗口宽度下都不裁切内容。
 /// </summary>
-public sealed class DeclarativePluginRenderer
+public sealed partial class DeclarativePluginRenderer
 {
     private static readonly Color CardBackground = Color.FromArgb(255, 34, 34, 38);
     private static readonly Color CardBorder = Color.FromArgb(255, 46, 46, 53);
@@ -62,15 +62,22 @@ public sealed class DeclarativePluginRenderer
         Dictionary<string, JsonElement>? cachedValues)
     {
         _updaters.Clear();
+        DropZones.Clear();
+        BeginRender(cachedValues);
 
         var rootGrid = new Grid { RowSpacing = 12 };
-        var normalStack = new StackPanel { Spacing = 14 };
+        // 有 fill 分组时为 FillStackPanel（DeclarativePluginRenderer.Motion.cs）
+        var normalStack = CreatePageStack(schema);
         bool hasViewport = false;
         Control? viewportSectionElement = null;
 
         foreach (var section in schema.Sections)
         {
-            var card = CreateSectionCard(pluginId, menuId, section, cachedValues, out bool containsViewport);
+            bool fill = section.Fill && section.Items.All(i => i.Type != "viewport");
+            bool containsViewport = false;
+            var card = fill
+                ? CreateFillSectionCard(pluginId, menuId, section, cachedValues)
+                : CreateSectionCard(pluginId, menuId, section, cachedValues, out containsViewport);
             if (containsViewport)
             {
                 hasViewport = true;
@@ -78,19 +85,16 @@ public sealed class DeclarativePluginRenderer
             }
             else
             {
-                normalStack.Children.Add(card);
+                var element = WrapSection(section, card);
+                normalStack.Children.Add(element);
+                if (fill) MarkFill(normalStack, element);
             }
         }
 
         if (!hasViewport)
         {
             _viewportController.HideAll();
-            return new ScrollViewer
-            {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Content = normalStack
-            };
+            return CreatePageScroller(normalStack);
         }
 
         rootGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
@@ -141,6 +145,11 @@ public sealed class DeclarativePluginRenderer
     {
         containsViewport = section.Items.Any(i => i.Type == "viewport");
 
+        if (!containsViewport && string.Equals(section.Layout, "header", StringComparison.OrdinalIgnoreCase))
+        {
+            return CreatePageHeader(pluginId, menuId, section, cachedValues);
+        }
+
         var card = new Border
         {
             Background = Brush(CardBackground),
@@ -157,7 +166,11 @@ public sealed class DeclarativePluginRenderer
         }
 
         var stack = new StackPanel { Spacing = section.Compact ? 8 : 12 };
-        if (!string.IsNullOrWhiteSpace(section.Title))
+        if (HasRichTitle(section))
+        {
+            stack.Children.Add(CreateSectionTitle(pluginId, menuId, section, cachedValues));
+        }
+        else if (!string.IsNullOrWhiteSpace(section.Title))
         {
             stack.Children.Add(new TextBlock
             {
@@ -322,9 +335,17 @@ public sealed class DeclarativePluginRenderer
 
     // ---------------- 控件分发 ----------------
 
-    private Control CreateItem(string pluginId, string menuId, UiItem item, JsonElement? initial) => item.Type switch
+    /// <summary>设置了 <c>hidden</c> 的控件包一层可动画显示切换的容器（DeclarativePluginRenderer.Motion.cs）。</summary>
+    private Control CreateItem(string pluginId, string menuId, UiItem item, JsonElement? initial) =>
+        WrapItem(item, CreateItemCore(pluginId, menuId, item, initial));
+
+    private Control CreateItemCore(string pluginId, string menuId, UiItem item, JsonElement? initial) => item.Type switch
     {
+        "table" when NeedsRichTable(item) => CreateRichTable(pluginId, menuId, item, initial),
         "table" => CreateTable(pluginId, menuId, item, initial),
+        "item_list" => CreateItemList(pluginId, menuId, item, initial),
+        "activity" => CreateActivity(pluginId, menuId, item, initial),
+        "metrics" => CreateMetrics(pluginId, menuId, item, initial),
         "chart" => CreateChart(item, initial),
         "screen_layout" => CreateScreenLayout(pluginId, menuId, item, initial),
         "source_picker" => CreateSourcePicker(pluginId, menuId, item, initial),
@@ -336,6 +357,9 @@ public sealed class DeclarativePluginRenderer
         "stats" => CreateStats(item, initial),
         "checkbox" => CreateCheckBox(pluginId, menuId, item, initial),
         "card_list" => CreateCardList(pluginId, menuId, item, initial),
+        "file_list" => CreateFileList(pluginId, menuId, item, initial),
+        "drop_zone" => CreateDropZone(pluginId, menuId, item, initial),
+        "path" => CreatePathBar(pluginId, menuId, item, initial),
         "button" when item.Primary => CreateButton(pluginId, menuId, item, initial),
         _ => CreateOptionRow(pluginId, menuId, item, initial)
     };
@@ -389,6 +413,10 @@ public sealed class DeclarativePluginRenderer
                 break;
             case "button":
                 control = CreateButton(pluginId, menuId, item, initial);
+                stretch = false;
+                break;
+            case "icon_button":
+                control = CreateIconButton(pluginId, menuId, item, initial);
                 stretch = false;
                 break;
             case "link":
@@ -831,6 +859,16 @@ public sealed class DeclarativePluginRenderer
             TextTrimming = TextTrimming.CharacterEllipsis
         };
         var btn = new Button { Content = label, IsEnabled = !item.Disabled, MinWidth = 0 };
+        // 按钮图标（section_header）：图标在文字前，颜色跟随按钮文字
+        if (UiIcons.IsKnown(item.Icon))
+        {
+            btn.Content = null; // 文字先从按钮上取下，再放进图标 + 文字的面板
+            var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            content.Children.Add(UiIcons.CreateFollowingForeground(item.Icon, 15, btn)!);
+            content.Children.Add(label);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            btn.Content = content;
+        }
 
         if (item.Primary)
         {
@@ -1104,6 +1142,8 @@ public sealed class DeclarativePluginRenderer
             {
                 Apply(v.TryGetProperty("text", out var t) ? t.ToString() : text.Text,
                       v.TryGetProperty("severity", out var s) ? s.GetString() : item.Severity);
+                // { visible: false } 隐藏徽标（如“0 个待下载”时）
+                if (v.TryGetProperty("visible", out var vis)) pill.IsVisible = vis.ValueKind != JsonValueKind.False;
             }
             else
             {

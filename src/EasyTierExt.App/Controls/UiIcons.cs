@@ -1,0 +1,87 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Shapes;
+using ShapePath = Avalonia.Controls.Shapes.Path;
+using Avalonia.Media;
+using EasyTierExt.Contracts.Models;
+
+namespace EasyTierExt.App.Controls;
+
+/// <summary>
+/// 声明式界面的内置线条图标（24×24 坐标、2px 圆头描边，按需缩放），名称见 <see cref="UiIconNames"/>。
+/// 用矢量路径绘制，不依赖图标字体，三个平台显示一致。
+/// </summary>
+internal static class UiIcons
+{
+    private const string FileOutline = "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z M14 3v5h5";
+
+    private static readonly Dictionary<string, string> Paths = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [UiIconNames.Folder] = "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+        [UiIconNames.File] = FileOutline,
+        [UiIconNames.Document] = FileOutline + " M9 13h6 M9 17h4",
+        [UiIconNames.Archive] = FileOutline + " M11 5h1 M11 8h1 M11 11h1 M10.5 14h2v3.5h-2z",
+        [UiIconNames.Image] = "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M3 16l5-5 5 5 2-2 6 6 M15 8.5h0.01",
+        [UiIconNames.Video] = "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M10 9l5 3-5 3z",
+        [UiIconNames.Audio] = "M9 18V5l11-2v13 M9 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0z M20 16a3 3 0 1 1-6 0a3 3 0 1 1 6 0z",
+        [UiIconNames.Code] = FileOutline + " M10 12l-2 2.5 2 2.5 M14 12l2 2.5-2 2.5",
+        [UiIconNames.Download] = "M12 4v11 M7 10l5 5 5-5 M5 20h14",
+        [UiIconNames.Upload] = "M12 16V5 M7 10l5-5 5 5 M5 20h14",
+        [UiIconNames.Refresh] = "M20 12a8 8 0 1 1-2.34-5.66 M20 4v5h-5",
+        [UiIconNames.Plus] = "M12 5v14 M5 12h14",
+        [UiIconNames.External] = "M14 4h6v6 M20 4l-9 9 M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4",
+        [UiIconNames.More] = "M6 12h0.01 M12 12h0.01 M18 12h0.01",
+        [UiIconNames.CheckCircle] = "M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z M8 12l3 3 5-6",
+        [UiIconNames.Warning] = "M12 3l10 18H2z M12 10v4 M12 17.5h0.01",
+        [UiIconNames.FilePlus] = "M13 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5 M13 3l6 6 M13 3v6h6 M19 13v8 M15 17h8",
+        [UiIconNames.Settings] = "M4 7h9 M17 7h3 M15 5v4 M4 17h3 M11 17h9 M9 15v4",
+        [UiIconNames.Trash] = "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v5 M14 11v5",
+        [UiIconNames.Edit] = "M4 20h4L19 9l-4-4L4 16z M13 7l4 4",
+        [UiIconNames.Monitor] = "M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M8 20h8 M12 16v4"
+    };
+
+    private static readonly Dictionary<string, Geometry> Cache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>是否为已知图标名。</summary>
+    public static bool IsKnown(string? name) => name is not null && Paths.ContainsKey(name);
+
+    /// <summary>创建颜色跟随 <paramref name="owner"/> 前景色（如按钮文字颜色，含悬停 / 禁用状态）的图标；未知名称返回 null。</summary>
+    public static Control? CreateFollowingForeground(string? name, double size, Avalonia.Controls.Primitives.TemplatedControl owner)
+    {
+        var icon = Create(name, size, Brushes.White);
+        if (icon is Viewbox { Child: Canvas canvas } && canvas.Children.Count > 0 && canvas.Children[0] is ShapePath path)
+        {
+            path.Bind(Shape.StrokeProperty, owner.GetObservable(Avalonia.Controls.Primitives.TemplatedControl.ForegroundProperty));
+        }
+        return icon;
+    }
+
+    /// <summary>创建图标控件；未知名称返回 null。</summary>
+    public static Control? Create(string? name, double size, IBrush brush, double strokeThickness = 2)
+    {
+        if (name is null || !Paths.TryGetValue(name, out var data)) return null;
+        if (!Cache.TryGetValue(name, out var geometry))
+        {
+            geometry = Geometry.Parse(data);
+            Cache[name] = geometry;
+        }
+        var path = new ShapePath
+        {
+            Data = geometry,
+            Stroke = brush,
+            StrokeThickness = strokeThickness,
+            StrokeLineCap = PenLineCap.Round,
+            StrokeJoin = PenLineJoin.Round
+        };
+        var canvas = new Canvas { Width = 24, Height = 24, Children = { path } };
+        return new Viewbox
+        {
+            Width = size,
+            Height = size,
+            Stretch = Stretch.Uniform,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            Child = canvas,
+            Tag = name
+        };
+    }
+}

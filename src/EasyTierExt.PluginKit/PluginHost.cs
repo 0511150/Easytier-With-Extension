@@ -129,6 +129,22 @@ public sealed class PluginHost : IAsyncDisposable
         return result?.Path;
     }
 
+    /// <summary>
+    /// 请宿主用默认程序打开文件 / 文件夹（<paramref name="reveal"/> = false），或在文件管理器中显示（需要 <see cref="HostFeatures.OpenPath"/>）。
+    /// 返回宿主是否改为“在文件管理器中显示”（可执行文件、脚本等不直接打开）。约定同 <see cref="PickFilesAsync"/>：只能在页面显示时调用；
+    /// 只应传插件自己管理的路径（如下载目录、分享列表里的文件）。
+    /// </summary>
+    public async Task<bool> OpenPathAsync(string menuId, string path, bool reveal = false)
+    {
+        var result = await Ipc.SendRequestAsync<UiOpenPathResult>(IpcMethods.UiOpenPath, new UiOpenPathParams
+        {
+            MenuId = menuId,
+            Path = path,
+            Reveal = reveal
+        }).ConfigureAwait(false);
+        return result?.Revealed ?? false;
+    }
+
     // ---------------- 请求 ----------------
 
     public async Task<List<HostNetworkStatus>> GetNetworksAsync() =>
