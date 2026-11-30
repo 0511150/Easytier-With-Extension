@@ -324,6 +324,9 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         }
     }
 
+    /// <summary>用户再次打开程序（新进程通知后随即退出）时显示主窗口。</summary>
+    internal void ActivateFromOtherInstance() => RestoreFromTray();
+
     private void RestoreFromTray()
     {
         if (_isExitingForReal)

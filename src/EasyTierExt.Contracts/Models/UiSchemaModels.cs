@@ -145,8 +145,14 @@ public static class UiFeatures
     /// <summary><c>screen_layout</c> 的 value 支持 <c>pointer</c>：在显示器内的精确位置绘制鼠标指针。</summary>
     public const string ScreenLayoutPointer = "screen_layout_pointer";
 
+    /// <summary>
+    /// <c>screen_layout</c> 的显示器可带 <c>menu</c>（右键菜单项 <c>{ id, label, checked?, disabled?, items? }</c> 或 <c>{ separator: true }</c>）：
+    /// 右键显示器时在鼠标处弹出菜单，选中后回传 <c>action: "menu"</c>，value 为 <c>{ screen, item }</c>。
+    /// </summary>
+    public const string ScreenLayoutMenu = "screen_layout_menu";
+
     /// <summary>本宿主支持的全部能力。</summary>
-    public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer];
+    public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu];
 }
 
 public sealed class UiSelectOption

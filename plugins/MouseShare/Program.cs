@@ -151,6 +151,17 @@ internal static partial class Program
                 MonitorPanel.OnContext();
                 await AfterSelectionChangedAsync();
                 break;
+            case "layout" when ev.Action == "menu" && ev.Value is { ValueKind: JsonValueKind.Object } v
+                && v.TryGetProperty("screen", out var menuScreen) && menuScreen.ValueKind == JsonValueKind.String
+                && v.TryGetProperty("item", out var menuItem) && menuItem.ValueKind == JsonValueKind.String:
+                _selected = menuScreen.GetString();
+                if (MonitorMenu.TryParse(menuItem.GetString(), out var menuScale, out var menuInches))
+                {
+                    if (menuScale is not null) SetScale(menuScale);
+                    else if (menuInches is { } inches) SetInches(inches);
+                }
+                await AfterSelectionChangedAsync();
+                break;
             case "btn_monitor_done":
                 MonitorPanel.Close();
                 await AfterSelectionChangedAsync();
@@ -675,6 +686,9 @@ internal static partial class Program
     /// <summary>主程序会在排列图上右键时回传 <c>context</c>。</summary>
     private static bool HostSupportsContext => _host?.HasUiFeature(UiFeatures.ScreenLayoutContext) == true;
 
+    /// <summary>主程序支持显示器右键菜单（2.0.2 起）：不再显示“显示器设置”一节。</summary>
+    private static bool HostSupportsMenu => _host?.HasUiFeature(UiFeatures.ScreenLayoutMenu) == true;
+
     /// <summary>页面结构：显示器设置面板是否显示、是否显示英寸输入框、设备表是否展开。调用方持有 StateLock。</summary>
     private static string SchemaShape()
     {
@@ -796,7 +810,16 @@ internal static partial class Program
                 title = DeviceName(m.DeviceId),
                 subtitle = self ? $"本机 · {mon.ResolutionW} × {mon.ResolutionH}" : $"{mon.ResolutionW} × {mon.ResolutionH}",
                 tone = self ? "self" : online ? "peer" : "offline",
-                active = state is not null && state.ActiveDevice == m.DeviceId && state.ActiveMonitor == m.MonitorId
+                active = state is not null && state.ActiveDevice == m.DeviceId && state.ActiveMonitor == m.MonitorId,
+                // 新主程序：右键弹出菜单直接调整（远端设备的显示器也可以，修改随排列同步给对方）
+                menu = HostSupportsMenu
+                    ? MonitorMenu.Build(
+                        self ? $"{number} · {DeviceName(m.DeviceId)}（本机）" : $"{number} · {DeviceName(m.DeviceId)}",
+                        $"{mon.ResolutionW} × {mon.ResolutionH} · 系统缩放 {Math.Round(mon.ResolutionScale * 100)}%",
+                        _doc.Devices[m.DeviceId].SettingFor(mon.Id),
+                        Geometry.DefaultInches(mon),
+                        ScalePercents)
+                    : null
             });
         }
         return new { selected = _selected, screens, pointer = BuildPointerValue() };

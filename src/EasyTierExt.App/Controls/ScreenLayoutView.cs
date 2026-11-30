@@ -216,7 +216,8 @@ internal sealed class ScreenLayoutView
                 W = Num(s, "w"),
                 H = Num(s, "h"),
                 Active = s.TryGetProperty("active", out var a) && a.ValueKind == JsonValueKind.True,
-                Locked = s.TryGetProperty("locked", out var l) && l.ValueKind == JsonValueKind.True
+                Locked = s.TryGetProperty("locked", out var l) && l.ValueKind == JsonValueKind.True,
+                Menu = s.TryGetProperty("menu", out var menu) && menu.ValueKind == JsonValueKind.Array && menu.GetArrayLength() > 0 ? menu.Clone() : null
             };
             m.Group = s.TryGetProperty("group", out var g) && g.ValueKind == JsonValueKind.String ? g.GetString() ?? m.Id : m.Id;
             if (string.IsNullOrEmpty(m.Id) || m.W <= 0 || m.H <= 0) continue;
@@ -435,6 +436,74 @@ internal sealed class ScreenLayoutView
         _ => (Color.FromArgb(255, 20, 160, 140), Color.FromArgb(255, 45, 212, 191), Color.FromArgb(255, 30, 56, 54))
     };
 
+    // ---------------- 右键菜单 ----------------
+
+    /// <summary>在鼠标处弹出显示器的右键菜单，选中后回传 <c>menu</c>（value 为 <c>{ screen, item }</c>）。</summary>
+    private void ShowMenu(Control tile, string screenId, JsonElement menuJson)
+    {
+        var menu = new ContextMenu { Placement = PlacementMode.Pointer };
+        foreach (var item in BuildMenuItems(menuJson, itemId =>
+        {
+            menu.Close();
+            _ = _raise("menu", JsonSerializer.SerializeToElement(new { screen = screenId, item = itemId }));
+        }))
+        {
+            menu.Items.Add(item);
+        }
+        if (menu.Items.Count == 0) return;
+        menu.Open(tile);
+    }
+
+    /// <summary>
+    /// 把插件给的菜单项转成 Avalonia 控件：<c>{ separator: true }</c> 为分隔线；带 <c>items</c> 的为子菜单；
+    /// <c>checked</c> 显示勾选；<c>disabled</c> 或缺少 id 的项不可点（用作标题行）。
+    /// </summary>
+    internal static List<Control> BuildMenuItems(JsonElement items, Action<string> onClick, int depth = 0)
+    {
+        var result = new List<Control>();
+        if (items.ValueKind != JsonValueKind.Array || depth > 3) return result;
+        foreach (var e in items.EnumerateArray())
+        {
+            if (e.ValueKind != JsonValueKind.Object) continue;
+            if (e.TryGetProperty("separator", out var sep) && sep.ValueKind == JsonValueKind.True)
+            {
+                // 不在开头、不连续出现
+                if (result.Count > 0 && result[^1] is not Separator) result.Add(new Separator());
+                continue;
+            }
+            string label = e.TryGetProperty("label", out var l) && l.ValueKind == JsonValueKind.String ? l.GetString() ?? string.Empty : string.Empty;
+            if (label.Length == 0) continue;
+            string? id = e.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() : null;
+            bool disabled = e.TryGetProperty("disabled", out var d) && d.ValueKind == JsonValueKind.True;
+            var mi = new MenuItem { Header = label };
+            if (e.TryGetProperty("checked", out var c) && c.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                mi.ToggleType = MenuItemToggleType.Radio;
+                mi.IsChecked = c.ValueKind == JsonValueKind.True;
+            }
+            if (e.TryGetProperty("items", out var children) && children.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var child in BuildMenuItems(children, onClick, depth + 1)) mi.Items.Add(child);
+                mi.IsEnabled = !disabled && mi.Items.Count > 0;
+            }
+            else if (id is null || disabled)
+            {
+                mi.IsEnabled = false;
+            }
+            else
+            {
+                mi.Click += (_, args) =>
+                {
+                    args.Handled = true;
+                    onClick(id);
+                };
+            }
+            result.Add(mi);
+        }
+        while (result.Count > 0 && result[^1] is Separator) result.RemoveAt(result.Count - 1);
+        return result;
+    }
+
     // ---------------- 拖动 ----------------
 
     private void OnPointerPressed(Control tile, ScreenModel s, PointerPressedEventArgs e)
@@ -442,14 +511,21 @@ internal sealed class ScreenLayoutView
         var point = e.GetCurrentPoint(_host);
         if (point.Properties.IsRightButtonPressed && _drag is null)
         {
-            // 右键：选中并请插件显示该显示器的设置
+            // 右键：选中；显示器带 menu 时在鼠标处弹出菜单，否则回传 context 由插件显示设置
             e.Handled = true;
             if (_selected != s.Id)
             {
                 _selected = s.Id;
                 Redraw();
             }
-            _ = _raise("context", JsonSerializer.SerializeToElement(s.Id));
+            if (s.Menu is { } menu)
+            {
+                ShowMenu(tile, s.Id, menu);
+            }
+            else
+            {
+                _ = _raise("context", JsonSerializer.SerializeToElement(s.Id));
+            }
             return;
         }
         if (!point.Properties.IsLeftButtonPressed || _drag is not null) return;
@@ -554,6 +630,9 @@ internal sealed class ScreenLayoutView
         public double H { get; set; }
         public bool Active { get; set; }
         public bool Locked { get; set; }
+
+        /// <summary>右键菜单（<c>menu</c> 数组）；没有时右键回传 <c>context</c>。</summary>
+        public JsonElement? Menu { get; set; }
 
         public ScreenLayoutBox Box => new(X, Y, W, H);
     }
