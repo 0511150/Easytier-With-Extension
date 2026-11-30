@@ -56,6 +56,34 @@ internal static class UiIcons
         return icon;
     }
 
+    /// <summary>
+    /// 只有图标的方形按钮（刷新、设置等），悬停提示与无障碍名称为 <paramref name="tip"/>；
+    /// <paramref name="bordered"/> 为 true 时带普通按钮的背景与边框（与旁边的文字按钮并排时用）。
+    /// </summary>
+    public static Button IconButton(string name, string tip, bool bordered = true, double size = 34)
+    {
+        var btn = new Button
+        {
+            Width = size,
+            Height = size,
+            MinWidth = 0,
+            Padding = new Avalonia.Thickness(0),
+            CornerRadius = new Avalonia.CornerRadius(8),
+            HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center,
+            VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+        };
+        if (!bordered)
+        {
+            btn.Background = Brushes.Transparent;
+            btn.BorderThickness = new Avalonia.Thickness(0);
+        }
+        btn.Content = CreateFollowingForeground(name, 17, btn);
+        ToolTip.SetTip(btn, tip);
+        Avalonia.Automation.AutomationProperties.SetName(btn, tip);
+        return btn;
+    }
+
     /// <summary>创建图标控件；未知名称返回 null。</summary>
     public static Control? Create(string? name, double size, IBrush brush, double strokeThickness = 2)
     {

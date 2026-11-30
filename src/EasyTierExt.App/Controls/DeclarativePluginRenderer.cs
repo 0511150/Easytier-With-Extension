@@ -287,6 +287,11 @@ public sealed partial class DeclarativePluginRenderer
             {
                 buttons.Children.Add(CreateButton(pluginId, menuId, item, initial));
             }
+            else if (item.Type == "icon_button")
+            {
+                // 图标按钮（设置、刷新等）与文字按钮排在同一行右侧
+                buttons.Children.Add(CreateItem(pluginId, menuId, item, initial));
+            }
             else
             {
                 statusStack.Children.Add(CreateItem(pluginId, menuId, item, initial));
@@ -1395,7 +1400,7 @@ public sealed partial class DeclarativePluginRenderer
         }
         UpdateTabVisuals();
 
-        var refreshBtn = new Button { Content = "↻ 刷新", FontSize = 12, Padding = new Thickness(10, 4, 10, 4) };
+        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, "刷新", bordered: false, size: 32);
         refreshBtn.Click += async (_, _) => await RaiseAsync(pluginId, menuId, item.Key, "refresh", null);
         root.Children.Add(new LabeledRow(tabPanel, refreshBtn) { LabelMinWidth = 100, MinRowHeight = 32, Spacing = 12 });
 

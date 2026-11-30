@@ -169,7 +169,7 @@ public sealed partial class MainWindow
                 RefreshOverviewPeersRows();
             }
         };
-        var refreshBtn = new Button { Content = "刷新节点" };
+        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, "刷新节点");
         refreshBtn.Click += (_, _) => RefreshOverviewInPlace();
         filterBar.Children.Add(filterCombo);
         filterBar.Children.Add(refreshBtn);

@@ -1,0 +1,217 @@
+using Avalonia.Controls;
+using Avalonia.Threading;
+using EasyTierExt.Contracts.Ipc;
+using EasyTierExt.Contracts.Models;
+using EasyTierExt.HostCore.Plugins;
+
+namespace EasyTierExt.App;
+
+/// <summary>
+/// 插件中心的安装 / 更新任务：任务属于主窗口而不是页面，切到其他页面时继续下载；
+/// 回到插件中心时卡片按任务状态显示（按钮“下载中 N%”、描述下方的进度条）。“全部更新”逐个更新所有有新版本的插件。
+/// </summary>
+public sealed partial class MainWindow
+{
+    /// <summary>进行中的安装 / 更新（键为插件 id，只在界面线程读写）。</summary>
+    private readonly Dictionary<string, MarketInstallJob> _marketJobs = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>当前插件中心页面上各任务对应的按钮与进度条（页面重建时清空）。</summary>
+    private readonly Dictionary<string, (Button Button, ProgressBar Bar)> _marketJobViews = new(StringComparer.OrdinalIgnoreCase);
+
+    private Button? _marketUpdateAllButton;
+    private bool _marketUpdatingAll;
+    private int _marketUpdateAllDone;
+    private int _marketUpdateAllTotal;
+
+    /// <summary>测试用：替换实际的下载与安装（参数为条目与进度）。</summary>
+    internal Func<SourcedRegistryPlugin, IProgress<double>, Task<(PluginManifest Manifest, RegistryPluginEntry? RefreshedEntry)>>? MarketInstallOverride { get; set; }
+
+    internal sealed class MarketInstallJob
+    {
+        public double Percent { get; set; }
+        public string Text { get; set; } = "准备下载...";
+
+        /// <summary>“全部更新”中排队等待的插件（不显示进度条）。</summary>
+        public bool Waiting { get; init; }
+    }
+
+    /// <summary>进行中的任务（测试用）。</summary>
+    internal IReadOnlyDictionary<string, MarketInstallJob> MarketJobs => _marketJobs;
+
+    /// <summary>所有插件源里已安装、本平台有包且有新版本的插件（同一插件官方源优先）。</summary>
+    internal List<SourcedRegistryPlugin> MarketUpdatableItems()
+    {
+        var installed = _pluginManager.GetInstalledPlugins();
+        var result = new List<SourcedRegistryPlugin>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in _cachedOfficialItems.Concat(_cachedThirdPartyItems))
+        {
+            var inst = installed.FirstOrDefault(i => string.Equals(i.Manifest.Id, item.Entry.Id, StringComparison.OrdinalIgnoreCase));
+            if (inst is null || item.Entry.ResolvePackageWithRid(_marketplace.Rid) is null) continue;
+            if (!MarketplaceService.IsUpdateAvailable(inst.Manifest.Version, item.Entry.Version)) continue;
+            if (seen.Add(item.Entry.Id)) result.Add(item);
+        }
+        return result;
+    }
+
+    /// <summary>“全部更新”按钮：没有可更新的插件时隐藏；更新中显示进度。</summary>
+    private Button CreateMarketUpdateAllButton()
+    {
+        var button = new Button();
+        MarketApplyAccent(button);
+        button.Click += async (_, _) => await MarketUpdateAllAsync();
+        _marketUpdateAllButton = button;
+        RefreshMarketUpdateAllButton();
+        return button;
+    }
+
+    private void RefreshMarketUpdateAllButton()
+    {
+        if (_marketUpdateAllButton is not { } button) return;
+        if (_marketUpdatingAll)
+        {
+            button.IsVisible = true;
+            button.IsEnabled = false;
+            button.Content = $"正在更新 {Math.Min(_marketUpdateAllDone + 1, _marketUpdateAllTotal)}/{_marketUpdateAllTotal}";
+            return;
+        }
+        int count = MarketUpdatableItems().Count(i => !_marketJobs.ContainsKey(i.Entry.Id));
+        button.IsVisible = count > 0;
+        button.IsEnabled = count > 0;
+        button.Content = $"全部更新 ({count})";
+    }
+
+    /// <summary>逐个更新所有有新版本的插件；失败的在最后汇总提示，不打断其余插件。</summary>
+    internal async Task MarketUpdateAllAsync()
+    {
+        if (_marketUpdatingAll) return;
+        var targets = MarketUpdatableItems().Where(i => !_marketJobs.ContainsKey(i.Entry.Id)).ToList();
+        if (targets.Count == 0) return;
+        _marketUpdatingAll = true;
+        _marketUpdateAllDone = 0;
+        _marketUpdateAllTotal = targets.Count;
+        var failures = new List<string>();
+        try
+        {
+            // 先把所有待更新的插件标成“等待更新”，切页面回来也能看到
+            foreach (var item in targets) _marketJobs[item.Entry.Id] = new MarketInstallJob { Text = "等待更新", Waiting = true };
+            MarketRerenderIfActive();
+            foreach (var item in targets)
+            {
+                RefreshMarketUpdateAllButton();
+                _marketJobs.Remove(item.Entry.Id);
+                var error = await MarketInstallAsync(item, showErrorDialog: false);
+                if (error is not null) failures.Add($"{item.Entry.Name}：{error}");
+                _marketUpdateAllDone++;
+            }
+        }
+        finally
+        {
+            foreach (var item in targets)
+            {
+                if (_marketJobs.TryGetValue(item.Entry.Id, out var job) && job.Waiting) _marketJobs.Remove(item.Entry.Id);
+            }
+            _marketUpdatingAll = false;
+            RefreshMarketUpdateAllButton();
+            MarketRerenderIfActive();
+        }
+
+        int ok = targets.Count - failures.Count;
+        if (failures.Count == 0)
+        {
+            ShowNotification($"已更新 {ok} 个插件", UiNotifySeverities.Success);
+        }
+        else
+        {
+            ShowNotification($"{failures.Count} 个插件更新失败", UiNotifySeverities.Error);
+            await ShowMessageAsync("部分插件更新失败", string.Join("\n", failures));
+        }
+    }
+
+    /// <summary>
+    /// 安装或更新一个插件（与页面无关：切到其他页面时继续）。成功返回 null，失败返回原因
+    /// （<paramref name="showErrorDialog"/> 为 true 时同时弹出提示）。同一插件已有任务时直接返回。
+    /// </summary>
+    private async Task<string?> MarketInstallAsync(SourcedRegistryPlugin item, bool showErrorDialog)
+    {
+        var entry = item.Entry;
+        if (_marketJobs.ContainsKey(entry.Id)) return null;
+        var inst = _pluginManager.GetInstalledPlugins().FirstOrDefault(i => string.Equals(i.Manifest.Id, entry.Id, StringComparison.OrdinalIgnoreCase));
+        bool isUpdate = inst is not null;
+        var job = new MarketInstallJob();
+        _marketJobs[entry.Id] = job;
+        UpdateMarketJobView(entry.Id);
+        RefreshMarketUpdateAllButton();
+
+        var progress = new Progress<double>(pct => Dispatcher.UIThread.Post(() =>
+        {
+            if (!_marketJobs.TryGetValue(entry.Id, out var current) || !ReferenceEquals(current, job)) return;
+            job.Percent = Math.Clamp(pct, 0, 100);
+            job.Text = job.Percent >= 100 ? "安装中..." : $"下载中 {(int)job.Percent}%";
+            UpdateMarketJobView(entry.Id);
+        }));
+
+        bool wasRunning = inst?.Running == true;
+        PluginManifest? manifest = null;
+        try
+        {
+            // 下载与校验期间旧版本照常运行，只在替换文件前停止它（并等进程退出、释放文件）；
+            // 插件源在本次读取之后重新发布过（包的 SHA256 变了）时，服务会重新读取插件源并用新条目重试一次
+            async Task StopBeforeReplaceAsync(PluginManifest m)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    job.Text = "安装中...";
+                    UpdateMarketJobView(entry.Id);
+                });
+                await _pluginManager.StopPluginAsync(m.Id);
+            }
+            var (installedManifest, refreshedEntry) = MarketInstallOverride is { } install
+                ? await install(item, progress)
+                : await _marketplace.InstallFromRegistryWithRefreshAsync(entry, item.SourceUrl, _config.GithubMirrorPrefix, progress,
+                    beforeReplace: StopBeforeReplaceAsync);
+            manifest = installedManifest;
+            // 新安装的插件启用并启动；更新保持原来的启用状态，用户停用过的插件更新后不会自己运行
+            bool enable = inst is null || inst.Enabled;
+            _pluginStates[manifest.Id] = enable;
+            _configStore.SavePluginStates(_pluginStates);
+            _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
+            if (enable) await _pluginManager.StartPluginAsync(manifest.Id);
+            _marketJobs.Remove(entry.Id);
+            RebuildPluginMenus();
+            MarketRerenderIfActive();
+            if (!_marketUpdatingAll) ShowNotification($"{(isUpdate ? "已更新" : "已安装")} {manifest.Name}", UiNotifySeverities.Success);
+            if (refreshedEntry is not null)
+            {
+                // 缓存的插件源列表已过期：后台重新读取，之后其他插件的安装 / 更新按最新的包校验
+                _ = LoadMarketplaceRegistryAsync();
+            }
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _marketJobs.Remove(entry.Id);
+            if (manifest is null && wasRunning)
+            {
+                // 更新失败：恢复运行更新前的版本
+                try { await _pluginManager.StartPluginAsync(entry.Id); } catch { }
+            }
+            if (manifest is not null) RebuildPluginMenus();
+            MarketRerenderIfActive();
+            RefreshMarketUpdateAllButton();
+            if (showErrorDialog) await ShowMessageAsync(isUpdate ? "更新失败" : "安装失败", ex.Message);
+            return ex.Message;
+        }
+    }
+
+    /// <summary>把任务状态写到当前页面上的按钮与进度条（不在插件中心时什么也不做）。</summary>
+    private void UpdateMarketJobView(string pluginId)
+    {
+        if (!_marketJobs.TryGetValue(pluginId, out var job) || !_marketJobViews.TryGetValue(pluginId, out var view)) return;
+        view.Button.Content = job.Text;
+        view.Button.IsEnabled = false;
+        view.Bar.IsVisible = !job.Waiting;
+        view.Bar.IsIndeterminate = job.Percent <= 0;
+        view.Bar.Value = job.Percent;
+    }
+}

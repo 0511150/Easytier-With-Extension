@@ -241,7 +241,7 @@ public sealed class MarketplaceUiTests : IDisposable
         {
             await OpenMarketplaceAsync(window);
 
-            Buttons(window.ContentHost).Single(b => b.Content as string == "⚙ 来源管理")
+            Buttons(window.ContentHost).Single(b => ToolTip.GetTip(b) as string == "来源管理")
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await WaitUntilAsync(() => window.OwnedWindows.Count == 1, "来源管理弹窗打开");
             var dialog = window.OwnedWindows[0];
@@ -331,6 +331,100 @@ public sealed class MarketplaceUiTests : IDisposable
         }
     }
 
+    private static RegistryPluginEntry Versioned(RegistryPluginEntry entry, string version)
+    {
+        entry.Version = version;
+        return entry;
+    }
+
+    /// <summary>测试安装：等 <paramref name="release"/> 放行后把已安装清单改成插件源里的版本（模拟下载完成）。</summary>
+    private Func<SourcedRegistryPlugin, IProgress<double>, Task<(PluginManifest, RegistryPluginEntry?)>> FakeInstall(
+        Dictionary<string, TaskCompletionSource> release, double reportPercent = 40) => async (item, progress) =>
+    {
+        progress.Report(reportPercent);
+        await release[item.Entry.Id].Task;
+        var manifest = Manifest(item.Entry.Id, item.Entry.Name, [CurrentRid]);
+        manifest.Version = item.Entry.Version;
+        File.WriteAllText(Path.Combine(DataDir, "plugins", manifest.Id, "manifest.json"), JsonSerializer.Serialize(manifest));
+        return (manifest, null);
+    };
+
+    [AvaloniaFact]
+    public async Task Update_KeepsDownloading_AndShowsProgress_AfterSwitchingPages()
+    {
+        PrepareEnvironment(
+            [Versioned(CrossPlatformEntry("test.alpha", "Alpha 插件", "网络工具"), "2.0.0")],
+            installed: [Manifest("test.alpha", "Alpha 插件", [CurrentRid])]);
+        var release = new Dictionary<string, TaskCompletionSource> { ["test.alpha"] = new() };
+        var window = CreateWindow();
+        window.MarketInstallOverride = FakeInstall(release);
+        window.Show();
+        try
+        {
+            await OpenMarketplaceAsync(window);
+            Buttons(window.ContentHost).Single(b => b.Content as string == "更新 v2.0.0").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitUntilAsync(() => Buttons(window.ContentHost).Any(b => b.Content as string == "下载中 40%"), "显示下载进度");
+
+            // 切到其他页面再回来：仍在下载，按钮与进度条保持进度，不能重复点
+            window.NavigateTo("core:overview");
+            Dispatcher.UIThread.RunJobs();
+            Assert.True(window.MarketJobs.ContainsKey("test.alpha"));
+            window.NavigateTo("market:main");
+            Dispatcher.UIThread.RunJobs();
+            var busy = Buttons(window.ContentHost).Single(b => b.Content as string == "下载中 40%");
+            Assert.False(busy.IsEnabled);
+            var bar = window.ContentHost.GetLogicalDescendants().OfType<ProgressBar>().Single(p => p.IsVisible);
+            Assert.Equal(40, bar.Value);
+            Assert.False(Buttons(window.ContentHost).Single(b => b.Content as string == "卸载").IsEnabled);
+
+            // 下载完成：变为已安装，进度条消失
+            release["test.alpha"].SetResult();
+            await WaitUntilAsync(() => Buttons(window.ContentHost).Any(b => b.Content as string == "已安装"), "更新完成");
+            Assert.Empty(window.MarketJobs);
+            Assert.DoesNotContain(window.ContentHost.GetLogicalDescendants().OfType<ProgressBar>(), p => p.IsVisible);
+        }
+        finally
+        {
+            await window.ShutdownAndExitAsync();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task UpdateAll_UpdatesEveryPluginWithNewVersion()
+    {
+        PrepareEnvironment(
+            [
+                Versioned(CrossPlatformEntry("test.alpha", "Alpha 插件", "网络工具"), "2.0.0"),
+                Versioned(CrossPlatformEntry("test.beta", "Beta 插件", "媒体"), "1.5.0"),
+                CrossPlatformEntry("test.gamma", "Gamma 插件", "媒体")
+            ],
+            installed: [Manifest("test.alpha", "Alpha 插件", [CurrentRid]), Manifest("test.beta", "Beta 插件", [CurrentRid]), Manifest("test.gamma", "Gamma 插件", [CurrentRid])]);
+        var release = new Dictionary<string, TaskCompletionSource> { ["test.alpha"] = new(), ["test.beta"] = new() };
+        var window = CreateWindow();
+        window.MarketInstallOverride = FakeInstall(release);
+        window.Show();
+        try
+        {
+            await OpenMarketplaceAsync(window);
+            // 只有 alpha、beta 有新版本
+            var all = Buttons(window.ContentHost).Single(b => b.Content as string == "全部更新 (2)");
+            all.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitUntilAsync(() => Buttons(window.ContentHost).Any(b => b.Content as string == "正在更新 1/2"), "开始逐个更新");
+            Assert.Contains(Buttons(window.ContentHost), b => b.Content as string == "等待更新" && !b.IsEnabled);
+
+            release["test.alpha"].SetResult();
+            await WaitUntilAsync(() => Buttons(window.ContentHost).Any(b => b.Content as string == "正在更新 2/2"), "更新第二个");
+            release["test.beta"].SetResult();
+            await WaitUntilAsync(() => window.MarketJobs.Count == 0 && Buttons(window.ContentHost).Count(b => b.Content as string == "已安装") == 3, "全部更新完成");
+            Assert.DoesNotContain(Buttons(window.ContentHost), b => b.IsVisible && (b.Content as string ?? "").StartsWith("全部更新", StringComparison.Ordinal));
+            Assert.Equal("已更新 2 个插件", window.Notification.DisplayText);
+        }
+        finally
+        {
+            await window.ShutdownAndExitAsync();
+        }
+    }
+
     private MainWindow CreateWindow(string? marketplaceRid = null) =>
         new(new MainWindowOptions { DataRootDirectory = DataDir, StartBackgroundServices = false, MarketplaceRid = marketplaceRid });
 
@@ -342,7 +436,7 @@ public sealed class MarketplaceUiTests : IDisposable
         Assert.Equal("插件中心", window.PageTitleText.Text);
         await WaitUntilAsync(
             () => !Texts(window.ContentHost).Contains("正在加载插件列表...") &&
-                  Buttons(window.ContentHost).Any(b => b.Content as string == "刷新" && b.IsEnabled),
+                  Buttons(window.ContentHost).Any(b => ToolTip.GetTip(b) as string == "刷新" && b.IsEnabled),
             "插件列表加载完成");
         Assert.DoesNotContain(Texts(window.ContentHost), t => t.StartsWith("页面渲染异常", StringComparison.Ordinal));
     }

@@ -310,7 +310,7 @@ public sealed class DeclarativeRendererHeadlessTests
 
             Click(FindButton(root, "屏幕"));
             Assert.Equal(("src", "tab", "\"fullscreen\""), (Last().Key, Last().Action, Last().Value?.GetRawText()));
-            Click(FindButton(root, "↻ 刷新"));
+            Click(Descendants<Button>(root).First(b => ToolTip.GetTip(b) as string == "刷新"));
             Assert.Equal(("src", "refresh"), (Last().Key, Last().Action));
 
             Click(FindButton(root, "本地链接"));
