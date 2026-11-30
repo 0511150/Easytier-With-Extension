@@ -164,13 +164,14 @@ public sealed class NotificationTests : IDisposable
             Assert.False(note.IsShowing);
             Assert.False(note.IsVisible);
 
-            // 同一来源连续相同内容只重新计时
-            note.Show("plugin:a", "甲", "重复", UiNotifySeverities.Info, TimeSpan.FromMilliseconds(700));
-            await WaitAsync(400);
-            note.Show("plugin:a", "甲", "重复", UiNotifySeverities.Info, TimeSpan.FromMilliseconds(700));
-            await WaitAsync(450);
+            // 同一来源连续相同内容只重新计时（留足余量，CI 机器较慢时等待会超出）
+            note.Show("plugin:a", "甲", "重复", UiNotifySeverities.Info, TimeSpan.FromMilliseconds(2500));
+            await WaitAsync(1500);
+            note.Show("plugin:a", "甲", "重复", UiNotifySeverities.Info, TimeSpan.FromMilliseconds(2500));
+            await WaitAsync(1500);
+            // 不重新计时的话第一次的 2.5 秒此时已到
             Assert.True(note.IsShowing, "重复的通知应重新计时");
-            await WaitAsync(700 + TopBarNotification.FadeMs);
+            await WaitAsync(2500 + TopBarNotification.FadeMs + 300);
             Assert.False(note.IsVisible);
 
             // 点击立即关闭
