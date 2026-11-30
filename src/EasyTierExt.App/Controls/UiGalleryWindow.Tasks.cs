@@ -52,7 +52,7 @@ public sealed partial class UiGalleryWindow
             {
                 Id = "tk_peers",
                 Title = "网络测速（item_list + 行操作菜单）",
-                HeaderItems = [new UiItem { Key = "tk_refresh", Type = "button", Label = "刷新节点" }],
+                HeaderItems = [new UiItem { Key = "tk_refresh", Type = "icon_button", Label = "刷新节点", Icon = UiIconNames.Refresh }],
                 Items =
                 [
                     new UiItem

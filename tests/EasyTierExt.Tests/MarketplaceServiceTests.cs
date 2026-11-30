@@ -19,6 +19,65 @@ public class MarketplaceServiceTests
         Packages = new Dictionary<string, RegistryPackage> { ["win-x64"] = new() { DownloadUrl = url, Sha256 = sha } }
     };
 
+    /// <summary>写一个版本为 <paramref name="version"/> 的插件包，返回 zip 路径。</summary>
+    private static string MakeZip(string dir, string version)
+    {
+        var src = Path.Combine(dir, "src-" + version);
+        Directory.CreateDirectory(src);
+        var manifest = new PluginManifest
+        {
+            Id = "busy-plug", Name = "占用测试", Version = version, Entry = "Sample.exe",
+            Platforms = [.. PluginPlatforms.Official],
+            Menus = [new PluginMenuSpec { Id = "home", Title = "占用测试 - 主页" }]
+        };
+        File.WriteAllText(Path.Combine(src, "manifest.json"), JsonSerializer.Serialize(manifest));
+        File.WriteAllBytes(Path.Combine(src, "Sample.exe"), [0x4D, 0x5A]);
+        var zip = Path.Combine(dir, $"busy-{version}.zip");
+        ZipFile.CreateFromDirectory(src, zip);
+        return zip;
+    }
+
+    [Fact]
+    public async Task Replace_WaitsForBusyFiles_AndKeepsOldVersionWhenStillBusy()
+    {
+        if (!OperatingSystem.IsWindows()) return; // 打开的文件阻止目录改名只在 Windows 上成立
+        var root = Path.Combine(Path.GetTempPath(), $"et_busy_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var oldRetry = MarketplaceService.FileBusyRetry;
+        try
+        {
+            var svc = new MarketplaceService(root, null, PluginPlatforms.WinX64);
+            await svc.InstallFromLocalZipAsync(MakeZip(root, "1.0.0"));
+            var exe = Path.Combine(svc.PluginsRoot, "busy-plug", "Sample.exe");
+
+            // 文件一直被占用：重试到期后报中文原因，旧版本完整保留，beforeReplace 已调用
+            MarketplaceService.FileBusyRetry = TimeSpan.FromMilliseconds(600);
+            bool stopped = false;
+            using (new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var ex = await Assert.ThrowsAsync<IOException>(() => svc.InstallFromLocalZipAsync(MakeZip(root, "2.0.0"), _ => { stopped = true; return Task.CompletedTask; }));
+                Assert.Contains("被占用", ex.Message);
+            }
+            Assert.True(stopped);
+            Assert.True(File.Exists(exe));
+            Assert.Contains("1.0.0", File.ReadAllText(Path.Combine(svc.PluginsRoot, "busy-plug", "manifest.json")));
+
+            // 文件稍后释放（进程刚退出）：等待后替换成功，已删除的旧目录不会被当成插件
+            MarketplaceService.FileBusyRetry = TimeSpan.FromSeconds(5);
+            var holder = new FileStream(exe, FileMode.Open, FileAccess.Read, FileShare.None);
+            _ = Task.Delay(500).ContinueWith(_ => holder.Dispose());
+            var installed = await svc.InstallFromLocalZipAsync(MakeZip(root, "3.0.0"));
+            Assert.Equal("3.0.0", installed.Version);
+            var scanned = Assert.Single(svc.ScanInstalledPlugins(new Dictionary<string, bool>()));
+            Assert.Equal("3.0.0", scanned.Manifest.Version);
+        }
+        finally
+        {
+            MarketplaceService.FileBusyRetry = oldRetry;
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
     [Fact]
     public async Task Install_RejectsBadSha256_SucceedsOnMatch_And_Uninstalls()
     {

@@ -256,6 +256,8 @@ public sealed class PluginManager : IAsyncDisposable
                 if (!rt.Process.HasExited)
                 {
                     try { rt.Process.Kill(entireProcessTree: true); } catch { }
+                    // 等进程真正退出、释放文件后再返回：随后的更新 / 卸载要替换或删除插件目录（否则报“拒绝访问 clrjit.dll”）
+                    try { await rt.Process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
                 }
                 rt.Process.Dispose();
             }

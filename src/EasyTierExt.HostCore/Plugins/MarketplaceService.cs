@@ -160,6 +160,7 @@ public sealed class MarketplaceService
 
     public List<InstalledPluginInfo> ScanInstalledPlugins(IReadOnlyDictionary<string, bool> savedStates)
     {
+        if (Interlocked.Exchange(ref _trashCleaned, 1) == 0) CleanTrash();
         var byId = new Dictionary<string, InstalledPluginInfo>(StringComparer.OrdinalIgnoreCase);
         ScanDirectory(_pluginsRoot, savedStates, byId);
         return [.. byId.Values];
@@ -344,9 +345,10 @@ public sealed class MarketplaceService
         string registrySource,
         string? githubMirrorPrefix,
         IProgress<double>? progress,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Func<PluginManifest, Task>? beforeReplace = null)
     {
-        var (manifest, hashError) = await TryInstallFromRegistryAsync(entry, registrySource, githubMirrorPrefix, progress, ct).ConfigureAwait(false);
+        var (manifest, hashError) = await TryInstallFromRegistryAsync(entry, registrySource, githubMirrorPrefix, progress, ct, beforeReplace).ConfigureAwait(false);
         return manifest ?? throw new InvalidDataException(hashError);
     }
 
@@ -358,7 +360,8 @@ public sealed class MarketplaceService
         string registrySource,
         string? githubMirrorPrefix,
         IProgress<double>? progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<PluginManifest, Task>? beforeReplace)
     {
         // 插件源 schema v3 按平台给出插件包（没有 packages 的条目不能安装）。
         // win-arm64 没有专用包时取 win-x64 包（x64 仿真运行），规则见 PluginPlatforms.ResolvePackageRid
@@ -400,7 +403,7 @@ public sealed class MarketplaceService
                 }
             }
 
-            return (InstallFromLocalZip(tempZip), null);
+            return (await InstallFromLocalZipAsync(tempZip, beforeReplace, ct).ConfigureAwait(false), null);
         }
         finally
         {
@@ -422,9 +425,10 @@ public sealed class MarketplaceService
         string registrySource,
         string? githubMirrorPrefix,
         IProgress<double>? progress,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Func<PluginManifest, Task>? beforeReplace = null)
     {
-        var (manifest, hashError) = await TryInstallFromRegistryAsync(entry, registrySource, githubMirrorPrefix, progress, ct).ConfigureAwait(false);
+        var (manifest, hashError) = await TryInstallFromRegistryAsync(entry, registrySource, githubMirrorPrefix, progress, ct, beforeReplace).ConfigureAwait(false);
         if (manifest is not null)
         {
             return (manifest, null);
@@ -436,7 +440,7 @@ public sealed class MarketplaceService
             throw new InvalidDataException(hashError);
         }
         progress?.Report(0);
-        return (await InstallFromRegistryAsync(fresh, registrySource, githubMirrorPrefix, progress, ct).ConfigureAwait(false), fresh);
+        return (await InstallFromRegistryAsync(fresh, registrySource, githubMirrorPrefix, progress, ct, beforeReplace).ConfigureAwait(false), fresh);
     }
 
     /// <summary>重新读取插件源；同一插件在当前平台上的包与 <paramref name="stale"/> 不同时返回新条目，否则返回 null。</summary>
@@ -470,7 +474,14 @@ public sealed class MarketplaceService
         return samePackage ? null : fresh;
     }
 
-    public PluginManifest InstallFromLocalZip(string zipPath)
+    public PluginManifest InstallFromLocalZip(string zipPath) =>
+        InstallFromLocalZipAsync(zipPath).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// 校验并安装插件包。<paramref name="beforeReplace"/> 在校验通过、即将替换插件目录前调用（通常是停止正在运行的旧版本），
+    /// 这样下载与校验期间插件照常运行。旧目录先整体移走再放入新文件，失败时恢复旧版本，不会留下只删了一半的目录。
+    /// </summary>
+    public async Task<PluginManifest> InstallFromLocalZipAsync(string zipPath, Func<PluginManifest, Task>? beforeReplace = null, CancellationToken ct = default)
     {
         if (!File.Exists(zipPath))
         {
@@ -525,12 +536,13 @@ public sealed class MarketplaceService
                 throw new InvalidDataException($"插件包内缺少入口程序: {entryFileName}");
             }
 
-            var targetDir = Path.Combine(_pluginsRoot, manifest.Id);
-            if (Directory.Exists(targetDir))
+            if (beforeReplace is not null)
             {
-                Directory.Delete(targetDir, recursive: true);
+                await beforeReplace(manifest).ConfigureAwait(false);
             }
-            CopyDirectory(rootDir, targetDir);
+
+            var targetDir = Path.Combine(_pluginsRoot, manifest.Id);
+            await ReplacePluginDirectoryAsync(rootDir, targetDir, ct).ConfigureAwait(false);
 
             // zip 不保存 Unix 权限：给入口程序补上可执行位（Windows 上无操作）
             PlatformInfo.EnsureExecutable(Path.Combine(targetDir, entryFileName));
@@ -584,14 +596,86 @@ public sealed class MarketplaceService
         }
     }
 
-    public void UninstallPlugin(string pluginId)
+    public void UninstallPlugin(string pluginId) => UninstallPluginAsync(pluginId).GetAwaiter().GetResult();
+
+    public async Task UninstallPluginAsync(string pluginId, CancellationToken ct = default)
     {
         EnsureSafePluginId(pluginId);
         var targetDir = Path.Combine(_pluginsRoot, pluginId);
         if (Directory.Exists(targetDir))
         {
-            Directory.Delete(targetDir, recursive: true);
+            // 先整体移到回收目录（文件被占用时重试），再尽量删除；删不掉的留到下次启动清理
+            var trash = await MoveToTrashAsync(targetDir, ct).ConfigureAwait(false);
+            TryDelete(trash);
         }
+    }
+
+    /// <summary>被替换 / 卸载的插件目录先移到这里（扫描插件时跳过），删不掉时下次启动再清理。</summary>
+    private string TrashRoot => Path.Combine(_pluginsRoot, ".trash");
+
+    /// <summary>文件被占用（进程刚退出、杀毒软件扫描等）时重试的总时长。</summary>
+    public static TimeSpan FileBusyRetry { get; set; } = TimeSpan.FromSeconds(5);
+
+    private const string FileBusyMessage = "插件文件被占用（插件可能仍在退出，或正被杀毒软件扫描），请稍后重试。";
+
+    /// <summary>用 <paramref name="sourceDir"/> 替换插件目录：旧目录整体移走后再复制，复制失败时恢复旧目录。</summary>
+    private async Task ReplacePluginDirectoryAsync(string sourceDir, string targetDir, CancellationToken ct)
+    {
+        string? backup = Directory.Exists(targetDir) ? await MoveToTrashAsync(targetDir, ct).ConfigureAwait(false) : null;
+        try
+        {
+            CopyDirectory(sourceDir, targetDir);
+        }
+        catch
+        {
+            TryDelete(targetDir);
+            if (backup is not null)
+            {
+                try { Directory.Move(backup, targetDir); } catch { }
+            }
+            throw;
+        }
+        if (backup is not null) TryDelete(backup);
+    }
+
+    private async Task<string> MoveToTrashAsync(string dir, CancellationToken ct)
+    {
+        Directory.CreateDirectory(TrashRoot);
+        var dest = Path.Combine(TrashRoot, $"{Path.GetFileName(dir)}-{Guid.NewGuid():N}");
+        var deadline = DateTime.UtcNow + FileBusyRetry;
+        while (true)
+        {
+            try
+            {
+                Directory.Move(dir, dest);
+                return dest;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (DateTime.UtcNow >= deadline) throw new IOException(FileBusyMessage, ex);
+                await Task.Delay(200, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static void TryDelete(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+        catch
+        {
+        }
+    }
+
+    private int _trashCleaned;
+
+    /// <summary>清理上次没删掉的旧插件目录。</summary>
+    private void CleanTrash()
+    {
+        if (!Directory.Exists(TrashRoot)) return;
+        foreach (var dir in Directory.GetDirectories(TrashRoot)) TryDelete(dir);
     }
 
     public static string ComputeSha256(string filePath)

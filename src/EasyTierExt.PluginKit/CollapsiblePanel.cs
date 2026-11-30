@@ -52,4 +52,7 @@ public sealed class CollapsiblePanel
 
     /// <summary>放在顶部状态栏（compact section）里的切换按钮。</summary>
     public UiItem ToggleButton() => new() { Key = ToggleKey, Type = "button", Label = ToggleLabel };
+
+    /// <summary>图标形式的切换按钮（主程序 <c>ui_features</c> 含 <c>section_header</c> 时可用）：悬停显示当前按钮文字。</summary>
+    public UiItem ToggleIconButton(string icon) => new() { Key = ToggleKey, Type = "icon_button", Icon = icon, Label = ToggleLabel };
 }

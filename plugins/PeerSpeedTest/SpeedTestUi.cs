@@ -190,7 +190,7 @@ public static class SpeedTestUi
             {
                 Id = SectionSpeed,
                 Title = "网络测速",
-                HeaderItems = [new UiItem { Key = KeyRefresh, Type = "button", Label = "刷新节点" }],
+                HeaderItems = [new UiItem { Key = KeyRefresh, Type = "icon_button", Label = "刷新节点", Icon = UiIconNames.Refresh }],
                 Items =
                 [
                     new UiItem { Key = KeyNotice, Type = "text", Hidden = Hidden(KeyNotice) },

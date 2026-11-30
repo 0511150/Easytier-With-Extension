@@ -61,14 +61,10 @@ public sealed partial class MainWindow
         var importBtn = new Button { Content = "本地导入 (.zip)" };
         importBtn.Click += async (_, _) => await MarketImportLocalZipAsync();
 
-        var sourceMgrBtn = new Button
-        {
-            Content = "⚙ 来源管理",
-            Background = MarketBrush(39, 39, 46),
-            BorderBrush = MarketBrush(63, 63, 74)
-        };
+        var sourceMgrBtn = UiIcons.IconButton(UiIconNames.Settings, "来源管理");
         sourceMgrBtn.Click += async (_, _) => await MarketShowSourceManagerDialogAsync();
 
+        actionBar.Children.Add(CreateMarketUpdateAllButton());
         actionBar.Children.Add(importBtn);
         actionBar.Children.Add(sourceMgrBtn);
         Grid.SetColumn(tabsBar, 0);
@@ -95,12 +91,8 @@ public sealed partial class MainWindow
             Margin = new Thickness(0, 0, 6, 0)
         };
 
-        var refreshBtn = new Button
-        {
-            Content = _registryLoading ? "刷新中..." : "刷新",
-            IsEnabled = !_registryLoading,
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, _registryLoading ? "刷新中..." : "刷新");
+        refreshBtn.IsEnabled = !_registryLoading;
         refreshBtn.Click += (_, _) =>
         {
             if (!_registryLoading)
@@ -228,6 +220,8 @@ public sealed partial class MainWindow
     private void MarketRefreshCardsList()
     {
         if (_marketCardsContainer is null) return;
+        _marketJobViews.Clear();
+        RefreshMarketUpdateAllButton();
         _marketCardsContainer.Children.Clear();
 
         if (!_registryLoaded && _registryLoading)
@@ -482,6 +476,18 @@ public sealed partial class MainWindow
         bool entrySupported = resolvedPackage is not null;
         bool hasUpdate = inst is not null && !isLocalOnly && entrySupported &&
                          MarketplaceService.IsUpdateAvailable(inst.Manifest.Version, entry.Version);
+        // 正在安装 / 更新（包括切到别的页面再回来）：按钮显示进度，描述下方显示进度条
+        bool installing = !isLocalOnly && _marketJobs.ContainsKey(entry.Id);
+        var progressBar = new ProgressBar
+        {
+            Minimum = 0,
+            Maximum = 100,
+            Height = 4,
+            MinHeight = 4,
+            IsVisible = false,
+            Margin = new Thickness(0, 6, 0, 0)
+        };
+        info.Children.Add(progressBar);
 
         if (inst is null && !entrySupported)
         {
@@ -490,7 +496,7 @@ public sealed partial class MainWindow
             ToolTip.SetShowOnDisabled(unsupportedBtn, true);
             actions.Children.Add(unsupportedBtn);
         }
-        else if (inst is null || hasUpdate)
+        else if (inst is null || hasUpdate || installing)
         {
             var idleText = hasUpdate ? $"更新 v{entry.Version}" : "安装";
             var installBtn = new Button { Content = idleText };
@@ -499,62 +505,11 @@ public sealed partial class MainWindow
             {
                 ToolTip.SetTip(installBtn, MarketplaceService.EmulatedPackageMessage(_marketplace.Rid, usedRid!));
             }
-            installBtn.Click += async (_, _) =>
-            {
-                installBtn.IsEnabled = false;
-                installBtn.Content = "准备下载...";
-                var progress = new Progress<double>(pct => Dispatcher.UIThread.Post(() =>
-                {
-                    if (!installBtn.IsEnabled)
-                    {
-                        installBtn.Content = $"下载中 {(int)pct}%";
-                    }
-                }));
-                bool wasRunning = inst?.Running == true;
-                PluginManifest? manifest = null;
-                try
-                {
-                    await _pluginManager.StopPluginAsync(entry.Id);
-                    // 插件源在本次读取之后重新发布过（包的 SHA256 变了）时，服务会重新读取插件源并用新条目重试一次
-                    var (installedManifest, refreshedEntry) = await _marketplace.InstallFromRegistryWithRefreshAsync(
-                        entry,
-                        item.SourceUrl,
-                        _config.GithubMirrorPrefix,
-                        progress);
-                    manifest = installedManifest;
-                    // 新安装的插件启用并启动；更新保持原来的启用状态，用户停用过的插件更新后不会自己运行
-                    bool enable = inst is null || inst.Enabled;
-                    _pluginStates[manifest.Id] = enable;
-                    _configStore.SavePluginStates(_pluginStates);
-                    _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
-                    if (enable) await _pluginManager.StartPluginAsync(manifest.Id);
-                    RebuildPluginMenus();
-                    MarketRerenderIfActive();
-                    ShowNotification($"{(hasUpdate ? "已更新" : "已安装")} {manifest.Name}", UiNotifySeverities.Success);
-                    if (refreshedEntry is not null)
-                    {
-                        // 缓存的插件源列表已过期：后台重新读取，之后其他插件的安装 / 更新按最新的包校验
-                        _ = LoadMarketplaceRegistryAsync();
-                    }
-                }
-                catch (Exception ex)
-                {
-                    installBtn.Content = idleText;
-                    installBtn.IsEnabled = true;
-                    if (manifest is null && wasRunning)
-                    {
-                        // 更新失败：恢复运行更新前的版本
-                        try { await _pluginManager.StartPluginAsync(entry.Id); } catch { }
-                    }
-                    if (manifest is not null)
-                    {
-                        RebuildPluginMenus();
-                        MarketRerenderIfActive();
-                    }
-                    await ShowMessageAsync("安装失败", ex.Message);
-                }
-            };
+            // 下载 / 安装由主窗口的任务完成（MainWindow.MarketInstall.cs），切到其他页面时继续；按钮与进度条只显示任务状态
+            installBtn.Click += (_, _) => _ = MarketInstallAsync(item, showErrorDialog: true);
             actions.Children.Add(installBtn);
+            _marketJobViews[entry.Id] = (installBtn, progressBar);
+            UpdateMarketJobView(entry.Id);
         }
         else
         {
@@ -571,7 +526,7 @@ public sealed partial class MainWindow
             var toggle = new ToggleSwitch
             {
                 IsChecked = inst.Enabled && platformSupportedByInstalled,
-                IsEnabled = platformSupportedByInstalled,
+                IsEnabled = platformSupportedByInstalled && !installing,
                 OnContent = "已启用",
                 OffContent = "已停用",
                 MinWidth = 0,
@@ -616,21 +571,24 @@ public sealed partial class MainWindow
                 RebuildPluginMenus();
             };
 
-            var uninstBtn = new Button { Content = "卸载" };
+            var uninstBtn = new Button { Content = "卸载", IsEnabled = !installing };
             uninstBtn.Click += async (_, _) =>
             {
                 uninstBtn.IsEnabled = false;
                 try
                 {
                     await _pluginManager.StopPluginAsync(pluginId);
+                    // 先删文件（被占用时重试），成功后再清除启用状态；删不掉时插件保留，状态不丢
+                    await _marketplace.UninstallPluginAsync(pluginId);
                     _pluginStates.Remove(pluginId);
                     _configStore.SavePluginStates(_pluginStates);
-                    _marketplace.UninstallPlugin(pluginId);
                     RemovePluginFromSidebar(pluginId);
                     ShowNotification($"已卸载 {inst.Manifest.Name}", UiNotifySeverities.Success);
                 }
                 catch (Exception ex)
                 {
+                    // 没卸载掉：原来在运行的插件恢复运行
+                    if (inst.Enabled) { try { await _pluginManager.StartPluginAsync(pluginId); } catch { } }
                     await ShowMessageAsync("卸载失败", ex.Message);
                 }
                 _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
@@ -709,9 +667,15 @@ public sealed partial class MainWindow
         if (string.IsNullOrWhiteSpace(zipPath)) return;
 
         PluginManifest? manifest = null;
+        string? stoppedId = null;
         try
         {
-            manifest = _marketplace.InstallFromLocalZip(zipPath);
+            // 覆盖已安装的插件时，校验通过后先停止旧版本（等进程退出）再替换文件，否则文件被占用无法覆盖
+            manifest = await _marketplace.InstallFromLocalZipAsync(zipPath, async m =>
+            {
+                if (_pluginManager.GetInstalledPlugins().Any(p => string.Equals(p.Manifest.Id, m.Id, StringComparison.OrdinalIgnoreCase) && p.Running)) stoppedId = m.Id;
+                await _pluginManager.StopPluginAsync(m.Id);
+            });
             // 与插件中心一致：新插件启用，覆盖已安装的插件时保持原来的启用状态
             bool enable = !_pluginStates.TryGetValue(manifest.Id, out var wasEnabled) || wasEnabled;
             _pluginStates[manifest.Id] = enable;
@@ -724,6 +688,11 @@ public sealed partial class MainWindow
         }
         catch (Exception ex)
         {
+            if (manifest is null && stoppedId is not null)
+            {
+                // 替换失败时旧版本已恢复：重新运行它
+                try { await _pluginManager.StartPluginAsync(stoppedId); } catch { }
+            }
             if (manifest is not null)
             {
                 RebuildPluginMenus();
