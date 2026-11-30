@@ -945,6 +945,33 @@ public class ClipboardShareLinuxBackendTests
     }
 
     [Fact]
+    public void X11_CopyBetweenTargetsAndContentRead_IsNotSyncedAsText()
+    {
+        var runner = new FakeClipboardRunner();
+        using var backend = Create(runner, new LinuxClipboardSession(LinuxDisplayServer.X11, ":0"), XclipTools);
+        using var events = new Events(backend);
+        backend.Start();
+        runner.UserCopyText("hello");
+        Assert.Equal("hello", Assert.IsType<ClipboardContent>(events.Next()).Text);
+
+        // 插件读完 TARGETS（还是文字）、正要读内容时，用户在文件管理器里复制了文件（附带路径文字）
+        int armed = 1;
+        runner.Override = cmd =>
+        {
+            // 读文字内容的那次调用（不是 TARGETS）
+            if (cmd.Arguments.Contains("-o") && cmd.Arguments[^1] != LinuxClipboardFormats.Targets && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                runner.UserCopy(FakeClipboardRunner.Offer("x-special/gnome-copied-files", "copy\nfile:///tmp/a"),
+                    FakeClipboardRunner.Offer("UTF8_STRING", "/tmp/a"), FakeClipboardRunner.Offer("text/plain;charset=utf-8", "/tmp/a"));
+            }
+            return null;
+        };
+        // 路径文字不能当作复制的文字同步出去，只提示“暂不支持同步文件”
+        Assert.Equal(ClipboardMessages.Files, events.Next());
+        events.AssertQuiet();
+    }
+
+    [Fact]
     public async Task X11_UsesTimestamp_ToAvoidRereadingImages_ButRereadsText()
     {
         var runner = new FakeClipboardRunner();
