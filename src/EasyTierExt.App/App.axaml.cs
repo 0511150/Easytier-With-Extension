@@ -32,6 +32,8 @@ public partial class App : Application
                 // 关闭窗口默认最小化到托盘，只有托盘菜单“退出”才结束进程
                 desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 var window = new MainWindow(IsAutoStartLaunch);
+                // 再次打开程序时由新进程通知这里显示主窗口（见 Program.AcquireSingleInstance）
+                Program.InstanceGuard?.StartListening(() => Avalonia.Threading.Dispatcher.UIThread.Post(window.ActivateFromOtherInstance));
                 if (!IsAutoStartLaunch || !window.CanHideToTray)
                 {
                     // 设为 MainWindow 后由生命周期负责首次显示；开机自启时只驻留托盘

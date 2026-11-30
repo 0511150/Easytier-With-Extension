@@ -558,6 +558,75 @@ public sealed class ChartAndLayoutHeadlessTests
         }
     }
 
+    [AvaloniaFact]
+    public void ScreenLayout_MenuItems_BuildSubmenus_ChecksAndClicks()
+    {
+        var clicked = new List<string>();
+        var items = ScreenLayoutView.BuildMenuItems(J(new object[]
+        {
+            new { separator = true },
+            new { label = "1 · 本机", disabled = true },
+            new { separator = true },
+            new { separator = true },
+            new { id = "scale:auto", label = "跟随系统", @checked = true },
+            new { label = "按比例", @checked = false, items = new object[] { new { id = "scale:125", label = "125%", @checked = false } } },
+            new { id = "no-label" },
+            new { separator = true }
+        }), clicked.Add);
+
+        // 开头、连续与结尾的分隔线被去掉，缺少 label 的项跳过
+        Assert.Equal(4, items.Count);
+        var header = Assert.IsType<MenuItem>(items[0]);
+        Assert.False(header.IsEnabled);
+        Assert.IsType<Separator>(items[1]);
+        var auto = Assert.IsType<MenuItem>(items[2]);
+        Assert.True(auto.IsChecked);
+        Assert.Equal(MenuItemToggleType.Radio, auto.ToggleType);
+        var sub = Assert.IsType<MenuItem>(items[3]);
+        var child = Assert.IsType<MenuItem>(Assert.Single(sub.Items));
+        Assert.False(child.IsChecked);
+
+        auto.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        child.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        header.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+        Assert.Equal(new[] { "scale:auto", "scale:125" }, clicked);
+    }
+
+    [AvaloniaFact]
+    public void ScreenLayout_RightClickOnScreenWithMenu_OpensMenuInsteadOfContext()
+    {
+        var value = new
+        {
+            selected = "pc|D1",
+            screens = new object[]
+            {
+                new { id = "pc|D1", group = "pc", x = 0, y = 0, w = 1920, h = 1080, number = "1", title = "台式机", tone = "self",
+                      menu = new object[] { new { id = "scale:auto", label = "跟随系统", @checked = true } } },
+                new { id = "nb|D1", group = "nb", x = -1920, y = 0, w = 1920, h = 1080, number = "2", title = "笔记本", tone = "peer" }
+            }
+        };
+        var h = ShowLayout(value);
+        try
+        {
+            var p = h.Center("pc|D1");
+            h.Window.MouseDown(p, MouseButton.Right);
+            h.Window.MouseUp(p, MouseButton.Right);
+            Layout(h.Window);
+            Assert.Empty(h.Raised);
+
+            // 没有 menu 的显示器仍回传 context
+            p = h.Center("nb|D1");
+            h.Window.MouseDown(p, MouseButton.Right);
+            h.Window.MouseUp(p, MouseButton.Right);
+            Layout(h.Window);
+            Assert.Equal(("context", "\"nb|D1\""), Assert.Single(h.Raised));
+        }
+        finally
+        {
+            h.Window.Close();
+        }
+    }
+
     [Fact]
     public void ScreenLayout_ParsePointer_ClampsAndRejectsInvalid()
     {

@@ -16,15 +16,64 @@ internal static partial class Program
             return CoreHelperEntry.Run(args);
         }
 
+        App.IsAutoStartLaunch = args.Any(a => string.Equals(a, AutoStartService.AutoStartArg, StringComparison.OrdinalIgnoreCase));
+        App.IsUiGallery = args.Any(a => string.Equals(a, App.UiGalleryArg, StringComparison.OrdinalIgnoreCase));
+        string dataRoot = ClientConfigStore.GetDefaultAppDataRoot();
+
+        // 已有实例在运行：先唤醒它再退出（Windows 上不必再弹 UAC）
+        if (!App.IsUiGallery && SingleInstanceGuard.IsHeldByAnother(dataRoot)
+            && (App.IsAutoStartLaunch || SingleInstanceGuard.TrySignalExisting(dataRoot, TimeSpan.FromSeconds(2))))
+        {
+            return 0;
+        }
+
         // Windows：清单为 asInvoker，界面初始化之前先取得管理员权限（免 UAC 计划任务或 runas），当前进程随即退出
         if (OperatingSystem.IsWindows() && EnsureElevatedOnWindows(args) is { } exitCode)
         {
             return exitCode;
         }
 
-        App.IsAutoStartLaunch = args.Any(a => string.Equals(a, AutoStartService.AutoStartArg, StringComparison.OrdinalIgnoreCase));
-        App.IsUiGallery = args.Any(a => string.Equals(a, App.UiGalleryArg, StringComparison.OrdinalIgnoreCase));
-        return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        if (!App.IsUiGallery && AcquireSingleInstance(dataRoot) is { } busyExitCode)
+        {
+            return busyExitCode;
+        }
+        try
+        {
+            return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        }
+        finally
+        {
+            InstanceGuard?.Dispose();
+        }
+    }
+
+    /// <summary>本进程持有的单实例锁（界面启动后监听其他实例的唤醒请求）；无法加锁时为 null。</summary>
+    internal static SingleInstanceGuard? InstanceGuard { get; private set; }
+
+    /// <summary>
+    /// 取得单实例锁，成功返回 null 继续启动。已有实例时：开机自启直接退出；否则唤醒它的主窗口后退出，
+    /// 对方没有响应（例如更新后旧进程正在退出）时最多等 10 秒锁释放，仍不行就提示“已在运行”。
+    /// </summary>
+    private static int? AcquireSingleInstance(string dataRoot)
+    {
+        try
+        {
+            InstanceGuard = SingleInstanceGuard.TryAcquire(dataRoot);
+            if (InstanceGuard is not null) return null;
+            if (App.IsAutoStartLaunch) return 0;
+            if (SingleInstanceGuard.TrySignalExisting(dataRoot, TimeSpan.FromSeconds(2))) return 0;
+            InstanceGuard = SingleInstanceGuard.TryAcquire(dataRoot, TimeSpan.FromSeconds(10));
+            if (InstanceGuard is not null) return null;
+        }
+        catch
+        {
+            // 锁文件无法访问：无法判断是否已在运行，放行启动
+            return null;
+        }
+
+        if (OperatingSystem.IsWindows()) ShowMessage(SingleInstanceGuard.AlreadyRunningMessage);
+        else Console.Error.WriteLine(SingleInstanceGuard.AlreadyRunningMessage);
+        return 1;
     }
 
     /// <summary>已是管理员时返回 null（继续启动）；否则重新以管理员启动并返回本进程的退出码。</summary>
