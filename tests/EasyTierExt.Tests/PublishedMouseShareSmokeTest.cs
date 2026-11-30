@@ -43,7 +43,8 @@ public class PublishedMouseShareSmokeTest
             var items = schema.Sections.SelectMany(s => s.Items).ToList();
             Assert.Contains(items, i => i.Key == "layout" && i.Type == "screen_layout");
             Assert.Contains(items, i => i.Key == "devices" && i.Type == "table");
-            Assert.Contains(items, i => i.Key == "mon_scale" && i.Type == "select");
+            // 显示器设置改为在排列图里右键打开，初始页面不显示
+            Assert.DoesNotContain(items, i => i.Key == "mon_scale");
 
             // 启动后推送排列与设备表；有显示器时第一项是本机（CI 环境可能没有显示器）
             var layout = await bridge.LayoutPushed.Task.WaitAsync(TimeSpan.FromSeconds(10));
