@@ -84,9 +84,6 @@ public static class LinuxClipboardFormats
     public const string ImagePng = "image/png";
     public const string UriList = "text/uri-list";
 
-    /// <summary>KeePassXC 等密码管理器复制密码时附带的类型（KDE 约定，值为 secret）。</summary>
-    public const string PasswordManagerHint = "x-kde-passwordManagerHint";
-
     /// <summary>文件管理器复制文件时附带的类型（Nautilus / Caja / Dolphin 等）。出现时按文件处理，即使同时提供了路径文字。</summary>
     public static readonly IReadOnlyList<string> FileManagerTypes =
     [
@@ -117,14 +114,13 @@ public static class LinuxClipboardFormats
 
     /// <summary>
     /// 按类型列表选择要同步的内容，与 Windows 版的判断顺序一致：
-    /// 敏感标记 → 文件管理器复制的文件 → 文字 → PNG 图片 → 只有 URI 列表（文件）→ 无可同步内容。
+    /// 文件管理器复制的文件 → 文字 → PNG 图片 → 只有 URI 列表（文件）→ 无可同步内容。
     /// </summary>
     public static ClipboardFormatChoice Choose(IReadOnlyList<string> types)
     {
         ArgumentNullException.ThrowIfNull(types);
         if (types.Count == 0) return ClipboardFormatChoice.None;
 
-        if (Contains(types, PasswordManagerHint)) return new ClipboardFormatChoice(ClipboardFormatKind.Sensitive);
         if (FileManagerTypes.Any(t => Contains(types, t))) return new ClipboardFormatChoice(ClipboardFormatKind.Files);
 
         foreach (var textType in TextTypes)

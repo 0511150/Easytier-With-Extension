@@ -9,9 +9,6 @@ public enum ClipboardFormatKind
     /// <summary>本插件写入的内容（带标记类型，仅 macOS）。</summary>
     Own,
 
-    /// <summary>来源程序标记为敏感（密码管理器等），不记录也不同步。</summary>
-    Sensitive,
-
     /// <summary>复制的是文件，暂不支持。</summary>
     Files,
 

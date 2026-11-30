@@ -17,7 +17,7 @@ public enum ClipboardObservation
 
 /// <summary>
 /// 轮询式剪贴板的变化判断（纯逻辑，时间由调用方传入）：
-/// - 每次读到的内容折算成“内容键”（文字 / 图片为内容哈希，与历史记录的 Id 一致；敏感、文件、空等状态也各有键），与上次相同即视为未变化；
+/// - 每次读到的内容折算成“内容键”（文字 / 图片为内容哈希，与历史记录的 Id 一致；文件、空等状态也各有键），与上次相同即视为未变化；
 /// - 本插件写入后记下写入内容的键，读回时不再当作新的复制；写入后短时间内读到的写入前旧内容（写入尚未生效）
 ///   与尺寸相同的图片（剪贴板管理器接管后重新编码）也视为本插件写入，避免把收到的内容再次广播；
 /// - X11 下用 TARGETS 与 TIMESTAMP 判断是否需要重新读取内容，减少对剪贴板所有者的请求。
@@ -127,7 +127,7 @@ public sealed class ClipboardChangeTracker
     /// <summary>PNG 图片的内容键（与历史记录 Id 一致）。</summary>
     public static string ImageKey(byte[] png) => ClipEntry.ComputeId(ClipKind.Image, png);
 
-    /// <summary>不读取内容的状态（敏感、文件、无可同步格式）的键。</summary>
+    /// <summary>不读取内容的状态（文件、无可同步格式）的键。</summary>
     public static string StateKey(ClipboardFormatKind kind, string typesKey, string? changeToken) =>
         $"state:{kind}|{typesKey}|{changeToken}";
 }

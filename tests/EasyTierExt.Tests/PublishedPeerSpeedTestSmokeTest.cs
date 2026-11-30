@@ -42,9 +42,10 @@ public class PublishedPeerSpeedTestSmokeTest
             await pm.StartPluginAsync(PluginId);
             var schema = await bridge.SchemaReady.Task.WaitAsync(TimeSpan.FromSeconds(20));
             var keys = schema.Sections.SelectMany(s => s.Items).Select(i => i.Key).ToList();
-            Assert.Contains("peers_table", keys);
+            // 新主程序（声明全部 ui_features）使用状态驱动的新布局
+            Assert.Contains("peers", keys);
             Assert.Contains("history_table", keys);
-            Assert.Contains("btn_cancel", keys);
+            Assert.Contains("task", keys);
             Assert.Contains(schema.Sections.SelectMany(s => s.Items), i => i.Key == "chart" && i.Type == "chart");
             Assert.DoesNotContain("allow_incoming", keys);
 
@@ -79,7 +80,7 @@ public class PublishedPeerSpeedTestSmokeTest
         {
             lock (this)
             {
-                _peers |= values.ContainsKey("peers_table");
+                _peers |= values.ContainsKey("peers");
                 _history |= values.ContainsKey("history_table");
                 if (_peers && _history) TablesPushed.TrySetResult(true);
             }

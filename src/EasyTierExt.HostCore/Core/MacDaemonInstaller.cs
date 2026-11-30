@@ -48,6 +48,8 @@ public static class MacDaemonInstaller
         sb.Append("</array>");
         sb.Append("<key>RunAtLoad</key><true/>");
         sb.Append("<key>KeepAlive</key><true/>");
+        // 守护进程退出（重装、停止服务）时 launchd 默认结束同一进程组的全部进程：核心以分离方式运行，必须保留
+        sb.Append("<key>AbandonProcessGroup</key><true/>");
         sb.Append("<key>StandardErrorPath</key><string>").Append(SecurityElement.Escape(CoreDaemonPaths.LogPath)).Append("</string>");
         sb.Append("</dict></plist>");
         return sb.ToString();

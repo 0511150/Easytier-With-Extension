@@ -92,7 +92,7 @@ dist/osx-arm64/EasyTier with Extension.app/   # macOS（osx-x64 同理）
 
 推送 `v*` 标签（或手动触发）后，`.github/workflows/release.yml` 在 `windows-latest` 上下载六个平台的核心、运行 `build-dist.ps1` 全部 RID，检查六个客户端包齐全、Linux 包脚本为 LF 换行，再上传到 GitHub Release。插件包由插件源仓库 `Easytier_Extension_v2_Registry` 构建（`registry/` 是它的副本），作为该仓库 `packages` Release 的附件发布，不上传到本仓库的 Release。
 
-客户端更新只认本平台的包：`EasyTier-with-Extension-<rid>-v<版本>.zip`（Linux 为 `.tar.gz`）。Windows on ARM 上以 x64 仿真运行的客户端优先更新到 win-arm64 包（Release 里没有时仍用 win-x64 包），见 `PlatformInfo.ClientUpdateRids`。
+客户端更新只认本平台的包：`EasyTier-with-Extension-<rid>-v<版本>.zip`（Linux 为 `.tar.gz`）。Windows on ARM 上以 x64 仿真运行的客户端优先更新到 win-arm64 包（Release 里没有时仍用 win-x64 包），见 `PlatformInfo.ClientUpdateRids`。更新只重启界面与插件，运行中的核心不停止（见 [ARCHITECTURE.md](ARCHITECTURE.md) 第 3 节第 2、10 条）：Windows 更新脚本跳过内容相同的 `core\` 文件，把被占用且内容不同的旧文件改名为 `*.old-<时间戳>` 再复制，新界面启动时清理；调试时运行中核心的记录与日志在数据目录 `run/cores/`。
 
 ## 5. DistPackager
 

@@ -14,7 +14,9 @@ namespace EasyTierExt.HostCore.Core;
 /// 普通权限的 Linux / macOS 主程序经特权助手启动核心（界面侧）。
 /// 首次 <see cref="StartAsync"/> 时在 <c>&lt;数据目录&gt;/run/core-helper.sock</c> 监听 Unix Domain Socket，写入 0600 令牌文件，
 /// 用 pkexec / osascript 以管理员权限启动 <c>&lt;主程序&gt; --core-helper ...</c>，等待助手连接并校验令牌；
-/// 之后经 JSON-RPC 请求助手启动 / 停止核心，助手转发核心输出与退出。助手断开时全部实例视为退出（退出码 -1），下次启动重新提权。
+/// 之后经 JSON-RPC 请求助手以分离方式启动 / 停止核心：核心输出写入助手创建的日志文件（本端读取），助手报告退出。
+/// 助手断开（或退出）时核心继续运行：各实例改为按 PID + 启动时间轮询是否退出（退出码未知），结束它们时重新连接助手并发送 core.kill。
+/// 正常释放时发送 helper.shutdown（助手结束它启动的全部核心）；<see cref="KeepCoresOnDispose"/> 之后只断开连接，核心继续运行。
 /// </summary>
 public sealed partial class HelperCoreProcessHost : ICoreProcessHost
 {
@@ -93,6 +95,22 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
         return await session.StartCoreAsync(request, ct).ConfigureAwait(false);
     }
 
+    /// <summary>经助手（必要时重新连接、弹出授权）按 PID + 启动时间结束核心（core.kill）。</summary>
+    public async Task KillDetachedAsync(CoreProcessIdentity identity, TimeSpan timeout)
+    {
+        if (!CoreProcessInspector.Matches(identity))
+        {
+            return;
+        }
+        var session = await GetSessionAsync(CancellationToken.None).ConfigureAwait(false);
+        await session.KillCoreAsync(identity, timeout).ConfigureAwait(false);
+    }
+
+    private volatile bool _keepCoresOnDispose;
+
+    /// <summary>之后释放时不发送 helper.shutdown，只断开连接：助手退出，核心继续运行（更新后重启）。</summary>
+    public void KeepCoresOnDispose() => _keepCoresOnDispose = true;
+
     public async ValueTask DisposeAsync()
     {
         HelperSession? session;
@@ -123,7 +141,7 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
         }
         if (session is not null)
         {
-            await session.CloseAsync(sendShutdown: true).ConfigureAwait(false);
+            await session.CloseAsync(sendShutdown: !_keepCoresOnDispose).ConfigureAwait(false);
         }
     }
 
@@ -423,8 +441,8 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
         private long _nextSeq = 1;
 
         private readonly object _registryLock = new();
-        private readonly Dictionary<int, HelperCoreProcess> _byPid = [];
-        private readonly Dictionary<string, HelperCoreProcess> _starting = new(StringComparer.Ordinal);
+        private readonly Dictionary<int, (string NetworkId, DetachedCoreProcess Process)> _byPid = [];
+        private readonly HashSet<string> _starting = new(StringComparer.Ordinal);
         private bool _failed;
 
         private Task? _dispatchLoop;
@@ -513,18 +531,16 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
 
         public async Task<ICoreProcess> StartCoreAsync(CoreLaunchRequest request, CancellationToken ct)
         {
-            var proc = new HelperCoreProcess(this, request);
             lock (_registryLock)
             {
                 if (!IsAlive || _failed)
                 {
                     throw new InvalidOperationException("与特权助手的连接已断开，请重试。");
                 }
-                if (_starting.ContainsKey(request.NetworkId))
+                if (!_starting.Add(request.NetworkId))
                 {
                     throw new InvalidOperationException($"网络 {request.NetworkId} 正在启动");
                 }
-                _starting[request.NetworkId] = proc;
             }
 
             CoreStartResult? result;
@@ -546,12 +562,8 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
             {
                 lock (_registryLock)
                 {
-                    if (_starting.TryGetValue(request.NetworkId, out var cur) && ReferenceEquals(cur, proc))
-                    {
-                        _starting.Remove(request.NetworkId);
-                    }
+                    _starting.Remove(request.NetworkId);
                 }
-                proc.Abandon();
                 if (ex is OperationCanceledException)
                 {
                     // 助手可能已经启动了核心：尽力停止，避免留下无人管理的实例
@@ -561,24 +573,28 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
                 throw TranslateError(ex);
             }
 
+            var identity = new CoreProcessIdentity(result?.Pid ?? 0, result?.StartTime ?? 0,
+                string.IsNullOrEmpty(result?.ProcessName) ? CoreProcessInspector.ProcessNameOf(_owner.CoreExePath) : result.ProcessName);
+            var session = this;
+            var proc = new DetachedCoreProcess(identity, result?.LogPath, request.OnOutput, request.OnExited, CoreExitMonitor.External,
+                stop: (p, timeout) => session.IsAlive && !session._failed
+                    ? session.StopCoreAsync(request.NetworkId, timeout)
+                    : _owner.KillDetachedAsync(p.Identity, timeout));
             bool sessionFailed;
             lock (_registryLock)
             {
-                if (_starting.TryGetValue(request.NetworkId, out var cur) && ReferenceEquals(cur, proc))
-                {
-                    _starting.Remove(request.NetworkId);
-                }
-                proc.SetPid(result?.Pid ?? 0);
+                _starting.Remove(request.NetworkId);
                 sessionFailed = _failed;
-                if (!sessionFailed && !proc.HasExited && proc.Id > 0)
+                if (!sessionFailed && identity.Pid > 0)
                 {
-                    _byPid[proc.Id] = proc;
+                    _byPid[identity.Pid] = (request.NetworkId, proc);
                 }
             }
+            proc.Begin();
             if (sessionFailed)
             {
-                // 启动成功的应答到达后连接随即断开：按约定视为退出
-                Post(() => proc.MarkExited(-1));
+                // 启动成功的应答到达后连接随即断开：核心继续运行，改为轮询
+                proc.BeginPollingIdentity();
             }
             return proc;
         }
@@ -595,6 +611,25 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
                 await _connection.SendRequestAsync<HelperOkResult>(CoreHelperProtocol.CoreStop, new CoreStopParams
                 {
                     NetworkId = networkId,
+                    TimeoutMs = timeoutMs
+                }).WaitAsync(TimeSpan.FromMilliseconds(timeoutMs) + TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                throw TranslateError(ex);
+            }
+        }
+
+        /// <summary>请求助手按 PID + 启动时间结束核心（core.kill）。</summary>
+        public async Task KillCoreAsync(CoreProcessIdentity identity, TimeSpan timeout)
+        {
+            var timeoutMs = (int)Math.Clamp(timeout.TotalMilliseconds, 0, 30000);
+            try
+            {
+                await _connection.SendRequestAsync<CoreKillResult>(CoreHelperProtocol.CoreKill, new CoreKillParams
+                {
+                    Pid = identity.Pid,
+                    StartTime = identity.StartTime,
                     TimeoutMs = timeoutMs
                 }).WaitAsync(TimeSpan.FromMilliseconds(timeoutMs) + TimeSpan.FromSeconds(2)).ConfigureAwait(false);
             }
@@ -696,27 +731,20 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
             return true;
         }
 
+        /// <summary>连接已断开：核心继续运行，各实例改为按 PID + 启动时间轮询是否退出（启动时间未知的旧版助手视为已退出）。</summary>
         private void FailAll()
         {
-            List<HelperCoreProcess> running;
+            List<DetachedCoreProcess> running;
             lock (_registryLock)
             {
                 _failed = true;
-                running = [.. _byPid.Values];
+                running = [.. _byPid.Values.Select(v => v.Process)];
                 _byPid.Clear();
                 // 启动中的实例由 StartCoreAsync 根据应答或异常收尾
             }
             foreach (var proc in running)
             {
-                proc.MarkExited(-1);
-            }
-        }
-
-        private void Post(Action action)
-        {
-            if (!_dispatch.Writer.TryWrite(action))
-            {
-                action();
+                proc.BeginPollingIdentity();
             }
         }
 
@@ -822,133 +850,34 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
             }
         }
 
-        private HelperCoreProcess? FindLocked(string networkId, int pid)
-        {
-            if (pid > 0 && _byPid.TryGetValue(pid, out var byPid) && string.Equals(byPid.NetworkId, networkId, StringComparison.Ordinal))
-            {
-                return byPid;
-            }
-            // core.start 的应答（PID）可能晚于第一批输出到达
-            if (_starting.TryGetValue(networkId, out var starting) && starting.Id == 0)
-            {
-                return starting;
-            }
-            return null;
-        }
+        private DetachedCoreProcess? FindLocked(string networkId, int pid) =>
+            pid > 0 && _byPid.TryGetValue(pid, out var entry) && string.Equals(entry.NetworkId, networkId, StringComparison.Ordinal)
+                ? entry.Process
+                : null;
 
+        /// <summary>旧版助手经 core.output 转发的输出；新版助手的输出从日志文件读取。</summary>
         private void RouteOutput(CoreOutputNotification n)
         {
-            HelperCoreProcess? proc;
+            DetachedCoreProcess? proc;
             lock (_registryLock)
             {
                 proc = FindLocked(n.NetworkId, n.Pid);
             }
-            proc?.DeliverOutput(n.Line, n.IsError);
+            proc?.DeliverOutput(n.Line);
         }
 
         private void RouteExited(CoreExitedNotification n)
         {
-            HelperCoreProcess? proc;
+            DetachedCoreProcess? proc;
             lock (_registryLock)
             {
                 proc = FindLocked(n.NetworkId, n.Pid);
-                if (proc is not null && _byPid.TryGetValue(n.Pid, out var byPid) && ReferenceEquals(byPid, proc))
+                if (proc is not null)
                 {
                     _byPid.Remove(n.Pid);
                 }
             }
-            proc?.MarkExited(n.ExitCode);
-        }
-    }
-
-    /// <summary>经助手启动的一个核心实例。输出与退出回调由会话的分发循环串行调用。</summary>
-    private sealed class HelperCoreProcess : ICoreProcess
-    {
-        private readonly HelperSession _session;
-        private readonly CoreLaunchRequest _request;
-        private readonly TaskCompletionSource<int> _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private int _exitFlag;
-        private int _pid;
-
-        public HelperCoreProcess(HelperSession session, CoreLaunchRequest request)
-        {
-            _session = session;
-            _request = request;
-        }
-
-        public string NetworkId => _request.NetworkId;
-        public int Id => Volatile.Read(ref _pid);
-        public bool HasExited => Volatile.Read(ref _exitFlag) != 0;
-
-        public void SetPid(int pid) => Volatile.Write(ref _pid, pid);
-
-        public void DeliverOutput(string line, bool isError)
-        {
-            if (HasExited || string.IsNullOrEmpty(line))
-            {
-                return;
-            }
-            try
-            {
-                _request.OnOutput?.Invoke(line, isError);
-            }
-            catch
-            {
-            }
-        }
-
-        public void MarkExited(int exitCode)
-        {
-            if (Interlocked.Exchange(ref _exitFlag, 1) != 0)
-            {
-                return;
-            }
-            try
-            {
-                _request.OnExited?.Invoke(exitCode);
-            }
-            catch
-            {
-            }
-            _exited.TrySetResult(exitCode);
-        }
-
-        /// <summary>启动失败：不回调退出（调用方收到异常）。</summary>
-        public void Abandon()
-        {
-            if (Interlocked.Exchange(ref _exitFlag, 1) == 0)
-            {
-                _exited.TrySetResult(-1);
-            }
-        }
-
-        public async Task StopAsync(TimeSpan timeout)
-        {
-            if (HasExited)
-            {
-                return;
-            }
-            var sw = Stopwatch.StartNew();
-            try
-            {
-                await _session.StopCoreAsync(NetworkId, timeout).ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-            // 助手先发出 core.exited 再应答 core.stop；等待该通知分发完毕
-            var remaining = timeout + TimeSpan.FromSeconds(1) - sw.Elapsed;
-            if (remaining < TimeSpan.FromMilliseconds(500))
-            {
-                remaining = TimeSpan.FromMilliseconds(500);
-            }
-            try
-            {
-                await _exited.Task.WaitAsync(remaining).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-            }
+            proc?.ReportExit(n.ExitCode);
         }
     }
 }

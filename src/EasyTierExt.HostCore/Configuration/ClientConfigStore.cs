@@ -406,4 +406,33 @@ public sealed class ClientConfigStore
         var json = JsonSerializer.Serialize(states, JsonOptions);
         WriteConfigFile(_pluginsStatePath, json);
     }
+
+    /// <summary>左侧“扩展插件”侧栏布局文件 <c>config/plugin_sidebar.json</c>。</summary>
+    private string PluginSidebarPath => Path.Combine(Path.GetDirectoryName(_configPath)!, "plugin_sidebar.json");
+
+    /// <summary>读取侧栏布局；文件不存在或损坏时返回空布局（插件项按默认顺序追加）。</summary>
+    public PluginSidebarLayout LoadPluginSidebarLayout()
+    {
+        try
+        {
+            if (File.Exists(PluginSidebarPath))
+            {
+                var layout = JsonSerializer.Deserialize<PluginSidebarLayout>(File.ReadAllText(PluginSidebarPath), JsonOptions);
+                if (layout is not null)
+                {
+                    return layout.Normalize();
+                }
+            }
+        }
+        catch
+        {
+        }
+        return new PluginSidebarLayout();
+    }
+
+    public void SavePluginSidebarLayout(PluginSidebarLayout layout)
+    {
+        var json = JsonSerializer.Serialize(layout.Normalize(), JsonOptions);
+        WriteConfigFile(PluginSidebarPath, json);
+    }
 }

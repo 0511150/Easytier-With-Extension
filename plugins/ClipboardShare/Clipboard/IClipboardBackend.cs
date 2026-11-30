@@ -16,13 +16,13 @@ public interface IClipboardBackend : IDisposable
     /// <summary>用户复制了新内容（只含 Text 或 Png）。在线程池上触发。</summary>
     event Action<ClipboardContent>? Copied;
 
-    /// <summary>复制的内容不会同步（如文件、密码管理器标记为敏感的内容）。参数为原因。</summary>
+    /// <summary>复制的内容不会同步（如文件）。参数为原因。</summary>
     event Action<string>? Skipped;
 
     /// <summary>开始监听。最多阻塞几秒（等待监听线程就绪）；失败时不抛异常，<see cref="IsRunning"/> 为 false。</summary>
     void Start();
 
-    /// <summary>读取剪贴板当前的文字或 PNG 图片；没有可同步的内容（或被标记为敏感）时返回 null。</summary>
+    /// <summary>读取剪贴板当前的文字或 PNG 图片；没有可同步的内容时返回 null。</summary>
     Task<ClipboardContent?> ReadAsync();
 
     /// <summary>写入文字。</summary>

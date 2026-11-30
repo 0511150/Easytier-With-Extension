@@ -35,10 +35,23 @@
         <Border Grid.Row="4" Height="1" Background="#28282E" Margin="12,0" VerticalAlignment="Bottom" />
 
         <!-- Tier 3: Dynamic Plugin Menus -->
+        <!-- 插件项与文件夹由 MainWindow.Navigation.cs 按侧栏布局生成；PluginDropOverlay 画拖动时的插入指示线 -->
         <ScrollViewer Grid.Row="5" VerticalScrollBarVisibility="Auto" Padding="10,10,10,12">
-          <StackPanel x:Name="PluginMenuPanel" Spacing="4">
-            <TextBlock Text="扩展插件" FontSize="10.5" FontWeight="SemiBold" Foreground="#6B7280" Margin="8,0,0,4" />
-          </StackPanel>
+          <Panel x:Name="PluginSidebarHost" Background="Transparent">
+            <StackPanel x:Name="PluginMenuPanel" Spacing="4">
+              <Grid x:Name="PluginMenuHeader" ColumnDefinitions="*,Auto" Margin="8,0,0,4" Background="Transparent">
+                <TextBlock Grid.Column="0" Text="扩展插件" FontSize="10.5" FontWeight="SemiBold" Foreground="#6B7280" VerticalAlignment="Center" />
+                <Border x:Name="NewFolderButton" Grid.Column="1" Width="22" Height="20" CornerRadius="4"
+                        Background="Transparent" Cursor="Hand" ToolTip.Tip="新建文件夹" Margin="0,-3,2,-3">
+                  <Path x:Name="NewFolderIcon" Width="14" Height="14" Stretch="None"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Stroke="#8E929F" StrokeThickness="1.2" StrokeLineCap="Round" StrokeJoin="Round"
+                        Data="M 1.5,3.5 Q 1.5,2.5 2.5,2.5 L 5.2,2.5 L 6.6,4 L 11.5,4 Q 12.5,4 12.5,5 L 12.5,11 Q 12.5,12 11.5,12 L 2.5,12 Q 1.5,12 1.5,11 Z M 7,6 L 7,10 M 5,8 L 9,8" />
+                </Border>
+              </Grid>
+            </StackPanel>
+            <Canvas x:Name="PluginDropOverlay" IsHitTestVisible="False" />
+          </Panel>
         </ScrollViewer>
       </Grid>
     </Border>

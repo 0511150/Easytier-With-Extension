@@ -247,7 +247,7 @@ public sealed class LinuxClipboardBackend : PollingClipboardBackend
 
         if (choice.Kind is not (ClipboardFormatKind.Text or ClipboardFormatKind.Image))
         {
-            // 敏感内容与文件按类型列表判断，同一类型列表只提示一次
+            // 文件按类型列表判断，同一类型列表只提示一次
             _tracker.InvalidateContent();
             _failedReads = 0;
             _lastReadOversize = false;
@@ -256,7 +256,6 @@ public sealed class LinuxClipboardBackend : PollingClipboardBackend
                 : ClipboardChangeTracker.StateKey(choice.Kind, typesKey, null);
             string? reason = choice.Kind switch
             {
-                ClipboardFormatKind.Sensitive => ClipboardMessages.Sensitive,
                 ClipboardFormatKind.Files => ClipboardMessages.Files,
                 _ => null
             };

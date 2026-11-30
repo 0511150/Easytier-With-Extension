@@ -286,7 +286,7 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
                     stream.Dispose();
-                    throw new SpeedTestException(request.Op == SpeedProtocol.OpRequest ? "对方未响应测速请求" : "对方响应超时");
+                    throw new SpeedTestException(request.Op == SpeedProtocol.OpRequest ? "对方未响应测速请求" : "对方响应超时", isTimeout: true);
                 }
             }
 
@@ -298,7 +298,7 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
             if (!reply.Ok)
             {
                 stream.Dispose();
-                throw new SpeedTestException(DescribeError(reply.Error));
+                throw new SpeedTestException(DescribeError(reply.Error), isTimeout: reply.Error == SpeedProtocol.ErrorTimeout);
             }
             return (new Connection(socket, stream), reply);
         }

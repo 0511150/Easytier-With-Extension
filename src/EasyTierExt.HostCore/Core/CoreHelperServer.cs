@@ -15,8 +15,14 @@ public sealed class CoreHelperServerOptions
 
     public string CoreExePath { get; init; } = DefaultCoreExePath;
 
-    /// <summary>启动核心进程；参数为按核心命令行构造好的 <see cref="ProcessStartInfo"/>。</summary>
-    public Func<ProcessStartInfo, Process?> StartProcess { get; init; } = Process.Start;
+    /// <summary>
+    /// core.kill 只结束进程名与此相符的进程；为 null 时取 <see cref="CoreExePath"/> 的文件名（easytier-core）。
+    /// 测试里的假核心是 cmd / sh，需要显式设置。
+    /// </summary>
+    public string? CoreProcessName { get; init; }
+
+    /// <summary>以分离方式启动核心进程（参数为按核心命令行构造好的启动说明，输出写入其中的日志文件）。</summary>
+    public Func<DetachedLaunchSpec, StartedDetachedProcess> StartDetached { get; init; } = DetachedProcessLauncher.Start;
 
     /// <summary>检查主程序（--parent-pid）是否仍在运行。</summary>
     public Func<int, bool> IsParentAlive { get; init; } = CoreNative.IsProcessAlive;
@@ -25,9 +31,6 @@ public sealed class CoreHelperServerOptions
 
     /// <summary>决定网卡名校验规则的平台标识。</summary>
     public string TargetRid { get; init; } = PlatformInfo.Rid;
-
-    /// <summary>托管核心进程；为 null 时按当前平台创建并在退出时释放。</summary>
-    public IChildProcessGuard? ChildProcessGuard { get; init; }
 
     /// <summary>等待主程序应答 helper.hello 的时间。</summary>
     public TimeSpan HelloTimeout { get; init; } = TimeSpan.FromSeconds(15);
@@ -46,8 +49,16 @@ public sealed class CoreHelperServerOptions
     /// （<see cref="CoreStartParams.ConfigText"/>）写入该目录，再让核心读取这份副本，而不是让以 root 运行的核心
     /// 按用户可控的路径打开文件（校验与打开之间路径可能被换成指向 root 专属文件的符号链接，核心的解析错误会带出文件内容）。
     /// 默认值见 <see cref="DefaultPrivateDirectoryRoot"/>；为 null 时按路径传给核心（非 root 运行与测试）。
+    /// 核心只在启动时读取配置：助手退出时删除私有目录不影响已分离运行的核心。
     /// </summary>
     public string? PrivateDirectoryRoot { get; init; } = DefaultPrivateDirectoryRoot();
+
+    /// <summary>
+    /// 核心日志目录的父目录（root 专属，用户不可写）：日志写入其下的 <c>etext-cores-&lt;uid&gt;/</c>（0755，root 所有），
+    /// 日志文件交给主程序的用户（0600）。助手退出后日志继续写入，下次启动的主程序据此接管。
+    /// 为 null 时写入数据目录的 <c>run/cores/</c>（非 root 运行与测试）；守护进程模式没有数据目录，改用 <see cref="PrivateDirectoryRoot"/>。
+    /// </summary>
+    public string? CoreLogRoot { get; init; } = DefaultPrivateDirectoryRoot();
 
     /// <summary>
     /// 以 root 运行的 Linux / macOS 助手：/run（Linux）或 /var/run（macOS）中第一个存在且其他用户不可写的目录；
@@ -78,8 +89,10 @@ public sealed class CoreHelperServerOptions
 }
 
 /// <summary>
-/// 特权助手（root）：连接主程序监听的 socket，出示令牌，按请求启动 / 停止 easytier-core 并转发输出与退出。
-/// 连接断开、收到 helper.shutdown、主程序进程消失或收到终止信号时结束全部核心并退出。
+/// 特权助手（root）：连接主程序监听的 socket，出示令牌，按请求以分离方式启动 / 停止 easytier-core（输出写入日志文件，主程序读取），
+/// 报告本助手启动的核心的退出，并按 PID + 启动时间结束已分离运行的核心（core.kill）。
+/// 只有 helper.shutdown（主程序正常退出）会结束本助手启动的全部核心；连接断开、主程序进程消失或收到终止信号时助手直接退出，
+/// 核心继续运行（主程序为更新而重启、或崩溃后，由下次启动的主程序接管）。
 /// </summary>
 public sealed class CoreHelperServer
 {
@@ -87,6 +100,9 @@ public sealed class CoreHelperServer
     public const int ExitInvalidArguments = 1;
     public const int ExitConnectFailed = 2;
     public const int ExitRejected = 3;
+
+    /// <summary>root 专属日志目录名前缀（其后为用户 uid）。</summary>
+    public const string CoreLogDirectoryPrefix = "etext-cores-";
 
     private static readonly TimeSpan StopAllTimeout = TimeSpan.FromSeconds(3);
 
@@ -99,12 +115,12 @@ public sealed class CoreHelperServer
     private readonly TaskCompletionSource<bool> _helloAccepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<string> _stop = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private JsonRpcPipeConnection? _connection;
-    private IChildProcessGuard? _guard;
     private bool _shuttingDown;
     private long _seq;
     private string? _stopReason;
     private string? _privateDirectory;
     private long _configSeq;
+    private uint? _peerUid;
 
     public CoreHelperServer(CoreHelperArguments arguments, string token, CoreHelperServerOptions? options = null)
     {
@@ -120,6 +136,7 @@ public sealed class CoreHelperServer
     public CoreHelperServer(CoreHelperServerOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _peerUid = options.DaemonUid;
         _helloAccepted.TrySetResult(true);
     }
 
@@ -137,6 +154,8 @@ public sealed class CoreHelperServer
 
     /// <summary>本次运行的私有配置目录（见 <see cref="CoreHelperServerOptions.PrivateDirectoryRoot"/>）；未启用时为 null。</summary>
     public string? PrivateDirectory => _privateDirectory;
+
+    private string ExpectedCoreProcessName => _options.CoreProcessName ?? CoreProcessInspector.ProcessNameOf(_options.CoreExePath);
 
     /// <summary>运行直到结束条件出现，返回进程退出码。</summary>
     public async Task<int> RunAsync(CancellationToken ct = default)
@@ -157,7 +176,7 @@ public sealed class CoreHelperServer
 
     /// <summary>
     /// 守护进程模式：在已连接的 <paramref name="socket"/> 上提供服务，直到对端断开、收到 helper.shutdown 或 <paramref name="ct"/> 取消；
-    /// 结束时停止本连接启动的全部核心并释放 socket。返回 <see cref="ExitOk"/>。
+    /// 结束时释放 socket（只有 helper.shutdown 结束本连接启动的核心）。返回 <see cref="ExitOk"/>。
     /// </summary>
     public async Task<int> ServeAsync(Socket socket, CancellationToken ct = default)
     {
@@ -222,13 +241,16 @@ public sealed class CoreHelperServer
             WriteError($"无法连接主程序：{ex.Message}");
             return ExitConnectFailed;
         }
+        if (!OperatingSystem.IsWindows())
+        {
+            // 日志文件交给主程序的用户：对端 uid 由内核给出
+            _peerUid = CoreNative.GetPeerUid(socket);
+        }
         return await RunSessionAsync(socket, daemonMode: false, ct).ConfigureAwait(false);
     }
 
     private async Task<int> RunSessionAsync(Socket socket, bool daemonMode, CancellationToken ct)
     {
-        bool ownsGuard = _options.ChildProcessGuard is null;
-        _guard = _options.ChildProcessGuard ?? ChildProcessGuard.CreateForCurrentPlatform();
         var stream = new NetworkStream(socket, ownsSocket: false);
         var connection = new JsonRpcPipeConnection(stream);
         _connection = connection;
@@ -279,7 +301,15 @@ public sealed class CoreHelperServer
         finally
         {
             watchdogCts.Cancel();
-            await StopAllCoresAsync().ConfigureAwait(false);
+            lock (_lock)
+            {
+                _shuttingDown = true;
+            }
+            // 核心已分离：这里不结束它们（helper.shutdown 已经先结束了）。停止为它们写退出通知
+            foreach (var instance in SnapshotInstances())
+            {
+                instance.StopMonitoring();
+            }
             _outbound.Writer.TryComplete();
             try
             {
@@ -292,12 +322,16 @@ public sealed class CoreHelperServer
             try { await connection.DisposeAsync().ConfigureAwait(false); } catch { }
             try { stream.Dispose(); } catch { }
             try { socket.Dispose(); } catch { }
-            if (ownsGuard)
-            {
-                try { _guard.Dispose(); } catch { }
-            }
         }
         return exitCode;
+    }
+
+    private List<CoreInstance> SnapshotInstances()
+    {
+        lock (_lock)
+        {
+            return [.. _instances.Values];
+        }
     }
 
     private async Task<Socket> ConnectWithRetryAsync(CancellationToken ct)
@@ -391,6 +425,8 @@ public sealed class CoreHelperServer
                 return StartCore(CoreHelperProtocol.ParseParams<CoreStartParams>(@params));
             case CoreHelperProtocol.CoreStop:
                 return await StopCoreAsync(CoreHelperProtocol.ParseParams<CoreStopParams>(@params)).ConfigureAwait(false);
+            case CoreHelperProtocol.CoreKill:
+                return await KillCoreAsync(CoreHelperProtocol.ParseParams<CoreKillParams>(@params)).ConfigureAwait(false);
             case CoreHelperProtocol.HelperShutdown:
                 // 主程序收到应答后会立即断开：先记下真正的结束原因
                 MarkStopReason("shutdown");
@@ -415,6 +451,37 @@ public sealed class CoreHelperServer
             RequestStop("shutdown");
         }
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 核心日志目录：root 专属的 <c>&lt;CoreLogRoot&gt;/etext-cores-&lt;uid&gt;/</c>（0755），
+    /// 否则为数据目录的 <c>run/cores/</c>（一次性助手）或私有目录根下的 <c>etext-cores-&lt;uid&gt;/</c>（守护进程）。
+    /// </summary>
+    private string ResolveLogDirectory()
+    {
+        var uidPart = _peerUid?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown";
+        string? root = _options.CoreLogRoot;
+        if (root is null && _args is not null)
+        {
+            var dir = CoreRunFiles.GetDirectory(_args.DataRoot);
+            CorePrivateFiles.CreateDirectory(dir, enforceMode: false);
+            return dir;
+        }
+        root ??= _options.PrivateDirectoryRoot ?? throw new InvalidOperationException("没有可用的核心日志目录");
+        var logDir = Path.Combine(root, CoreLogDirectoryPrefix + uidPart);
+        Directory.CreateDirectory(logDir);
+        if (CoreHelperValidation.IsLink(new DirectoryInfo(logDir)))
+        {
+            throw new InvalidOperationException($"核心日志目录不能是符号链接：{logDir}");
+        }
+        if (!OperatingSystem.IsWindows())
+        {
+            // 只有 root 可写，主程序的用户可以进入并读取交给它的日志文件
+            File.SetUnixFileMode(logDir,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        }
+        return logDir;
     }
 
     private CoreStartResult StartCore(CoreStartParams request)
@@ -470,7 +537,7 @@ public sealed class CoreHelperServer
             _instances[networkId] = instance;
         }
 
-        Process? proc = null;
+        StartedDetachedProcess? started = null;
         try
         {
             if (privateDirectory is not null)
@@ -481,23 +548,21 @@ public sealed class CoreHelperServer
                 instance.PrivateConfigPath = copy;
                 configPath = copy;
             }
+            var logPath = CoreRunFiles.GetLogPath(ResolveLogDirectory(), networkId);
+            CoreRunFiles.PrepareLogFile(logPath, Environment.IsPrivilegedProcess && !OperatingSystem.IsWindows() ? _peerUid : null);
             LocalCoreProcessHost.TryEnsureExecutable(coreExePath);
-            var psi = LocalCoreProcessHost.CreateStartInfo(coreExePath, configPath, request.RpcPort,
-                string.IsNullOrEmpty(request.DevName) ? null : request.DevName);
-            proc = _options.StartProcess(psi) ?? throw new InvalidOperationException("无法启动核心进程");
-            _guard!.AssignProcess(proc);
-            int pid = proc.Id;
-            instance.Pid = pid;
-            instance.Core = LocalCoreProcess.Attach(proc,
-                (line, isError) => Enqueue(CoreHelperProtocol.CoreOutput, new CoreOutputNotification
-                {
-                    NetworkId = networkId,
-                    Pid = pid,
-                    Line = line,
-                    IsError = isError
-                }, null),
-                exitCode => OnCoreExited(instance, exitCode));
-            return new CoreStartResult { Pid = pid };
+            started = _options.StartDetached(LocalCoreProcessHost.CreateLaunchSpec(coreExePath, configPath, request.RpcPort,
+                string.IsNullOrEmpty(request.DevName) ? null : request.DevName, logPath));
+            instance.Identity = started.Identity;
+            instance.Process = started.Process;
+            instance.BeginMonitoring(exitCode => OnCoreExited(instance, exitCode));
+            return new CoreStartResult
+            {
+                Pid = started.Identity.Pid,
+                StartTime = started.Identity.StartTime,
+                ProcessName = started.Identity.ProcessName,
+                LogPath = logPath
+            };
         }
         catch
         {
@@ -508,7 +573,7 @@ public sealed class CoreHelperServer
                     _instances.Remove(networkId);
                 }
             }
-            if (proc is not null && instance.Core is null)
+            if (started?.Process is { } proc && !instance.Monitoring)
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
                 proc.Dispose();
@@ -521,7 +586,7 @@ public sealed class CoreHelperServer
         }
     }
 
-    private void OnCoreExited(CoreInstance instance, int exitCode)
+    private void OnCoreExited(CoreInstance instance, int? exitCode)
     {
         if (instance.PrivateConfigPath is { } copy)
         {
@@ -530,8 +595,8 @@ public sealed class CoreHelperServer
         Enqueue(CoreHelperProtocol.CoreExited, new CoreExitedNotification
         {
             NetworkId = instance.NetworkId,
-            Pid = instance.Pid,
-            ExitCode = exitCode
+            Pid = instance.Identity.Pid,
+            ExitCode = exitCode ?? -1
         }, instance.ExitWritten);
         lock (_lock)
         {
@@ -553,10 +618,10 @@ public sealed class CoreHelperServer
         {
             _instances.TryGetValue(request.NetworkId, out instance);
         }
-        if (instance?.Core is { } core)
+        if (instance is not null)
         {
             var timeout = TimeSpan.FromMilliseconds(request.TimeoutMs is > 0 and <= 30000 ? request.TimeoutMs : 3000);
-            await core.StopAsync(timeout).ConfigureAwait(false);
+            await instance.StopAsync(timeout).ConfigureAwait(false);
             // core.exited 先于本应答写出，主程序据此确认实例已结束
             try
             {
@@ -569,6 +634,40 @@ public sealed class CoreHelperServer
         return new HelperOkResult { Ok = true };
     }
 
+    /// <summary>按 PID + 启动时间结束核心：校验目标确实是核心程序、启动时间相符（见 <see cref="CoreHelperValidation.ValidateKillTarget"/>）。</summary>
+    private async Task<CoreKillResult> KillCoreAsync(CoreKillParams request)
+    {
+        var timeout = TimeSpan.FromMilliseconds(request.TimeoutMs is > 0 and <= 30000 ? request.TimeoutMs : 3000);
+        var error = CoreHelperValidation.ValidateKillTarget(request.Pid, request.StartTime,
+            CoreProcessInspector.TryGetStartTime(request.Pid), CoreProcessInspector.TryGetProcessName(request.Pid),
+            ExpectedCoreProcessName, Environment.ProcessId, out bool alreadyExited);
+        if (error is not null)
+        {
+            throw new InvalidOperationException(error);
+        }
+        if (alreadyExited)
+        {
+            return new CoreKillResult { Ok = true, Exited = true };
+        }
+
+        // 本连接启动的核心：按 core.stop 的方式结束，退出通知照常发出
+        CoreInstance? own;
+        lock (_lock)
+        {
+            own = _instances.Values.FirstOrDefault(i => i.Identity.Pid == request.Pid && i.Identity.StartTime == request.StartTime);
+        }
+        if (own is not null)
+        {
+            await own.StopAsync(timeout).ConfigureAwait(false);
+            return new CoreKillResult { Ok = true, Exited = own.HasExited };
+        }
+
+        var identity = new CoreProcessIdentity(request.Pid, request.StartTime, ExpectedCoreProcessName);
+        bool exited = await CoreProcessInspector.KillAsync(identity, timeout).ConfigureAwait(false);
+        return new CoreKillResult { Ok = true, Exited = exited };
+    }
+
+    /// <summary>主程序正常退出（helper.shutdown）：结束本助手启动的全部核心。</summary>
     private async Task StopAllCoresAsync()
     {
         List<CoreInstance> all;
@@ -579,16 +678,13 @@ public sealed class CoreHelperServer
         }
         await Task.WhenAll(all.Select(async instance =>
         {
-            if (instance.Core is { } core)
+            await instance.StopAsync(StopAllTimeout).ConfigureAwait(false);
+            try
             {
-                await core.StopAsync(StopAllTimeout).ConfigureAwait(false);
-                try
-                {
-                    await instance.ExitWritten.Task.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
-                }
-                catch (TimeoutException)
-                {
-                }
+                await instance.ExitWritten.Task.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
             }
         })).ConfigureAwait(false);
     }
@@ -635,12 +731,91 @@ public sealed class CoreHelperServer
 
     private sealed record Outbound(string Method, CoreHelperNotification Payload, TaskCompletionSource? Written);
 
+    /// <summary>本助手启动的一个核心：等待子进程退出（可取得退出码），或在没有进程对象时轮询身份。</summary>
     private sealed class CoreInstance(string networkId)
     {
+        private readonly CancellationTokenSource _monitorCts = new();
+        private readonly TaskCompletionSource<int?> _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _exitFlag;
+
         public string NetworkId { get; } = networkId;
-        public int Pid { get; set; }
-        public LocalCoreProcess? Core { get; set; }
+        public CoreProcessIdentity Identity { get; set; }
+        public Process? Process { get; set; }
         public string? PrivateConfigPath { get; set; }
+        public bool Monitoring { get; private set; }
+        public bool HasExited => _exited.Task.IsCompleted;
         public TaskCompletionSource ExitWritten { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void BeginMonitoring(Action<int?> onExited)
+        {
+            Monitoring = true;
+            _ = Task.Run(async () =>
+            {
+                int? code = null;
+                try
+                {
+                    if (Process is { } proc)
+                    {
+                        await proc.WaitForExitAsync(_monitorCts.Token).ConfigureAwait(false);
+                        try { code = proc.ExitCode; } catch { }
+                    }
+                    else
+                    {
+                        while (CoreProcessInspector.Matches(Identity))
+                        {
+                            await Task.Delay(DetachedCoreProcess.DefaultPollInterval, _monitorCts.Token).ConfigureAwait(false);
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch
+                {
+                }
+                if (Interlocked.Exchange(ref _exitFlag, 1) == 0)
+                {
+                    try { onExited(code); } catch { }
+                    _exited.TrySetResult(code);
+                    try { Process?.Dispose(); } catch { }
+                }
+            });
+        }
+
+        /// <summary>助手退出：不再监视（核心继续运行），也不再发退出通知。</summary>
+        public void StopMonitoring() => _monitorCts.Cancel();
+
+        public async Task StopAsync(TimeSpan timeout)
+        {
+            if (HasExited)
+            {
+                return;
+            }
+            try
+            {
+                if (Process is { } proc)
+                {
+                    if (!proc.HasExited)
+                    {
+                        proc.Kill(entireProcessTree: true);
+                    }
+                }
+                else
+                {
+                    await CoreProcessInspector.KillAsync(Identity, timeout).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+            }
+            try
+            {
+                await _exited.Task.WaitAsync(timeout + TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+            }
+        }
     }
 }

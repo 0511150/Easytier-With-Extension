@@ -20,11 +20,41 @@ public sealed class UiSection
     [JsonPropertyName("compact")]
     public bool Compact { get; set; }
 
+    /// <summary>
+    /// 可选 <c>"split"</c> 左右分栏；<c>"header"</c> 为页面标题行（<see cref="UiFeatures.SectionHeader"/>）：不画卡片，
+    /// 大号标题 + 图标，<c>status</c> / <c>badge</c> 显示在标题行内（<c>column: "right"</c> 的靠右），其余控件排在标题行下方。
+    /// </summary>
     [JsonPropertyName("layout")]
     public string? Layout { get; set; }
 
+    /// <summary>标题左侧的图标（<see cref="UiIconNames"/>，<see cref="UiFeatures.SectionHeader"/>）。旧主程序忽略。</summary>
+    [JsonPropertyName("icon")]
+    public string? Icon { get; set; }
+
+    /// <summary>
+    /// 标题行里的控件（<see cref="UiFeatures.SectionHeader"/>）：<c>badge</c> / <c>status</c> 紧跟标题，
+    /// <c>button</c> / <c>icon_button</c> / <c>link</c> 靠右；宽度不足时靠右的部分换到标题下方。旧主程序忽略，插件应按能力选择布局。
+    /// </summary>
+    [JsonPropertyName("header_items")]
+    public List<UiItem>? HeaderItems { get; set; }
+
     [JsonPropertyName("items")]
     public List<UiItem> Items { get; set; } = [];
+
+    /// <summary>
+    /// 初始是否隐藏（<see cref="UiFeatures.Visibility"/>）。设置了该字段（true 或 false）的分组可以用
+    /// <c>ui.updateValues</c> 的 <c>"visible:&lt;id&gt;": bool</c>（<see cref="UiVisibility.Key"/>）显示 / 隐藏，宿主带 180ms 高度与透明度过渡。
+    /// 旧主程序忽略：插件应在旧主程序上只提交可见的分组（重新 <c>ui.setSchema</c>）。
+    /// </summary>
+    [JsonPropertyName("hidden")]
+    public bool? Hidden { get; set; }
+
+    /// <summary>
+    /// 占满页面剩余高度（<see cref="UiFeatures.SectionFill"/>，每页最多一个）：其他分组按内容高度排列，本分组取剩余高度（至少 280），
+    /// 最后一个控件（通常是 <c>table</c>）撑满分组；其中的 <c>table</c> 改为虚拟化滚动列表。旧主程序忽略。
+    /// </summary>
+    [JsonPropertyName("fill")]
+    public bool Fill { get; set; }
 }
 
 public sealed class UiItem
@@ -35,7 +65,8 @@ public sealed class UiItem
     /// <summary>
     /// Supported: switch, select, segmented, source_picker, input, number, status, button, table, chart, viewport,
     /// text, alert, badge, divider, progress, slider, checkbox, radio, checklist, textarea, password, link, image,
-    /// key_value, stats, button_group, card_list, screen_layout
+    /// key_value, stats, button_group, card_list, screen_layout,
+    /// icon_button / file_list / drop_zone / path（<see cref="UiFeatures"/> 声明后可用）
     /// </summary>
     [JsonPropertyName("type")]
     public string Type { get; set; } = "status";
@@ -101,6 +132,20 @@ public sealed class UiItem
     [JsonPropertyName("style")]
     public string? Style { get; set; }
 
+    /// <summary>
+    /// 图标（<see cref="UiIconNames"/>）：<c>button</c> 显示在文字前，<c>icon_button</c> 只显示图标，<c>drop_zone</c> / <c>path</c> 与页面标题行的 <c>status</c> 也可用。
+    /// 主程序 <c>ui_features</c> 含 <c>section_header</c> 时生效，旧主程序忽略；未知名称不显示图标。
+    /// </summary>
+    [JsonPropertyName("icon")]
+    public string? Icon { get; set; }
+
+    /// <summary>
+    /// <c>drop_zone</c> 的“⋯”菜单（<see cref="UiFeatures.DropZone"/>）：菜单项 <c>{ id, label, checked?, disabled?, items? }</c> 或 <c>{ separator: true }</c>，
+    /// 格式与 <c>screen_layout</c> 的 <c>menu</c> 相同；选中后回传 <c>action: "menu"</c>，value 为菜单项 id。
+    /// </summary>
+    [JsonPropertyName("menu")]
+    public JsonElement? Menu { get; set; }
+
     [JsonPropertyName("disabled")]
     public bool Disabled { get; set; }
 
@@ -115,6 +160,30 @@ public sealed class UiItem
 
     [JsonPropertyName("rows")]
     public List<Dictionary<string, JsonElement>>? Rows { get; set; }
+
+    /// <summary>初始是否隐藏（<see cref="UiFeatures.Visibility"/>），用 <c>"visible:&lt;key&gt;"</c> 切换，含义同 <see cref="UiSection.Hidden"/>。</summary>
+    [JsonPropertyName("hidden")]
+    public bool? Hidden { get; set; }
+
+    /// <summary><c>table</c> 每页行数（<see cref="UiFeatures.TablePaging"/>）：超过时底部显示翻页；在 <c>fill</c> 分组里改为虚拟化滚动、不分页。旧主程序忽略（显示全部行）。</summary>
+    [JsonPropertyName("page_size")]
+    public int? PageSize { get; set; }
+
+    /// <summary>
+    /// <c>table</c> 行可展开（<see cref="UiFeatures.TableRowDetail"/>）：点击行回传 <c>action: "toggle"</c> + <c>row_id</c>；
+    /// 行数据带 <c>detail: { items: [{ label, value }], note?, chart? }</c> 时在该行下方展开详情。旧主程序忽略。
+    /// </summary>
+    [JsonPropertyName("expandable")]
+    public bool Expandable { get; set; }
+}
+
+/// <summary><see cref="UiFeatures.Visibility"/> 的值键。</summary>
+public static class UiVisibility
+{
+    public const string Prefix = "visible:";
+
+    /// <summary>分组 id 或控件 key 对应的显示状态键，例如 <c>visible:console</c>。</summary>
+    public static string Key(string idOrKey) => Prefix + idOrKey;
 }
 
 /// <summary><see cref="UiItem.Style"/> 的取值。</summary>
@@ -128,6 +197,81 @@ public static class UiItemStyles
 
     /// <summary>红色（与 <c>danger: true</c> 相同）。</summary>
     public const string Danger = "danger";
+
+    /// <summary>描边按钮（透明底 + 边框，<c>file_list</c> 行按钮，<see cref="UiFeatures.FileList"/>）。</summary>
+    public const string Outline = "outline";
+
+    /// <summary>下划线文字链接（<c>path</c> 的操作，<see cref="UiFeatures.PathBar"/>）。</summary>
+    public const string Link = "link";
+}
+
+/// <summary>
+/// 声明式界面的内置图标名（<see cref="UiItem.Icon"/>、<see cref="UiSection.Icon"/>、<c>file_list</c> 行的 <c>icon</c>）。
+/// 未知名称不显示图标（<c>file_list</c> 行显示为 <see cref="File"/>）。
+/// </summary>
+public static class UiIconNames
+{
+    public const string Folder = "folder";
+    public const string File = "file";
+    public const string Document = "document";
+    public const string Archive = "archive";
+    public const string Image = "image";
+    public const string Video = "video";
+    public const string Audio = "audio";
+    public const string Code = "code";
+    public const string Download = "download";
+    public const string Upload = "upload";
+    public const string Refresh = "refresh";
+    public const string Plus = "plus";
+    public const string External = "external";
+    public const string More = "more";
+    public const string CheckCircle = "check_circle";
+    public const string Warning = "warning";
+    public const string FilePlus = "file_plus";
+    public const string Settings = "settings";
+    public const string Trash = "trash";
+    public const string Edit = "edit";
+    public const string Monitor = "monitor";
+}
+
+/// <summary>按文件名选择 <c>file_list</c> 行图标（<see cref="UiIconNames"/>），插件与宿主共用。</summary>
+public static class UiFileKinds
+{
+    private static readonly Dictionary<string, string> ByExtension = Build();
+
+    private static Dictionary<string, string> Build()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        void Add(string icon, params string[] exts)
+        {
+            foreach (var e in exts) map["." + e] = icon;
+        }
+        Add(UiIconNames.Archive, "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst", "cab", "iso");
+        Add(UiIconNames.Image, "png", "jpg", "jpeg", "gif", "bmp", "webp", "heic", "heif", "tif", "tiff", "svg", "ico", "psd", "raw");
+        Add(UiIconNames.Video, "mp4", "mkv", "mov", "avi", "wmv", "flv", "webm", "m4v");
+        Add(UiIconNames.Audio, "mp3", "wav", "flac", "aac", "ogg", "m4a", "wma", "opus");
+        Add(UiIconNames.Code, "c", "h", "cpp", "hpp", "cs", "java", "kt", "go", "rs", "py", "js", "ts", "tsx", "jsx", "json", "xml", "yaml", "yml", "toml", "html", "css", "sh", "ps1", "sql");
+        Add(UiIconNames.Document, "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "rtf", "odt", "ods", "odp", "csv", "epub", "pages", "numbers", "key");
+        return map;
+    }
+
+    /// <summary>按扩展名返回图标名：压缩包、图片、视频、音频、代码、文档，其余为 <see cref="UiIconNames.File"/>。</summary>
+    public static string ForFileName(string? fileName)
+    {
+        if (string.IsNullOrEmpty(fileName)) return UiIconNames.File;
+        string ext = System.IO.Path.GetExtension(fileName);
+        return ByExtension.TryGetValue(ext, out var icon) ? icon : UiIconNames.File;
+    }
+}
+
+/// <summary><c>file_list</c> 行状态文字的颜色（<c>status.tone</c>）。</summary>
+public static class UiTones
+{
+    public const string Muted = "muted";
+    public const string Accent = "accent";
+    public const string Success = "success";
+    public const string Warning = "warning";
+    public const string Error = "error";
 }
 
 /// <summary>
@@ -151,8 +295,56 @@ public static class UiFeatures
     /// </summary>
     public const string ScreenLayoutMenu = "screen_layout_menu";
 
+    /// <summary>
+    /// 卡片标题行扩展：<see cref="UiSection.Icon"/>、<see cref="UiSection.HeaderItems"/>（徽标、按钮、图标按钮）、<c>layout: "header"</c> 页面标题行，
+    /// 以及 <see cref="UiItem.Icon"/>（按钮图标）与 <c>icon_button</c> 控件。
+    /// </summary>
+    public const string SectionHeader = "section_header";
+
+    /// <summary>
+    /// <c>file_list</c> 文件列表：每行 <c>{ id, icon, title, subtitle?, status?, progress?, actions?, menu? }</c>，
+    /// 点击行按钮或菜单项回传 <c>action: &lt;id&gt;</c> + <c>row_id</c>。
+    /// </summary>
+    public const string FileList = "file_list";
+
+    /// <summary><c>drop_zone</c> 拖放区：点击回传 <c>pick</c>，从系统拖入文件回传 <c>drop</c>（value 为本地路径数组），“⋯”菜单回传 <c>menu</c>。</summary>
+    public const string DropZone = "drop_zone";
+
+    /// <summary><c>path</c> 路径行：图标 + 标签 + 路径（过长时中间省略），<c>row_actions</c> 为“更改”链接与靠右的操作，点击回传 action id，value 为路径。</summary>
+    public const string PathBar = "path_bar";
+
+    /// <summary>
+    /// 分组 / 控件的 <c>hidden</c> 与 <c>"visible:&lt;id&gt;"</c> 显示切换，展开与收起带 180ms 高度与透明度过渡（<see cref="UiVisibility"/>）。
+    /// </summary>
+    public const string Visibility = "visibility";
+
+    /// <summary>
+    /// 行操作带 <c>menu</c>（<see cref="UiRowAction.Menu"/>，<c>table</c> / <c>item_list</c>）：点击按钮在旁边弹出菜单，
+    /// 选中后回传 <c>action: &lt;操作 id&gt;</c> + <c>row_id</c> + <c>value: &lt;菜单项 id&gt;</c>。
+    /// </summary>
+    public const string RowActionMenu = "row_action_menu";
+
+    /// <summary><c>item_list</c> 紧凑列表：每行 <c>{ id, title, subtitle?, dot?, status? }</c> + 右侧行操作（<c>row_actions</c>，支持 <c>style</c> 与 <c>menu</c>）。</summary>
+    public const string ItemList = "item_list";
+
+    /// <summary><c>activity</c> 任务状态行：转圈或进度条 + 文字 + 说明 + 右侧按钮，value 为 <c>{ text, sub?, busy?, progress?, severity?, actions? }</c>。</summary>
+    public const string Activity = "activity";
+
+    /// <summary><c>metrics</c> 大号指标行：value 为 <c>{ title?, severity?, actions?, items: [{ label, value, unit?, tone? }], note? }</c>。</summary>
+    public const string Metrics = "metrics";
+
+    /// <summary><c>table</c> 的 <c>page_size</c> 分页。</summary>
+    public const string TablePaging = "table_paging";
+
+    /// <summary><c>table</c> 的 <c>expandable</c> 行展开详情。</summary>
+    public const string TableRowDetail = "table_row_detail";
+
+    /// <summary>分组 <c>fill</c> 占满页面剩余高度，其中的表格虚拟化滚动。</summary>
+    public const string SectionFill = "section_fill";
+
     /// <summary>本宿主支持的全部能力。</summary>
-    public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu];
+    public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
+        Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill];
 }
 
 public sealed class UiSelectOption
@@ -186,6 +378,22 @@ public sealed class UiRowAction
 
     [JsonPropertyName("when_equals")]
     public JsonElement? WhenEquals { get; set; }
+
+    /// <summary><c>path</c> 的操作样式（<see cref="UiItemStyles"/>）：<c>link</c> 为紧跟路径的下划线链接，其余靠右显示为文字按钮。表格 / 卡片列表忽略。</summary>
+    [JsonPropertyName("style")]
+    public string? Style { get; set; }
+
+    /// <summary><c>path</c> 的操作图标（<see cref="UiIconNames"/>）；<c>external</c> 显示在文字后，其余在文字前。</summary>
+    [JsonPropertyName("icon")]
+    public string? Icon { get; set; }
+
+    /// <summary>
+    /// 点击后弹出的菜单（<see cref="UiFeatures.RowActionMenu"/>，<c>table</c> / <c>item_list</c>），格式同 <c>screen_layout</c> 的 <c>menu</c>。
+    /// 行数据里的 <c>menus: { "&lt;操作 id&gt;": [...] }</c> 优先（可按行显示勾选状态）。选中后回传 <c>action: &lt;id&gt;</c>、<c>row_id</c> 与 <c>value: &lt;菜单项 id&gt;</c>；
+    /// 旧主程序忽略菜单、直接回传 <c>action</c>（没有 value），插件应退回到页面内的选择。
+    /// </summary>
+    [JsonPropertyName("menu")]
+    public JsonElement? Menu { get; set; }
 }
 
 public sealed class UiSourceCard

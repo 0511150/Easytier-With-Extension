@@ -21,6 +21,11 @@ public static class IpcMethods
     public const string UiPickFiles = "ui.pickFiles";
     /// <summary>由宿主弹出系统“选择文件夹”对话框，返回所选文件夹的本地路径（features 含 <c>pick_folder</c> 时可用，主程序 2.0.1 起）。</summary>
     public const string UiPickFolder = "ui.pickFolder";
+    /// <summary>
+    /// 由宿主用系统默认程序打开本地文件 / 文件夹，或在文件管理器中显示（features 含 <c>open_path</c> 时可用）。
+    /// 可执行文件、脚本、快捷方式等不会被直接打开，宿主改为在文件管理器中显示。
+    /// </summary>
+    public const string UiOpenPath = "ui.openPath";
 
     // Plugin -> Host Notifications
     /// <summary>shared_memory 模式：一帧已写入共享内存（主程序 2.0.0 起；通知，无需响应）。</summary>

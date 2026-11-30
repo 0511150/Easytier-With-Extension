@@ -94,6 +94,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         var appDataDir = options.DataRootDirectory ?? ClientConfigStore.GetDefaultAppDataRoot();
         _configStore = new ClientConfigStore(appDataDir, _baseDir);
         _updateFailureFile = Path.Combine(appDataDir, "config", ClientUpdateService.UpdateFailureFileName);
+        _firewall = new WindowsFirewall(appDataDir);
         _config = _configStore.Load();
         _pluginStates = _configStore.LoadPluginStates();
         _selectedNetworkId = _config.Networks[0].NetworkId;
@@ -172,7 +173,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         {
             var logs = exit.RecentLogs.Count > 0 ? "\n\n最近的日志：\n" + string.Join("\n", exit.RecentLogs) : string.Empty;
             await ShowMessageAsync("网络已断开",
-                $"网络“{exit.DisplayName}”的核心进程意外退出（退出码 {exit.ExitCode}），连接已断开。{logs}");
+                $"网络“{exit.DisplayName}”的核心进程意外退出（{exit.ExitCodeText}），连接已断开。{logs}");
         });
 
         _etManager.LogAppended += (netId, _) => Dispatcher.UIThread.Post(() =>
@@ -265,6 +266,10 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         }
 
         await SyncPersistentPrivilegeAtStartupAsync();
+        await PrepareFirewallAsync();
+
+        // 接管更新前（或崩溃前）的主程序留下、仍在运行的核心；失败不影响启动
+        var adoptNotes = await AdoptRunningCoresAtStartupAsync();
 
         _discovery.Start();
 
@@ -298,7 +303,8 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             }
         }
 
-        foreach (var net in _config.Networks.Where(n => n.AutoStart))
+        // 已接管的网络保持运行，不重启
+        foreach (var net in _config.Networks.Where(n => n.AutoStart && !_etManager.IsNetworkRunning(n.NetworkId)))
         {
             try { await _etManager.StartNetworkAsync(net, () => _config.Networks); }
             catch (Exception ex) { autoStartErrors.Add(ex is NetworkStartConflictException ? ex.Message : $"网络“{net.DisplayName}”没有启动：{ex.Message}"); }
@@ -321,6 +327,11 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         if (autoStartErrors.Count > 0)
         {
             await ShowMessageAsync("自动启动失败", string.Join("\n\n", autoStartErrors));
+        }
+
+        if (adoptNotes.Count > 0)
+        {
+            await ShowMessageAsync("接管运行中的核心", string.Join("\n\n", adoptNotes));
         }
     }
 
@@ -384,7 +395,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         if (e.CloseReason is WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown)
         {
             // 系统注销 / 关机（三个平台都是放行 ShutdownRequested 之后到这里）：不阻止；
-            // 核心与插件由子进程托管在进程退出时结束（与原版一致）
+            // 插件由子进程托管在进程退出时结束，核心在 OnLifetimeExit 里尽力停止（与原版一致）
             _isExitingForReal = true;
             return;
         }
@@ -482,8 +493,23 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     {
         if (!_servicesDisposed)
         {
-            // 未经正常退出流程（如系统注销）：至少结束托管的子进程
+            // 未经正常退出流程（如系统注销）：至少结束托管的子进程；核心以分离方式运行，不受子进程托管，
+            // 尽力停止（最多 3 秒，在线程池上执行以免等待界面线程）
+            try { Task.Run(() => _etManager.DisposeAsync().AsTask()).Wait(TimeSpan.FromSeconds(3)); } catch { }
             try { _guard.Dispose(); } catch { }
+        }
+    }
+
+    /// <summary>启动时接管仍在运行的核心（见 <see cref="EasyTierManager.AdoptRunningCoresAsync"/>）；返回需要提示用户的说明。</summary>
+    private async Task<IReadOnlyList<string>> AdoptRunningCoresAtStartupAsync()
+    {
+        try
+        {
+            return (await _etManager.AdoptRunningCoresAsync(() => _config.Networks)).Notes;
+        }
+        catch
+        {
+            return [];
         }
     }
 
@@ -585,6 +611,8 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
             triggerBtn.Content = "正在重启更新...";
             _isExitingForReal = true;
+            // 更新后重启：核心继续运行（新版主程序启动后接管），只结束插件与界面；新版主程序按原逻辑启动已启用的（更新后的）插件
+            _etManager.KeepCoresRunningOnDispose();
             await DisposeServicesAsync();
 
             try { File.Delete(_updateFailureFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
@@ -655,7 +683,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         Dispatcher.UIThread.Post(() => _viewportController.OnPluginStopped(pluginId));
     }
 
-    private static readonly string[] ShellFeatures = [HostFeatures.PickFiles, HostFeatures.PickFolder];
+    private static readonly string[] ShellFeatures = [HostFeatures.PickFiles, HostFeatures.PickFolder, HostFeatures.OpenPath];
 
     /// <summary>同一时间只允许一个插件请求的文件选择框（只在界面线程读写）。</summary>
     private bool _pluginPickerOpen;
@@ -691,6 +719,20 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             {
                 _pluginPickerOpen = false;
             }
+        });
+
+    /// <summary>
+    /// ui.openPath：与选择框相同，只在该插件页面正在显示时执行（用户刚在页面上点了“打开”）；
+    /// 可执行文件、脚本等由 <see cref="PlatformShell.OpenPath"/> 改为在文件管理器中显示。
+    /// </summary>
+    public Task<bool> OpenPathAsync(string pluginId, string menuId, string path, bool reveal) =>
+        Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (_activeRoute != $"plugin:{pluginId}:{menuId}")
+            {
+                throw new InvalidOperationException("请在插件页面上操作后再打开文件。");
+            }
+            return Task.Run(() => PlatformShell.OpenPath(path, reveal));
         });
 
     #endregion

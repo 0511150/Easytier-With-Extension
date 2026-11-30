@@ -82,7 +82,7 @@ public class EasyTierCliIntegrationTests
         var coreDir = ResolveCoreDirectory();
         using var guard = ChildProcessGuard.CreateForCurrentPlatform();
         // no_tun 不需要特权：任何平台都直接启动核心
-        await using var mgr = new EasyTierManager(Path.GetTempPath(), guard, coreDir, dataRoot, new LocalCoreProcessHost(coreDir, guard));
+        await using var mgr = new EasyTierManager(Path.GetTempPath(), guard, coreDir, dataRoot, new LocalCoreProcessHost(coreDir));
         Assert.True(mgr.IsCoreAvailable);
         Assert.Equal(LocalCoreProcessHost.DefaultDescription, mgr.CoreLaunchDescription);
 

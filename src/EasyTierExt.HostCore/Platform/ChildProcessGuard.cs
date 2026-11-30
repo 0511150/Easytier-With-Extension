@@ -4,7 +4,8 @@ using EasyTierExt.HostCore.Native;
 namespace EasyTierExt.HostCore.Platform;
 
 /// <summary>
-/// 托管主程序启动的子进程（easytier-core、插件）：主程序退出时一并结束它们。
+/// 托管主程序启动的子进程（插件、配置检查等短命进程）：主程序退出时一并结束它们。
+/// easytier-core 不在此列：核心以分离方式启动（见 Core.DetachedProcessLauncher），主程序退出后继续运行、由下次启动接管。
 /// Windows 用 Job Object；Linux / macOS 见 <see cref="UnixChildProcessGuard"/>。
 /// </summary>
 public interface IChildProcessGuard : IDisposable

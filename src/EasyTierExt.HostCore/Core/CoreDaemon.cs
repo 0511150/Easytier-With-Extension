@@ -166,7 +166,8 @@ public sealed class CoreDaemonOptions
 /// <summary>
 /// macOS 常驻特权助手（LaunchDaemon，root）：在固定的 root 专属目录监听 <c>&lt;uid&gt;.sock</c>，
 /// 只接受对端 uid 等于配置用户（或 root）的连接；每个连接由 <see cref="CoreHelperServer.ServeAsync"/> 提供与特权助手相同的
-/// core.start / core.stop / core.output / core.exited 服务，连接断开时结束该连接启动的全部核心。
+/// core.start / core.stop / core.kill / core.exited 服务。核心以分离方式运行：只有 helper.shutdown（主程序正常退出）结束该连接启动的核心，
+/// 连接断开、守护进程退出或重装都不影响已运行的核心。
 /// </summary>
 public sealed class CoreDaemon
 {
@@ -208,8 +209,6 @@ public sealed class CoreDaemon
             return ExitListenFailed;
         }
 
-        var ownsGuard = _options.ServerOptions.ChildProcessGuard is null;
-        var guard = _options.ServerOptions.ChildProcessGuard ?? ChildProcessGuard.CreateForCurrentPlatform();
         var connections = new List<Task>();
         using var gate = new SemaphoreSlim(Math.Max(1, _options.MaxConcurrentConnections));
         try
@@ -258,7 +257,7 @@ public sealed class CoreDaemon
                     continue;
                 }
 
-                var serverOptions = CreateServerOptions(guard);
+                var serverOptions = CreateServerOptions();
                 var task = Task.Run(async () =>
                 {
                     try
@@ -292,31 +291,28 @@ public sealed class CoreDaemon
             }
             try
             {
-                // ct 已取消时各连接会停止自己的核心
+                // 核心已分离运行：守护进程退出（重装、系统停止服务）不结束它们，下次连接时由主程序接管
                 await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             }
             catch
             {
             }
-            if (ownsGuard)
-            {
-                try { guard.Dispose(); } catch { }
-            }
         }
         return ExitOk;
     }
 
-    private CoreHelperServerOptions CreateServerOptions(IChildProcessGuard guard)
+    private CoreHelperServerOptions CreateServerOptions()
     {
         var t = _options.ServerOptions;
         return new CoreHelperServerOptions
         {
             CoreExePath = t.CoreExePath,
-            StartProcess = t.StartProcess,
+            CoreProcessName = t.CoreProcessName,
+            StartDetached = t.StartDetached,
             IsParentAlive = t.IsParentAlive,
             ParentCheckInterval = t.ParentCheckInterval,
             TargetRid = t.TargetRid,
-            ChildProcessGuard = guard,
+            CoreLogRoot = t.CoreLogRoot,
             HelloTimeout = t.HelloTimeout,
             PrivateDirectoryRoot = t.PrivateDirectoryRoot,
             DaemonVersion = _args.Version,

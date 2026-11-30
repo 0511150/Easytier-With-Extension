@@ -94,11 +94,13 @@ public static class MenuNamingValidator
                 return (false, $"菜单项 id '{menu.Id}' 重复。");
             }
 
+            // 2.0.3 起：标题只需非空（单菜单插件在侧栏显示插件名称，多菜单显示菜单标题）；
+            // 旧的“插件名 - 菜单名”形式仍然接受，但前缀后不能为空
             if (string.IsNullOrWhiteSpace(menu.Title) ||
-                !menu.Title.StartsWith(expectedPrefix, StringComparison.Ordinal) ||
-                string.IsNullOrWhiteSpace(menu.Title[expectedPrefix.Length..]))
+                (menu.Title.StartsWith(expectedPrefix, StringComparison.Ordinal) &&
+                 string.IsNullOrWhiteSpace(menu.Title[expectedPrefix.Length..])))
             {
-                return (false, $"菜单项 '{menu.Title}' 不符合强制命名规范，必须以 '{expectedPrefix}<菜单名>' 格式命名。");
+                return (false, $"菜单项 '{menu.Id}' 的标题不能为空。");
             }
         }
 

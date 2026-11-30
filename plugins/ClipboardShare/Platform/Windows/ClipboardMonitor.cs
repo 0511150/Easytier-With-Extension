@@ -42,10 +42,6 @@ public sealed class ClipboardMonitor : IDisposable
 
     private readonly uint _fmtPng = RegisterClipboardFormatW("PNG");
     private readonly uint _fmtMarker = RegisterClipboardFormatW("EasyTierExt.ClipboardShare");
-    private readonly uint _fmtExclude = RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing");
-    private readonly uint _fmtViewerIgnore = RegisterClipboardFormatW("Clipboard Viewer Ignore");
-    private readonly uint _fmtCanIncludeHistory = RegisterClipboardFormatW("CanIncludeInClipboardHistory");
-    private readonly uint _fmtCanUploadCloud = RegisterClipboardFormatW("CanUploadToCloudClipboard");
 
     public ClipboardMonitor()
     {
@@ -55,7 +51,7 @@ public sealed class ClipboardMonitor : IDisposable
     /// <summary>用户复制了新内容。在线程池上触发。</summary>
     public event Action<ClipboardContent>? Copied;
 
-    /// <summary>复制的内容不会同步（如文件、密码管理器标记为敏感的内容）。参数为原因。</summary>
+    /// <summary>复制的内容不会同步（如文件）。参数为原因。</summary>
     public event Action<string>? Skipped;
 
     public bool IsRunning => _hwnd != IntPtr.Zero;
@@ -87,7 +83,7 @@ public sealed class ClipboardMonitor : IDisposable
     });
 
     /// <summary>
-    /// 读取剪贴板当前的文字或图片（包括本插件写入的内容）；被来源程序标记为敏感、或没有可同步的格式时返回 null。
+    /// 读取剪贴板当前的文字或图片（包括本插件写入的内容）；没有可同步的格式时返回 null。
     /// </summary>
     public async Task<ClipboardContent?> ReadAsync()
     {
@@ -296,12 +292,6 @@ public sealed class ClipboardMonitor : IDisposable
     private (ClipboardContent? Content, string? Skipped) ReadOpenClipboard(bool includeOwn = false)
     {
         if (!includeOwn && IsAvailable(_fmtMarker)) return (null, null); // 本插件写入的内容
-        if (IsAvailable(_fmtExclude) || IsAvailable(_fmtViewerIgnore) ||
-            ReadDword(_fmtCanIncludeHistory) == 0 || ReadDword(_fmtCanUploadCloud) == 0)
-        {
-            return (null, "复制的内容被来源程序标记为敏感（如密码），未记录也未同步");
-        }
-
         if (IsClipboardFormatAvailable(CF_UNICODETEXT) && ReadBytes(CF_UNICODETEXT) is { } textBytes)
         {
             string text = Encoding.Unicode.GetString(textBytes);
@@ -325,13 +315,6 @@ public sealed class ClipboardMonitor : IDisposable
     }
 
     private bool IsAvailable(uint format) => format != 0 && IsClipboardFormatAvailable(format);
-
-    private uint? ReadDword(uint format)
-    {
-        if (!IsAvailable(format)) return null;
-        var bytes = ReadBytes(format);
-        return bytes is { Length: >= 4 } ? BitConverter.ToUInt32(bytes, 0) : null;
-    }
 
     private static byte[]? ReadBytes(uint format)
     {

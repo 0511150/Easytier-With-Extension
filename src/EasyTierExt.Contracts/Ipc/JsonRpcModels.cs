@@ -87,6 +87,35 @@ public static class HostFeatures
 
     /// <summary>支持 <c>ui.pickFolder</c>（宿主弹出“选择文件夹”对话框）。</summary>
     public const string PickFolder = "pick_folder";
+
+    /// <summary>支持 <c>ui.openPath</c>（宿主用默认程序打开文件 / 文件夹，或在文件管理器中显示）。</summary>
+    public const string OpenPath = "open_path";
+}
+
+/// <summary>插件 → 宿主请求 <c>ui.openPath</c>：用系统默认程序打开本地文件 / 文件夹，或在文件管理器中显示。</summary>
+public sealed class UiOpenPathParams
+{
+    /// <summary>路径的最大长度（字符）。</summary>
+    public const int MaxPathLength = 4096;
+
+    /// <summary>发起请求的菜单（必须是本插件清单声明的菜单，且该页面正在显示）。</summary>
+    [JsonPropertyName("menu_id")]
+    public string MenuId { get; set; } = string.Empty;
+
+    /// <summary>本地绝对路径（必须存在）。</summary>
+    [JsonPropertyName("path")]
+    public string Path { get; set; } = string.Empty;
+
+    /// <summary>true：在文件管理器中显示（选中该项）；false：用默认程序打开文件 / 打开文件夹。</summary>
+    [JsonPropertyName("reveal")]
+    public bool Reveal { get; set; }
+}
+
+public sealed class UiOpenPathResult
+{
+    /// <summary>实际做法：true 表示在文件管理器中显示（插件要求的，或文件属于可执行 / 脚本等不直接打开的类型）。</summary>
+    [JsonPropertyName("revealed")]
+    public bool Revealed { get; set; }
 }
 
 /// <summary>插件 → 宿主请求 <c>ui.pickFiles</c>：弹出系统“打开文件”对话框。</summary>

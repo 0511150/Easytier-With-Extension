@@ -134,9 +134,11 @@ public class ClientUpdateCrossPlatformTests
     {
         var script = ClientUpdateService.BuildUpdaterPowerShellScript(@"C:\Temp\stage", @"C:\Temp\stage\app", @"C:\Apps\EasyTier", 1);
         Assert.Contains("core\\WinDivert64.sys", script);
-        Assert.Contains("Remove-Item -LiteralPath (Join-Path $dst 'core\\WinDivert64.sys')", script);
-        // 删除放在复制之后
-        Assert.True(script.IndexOf("robocopy", StringComparison.Ordinal) < script.IndexOf("Remove-Item -LiteralPath (Join-Path $dst", StringComparison.Ordinal));
+        Assert.Contains("$oldDriver = Join-Path $dst 'core\\WinDivert64.sys'", script);
+        Assert.Contains("Remove-Item -LiteralPath $oldDriver", script);
+        // 删除放在复制之后；仍被占用（运行中的核心加载了驱动）时改名
+        Assert.True(script.IndexOf("& robocopy", StringComparison.Ordinal) < script.IndexOf("Remove-Item -LiteralPath $oldDriver", StringComparison.Ordinal));
+        Assert.Contains("Move-Aside $oldDriver", script);
     }
 
     [Fact]

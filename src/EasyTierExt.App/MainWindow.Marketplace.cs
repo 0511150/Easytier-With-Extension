@@ -623,6 +623,7 @@ public sealed partial class MainWindow
                     _pluginStates.Remove(pluginId);
                     _configStore.SavePluginStates(_pluginStates);
                     _marketplace.UninstallPlugin(pluginId);
+                    RemovePluginFromSidebar(pluginId);
                 }
                 catch (Exception ex)
                 {
