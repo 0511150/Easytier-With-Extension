@@ -22,7 +22,8 @@ public sealed partial class MainWindow
 
     private void RenderOverviewPage()
     {
-        var stack = new StackPanel { Spacing = 14 };
+        // 上面的网络卡片按内容高度排列，Peer 节点卡片占满剩余高度、行在卡片内滚动（表头与上面的内容不随之滚走）
+        var stack = new FillStackPanel { Spacing = 14 };
         var statuses = _etManager.GetNetworkStatuses(_config.Networks);
         UpdateStatusPill(statuses);
 
@@ -176,12 +177,30 @@ public sealed partial class MainWindow
 
         peerStack.Children.Add(CreatePeerRow("所属网络", "主机名", "虚拟 IP", "传输模式", "延迟 (RTT)", "丢包率", "NAT 类型", isHeader: true));
         _overviewPeerRowsPanel = new StackPanel();
-        peerStack.Children.Add(_overviewPeerRowsPanel);
+        peerStack.Children.Add(new ScrollViewer
+        {
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            Content = _overviewPeerRowsPanel
+        });
         RefreshOverviewPeersRows();
 
+        // 卡片内容改为表格行布局：标题、筛选栏、表头按内容高度，节点行占满其余高度
+        var peerGrid = new Grid { RowSpacing = peerStack.Spacing };
+        foreach (var child in peerStack.Children.ToList())
+        {
+            peerStack.Children.Remove(child);
+            peerGrid.RowDefinitions.Add(new RowDefinition(child is ScrollViewer ? new GridLength(1, GridUnitType.Star) : GridLength.Auto));
+            Grid.SetRow(child, peerGrid.RowDefinitions.Count - 1);
+            peerGrid.Children.Add(child);
+        }
+        peerCard.Child = peerGrid;
+
         stack.Children.Add(peerCard);
+        stack.FillChild = peerCard;
 
         _overviewScrollViewer = new ScrollViewer { Content = stack };
+        _overviewScrollViewer.SizeChanged += (_, e) => stack.ViewportHeight = e.NewSize.Height;
         ContentHost.Children.Clear();
         ContentHost.Children.Add(_overviewScrollViewer);
     }

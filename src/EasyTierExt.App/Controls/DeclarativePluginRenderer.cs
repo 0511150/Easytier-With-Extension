@@ -64,15 +64,23 @@ public sealed partial class DeclarativePluginRenderer
         _updaters.Clear();
         DropZones.Clear();
         BeginRender(cachedValues);
+        BeginOverlays();
 
         var rootGrid = new Grid { RowSpacing = 12 };
         // 有 fill 分组时为 FillStackPanel（DeclarativePluginRenderer.Motion.cs）
         var normalStack = CreatePageStack(schema);
         bool hasViewport = false;
         Control? viewportSectionElement = null;
+        var overlaySections = new List<(UiSection Section, Border Card)>();
 
         foreach (var section in schema.Sections)
         {
+            if (section.Overlay is not null && section.Items.All(i => i.Type != "viewport"))
+            {
+                // 浮层分组（DeclarativePluginRenderer.Overlay.cs）：不占页面位置，页面建好后弹出
+                overlaySections.Add((section, CreateSectionCard(pluginId, menuId, section, cachedValues, out _)));
+                continue;
+            }
             bool fill = section.Fill && section.Items.All(i => i.Type != "viewport");
             bool containsViewport = false;
             var card = fill
@@ -94,7 +102,7 @@ public sealed partial class DeclarativePluginRenderer
         if (!hasViewport)
         {
             _viewportController.HideAll();
-            return CreatePageScroller(normalStack);
+            return AttachOverlays(pluginId, menuId, CreatePageScroller(normalStack), normalStack, overlaySections);
         }
 
         rootGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
@@ -112,7 +120,7 @@ public sealed partial class DeclarativePluginRenderer
             rootGrid.Children.Add(viewportSectionElement);
         }
 
-        return rootGrid;
+        return AttachOverlays(pluginId, menuId, rootGrid, normalStack, overlaySections);
     }
 
     public void ApplyValues(Dictionary<string, JsonElement> values)
@@ -289,17 +297,28 @@ public sealed partial class DeclarativePluginRenderer
     }
 
     /// <summary>左右分栏：宽屏左右排列，窄屏上下堆叠；右栏 primary 按钮固定在底部。</summary>
-    private Control CreateSplitLayout(string pluginId, string menuId, UiSection section, Dictionary<string, JsonElement>? cachedValues)
+    /// <remarks>
+    /// <paramref name="fill"/>（分组 <c>fill</c>）：两列时占满分组高度，左栏最后一个控件取剩余高度（如选源卡片区内部滚动），
+    /// 右栏上部内容过高时滚动，primary 按钮始终可见。
+    /// </remarks>
+    private Control CreateSplitLayout(string pluginId, string menuId, UiSection section, Dictionary<string, JsonElement>? cachedValues, bool fill = false)
     {
-        var leftStack = new StackPanel { Spacing = 12 };
+        Panel leftStack = fill ? new Grid { RowSpacing = 12 } : new StackPanel { Spacing = 12 };
         var rightTopStack = new StackPanel { Spacing = 14 };
         var rightBottomStack = new StackPanel { Spacing = 8, Margin = new Thickness(0, 16, 0, 0) };
+        int lastLeft = section.Items.FindLastIndex(i => string.Equals(i.Column, "left", StringComparison.OrdinalIgnoreCase));
 
-        foreach (var item in section.Items)
+        for (int index = 0; index < section.Items.Count; index++)
         {
+            var item = section.Items[index];
             var el = CreateItem(pluginId, menuId, item, ResolveValue(item, cachedValues));
             if (string.Equals(item.Column, "left", StringComparison.OrdinalIgnoreCase))
             {
+                if (leftStack is Grid g)
+                {
+                    g.RowDefinitions.Add(new RowDefinition(index == lastLeft ? new GridLength(1, GridUnitType.Star) : GridLength.Auto));
+                    Grid.SetRow(el, g.RowDefinitions.Count - 1);
+                }
                 leftStack.Children.Add(el);
             }
             else if (item.Primary)
@@ -325,19 +344,26 @@ public sealed partial class DeclarativePluginRenderer
         var rightGrid = new Grid();
         rightGrid.RowDefinitions.Add(new RowDefinition(new GridLength(1, GridUnitType.Star)));
         rightGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-        Grid.SetRow(rightTopStack, 0);
+        Control rightTop = fill
+            ? new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = rightTopStack }
+            : rightTopStack;
+        Grid.SetRow(rightTop, 0);
         Grid.SetRow(rightBottomStack, 1);
-        rightGrid.Children.Add(rightTopStack);
+        rightGrid.Children.Add(rightTop);
         rightGrid.Children.Add(rightBottomStack);
 
-        return new ResponsiveSplit(leftPane, rightGrid);
+        return new ResponsiveSplit(leftPane, rightGrid) { FillHeight = fill };
     }
 
     // ---------------- 控件分发 ----------------
 
     /// <summary>设置了 <c>hidden</c> 的控件包一层可动画显示切换的容器（DeclarativePluginRenderer.Motion.cs）。</summary>
-    private Control CreateItem(string pluginId, string menuId, UiItem item, JsonElement? initial) =>
-        WrapItem(item, CreateItemCore(pluginId, menuId, item, initial));
+    private Control CreateItem(string pluginId, string menuId, UiItem item, JsonElement? initial)
+    {
+        var control = WrapItem(item, CreateItemCore(pluginId, menuId, item, initial));
+        RegisterAnchor(item.Key, control);
+        return control;
+    }
 
     private Control CreateItemCore(string pluginId, string menuId, UiItem item, JsonElement? initial) => item.Type switch
     {
@@ -900,6 +926,7 @@ public sealed partial class DeclarativePluginRenderer
         ApplyButtonTheme();
 
         btn.Click += async (_, _) => await RaiseAsync(pluginId, menuId, item.Key, "click", null);
+        RegisterAnchor(item.Key, btn);
         _updaters[item.Key] = v =>
         {
             if (v.ValueKind == JsonValueKind.String)
@@ -1310,7 +1337,9 @@ public sealed partial class DeclarativePluginRenderer
 
     private Control CreateSourcePicker(string pluginId, string menuId, UiItem item, JsonElement? initial)
     {
-        var root = new StackPanel { Spacing = 12 };
+        // 填充分组（fill）里：页签行固定，卡片区占满剩余高度并在内部滚动；否则卡片区最高 370
+        bool fillHeight = _fillDepth > 0;
+        Panel root = fillHeight ? new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 12 } : new StackPanel { Spacing = 12 };
 
         string activeTab = string.IsNullOrWhiteSpace(item.ActiveTab) ? "window" : item.ActiveTab!;
         string? selectedId = initial is { ValueKind: JsonValueKind.String } sel ? sel.GetString() : null;
@@ -1372,14 +1401,16 @@ public sealed partial class DeclarativePluginRenderer
 
         // 卡片每张至少 150px，列数随宽度自动调整
         var cardPanel = new UniformWrapPanel { MinItemWidth = 150, ColumnSpacing = 12, RowSpacing = 12 };
-        root.Children.Add(new ScrollViewer
+        var cardScroller = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            MaxHeight = 370,
-            MinHeight = 200,
+            MaxHeight = fillHeight ? double.PositiveInfinity : 370,
+            MinHeight = fillHeight ? 160 : 200,
             Content = cardPanel
-        });
+        };
+        Grid.SetRow(cardScroller, 1);
+        root.Children.Add(cardScroller);
 
         var cardVisuals = new List<(string Id, Border CardBorder, TextBlock TitleText)>();
 

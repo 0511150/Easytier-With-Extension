@@ -49,6 +49,8 @@ internal static partial class Program
     private static (string Text, long Until)? _notice;
     /// <summary>临时反馈（连接宿主后创建）：主程序支持时为顶栏通知，否则接在顶部状态行后面显示 8 秒。</summary>
     private static PluginNotifier? _notices;
+    /// <summary>系统支持 / 运行依赖的问题：弹出一次的浮层，不在页面上常驻。</summary>
+    private static readonly NoticeOverlay Issues = new();
     private static bool _hooksWanted;
 
     private static int _dirty;
@@ -58,7 +60,8 @@ internal static partial class Program
 
     private static readonly ConsentPrompt<PairRequestInfo> Consent = new(
         RebuildSchemaAsync,
-        () => _host!.NavigateToAsync(MainMenuId),
+        // 主程序支持全局浮层时请求直接弹在当前页面上，不跳转
+        () => _host!.HasUiFeature(UiFeatures.GlobalOverlay) ? Task.CompletedTask : _host.NavigateToAsync(MainMenuId),
         text => UpdateValuesAsync(new() { [ConsentPrompt<PairRequestInfo>.StatusKey] = text }),
         ConsentText,
         StateLock);
@@ -72,7 +75,7 @@ internal static partial class Program
         var launch = PluginLaunchArgs.Parse(args, "mouse-share");
         _store = new JsonFileStore(launch.DataDirectory, StateLock);
         LoadState();
-        DevicesPanel.SetExpanded(_peers.Count == 0);
+        DevicesPanel.SetExpanded(false); // 没有配对设备时设备表照常显示在页面中，“管理设备”只用于打开浮层
 
         _host = new PluginHost(launch, new PluginHostEvents
         {
@@ -135,7 +138,18 @@ internal static partial class Program
 
     private static async Task HandleUiActionAsync(EventUiActionParams ev)
     {
-        if (Consent.TryHandleAction(ev.Key)) return;
+        if (Consent.TryHandleAction(ev.Key, ev.Action)) return;
+        if (Issues.TryHandleAction(ev.Key, ev.Action))
+        {
+            await Quietly.RunAsync(RebuildSchemaAsync);
+            return;
+        }
+        // 设备浮层被点外面或 Esc 关闭（主程序 2.0.6 起）
+        if (ev.Key == "devices_section" && ev.Action == UiOverlay.DismissAction)
+        {
+            if (DevicesPanel.SetExpanded(false)) await Quietly.RunAsync(RebuildSchemaAsync);
+            return;
+        }
         if (DevicesPanel.TryHandleAction(ev.Key))
         {
             await Quietly.RunAsync(RebuildSchemaAsync);
@@ -697,7 +711,7 @@ internal static partial class Program
     {
         bool panel = MonitorPanel.Open && TrySelected(out _, out _);
         bool sizeMode = panel && TrySelected(out var e, out var m) && e.SettingFor(m.Id).Mode == MonitorSetting.ModeSize;
-        return $"{panel}|{sizeMode}|{DevicesPanel.Expanded}|{HostSupportsContext}";
+        return $"{panel}|{sizeMode}|{DevicesPanel.Expanded}|{_peers.Count > 0}|{HostSupportsContext}";
     }
 
     private static async Task AfterSelectionChangedAsync()
@@ -910,20 +924,20 @@ internal static partial class Program
 
         if (Consent.BuildSection("添加请求", statusLabel: "") is { } consent) sections.Add(consent);
 
-        // 缺少权限 / 依赖或系统不支持时在顶部提示（Windows 上没有这一节，页面与 1.0 一致）
+        // 缺少权限 / 依赖或系统不支持（Windows 上通常没有）：弹出为页面中央的浮层，用户关闭后本次运行不再显示（内容变化时再弹出），页面上不常驻
         var capability = _capability;
-        if (capability.Issues.Count > 0)
+        var platformItems = capability.Issues
+            .Select((issue, i) => new UiItem { Key = $"platform_issue_{i}", Type = "alert", Label = issue.Title, Severity = issue.Severity, Value = J(issue.Message) })
+            .ToList();
+        if (platformItems.Count > 0 && !string.IsNullOrWhiteSpace(capability.ActionLabel))
         {
-            var platformItems = capability.Issues
-                .Select((issue, i) => new UiItem { Key = $"platform_issue_{i}", Type = "alert", Label = issue.Title, Severity = issue.Severity, Value = J(issue.Message) })
-                .ToList();
-            if (!string.IsNullOrWhiteSpace(capability.ActionLabel))
-            {
-                platformItems.Add(new UiItem { Key = "btn_platform_fix", Type = "button", Label = capability.ActionLabel });
-            }
-            sections.Add(new UiSection { Id = "platform", Title = "系统支持", Items = platformItems });
+            platformItems.Add(new UiItem { Key = "btn_platform_fix", Type = "button", Label = capability.ActionLabel });
         }
-        if (BuildDependencySection() is { } deps) sections.Add(deps);
+        if (BuildDependencySection() is { } deps) platformItems.AddRange(deps.Items);
+        if (platformItems.Count > 0 && Issues.Show(new UiSection { Id = "platform", Title = "系统支持", Items = platformItems }) is { } issues)
+        {
+            sections.Add(issues);
+        }
 
         // 顶部一行状态；设备表默认收起（配对后长期使用，平时不需要），由“管理设备”展开
         sections.Add(new UiSection
@@ -935,16 +949,20 @@ internal static partial class Program
                 new UiItem { Key = "status", Type = "status", Value = J(BuildStatusText()) },
                 new UiItem { Key = "btn_identify", Type = "button", Label = "识别" },
                 new UiItem { Key = "btn_toggle", Type = "button", Label = _settings.Enabled ? "暂停共享" : "恢复共享" },
-                DevicesPanel.ToggleButton()
+                // 还没有配对设备时设备表是主要内容、常驻页面，不显示“管理设备”
+                .. _peers.Count > 0 ? [DevicesPanel.ToggleButton()] : Array.Empty<UiItem>()
             ]
         });
 
-        if (DevicesPanel.Expanded)
+        if (DevicesPanel.Expanded || _peers.Count == 0)
         {
             sections.Add(new UiSection
             {
                 Id = "devices_section",
                 Title = "设备",
+                // 主程序 2.0.6 起：已有配对设备时弹出为浮层（锚在“管理设备”下方），不推动显示器布局；
+                // 还没有配对时设备表是主要内容，留在页面中。旧主程序忽略，照常显示在页面中
+                Overlay = _peers.Count > 0 ? DevicesPanel.ToggleKey : null,
                 Items =
                 [
                     new UiItem

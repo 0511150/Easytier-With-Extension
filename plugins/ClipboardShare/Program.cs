@@ -62,14 +62,19 @@ internal static partial class Program
     private static string _activity = string.Empty;
     /// <summary>临时反馈（连接宿主后创建）：主程序支持时为顶栏通知（页面不再有“最近动态”），否则写入顶部的“最近动态”。</summary>
     private static PluginNotifier? _notices;
+    /// <summary>系统支持 / 运行依赖的问题：弹出一次的浮层，不在页面上常驻。</summary>
+    private static readonly NoticeOverlay Issues = new();
     private static readonly ConsentPrompt<PairRequestInfo> Consent = new(
         RebuildSchemaAsync,
-        () => _host!.NavigateToAsync(MenuId),
+        // 主程序支持全局浮层时请求直接弹在当前页面上，不跳转
+        () => _host!.HasUiFeature(UiFeatures.GlobalOverlay) ? Task.CompletedTask : _host.NavigateToAsync(MenuId),
         text => UpdateValuesAsync(new() { [ConsentPrompt<PairRequestInfo>.StatusKey] = text }),
         (r, left) => $"{r.Name}（{r.RemoteIp}）请求与你共享剪贴板：同意后双方复制的文字和图片会互相同步 · {left} 秒后自动拒绝",
         StateLock);
     private static string _lastHistoryJson = string.Empty;
     private static string _lastDevicesJson = string.Empty;
+    /// <summary>上次页面结构对应的“是否有共享设备”（-1 未知）。</summary>
+    private static int _lastPaired = -1;
     private static int _historyDirty;
     private static int _devicesDirty;
 
@@ -111,7 +116,7 @@ internal static partial class Program
         };
         _node.StateChanged += ScheduleDevicesRefresh;
         _node.CurrentClipboard = CurrentClipForSync;
-        DevicesPanel.SetExpanded(!_node.GetPeers().Any(p => p.Pairing is { Revoked: false }));
+        DevicesPanel.SetExpanded(false); // 没有共享设备时设备表照常显示在页面中，“管理设备”只用于打开浮层
         _node.ClipsReceived += e => _ = Quietly.RunAsync(() => OnClipsReceivedAsync(e));
         _node.SetSyncEnabled(_settings.SyncEnabled);
         ApplyBindings();
@@ -157,7 +162,18 @@ internal static partial class Program
 
     private static async Task HandleUiActionAsync(EventUiActionParams ev)
     {
-        if (Consent.TryHandleAction(ev.Key)) return;
+        if (Consent.TryHandleAction(ev.Key, ev.Action)) return;
+        if (Issues.TryHandleAction(ev.Key, ev.Action))
+        {
+            await RebuildSchemaAsync();
+            return;
+        }
+        // 浮层被点外面或 Esc 关闭（主程序 2.0.6 起）：收起对应区域
+        if (ev.Action == UiOverlay.DismissAction && ev.Key is "devices" or "settings")
+        {
+            if ((ev.Key == "devices" ? DevicesPanel : SettingsPanel).SetExpanded(false)) await Quietly.RunAsync(RebuildSchemaAsync);
+            return;
+        }
         if (DevicesPanel.TryHandleAction(ev.Key) || SettingsPanel.TryHandleAction(ev.Key))
         {
             await Quietly.RunAsync(RebuildSchemaAsync);
@@ -551,6 +567,9 @@ internal static partial class Program
     /// <summary>主程序支持 <c>ui.notify</c>：临时反馈改用顶栏通知，页面顶部不再显示“最近动态”。</summary>
     private static bool NotifyMode => _notices?.Enabled == true;
 
+    /// <summary>是否已与至少一台设备共享（未取消）。</summary>
+    private static bool HasActivePairs() => _node?.GetPeers().Any(p => p.Pairing is { Revoked: false }) == true;
+
     /// <summary>
     /// 临时反馈：主程序支持 <c>ui.notify</c> 时弹出顶栏通知（<paramref name="quiet"/> 的高频动态不弹出，历史列表里已能看到）；
     /// 否则降级写入顶部的“最近动态”。
@@ -582,6 +601,13 @@ internal static partial class Program
     {
         var node = _node;
         if (node is null) return;
+        // 有无共享设备决定设备表常驻页面还是由“管理设备”弹出浮层：变化时重建页面
+        bool paired = HasActivePairs();
+        if (Interlocked.Exchange(ref _lastPaired, paired ? 1 : 0) != (paired ? 1 : 0))
+        {
+            await Quietly.RunAsync(RebuildSchemaAsync);
+            return;
+        }
         await DevicesRefreshGate.WaitAsync();
         try
         {
@@ -761,17 +787,22 @@ internal static partial class Program
 
         if (Consent.BuildSection("共享请求") is { } consent) sections.Add(consent);
 
-        // 缺少剪贴板工具、桌面不允许后台读取剪贴板等问题（Windows 上没有这一节，页面与 1.0 一致）
+        // 缺少剪贴板工具、桌面不允许后台读取剪贴板、缺少运行依赖等问题（Windows 上通常没有）：
+        // 弹出为页面中央的浮层，用户关闭后本次运行不再显示（内容变化时再弹出），页面上不常驻
+        var platformItems = new List<UiItem>();
         if (_clipboard?.Capabilities is { HasAttention: true } caps)
         {
-            var platformItems = caps.GetAlerts()
-                .Select((alert, i) => new UiItem { Key = $"clipboard_issue_{i}", Type = "alert", Label = alert.Title, Severity = alert.Severity, Value = J(alert.Message) })
-                .ToList();
+            platformItems.AddRange(caps.GetAlerts()
+                .Select((alert, i) => new UiItem { Key = $"clipboard_issue_{i}", Type = "alert", Label = alert.Title, Severity = alert.Severity, Value = J(alert.Message) }));
             if (caps.CanRetry)
             {
                 platformItems.Add(new UiItem { Key = "btn_clipboard_retry", Type = "button", Label = "重新检测" });
             }
-            sections.Add(new UiSection { Id = "platform", Title = "系统支持", Items = platformItems });
+        }
+        AddDependencyItems(platformItems);
+        if (platformItems.Count > 0 && Issues.Show(new UiSection { Id = "platform", Title = "系统支持", Items = platformItems }) is { } issues)
+        {
+            sections.Add(issues);
         }
 
         // 顶部一行状态；共享设备表默认收起（配对后长期使用，平时不需要），由“管理设备”展开
@@ -784,17 +815,21 @@ internal static partial class Program
                 new UiItem { Key = "status", Type = "status", Value = J(string.Empty) },
                 // 旧主程序的“最近动态”；支持通知时临时反馈改为顶栏通知，这里不再占位
                 .. NotifyMode ? Array.Empty<UiItem>() : [new UiItem { Key = "activity", Type = "status", Value = J(string.Empty) }],
-                DevicesPanel.ToggleButton(),
+                // 还没有共享设备时设备表是主要内容、常驻页面，不显示“管理设备”（不让按钮改变页面布局）
+                .. HasActivePairs() ? [DevicesPanel.ToggleButton()] : Array.Empty<UiItem>(),
                 SettingsPanel.ToggleButton()
             ]
         });
 
-        if (DevicesPanel.Expanded)
+        Volatile.Write(ref _lastPaired, HasActivePairs() ? 1 : 0);
+        if (DevicesPanel.Expanded || !HasActivePairs())
         {
             sections.Add(new UiSection
             {
                 Id = "devices",
                 Title = "共享设备",
+                // 已有共享设备时弹出为浮层；还没有共享任何设备时设备表是主要内容，留在页面中
+                Overlay = HasActivePairs() ? DevicesPanel.ToggleKey : null,
                 Items =
                 [
                     new UiItem
@@ -851,21 +886,17 @@ internal static partial class Program
         };
         if (SettingsPanel.Expanded)
         {
-            sections.Add(new UiSection { Id = "settings", Title = "同步设置", Items = settingsItems });
+            // 主程序 2.0.6 起弹出为浮层（锚在“同步设置”按钮下方），不推动下面的剪贴板历史；旧主程序照常显示在页面中
+            sections.Add(new UiSection { Id = "settings", Title = "同步设置", Items = settingsItems, Overlay = SettingsPanel.ToggleKey });
         }
 
-        // 缺少运行依赖时单独显示（不随同步设置收起）
-        var dependencyItems = new List<UiItem>();
-        AddDependencyItems(dependencyItems);
-        if (dependencyItems.Count > 0)
-        {
-            sections.Add(new UiSection { Id = "dependencies", Title = "运行依赖", Items = dependencyItems });
-        }
 
         sections.Add(new UiSection
         {
             Id = "history",
             Title = "剪贴板历史",
+            // 主程序 2.0.6 起占满剩余高度、历史在卡片内滚动，上面的状态栏不随之滚走；旧主程序忽略
+            Fill = true,
             Items =
             [
                 new UiItem

@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -808,11 +809,29 @@ public sealed partial class MainWindow
             BorderBrush = MarketBrush(124, 92, 255),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(12),
-            IsVisible = false,
+            Padding = new Thickness(14),
+            Width = 440,
+            BoxShadow = new BoxShadows(new BoxShadow { OffsetY = 10, Blur = 32, Color = Color.FromArgb(150, 0, 0, 0) }),
             Child = editorStack
         };
-        rootPanel.Children.Add(editorCard);
+        // 编辑器弹出为覆盖在列表上方的浮层（锚在“+ 添加来源”或该来源的“编辑”按钮下方），不推动下面的来源列表
+        var editorPopup = new Popup
+        {
+            Child = new Border { Padding = new Thickness(12, 4, 12, 20), Child = editorCard },
+            IsLightDismissEnabled = true,
+            OverlayDismissEventPassThrough = false,
+            Placement = PlacementMode.BottomEdgeAlignedRight,
+            HorizontalOffset = 12,
+            PlacementTarget = addSourceBtn
+        };
+        thirdHeader.Children.Add(editorPopup);
+        void ShowEditor(Control anchor)
+        {
+            editorPopup.PlacementTarget = anchor;
+            editorPopup.IsOpen = true;
+            Dispatcher.UIThread.Post(() => editorNameBox.Focus(), DispatcherPriority.Loaded);
+        }
+        void HideEditor() => editorPopup.IsOpen = false;
 
         var thirdListPanel = new StackPanel { Spacing = 8 };
         rootPanel.Children.Add(thirdListPanel);
@@ -927,7 +946,7 @@ public sealed partial class MainWindow
                     editorNameBox.Text = src.Name;
                     editorUrlBox.Text = src.Url;
                     editorStatusText.IsVisible = false;
-                    editorCard.IsVisible = true;
+                    ShowEditor(editBtn);
                 };
                 var delBtn = new Button { Content = "移除" };
                 delBtn.Click += (_, _) =>
@@ -937,7 +956,7 @@ public sealed partial class MainWindow
                     if (editingSourceId == src.Id)
                     {
                         editingSourceId = null;
-                        editorCard.IsVisible = false;
+                        HideEditor();
                     }
                     RebuildThirdPartyCards();
                 };
@@ -1007,7 +1026,7 @@ public sealed partial class MainWindow
             editorSaveBtn.IsEnabled = true;
             if (validationError is null)
             {
-                editorCard.IsVisible = false;
+                HideEditor();
             }
             else
             {
@@ -1025,10 +1044,10 @@ public sealed partial class MainWindow
             editorNameBox.Text = string.Empty;
             editorUrlBox.Text = string.Empty;
             editorStatusText.IsVisible = false;
-            editorCard.IsVisible = true;
+            ShowEditor(addSourceBtn);
         };
 
-        editorCancelBtn.Click += (_, _) => editorCard.IsVisible = false;
+        editorCancelBtn.Click += (_, _) => HideEditor();
         editorSaveBtn.Click += async (_, _) => await SaveEditorAsync();
 
         // 编辑器内回车保存来源，而不是触发对话框的“完成”

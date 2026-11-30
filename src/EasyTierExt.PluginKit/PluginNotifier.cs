@@ -9,7 +9,7 @@ namespace EasyTierExt.PluginKit;
 /// _notices = new PluginNotifier(host, (text, severity) => SetLegacyActivity(text, severity));
 /// _notices.Show("已开始下载 项目资料.zip");
 /// </code>
-/// 持续性的问题（缺少依赖、系统不支持等需要用户处理的）不要用它，仍在页面上用 <c>alert</c> 分组说明。
+/// 页面上不要放永久的提示分组：持续性的问题（缺少依赖、系统不支持等）也在进入页面时用它提示一次，需要用户操作的用浮层分组（<c>overlay</c>）。
 /// </summary>
 public sealed class PluginNotifier
 {

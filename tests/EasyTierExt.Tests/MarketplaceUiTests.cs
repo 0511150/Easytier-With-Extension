@@ -251,12 +251,16 @@ public sealed class MarketplaceUiTests : IDisposable
             // 添加一个指向本地索引的第三方来源：校验后显示插件数量
             Buttons(dialog).Single(b => b.Content as string == "+ 添加来源").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
+            // 编辑器是覆盖在列表上方的浮层，不推动来源列表
+            var editor = dialog.GetLogicalDescendants().OfType<Avalonia.Controls.Primitives.Popup>().Single();
+            Assert.True(editor.IsOpen);
             var boxes = dialog.GetLogicalDescendants().OfType<TextBox>().ToList();
             boxes.Single(t => t.Watermark as string == "如：Community Store").Text = "社区商店";
             boxes.Single(t => t.Watermark as string == "https://vendor.github.io/store/registry.json").Text = RegistryPath;
             Buttons(dialog).Single(b => b.Content as string == "保存并校验").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await WaitUntilAsync(() => Texts(dialog).Contains("2 个插件"), "来源校验完成");
             Assert.Contains("社区商店", Texts(dialog));
+            Assert.False(editor.IsOpen);
 
             // 加速前缀格式错误：“完成”不关闭弹窗并提示
             var mirrorBox = boxes.Single(t => (t.Watermark as string ?? string.Empty).StartsWith("可选，如 https://ghfast.top/", StringComparison.Ordinal));

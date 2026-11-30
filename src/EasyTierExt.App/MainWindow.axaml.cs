@@ -89,8 +89,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             // 图标资源缺失不影响使用
         }
 
-        AppVersionSubText.Text = $"with Extension · v{ClientUpdateService.GetCurrentVersion()}";
-        UpdateBannerPill.PointerPressed += (_, _) => NavigateTo("core:quick");
+        InitializeUpdateLink();
 
         var appDataDir = options.DataRootDirectory ?? ClientConfigStore.GetDefaultAppDataRoot();
         _configStore = new ClientConfigStore(appDataDir, _baseDir);
@@ -560,7 +559,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     {
         if (_checkingUpdate) return;
         _checkingUpdate = true;
-        RefreshGlobalSettingsCard();
+        RefreshUpdateUi();
 
         try
         {
@@ -590,7 +589,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         finally
         {
             _checkingUpdate = false;
-            RefreshGlobalSettingsCard();
+            RefreshUpdateUi();
         }
     }
 
@@ -600,9 +599,14 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         _applyingUpdate = true;
         triggerBtn.IsEnabled = false;
         triggerBtn.Content = "准备下载...";
+        SetUpdateLinkProgress("准备下载");
 
         var progress = new Progress<double>(pct =>
-            Dispatcher.UIThread.Post(() => triggerBtn.Content = $"下载中 {(int)pct}%"));
+            Dispatcher.UIThread.Post(() =>
+            {
+                triggerBtn.Content = $"下载中 {(int)pct}%";
+                SetUpdateLinkProgress($"下载中 {(int)pct}%");
+            }));
 
         try
         {
@@ -627,6 +631,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             _applyingUpdate = false;
             triggerBtn.IsEnabled = true;
             triggerBtn.Content = $"更新至 v{_latestUpdate.LatestVersion} 并重启";
+            RefreshUpdateUi();
             await ShowMessageAsync("更新失败", ex.Message);
         }
     }
@@ -645,6 +650,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             {
                 RenderPluginPage(pluginId, menuId);
             }
+            UpdateGlobalSections(pluginId, menuId, schema);
         });
     }
 
@@ -656,6 +662,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             {
                 _activePluginRenderer.ApplyValues(values);
             }
+            ApplyGlobalValues(pluginId, menuId, values);
         });
     }
 
@@ -682,7 +689,11 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     public void OnPluginStopped(string pluginId)
     {
         // 插件停止 / 退出：关闭它的独立窗口（不再通知插件）；主程序退出时控制器已释放，调用为空操作
-        Dispatcher.UIThread.Post(() => _viewportController.OnPluginStopped(pluginId));
+        Dispatcher.UIThread.Post(() =>
+        {
+            _viewportController.OnPluginStopped(pluginId);
+            RemoveGlobalSections(pluginId);
+        });
     }
 
     private static readonly string[] ShellFeatures = [HostFeatures.PickFiles, HostFeatures.PickFolder, HostFeatures.OpenPath, HostFeatures.Notify];

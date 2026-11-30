@@ -323,16 +323,89 @@ public sealed class FileUiHeadlessTests
         {
             Layout(window);
             double Y(string text) => Descendants<TextBlock>(root).First(t => t.Text == text).TranslatePoint(default, root)!.Value.Y;
-            // 从上到下：标题行 → 分享设置 → 修改分享对象 → “文件”卡片（拖放区 + 分享和接收合在一起的列表）
-            Assert.True(Y("文件分享") < Y("分享设置"));
-            Assert.True(Y("分享设置") < Y("修改分享对象 · a.zip"));
-            Assert.True(Y("修改分享对象 · a.zip") < Y("文件"));
+            // 从上到下：标题行 → “文件”卡片（拖放区 + 分享和接收合在一起的列表）
+            Assert.True(Y("文件分享") < Y("文件"));
             Assert.True(Y("文件") < Y("将文件拖到这里，或点击选择文件"));
             Assert.DoesNotContain(Texts(root), t => t is "我分享的文件" or "接收文件");
-            Assert.Contains("分享 2 个文件", Texts(root));
+            // 分享设置、修改分享对象是浮层，不占页面位置
+            Assert.Equal(["edit", "settings"], renderer.Overlays.Keys.Order());
+            Assert.DoesNotContain("分享设置", Texts(root));
+            Assert.Contains("分享 2 个文件", Texts(renderer.Overlays["settings"].Child!));
+            Assert.Contains("修改分享对象 · a.zip", Texts(renderer.Overlays["edit"].Child!));
             // 设计稿去掉的三排：筛选行、“支持多文件分享”、底部说明
             Assert.DoesNotContain(Texts(root), t => t.Contains("支持多文件分享") || t.Contains("不会重复复制") || t.StartsWith("全部 "));
             AssertPanelsDoNotOverflow(root);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void OverlaySection_FloatsOverPage_AndDismissIsReported()
+    {
+        var actions = new List<EventUiActionParams>();
+        var (window, viewport, renderer) = Create(actions, 900);
+        using var _ = viewport;
+        UiPageSchema Page(bool withSettings)
+        {
+            var sections = new List<UiSection>
+            {
+                new()
+                {
+                    Id = "overview", Compact = true,
+                    Items = [new UiItem { Key = "status", Type = "status", Value = J("已共享 1 台") }, new UiItem { Key = "btn_settings", Type = "button", Label = "同步设置" }]
+                },
+                new() { Id = "history", Title = "剪贴板历史", Items = [new UiItem { Key = "h", Type = "text", Value = J("历史") }] }
+            };
+            if (withSettings)
+            {
+                sections.Insert(1, new UiSection
+                {
+                    Id = "settings", Title = "同步设置", Overlay = "btn_settings",
+                    Items = [new UiItem { Key = "sync_enabled", Type = "switch", Label = "同步剪贴板", Value = J(true) }]
+                });
+            }
+            return new UiPageSchema { Sections = sections };
+        }
+
+        // 没有浮层时“剪贴板历史”的位置
+        var root = renderer.Render(PluginId, MenuId, Page(false), null);
+        window.Content = root;
+        window.Show();
+        try
+        {
+            Layout(window);
+            double HistoryY(Visual r) => Descendants<TextBlock>(r).First(t => t.Text == "剪贴板历史").TranslatePoint(default, window)!.Value.Y;
+            double before = HistoryY(root);
+
+            // 浮层：不占页面位置（历史不下移），在“同步设置”按钮下方弹出
+            root = renderer.Render(PluginId, MenuId, Page(true), null);
+            window.Content = root;
+            Layout(window);
+            Assert.Equal(before, HistoryY(root), 1);
+            var popup = Assert.Single(renderer.Overlays).Value;
+            Assert.True(popup.IsOpen);
+            Assert.Equal(PlacementMode.BottomEdgeAlignedRight, popup.Placement);
+            Assert.Contains("同步设置", Texts(Assert.IsType<Button>(popup.PlacementTarget)));
+            Assert.Contains("同步剪贴板", Texts(popup.Child!));
+            Assert.DoesNotContain("同步剪贴板", Texts(root));
+
+            // 重新渲染时旧浮层静默关闭，不回传 dismiss
+            root = renderer.Render(PluginId, MenuId, Page(true), null);
+            window.Content = root;
+            Layout(window);
+            Assert.False(popup.IsOpen);
+            Assert.DoesNotContain(actions, a => a.Action == UiOverlay.DismissAction);
+
+            // 点外面 / Esc 关闭：回传 { key: 分组 id, action: dismiss }
+            var current = renderer.Overlays["settings"];
+            Assert.True(current.IsOpen);
+            current.IsOpen = false;
+            Layout(window);
+            var dismiss = Assert.Single(actions, a => a.Action == UiOverlay.DismissAction);
+            Assert.Equal("settings", dismiss.Key);
         }
         finally
         {

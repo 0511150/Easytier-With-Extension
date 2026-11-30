@@ -4,7 +4,7 @@ namespace EasyTierExt.PluginKit;
 
 /// <summary>
 /// 对端请求（配对、测速等）在插件页面上等待本机用户同意。同一时间只有一个待确认请求，其余直接拒绝。
-/// 流程：登记请求 → 重建页面（显示同意 / 拒绝按钮）并跳到插件页面 → 每秒刷新倒计时文字 →
+/// 流程：登记请求 → 重建页面（显示同意 / 拒绝按钮）并跳到插件页面（主程序支持全局浮层时不跳转，直接在当前页面弹出）→ 每秒刷新倒计时文字 →
 /// 用户点按钮（<see cref="Answer"/>）、请求方取消（如超时）或插件退出（<see cref="Cancel"/>）时结束 → 再次重建页面。
 /// 超时由请求方的 <see cref="CancellationToken"/> 负责，本类只显示剩余秒数。
 /// </summary>
@@ -78,19 +78,30 @@ public sealed class ConsentPrompt<TRequest> where TRequest : class
     public const string AcceptKey = "btn_accept";
     public const string RejectKey = "btn_reject";
 
+    /// <summary>确认区（浮层）的分组 id。</summary>
+    public const string SectionId = "consent";
+
     /// <summary>处理页面按钮：是同意 / 拒绝按钮时返回 true。</summary>
-    public bool TryHandleAction(string key)
+    public bool TryHandleAction(string key) => TryHandleAction(key, null);
+
+    /// <summary>
+    /// 处理页面按钮与浮层关闭：同意 / 拒绝按钮，或确认浮层被点外面 / Esc 关闭（主程序 2.0.6 起，视为拒绝，对方可重新发起）时返回 true。
+    /// </summary>
+    public bool TryHandleAction(string key, string? action)
     {
         switch (key)
         {
             case AcceptKey: Answer(true); return true;
             case RejectKey: Answer(false); return true;
+            case SectionId when action == UiOverlay.DismissAction: Answer(false); return true;
             default: return false;
         }
     }
 
     /// <summary>
-    /// 页面顶部的确认区（倒计时文字 + 同意 / 拒绝按钮）；没有待确认请求时为 null。
+    /// 确认区（倒计时文字 + 同意 / 拒绝按钮）；没有待确认请求时为 null。
+    /// 主程序 2.0.6 起为页面中央的浮层，不推动页面内容（点外面视为拒绝）；且为全局浮层（<see cref="UiSection.Global"/>），
+    /// 用户在其他页面时也弹出，插件不必跳转页面（showPage 在主程序支持 <see cref="UiFeatures.GlobalOverlay"/> 时应为空操作）。旧主程序显示在页面顶部。
     /// “同意”在左、绿色（<see cref="UiItemStyles.Success"/>，旧宿主忽略样式显示为普通按钮），“拒绝”在右、红色。
     /// </summary>
     public UiSection? BuildSection(string title, string statusLabel = "请求")
@@ -98,9 +109,11 @@ public sealed class ConsentPrompt<TRequest> where TRequest : class
         if (StatusText() is not { } text) return null;
         return new UiSection
         {
-            Id = "consent",
+            Id = SectionId,
             Title = title,
             Compact = true,
+            Overlay = string.Empty,
+            Global = true,
             Items =
             [
                 new UiItem { Key = StatusKey, Type = "status", Label = statusLabel, Value = UiValues.Json(text) },
