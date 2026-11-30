@@ -66,6 +66,25 @@ public static class UnixDependencyHints
 
     public static PlatformNotice H264ViewNotice { get; } = new(NoticeSeverity.Info, H264ViewTitle, H264ViewInfo);
 
+    /// <summary>没有 H.264 软件编码器时补充在编码器缺失说明之后（Linux / macOS 共用）。</summary>
+    public const string SoftwareEncoderHint = "安装带 libx264 的 ffmpeg 后可改用 H.264 软件编码。";
+
+    public const string SoftwareShareTitle = "将使用 H.264 软件编码共享";
+
+    /// <summary>没有可用的硬件编码器、只能用 libx264 / libopenh264 共享（Linux / macOS 共用）。</summary>
+    public const string SoftwareShareInfo =
+        "本机没有可用的 H.265 / H.264 硬件编码器，共享时使用 H.264 软件编码（CPU 占用较高）。";
+
+    public static PlatformNotice SoftwareShareNotice { get; } = new(NoticeSeverity.Info, SoftwareShareTitle, SoftwareShareInfo);
+
+    public const string SoftwareViewTitle = "将使用 H.264 软件解码观看";
+
+    /// <summary>没有可用的硬件解码、只能用 ffmpeg 软件解码 H.264 观看（Linux / macOS 共用）。</summary>
+    public const string SoftwareViewInfo =
+        "本机不支持 H.265 / H.264 硬件解码，观看时使用 H.264 软件解码（CPU 占用较高）。";
+
+    public static PlatformNotice SoftwareViewNotice { get; } = new(NoticeSeverity.Info, SoftwareViewTitle, SoftwareViewInfo);
+
     /// <summary>平台实现尚未完成时的统一提示。</summary>
     public static string NotImplemented(string platformName) => $"{platformName} 版屏幕共享正在适配中，暂不支持。";
 }

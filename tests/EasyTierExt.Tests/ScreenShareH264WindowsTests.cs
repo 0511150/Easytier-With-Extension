@@ -73,13 +73,58 @@ public class WindowsH264CapabilityTests(ITestOutputHelper output)
         Assert.Empty(caps.EncodeCodecs);
         Assert.Empty(caps.DecodeCodecs);
         Assert.True(caps.CanShareAudio && caps.CanBeControlled);
-        Assert.StartsWith(VideoEncoderPolicy.NoAnyHardwareEncoderMessage, caps.ScreenShareHint);
+        Assert.StartsWith(VideoEncoderPolicy.NoAnyEncoderMessage, caps.ScreenShareHint);
+        Assert.Contains("H.264 软件编码", caps.ScreenShareHint);
         Assert.Contains(WindowsMediaCapabilities.NoEncoderReason, caps.ScreenShareHint);
         Assert.Contains(WindowsMediaCapabilities.NoH264EncoderReason, caps.WindowShareHint);
-        Assert.StartsWith(WindowsMediaCapabilities.NoAnyHardwareDecoderMessage, caps.ViewHint);
+        Assert.StartsWith(WindowsMediaCapabilities.NoAnyDecoderMessage, caps.ViewHint);
+        Assert.Contains("硬件与软件均不可用", caps.ViewHint);
         Assert.Contains("HEVC 视频扩展", caps.ViewHint);
         Assert.Contains("H.264", caps.ViewHint);
         Assert.Empty(caps.Notices);
+        Assert.Empty(caps.SoftwareEncodeCodecs);
+        Assert.Empty(caps.SoftwareDecodeCodecs);
+    }
+
+    [Fact]
+    public void Build_OnlySoftwareH264_CanShareAndView_WithSoftwareNotices()
+    {
+        var caps = WindowsMediaCapabilities.Build(
+            HevcNoEnc, HevcNoDec,
+            MediaProbeResult.SoftwareOnly(WindowsMediaCapabilities.NoH264EncoderReason),
+            MediaProbeResult.SoftwareOnly(WindowsMediaCapabilities.NoH264ProfileReason));
+        Assert.True(caps.CanShare && caps.CanView);
+        Assert.Equal([VideoCodec.H264], caps.EncodeCodecs);
+        Assert.Equal([VideoCodec.H264], caps.DecodeCodecs);
+        Assert.Equal([VideoCodec.H264], caps.SoftwareEncodeCodecs);
+        Assert.Equal([VideoCodec.H264], caps.SoftwareDecodeCodecs);
+        Assert.Null(caps.ScreenShareHint);
+        Assert.Null(caps.ViewHint);
+        Assert.Equal(2, caps.Notices.Count);
+        Assert.Equal(WindowsMediaCapabilities.SoftwareShareNoticeTitle, caps.Notices[0].Title);
+        Assert.Contains("H.264 软件编码（CPU 占用较高）", caps.Notices[0].Message);
+        Assert.Equal(WindowsMediaCapabilities.SoftwareViewNoticeTitle, caps.Notices[1].Title);
+        Assert.Contains("H.264 软件解码", caps.Notices[1].Message);
+        Assert.All(caps.Notices, n => Assert.DoesNotContain('\n', n.Message));
+        Assert.Equal(
+            [
+                new Dictionary<string, string> { ["label"] = "共享", ["value"] = "仅支持 H.264 软件编码（CPU 占用较高）" },
+                new Dictionary<string, string> { ["label"] = "观看", ["value"] = "仅支持 H.264 软件解码" }
+            ],
+            ScreenShare.Streaming.ScreenShareUi.CapabilityEntries(caps));
+    }
+
+    [Fact]
+    public void Build_HardwareHevc_WithSoftwareH264_ListsBoth_WithoutNotices()
+    {
+        // H.265 硬件可用、H.264 只能软件：H.264 只在有观众不能解 H.265 时才会用到，不另加提示
+        var caps = WindowsMediaCapabilities.Build(Ok, Ok, MediaProbeResult.SoftwareOnly(null), MediaProbeResult.SoftwareOnly(null));
+        Assert.Equal([VideoCodec.Hevc, VideoCodec.H264], caps.EncodeCodecs);
+        Assert.Equal([VideoCodec.Hevc, VideoCodec.H264], caps.DecodeCodecs);
+        Assert.Equal([VideoCodec.H264], caps.SoftwareEncodeCodecs);
+        Assert.Equal([VideoCodec.H264], caps.SoftwareDecodeCodecs);
+        Assert.Empty(caps.Notices);
+        Assert.Empty(ScreenShare.Streaming.ScreenShareUi.CapabilityEntries(caps));
     }
 
     [Fact]
@@ -113,18 +158,19 @@ public class WindowsH264CapabilityTests(ITestOutputHelper output)
         output.WriteLine($"H.264 硬件编码：{(encoder.Supported ? string.Join("、", encoders) : encoder.Reason)}；H.264 硬件解码：{(decoder.Supported ? "可用" : decoder.Reason)}");
         if (encoders.Count == 0)
         {
-            Assert.False(encoder.Supported);
-            Assert.Equal(WindowsMediaCapabilities.NoH264EncoderReason, encoder.Reason);
+            // 没有硬件编码器：只能是软件回退（Software）或不可用
+            Assert.True(!encoder.Supported || encoder.Software);
+            Assert.StartsWith(WindowsMediaCapabilities.NoH264EncoderReason, encoder.Reason);
             Assert.Null(MfVideoEncoder.TryCreate(640, 360, 30, VideoBitrates.Default, static (_, _) => { }, VideoCodec.H264));
         }
-        if (!decoder.Supported)
+        if (decoder.Supported && decoder.Software || !decoder.Supported)
         {
-            Assert.Contains(decoder.Reason ?? string.Empty, new[]
+            Assert.Contains(new[]
             {
                 WindowsMediaCapabilities.NoVideoDeviceReason,
                 WindowsMediaCapabilities.NoH264ProfileReason,
                 WindowsMediaCapabilities.NoH264DecoderReason
-            });
+            }, r => (decoder.Reason ?? string.Empty).StartsWith(r, StringComparison.Ordinal));
         }
 
         var caps = new WindowsScreenSharePlatform().GetCapabilities();
@@ -135,19 +181,58 @@ public class WindowsH264CapabilityTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task H264Streamer_WithoutHardwareEncoder_FailsWithCodecSpecificHint()
+    public async Task HevcStreamer_WithoutHardwareEncoder_FailsWithCodecSpecificHint()
+    {
+        // H.265 没有软件回退：没有硬件编码器时直接失败
+        if (MfVideoEncoder.EnumerateHardwareEncoders(VideoCodec.Hevc).Count > 0)
+        {
+            output.WriteLine("跳过：本机有 H.265 硬件编码器");
+            return;
+        }
+        using var streamer = new WindowsVideoStreamer(
+            new VideoStreamOptions(new VideoCaptureTarget("fullscreen", 0, 0, "", "dxgi"), "original", 30, VideoCodec.Hevc));
+        var result = await streamer.RunAsync(new Host(), CancellationToken.None);
+        Assert.Equal(VideoStreamEndReason.Unavailable, result.Reason);
+        Assert.StartsWith(VideoEncoderPolicy.NoHardwareEncoderMessageFor(VideoCodec.Hevc), result.Message);
+        Assert.Null(streamer.CurrentEncoder);
+    }
+
+    [Fact]
+    public async Task H264Streamer_WithoutHardwareEncoder_FallsBackToSoftware()
     {
         if (MfVideoEncoder.EnumerateHardwareEncoders(VideoCodec.H264).Count > 0)
         {
             output.WriteLine("跳过：本机有 H.264 硬件编码器");
             return;
         }
+        if (!WindowsMediaCapabilities.ProbeH264SoftwareEncoder().Supported)
+        {
+            output.WriteLine("跳过：系统没有可用的 H.264 软件编码器");
+            return;
+        }
+        var host = new Host();
         using var streamer = new WindowsVideoStreamer(
-            new VideoStreamOptions(new VideoCaptureTarget("fullscreen", 0, 0, "", "dxgi"), "original", 30, VideoCodec.H264));
-        var result = await streamer.RunAsync(new Host(), CancellationToken.None);
-        Assert.Equal(VideoStreamEndReason.Unavailable, result.Reason);
-        Assert.StartsWith(VideoEncoderPolicy.NoHardwareEncoderMessageFor(VideoCodec.H264), result.Message);
-        Assert.Null(streamer.CurrentEncoder);
+            new VideoStreamOptions(new VideoCaptureTarget("fullscreen", 0, 0, "", "dxgi"), "original", 60, VideoCodec.H264));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var run = streamer.RunAsync(host, cts.Token);
+        // 采集需要桌面会话：建起编码器（或采集失败结束）为止
+        while (!run.IsCompleted && streamer.CurrentEncoder is null) await Task.Delay(20);
+        if (streamer.CurrentEncoder is not { } info)
+        {
+            var ended = await run;
+            output.WriteLine($"跳过：无法采集屏幕（{ended.Reason} {ended.Message}）");
+            Assert.DoesNotContain("硬件编码器", ended.Message ?? string.Empty);
+            return;
+        }
+        cts.Cancel();
+        Assert.Equal(VideoStreamEndReason.Stopped, (await run).Reason);
+
+        Assert.True(info.Software);
+        Assert.Equal(VideoCodec.H264, info.Codec);
+        Assert.Equal(VideoCodecs.SoftwareMaxFps, info.Fps); // 60fps 限到 30fps
+        Assert.True(info.Width <= VideoCodecs.SoftwareMaxWidth && info.Height <= VideoCodecs.SoftwareMaxHeight);
+        Assert.Equal("H.264 软件编码（CPU 占用较高）", info.Description);
+        output.WriteLine($"软件编码：{info.Width}x{info.Height}@{info.Fps}fps，收到 {host.Frames} 帧");
     }
 
     private sealed class Host : IVideoStreamHost
@@ -158,9 +243,9 @@ public class WindowsH264CapabilityTests(ITestOutputHelper output)
 
         public bool ConsumeBitrateChanged() => false;
 
-        public void OnEncodedFrame(byte[] annexB, long ptsUs)
-        {
-        }
+        public int Frames;
+
+        public void OnEncodedFrame(byte[] annexB, long ptsUs) => Interlocked.Increment(ref Frames);
 
         public void BroadcastVideoConfig(int width, int height, int fps)
         {
@@ -335,6 +420,170 @@ public class WindowsH264RoundTripTests(ITestOutputHelper output)
             {
                 ctx.Unmap(staging, 0);
             }
+        }
+
+        /// <summary>D3D11 硬件解码不应输出内存帧。</summary>
+        public void PresentNv12Frame(IntPtr data, int stride, int planeHeight, int width, int height) =>
+            throw new InvalidOperationException("硬件解码不应输出内存帧");
+    }
+}
+
+/// <summary>
+/// H.264 软件回退（2.0.3 起）：Microsoft H.264 软件编码器 → 软件解码（内存 NV12 帧）的真实往返，
+/// 以及软件模式的参数与能力。系统没有这两个 MFT（如 Windows N 版未装媒体功能包）时跳过。
+/// </summary>
+public class ScreenShareWindowsSoftwareH264Tests(ITestOutputHelper output)
+{
+    private const int W = 640;
+    private const int H = 360;
+    private const byte Y = 120;
+    private const byte U = 70;
+    private const byte V = 190;
+
+    [Fact]
+    public void SoftwareEncoder_ProducesH264WithSpsAndIdr_AndReportsSoftware()
+    {
+        var frames = EncodeSolidFrames(out var name, out var description, out bool software);
+        if (frames is null)
+        {
+            output.WriteLine("跳过：系统没有可用的 Microsoft H.264 软件编码器");
+            return;
+        }
+        Assert.True(software);
+        Assert.Equal(MfVideoEncoder.SoftwareEncoderName, name);
+        Assert.Equal("H.264 软件编码（CPU 占用较高）", description);
+        Assert.NotEmpty(frames);
+        Assert.True(VideoCodecs.StartsWithStartCode(frames[0]));
+        Assert.True(VideoCodecs.ContainsParameterSets(VideoCodec.H264, frames[0]), "首帧缺少 SPS");
+        Assert.True(VideoCodecs.ContainsKeyFrame(VideoCodec.H264, frames[0]), "首帧不是 IDR");
+        output.WriteLine($"H.264 软件编码输出 {frames.Count} 帧，首帧 {frames[0].Length} 字节");
+    }
+
+    [Fact]
+    public void SoftwareEncoder_ThenSoftwareDecoder_RoundTrip_PresentsMemoryFrames()
+    {
+        var frames = EncodeSolidFrames(out _, out _, out _);
+        if (frames is null)
+        {
+            output.WriteLine("跳过：系统没有可用的 Microsoft H.264 软件编码器");
+            return;
+        }
+        if (!MfVideoDecoder.ProbeSoftware(VideoCodec.H264))
+        {
+            output.WriteLine("跳过：系统没有可用的 Microsoft H.264 解码器");
+            return;
+        }
+
+        var sink = new MemorySink();
+        using (var decoder = MfVideoDecoder.CreateSoftware(W, H, VideoCodec.H264))
+        {
+            Assert.True(decoder.IsSoftware);
+            int presented = frames.Select((f, i) => decoder.Decode(f, i * 333_333L, sink)).Sum();
+            Assert.True(presented >= frames.Count - 1, $"H.264 软件解码只输出 {presented} / {frames.Count} 帧");
+            Assert.False(decoder.IsHardwareOutput);
+            output.WriteLine($"H.264 软件往返：编码 {frames.Count} 帧 → 解码 {presented} 帧（内存帧 {sink.Frames}，行距 {sink.Stride}，平面高 {sink.PlaneHeight}）");
+        }
+
+        Assert.Equal(0, sink.TextureFrames);
+        Assert.Equal((W, H), (sink.Width, sink.Height));
+        Assert.True(sink.Stride >= W);
+        Assert.True(sink.PlaneHeight >= H);
+        Assert.InRange(sink.CenterY, Y - 8, Y + 8);
+        Assert.InRange(sink.CenterU, U - 8, U + 8);
+        Assert.InRange(sink.CenterV, V - 8, V + 8);
+    }
+
+    [Fact]
+    public void SoftwareDecoder_OnlyForH264()
+    {
+        Assert.Throws<NotSupportedException>(() => MfVideoDecoder.CreateSoftware(W, H, VideoCodec.Hevc));
+        Assert.False(MfVideoDecoder.ProbeSoftware(VideoCodec.Hevc));
+    }
+
+    [Fact]
+    public void SoftwareProbes_MatchTheMachine_AndCapabilitiesMarkSoftware()
+    {
+        var encoder = WindowsMediaCapabilities.ProbeH264SoftwareEncoder();
+        var decoder = WindowsMediaCapabilities.ProbeH264SoftwareDecoder();
+        output.WriteLine($"H.264 软件编码：{(encoder.Supported ? "可用" : encoder.Reason)}；H.264 软件解码：{(decoder.Supported ? "可用" : decoder.Reason)}");
+
+        var h264Enc = WindowsMediaCapabilities.ProbeH264Encoder();
+        var h264Dec = WindowsMediaCapabilities.ProbeH264Decoder();
+        if (MfVideoEncoder.EnumerateHardwareEncoders(VideoCodec.H264).Count == 0)
+        {
+            // 没有硬件编码器：H.264 能否共享完全取决于软件编码器
+            Assert.Equal(encoder.Supported, h264Enc.Supported);
+            if (h264Enc.Supported) Assert.True(h264Enc.Software);
+        }
+        if (h264Dec.Supported && h264Dec.Software) Assert.True(decoder.Supported);
+        if (encoder.Supported) Assert.True(h264Enc.Supported);
+        if (decoder.Supported) Assert.True(h264Dec.Supported);
+
+        var caps = new WindowsScreenSharePlatform().GetCapabilities();
+        Assert.Equal(h264Enc.Supported && h264Enc.Software, caps.SoftwareEncodeCodecs.Contains(VideoCodec.H264));
+        Assert.Equal(h264Dec.Supported && h264Dec.Software, caps.SoftwareDecodeCodecs.Contains(VideoCodec.H264));
+        Assert.DoesNotContain(VideoCodec.Hevc, caps.SoftwareEncodeCodecs);
+        Assert.DoesNotContain(VideoCodec.Hevc, caps.SoftwareDecodeCodecs);
+    }
+
+    private static List<byte[]>? EncodeSolidFrames(out string? name, out string? description, out bool software)
+    {
+        var frames = new List<byte[]>();
+        using var encoder = MfVideoEncoder.TryCreateSoftware(W, H, 30, VideoBitrates.Default, (data, _) =>
+        {
+            lock (frames) frames.Add(data);
+        });
+        name = encoder?.Name;
+        description = encoder?.Description;
+        software = encoder?.IsSoftware == true;
+        if (encoder is null) return null;
+        Assert.Equal(VideoCodec.H264, encoder.Codec);
+        Assert.Equal(30, encoder.Fps);
+
+        Array.Fill(encoder.Nv12Buffer, Y, 0, encoder.Width * encoder.Height);
+        for (int i = encoder.Width * encoder.Height; i + 1 < encoder.Nv12Buffer.Length; i += 2)
+        {
+            encoder.Nv12Buffer[i] = U;
+            encoder.Nv12Buffer[i + 1] = V;
+        }
+        // 同步 MFT：每次 EncodeNv12 内即取走输出
+        encoder.RequestKeyFrame(force: true);
+        for (int i = 0; i < 15; i++)
+        {
+            encoder.EncodeNv12(i * 333_333L, 333_333L);
+        }
+        Assert.False(encoder.IsFaulted);
+        lock (frames) return [.. frames];
+    }
+
+    /// <summary>记录软件解码的内存帧（取画面中心的 Y / U / V）。</summary>
+    private sealed class MemorySink : IVideoFrameSink
+    {
+        public int Frames;
+        public int TextureFrames;
+        public int Width;
+        public int Height;
+        public int Stride;
+        public int PlaneHeight;
+        public byte CenterY;
+        public byte CenterU;
+        public byte CenterV;
+
+        public void PresentNv12Texture(IntPtr texture, uint subresource, int width, int height) => TextureFrames++;
+
+        public void PresentNv12Frame(IntPtr data, int stride, int planeHeight, int width, int height)
+        {
+            Frames++;
+            Width = width;
+            Height = height;
+            Stride = stride;
+            PlaneHeight = planeHeight;
+            int cx = width / 2 & ~1;
+            int cy = height / 2 & ~1;
+            CenterY = Marshal.ReadByte(data, cy * stride + cx);
+            int uv = stride * planeHeight + cy / 2 * stride + cx;
+            CenterU = Marshal.ReadByte(data, uv);
+            CenterV = Marshal.ReadByte(data, uv + 1);
         }
     }
 }

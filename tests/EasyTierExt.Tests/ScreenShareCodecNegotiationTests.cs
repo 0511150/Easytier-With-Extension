@@ -82,6 +82,76 @@ public class ScreenShareCodecNegotiationTests
 
         Assert.Contains("没有共同支持", VideoCodecNegotiation.RejectMessage(HevcOnly, H264Only, current: null));
         Assert.Contains("正在用 H.265 给其他观看者共享", VideoCodecNegotiation.RejectMessage(Both, H264Only, VideoCodec.Hevc));
+        // 拒绝说明不再限定“硬件”（H.264 可以是软件编解码）
+        Assert.DoesNotContain("硬件", VideoCodecNegotiation.RejectMessage(HevcOnly, H264Only, current: null));
+        Assert.Equal("双方没有共同支持的视频格式：共享端能编码 H.265，本机能解码 H.264。",
+            VideoCodecNegotiation.RejectMessage(HevcOnly, H264Only, current: null));
+    }
+
+    [Fact]
+    public void Choose_PrefersHardwareHevc_EvenWhenH264IsSoftware_AndFallsBackToSoftwareH264()
+    {
+        // 线路上不区分软硬件：H.265（只有硬件）始终优先；H.264 软件编码只在 H.265 用不上时才会被选中
+        Assert.Equal(VideoCodec.Hevc, VideoCodecNegotiation.Choose(Both, [Both, Both]));
+        Assert.Equal(VideoCodec.H264, VideoCodecNegotiation.Choose(Both, [Both, H264Only]));
+        Assert.Equal(VideoCodec.H264, VideoCodecNegotiation.Choose(H264Only, [Both]));
+        // 只能软件编码 H.264 的共享端遇到只认 H.265 的 2.0.0 观看端（decoders 缺失）：没有共同格式
+        Assert.Null(VideoCodecNegotiation.Choose(H264Only, [VideoCodecs.ParseWireList(null)]));
+    }
+
+    [Fact]
+    public void Notes_SayWhenSharerEncodesH264InSoftware()
+    {
+        string onlySoftware = VideoCodecNegotiation.Note(VideoCodec.H264, H264Only, [], softwareEncodable: H264Only)!;
+        Assert.Equal("共享端没有可用的 H.265 / H.264 硬件编码器，使用 H.264 软件编码（CPU 占用较高）。", onlySoftware);
+        Assert.DoesNotContain('\n', onlySoftware);
+
+        string forViewer = VideoCodecNegotiation.Note(VideoCodec.H264, Both, [new("甲", Both), new("乙", H264Only)], softwareEncodable: H264Only)!;
+        Assert.Equal("乙 不支持 H.265 硬件解码，整场改用 H.264 软件编码（CPU 占用较高）。", forViewer);
+
+        Assert.Equal("共享端的 H.265 硬件编码器无法使用，已改用 H.264 软件编码（CPU 占用较高）。",
+            VideoCodecNegotiation.Note(VideoCodec.H264, Both, [], encoderFailed: true, softwareEncodable: H264Only));
+
+        // H.264 有硬件编码器时措辞不变；H.265 时没有说明
+        Assert.Equal("共享端没有可用的 H.265 硬件编码器，使用 H.264（同码率下画质略低）。", VideoCodecNegotiation.Note(VideoCodec.H264, H264Only, []));
+        Assert.Null(VideoCodecNegotiation.Note(VideoCodec.Hevc, Both, [], softwareEncodable: H264Only));
+    }
+
+    [Fact]
+    public async Task Server_SoftwareOnlyH264_CodecNoteSaysSoftware()
+    {
+        await using var server = new ScreenShareServer(new ShareSettings { ShareAudio = false }, new StubScreenSharePlatform(), controlPort: 0)
+        {
+            EncodeCodecs = H264Only,
+            SoftwareEncodeCodecs = H264Only
+        };
+        server.Start(["127.0.0.1"]);
+        Assert.Equal(VideoCodec.H264, server.SessionCodec);
+        Assert.Contains("H.264 软件编码（CPU 占用较高）", server.CodecNote);
+
+        await using var a = await TestViewer.ConnectAsync(server, Hello("甲", "hevc", "h264"));
+        using var w = JsonDocument.Parse(await a.ReadAsync("welcome"));
+        Assert.Equal("h264", w.RootElement.GetProperty("codec").GetString());
+        Assert.Contains("软件编码", w.RootElement.GetProperty("codec_note").GetString());
+    }
+
+    [Fact]
+    public async Task Client_SoftwareH264Viewer_AdvertisesH264_AndLabelsSoftwareDecode()
+    {
+        await using var server = new ScreenShareServer(new ShareSettings { ShareAudio = false, CaptureSource = "fullscreen", TargetMonitorId = 1 },
+            new StubScreenSharePlatform(), controlPort: 0) { EncodeCodecs = Both };
+        server.Start(["127.0.0.1"]);
+
+        // 本机不能硬解任何格式，但能软件解码 H.264：仍声明 h264，共享端整场改用 H.264
+        var viewer = new CodecViewer(H264Only, softwareH264: true);
+        Assert.Equal(H264Only, ScreenShareClient.ProbeDecodable(viewer));
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer());
+        await client.ConnectAsync("127.0.0.1", server.BoundControlPort!.Value, "127.0.0.1", "peer");
+
+        Assert.Equal(VideoCodec.H264, client.StreamCodec);
+        Assert.True(await TestWait.UntilAsync(() => viewer.Decoded(VideoCodec.H264) >= 3, TimeSpan.FromSeconds(10)), "没有解出 H.264 帧");
+        Assert.True(await TestWait.UntilAsync(() => client.RemoteLabel.Contains("H.264 软件解码"), TimeSpan.FromSeconds(5)), client.RemoteLabel);
+        Assert.DoesNotContain("硬解", client.RemoteLabel.Split('\n')[0]);
     }
 
     // ---------------- 共享端 ----------------
@@ -253,12 +323,12 @@ public class ScreenShareCodecNegotiationTests
     }
 
     [Fact]
-    public async Task Client_SendsDecodersInHello_AndRefusesWithoutAnyHardwareDecoder()
+    public async Task Client_SendsDecodersInHello_AndRefusesWithoutAnyDecoder()
     {
         await using (var none = new ScreenShareClient(new CodecViewer([]), new NullAudioPlayer()))
         {
             var ex = await Assert.ThrowsAsync<ScreenShareConnectException>(() => none.ConnectAsync("127.0.0.1", 1, null, "x"));
-            Assert.Equal(ScreenShareProtocol.NoHardwareDecoderMessage, ex.Message);
+            Assert.Equal(ScreenShareProtocol.NoDecoderMessage, ex.Message);
         }
 
         string? hello = null;
@@ -316,7 +386,8 @@ public class ScreenShareCodecNegotiationTests
     }
 
     /// <summary>按格式分别计数的假观看端；解码器检查帧的 NAL 类型与格式一致。</summary>
-    private sealed class CodecViewer(IReadOnlyList<VideoCodec> decodable) : IVideoViewer
+    /// <param name="softwareH264">H.264 只能软件解码（不算硬件解码，但仍声明能解 H.264，解码器 IsSoftware）。</param>
+    private sealed class CodecViewer(IReadOnlyList<VideoCodec> decodable, bool softwareH264 = false) : IVideoViewer
     {
         private readonly int[] _decoded = new int[2];
 
@@ -349,17 +420,21 @@ public class ScreenShareCodecNegotiationTests
 
         public IVideoDecoder? CreateDecoder(int width, int height) => CreateDecoder(VideoCodec.Hevc, width, height);
 
-        public bool SupportsHardwareDecoding(VideoCodec codec) => decodable.Contains(codec);
+        public bool SupportsHardwareDecoding(VideoCodec codec) => decodable.Contains(codec) && !(softwareH264 && codec == VideoCodec.H264);
+
+        public bool SupportsDecoding(VideoCodec codec) => decodable.Contains(codec);
 
         public IVideoDecoder? CreateDecoder(VideoCodec codec, int width, int height) =>
-            decodable.Contains(codec) ? new Decoder(this, codec) : throw new InvalidOperationException($"不应创建 {codec} 解码器");
+            decodable.Contains(codec) ? new Decoder(this, codec, softwareH264 && codec == VideoCodec.H264) : throw new InvalidOperationException($"不应创建 {codec} 解码器");
 
         public void Dispose()
         {
         }
 
-        private sealed class Decoder(CodecViewer owner, VideoCodec codec) : IVideoDecoder
+        private sealed class Decoder(CodecViewer owner, VideoCodec codec, bool software) : IVideoDecoder
         {
+            public bool IsSoftware => software;
+
             public bool IsFaulted => false;
 
             public int Decode(byte[] annexB, long ptsHns)

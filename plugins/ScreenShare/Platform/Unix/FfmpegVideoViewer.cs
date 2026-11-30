@@ -4,8 +4,9 @@ using ScreenShare.Media;
 namespace ScreenShare.Platform.Unix;
 
 /// <summary>
-/// ffmpeg 的硬件解码方式（平台实现给出，Linux：VAAPI / CUDA；macOS：VideoToolbox），按格式分别给出。
-/// <see cref="Hevc"/> / <see cref="H264"/> 为 null 表示本机不能硬解该格式：观看端不连接（或请共享端改用另一种格式）并提示（没有软件解码）。
+/// ffmpeg 的解码方式（平台实现给出硬件解码，Linux：VAAPI / CUDA；macOS：VideoToolbox），按格式分别给出。
+/// <see cref="Hevc"/> / <see cref="H264"/> 为 null 表示本机不能解码该格式：观看端不连接（或请共享端改用另一种格式）并提示。
+/// H.264 没有硬件解码时由 <see cref="WithSoftwareH264"/> 补上软件解码（<see cref="FfmpegHardwareDecoder.Software"/>）；H.265 没有软件解码。
 /// </summary>
 public sealed record FfmpegDecoderOptions(FfmpegHardwareDecoder? Hevc, FfmpegHardwareDecoder? H264 = null)
 {
@@ -15,14 +16,25 @@ public sealed record FfmpegDecoderOptions(FfmpegHardwareDecoder? Hevc, FfmpegHar
     /// <summary>能硬解 H.265。</summary>
     public bool SupportsHardware => Hevc is not null;
 
-    /// <summary>该格式的硬件解码方式；不能硬解时为 null。</summary>
+    /// <summary>该格式的解码方式；不能解码时为 null。</summary>
     public FfmpegHardwareDecoder? For(VideoCodec codec) => codec == VideoCodec.H264 ? H264 : Hevc;
 
+    /// <summary>能解码（硬件或软件）。</summary>
     public bool Supports(VideoCodec codec) => For(codec) is not null;
+
+    /// <summary>能硬件解码。</summary>
+    public bool SupportsHardwareFor(VideoCodec codec) => For(codec) is { IsSoftware: false };
+
+    /// <summary>H.264 没有硬件解码、而 ffmpeg 有 h264 解码器时，补上软件解码；其余原样返回。</summary>
+    public FfmpegDecoderOptions WithSoftwareH264(FfmpegInfo ffmpeg) =>
+        H264 is null && ffmpeg.HasDecoder(FfmpegEncoderProfiles.DecoderName(VideoCodec.H264))
+            ? this with { H264 = FfmpegHardwareDecoder.Software }
+            : this;
 }
 
 /// <summary>
-/// shared_memory 模式的观看端：<see cref="SharedMemoryViewportPresenter"/> 呈现（含远端光标与双击）+ <see cref="FfmpegVideoDecoder"/> 硬件解码。
+/// shared_memory 模式的观看端：<see cref="SharedMemoryViewportPresenter"/> 呈现（含远端光标与双击）+ <see cref="FfmpegVideoDecoder"/> 硬件解码
+/// （H.264 硬件解码不可用时为软件解码）。
 /// 输出尺寸按码流等比缩到 <see cref="MaxOutputWidth"/> × <see cref="MaxOutputHeight"/> 以内，控制共享内存与拷贝开销。
 /// ffmpeg 与硬件解码方式在每次连接前（<see cref="SupportsHardwareDecoding"/>）重新获取：用户装好驱动 / ffmpeg 后不必重启插件。
 /// </summary>
@@ -101,13 +113,23 @@ public sealed class FfmpegVideoViewer : IVideoViewer, IViewportInputSink
     public bool SupportsHardwareDecoding(VideoCodec codec)
     {
         var (ffmpeg, options) = Refresh();
+        return ffmpeg is not null && options.SupportsHardwareFor(codec);
+    }
+
+    /// <summary>重新获取 ffmpeg 与解码方式；能硬解 <paramref name="codec"/>、或为 H.264 且 ffmpeg 能软件解码时返回 true。</summary>
+    public bool SupportsDecoding(VideoCodec codec)
+    {
+        var (ffmpeg, options) = Refresh();
         return ffmpeg is not null && options.Supports(codec);
     }
 
     /// <summary>创建 H.265 硬件解码器（强制硬件帧，没有软件回退）；不支持或 ffmpeg 无法启动时返回 null。</summary>
     public IVideoDecoder? CreateDecoder(int width, int height) => CreateDecoder(VideoCodec.Hevc, width, height);
 
-    /// <summary>创建 <paramref name="codec"/> 的硬件解码器（强制硬件帧，没有软件回退）；不支持或 ffmpeg 无法启动时返回 null。</summary>
+    /// <summary>
+    /// 创建 <paramref name="codec"/> 的解码器：能硬解时用硬件解码（强制硬件帧）；H.264 不能硬解时用软件解码。
+    /// 不支持或 ffmpeg 无法启动时返回 null。
+    /// </summary>
     public IVideoDecoder? CreateDecoder(VideoCodec codec, int width, int height)
     {
         FfmpegInfo? ffmpeg;
@@ -159,6 +181,8 @@ public sealed class FfmpegVideoViewer : IVideoViewer, IViewportInputSink
             {
                 options = FfmpegDecoderOptions.None;
             }
+            // 硬件解码优先：只有 H.264 硬解不可用时才补上软件解码
+            options = options.WithSoftwareH264(ffmpeg);
         }
 
         lock (_lock)

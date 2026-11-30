@@ -495,10 +495,10 @@ public class ScreenShareH264UnixTests
         Assert.False(lacks.CanView);
         Assert.Empty(lacks.EncodeCodecs);
         Assert.Empty(lacks.DecodeCodecs);
-        Assert.Equal(VideoEncoderPolicy.NoAnyHardwareEncoderMessage + LinuxHints.FfmpegNoAnyHardwareEncoder, lacks.ScreenShareHint);
+        Assert.Equal(VideoEncoderPolicy.NoAnyEncoderMessage + LinuxHints.FfmpegNoAnyHardwareEncoder + UnixDependencyHints.SoftwareEncoderHint, lacks.ScreenShareHint);
         Assert.Contains("H.265 / H.264", lacks.ScreenShareHint);
-        Assert.StartsWith(ScreenShareProtocol.NoHardwareDecoderMessage, lacks.ViewHint);
-        Assert.Contains("H.265 / H.264", ScreenShareProtocol.NoHardwareDecoderMessage);
+        Assert.StartsWith(ScreenShareProtocol.NoDecoderMessage, lacks.ViewHint);
+        Assert.Contains("H.265 / H.264", ScreenShareProtocol.NoDecoderMessage);
         Assert.DoesNotContain(LinuxHints.HardwareDriverNotice, lacks.Notices);
         AssertCodecListsConsistent(lacks);
 
@@ -511,17 +511,22 @@ public class ScreenShareH264UnixTests
             HasH264Decoder = true
         });
         Assert.False(failed.CanShare);
-        Assert.False(failed.CanView);
-        Assert.StartsWith(VideoEncoderPolicy.NoAnyHardwareEncoderMessage, failed.ScreenShareHint);
+        Assert.StartsWith(VideoEncoderPolicy.NoAnyEncoderMessage, failed.ScreenShareHint);
         Assert.Contains("均无法进行 H.265 编码", failed.ScreenShareHint);
         Assert.Contains(LinuxHints.HardwareDriverNotice, failed.Notices);
-        Assert.Contains("均无法解码 H.265", failed.ViewHint);
+        // 2.0.3 起：硬件解码都失败但 ffmpeg 有 h264 解码器，改用 H.264 软件解码观看
+        Assert.True(failed.CanView);
+        Assert.Null(failed.ViewHint);
+        Assert.Equal([VideoCodec.H264], failed.DecodeCodecs);
+        Assert.Equal([VideoCodec.H264], failed.SoftwareDecodeCodecs);
+        Assert.Contains(LinuxHints.SoftwareViewNotice, failed.Notices);
         AssertCodecListsConsistent(failed);
 
         // 只有 H.264 的 ffmpeg 组件、实测失败：原因按 H.264 说明
         var h264Failed = LinuxCapabilities.Build(LinuxBase() with { HasH264VaapiEncoder = true, HasH264Decoder = true });
         Assert.Contains("均无法进行 H.264 编码", h264Failed.ScreenShareHint);
-        Assert.Contains("均无法解码 H.264", h264Failed.ViewHint);
+        Assert.Null(h264Failed.ViewHint); // 有 h264 解码器：改用软件解码观看
+        Assert.Equal([VideoCodec.H264], h264Failed.SoftwareDecodeCodecs);
     }
 
     [Fact]
@@ -577,7 +582,7 @@ public class ScreenShareH264UnixTests
         Assert.Equal(new LinuxHardwareCodecProblem(LinuxHints.FfmpegNoHevcDecoder, false), LinuxHints.HardwareDecoderProblem(false, true, true, 1));
         Assert.StartsWith("已尝试 CUDA 硬件解码，均无法解码 H.264：", LinuxHints.HardwareDecoderProblem(true, true, true, 0, VideoCodec.H264).Reason);
 
-        Assert.Equal(VideoEncoderPolicy.NoAnyHardwareEncoderMessage + "原因", LinuxHints.EncoderMissingAny(new LinuxHardwareCodecProblem("原因", false)));
+        Assert.Equal(VideoEncoderPolicy.NoAnyEncoderMessage + "原因" + UnixDependencyHints.SoftwareEncoderHint, LinuxHints.EncoderMissingAny(new LinuxHardwareCodecProblem("原因", false)));
         Assert.Contains("H.264", LinuxHints.HardwareDriverAdvice);
         Assert.Contains("HEVC", LinuxHints.HardwareDriverAdvice);
     }
@@ -752,10 +757,10 @@ public class ScreenShareH264UnixTests
         Assert.False(lacks.CanView);
         Assert.Empty(lacks.EncodeCodecs);
         Assert.Empty(lacks.DecodeCodecs);
-        Assert.Equal(VideoEncoderPolicy.NoAnyHardwareEncoderMessage + MacHints.FfmpegNoAnyHardwareEncoder, lacks.ScreenShareHint);
+        Assert.Equal(VideoEncoderPolicy.NoAnyEncoderMessage + MacHints.FfmpegNoAnyHardwareEncoder + UnixDependencyHints.SoftwareEncoderHint, lacks.ScreenShareHint);
         Assert.Contains("hevc_videotoolbox / h264_videotoolbox", MacHints.FfmpegNoAnyHardwareEncoder);
         Assert.Contains(lacks.Notices, n => n.Title == MacHints.FfmpegNoAnyHardwareEncoderTitle);
-        Assert.StartsWith(ScreenShareProtocol.NoHardwareDecoderMessage, lacks.ViewHint);
+        Assert.StartsWith(ScreenShareProtocol.NoDecoderMessage, lacks.ViewHint);
         Assert.Contains(lacks.Notices, n => n.Title == MacHints.FfmpegNoHardwareDecodeTitle);
         AssertCodecListsConsistent(lacks, windowShare: false);
 
@@ -769,9 +774,11 @@ public class ScreenShareH264UnixTests
             HevcHardwareDecode = true,
             H264HardwareDecode = true
         });
-        Assert.Equal(VideoEncoderPolicy.NoAnyHardwareEncoderMessage + MacHints.HardwareEncodeUnsupported, failed.ScreenShareHint);
-        Assert.Equal(ScreenShareProtocol.NoHardwareDecoderMessage + MacHints.HardwareDecodeProbeFailed, failed.ViewHint);
-        Assert.Empty(failed.Notices);
+        Assert.Equal(VideoEncoderPolicy.NoAnyEncoderMessage + MacHints.HardwareEncodeUnsupported + UnixDependencyHints.SoftwareEncoderHint, failed.ScreenShareHint);
+        // 2.0.3 起：硬件试解码失败时改用 H.264 软件解码观看
+        Assert.Null(failed.ViewHint);
+        Assert.Equal([VideoCodec.H264], failed.SoftwareDecodeCodecs);
+        Assert.Equal([MacHints.SoftwareViewNotice], failed.Notices);
         AssertCodecListsConsistent(failed, windowShare: false);
 
         // 只有 H.264 组件、试编码 / 试解码失败：原因按 H.264 说明
@@ -781,9 +788,10 @@ public class ScreenShareH264UnixTests
             HasH264Decoder = true,
             H264HardwareDecode = true
         });
-        Assert.Equal(VideoEncoderPolicy.NoAnyHardwareEncoderMessage + MacHints.HardwareEncodeUnsupportedH264, h264Failed.ScreenShareHint);
-        // ffmpeg 缺 hevc 解码器而有 h264：说明 H.264 的问题（这里是试解码失败）
-        Assert.Equal(ScreenShareProtocol.NoHardwareDecoderMessage + MacHints.HardwareDecodeProbeFailedH264, h264Failed.ViewHint);
+        Assert.Equal(VideoEncoderPolicy.NoAnyEncoderMessage + MacHints.HardwareEncodeUnsupportedH264 + UnixDependencyHints.SoftwareEncoderHint, h264Failed.ScreenShareHint);
+        // 有 h264 解码器：硬件试解码失败时改用软件解码，仍可观看
+        Assert.True(h264Failed.CanView);
+        Assert.Equal([VideoCodec.H264], h264Failed.SoftwareDecodeCodecs);
     }
 
     [Fact]
@@ -806,7 +814,7 @@ public class ScreenShareH264UnixTests
         // H.265 文字不变
         Assert.Equal(MacHints.HardwareDecodeUnsupported, MacHints.HardwareDecoderProblem(true, true, false, true, false));
 
-        Assert.Equal(VideoEncoderPolicy.NoAnyHardwareEncoderMessage + "x", MacHints.EncoderMissingAny("x"));
+        Assert.Equal(VideoEncoderPolicy.NoAnyEncoderMessage + "x" + UnixDependencyHints.SoftwareEncoderHint, MacHints.EncoderMissingAny("x"));
         Assert.Equal(UnixDependencyHints.H264ShareNotice, MacHints.H264ShareNotice);
         Assert.Equal(UnixDependencyHints.H264ViewNotice, MacHints.H264ViewNotice);
     }

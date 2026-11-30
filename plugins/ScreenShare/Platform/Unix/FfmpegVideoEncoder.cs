@@ -40,7 +40,8 @@ public sealed class FfmpegVideoEncoder : IDisposable
         int height,
         Action<EncodedAccessUnit, long> onAccessUnit,
         TimeSpan? startupTimeout = null,
-        TimeSpan? stallTimeout = null)
+        TimeSpan? stallTimeout = null,
+        int fps = 0)
     {
         _ffmpegPath = ffmpegPath;
         _arguments = arguments;
@@ -51,6 +52,7 @@ public sealed class FfmpegVideoEncoder : IDisposable
         _startupTimeout = startupTimeout ?? TimeSpan.FromSeconds(10);
         _stallTimeout = stallTimeout ?? TimeSpan.FromSeconds(5);
         _splitter = new AnnexBAccessUnitSplitter(profile.Codec);
+        Fps = fps;
     }
 
     public FfmpegEncoderProfile Profile { get; }
@@ -59,7 +61,10 @@ public sealed class FfmpegVideoEncoder : IDisposable
 
     public int Height { get; }
 
-    public VideoEncoderInfo Info => new(Width, Height, Profile.Name, Profile.Codec);
+    /// <summary>编码帧率（启动参数里的值；0 为未知，按共享设置）。</summary>
+    public int Fps { get; }
+
+    public VideoEncoderInfo Info => new(Width, Height, Profile.Name, Profile.Codec, Profile.IsSoftware, Fps);
 
     public long FramesOutput => Interlocked.Read(ref _framesOutput);
 

@@ -686,12 +686,12 @@ public class ScreenShareMacTests(Xunit.Abstractions.ITestOutputHelper output)
     [Fact]
     public void MacCapabilities_SharingNeedsHevcHardwareEncoder()
     {
-        string noEncoderMessage = VideoEncoderPolicy.NoAnyHardwareEncoderMessage;
+        string noEncoderMessage = VideoEncoderPolicy.NoAnyEncoderMessage;
 
         // ffmpeg 没有 hevc_videotoolbox：不能共享，顶部提示重装 ffmpeg（仍可观看）
         var noEncoder = MacCapabilities.Build(ReadyMac() with { HasHevcVideoToolboxEncoder = false });
         Assert.False(noEncoder.CanShareScreen);
-        Assert.Equal(noEncoderMessage + MacHints.FfmpegNoAnyHardwareEncoder, noEncoder.ScreenShareHint);
+        Assert.Equal(noEncoderMessage + MacHints.FfmpegNoAnyHardwareEncoder + UnixDependencyHints.SoftwareEncoderHint, noEncoder.ScreenShareHint);
         Assert.Contains(noEncoder.Notices, n => n.Title == MacHints.FfmpegNoAnyHardwareEncoderTitle);
         Assert.False(noEncoder.CanBeControlled);
         Assert.True(noEncoder.CanView);
@@ -699,7 +699,7 @@ public class ScreenShareMacTests(Xunit.Abstractions.ITestOutputHelper output)
         // 有编码器但试编码失败（本机不支持 H.265 硬件编码）：不能共享，只在“本机能力”里说明，不加顶部提示
         var probeFailed = MacCapabilities.Build(ReadyMac() with { EncoderProbe = MacProbeState.Failed });
         Assert.False(probeFailed.CanShareScreen);
-        Assert.Equal(noEncoderMessage + MacHints.HardwareEncodeUnsupported, probeFailed.ScreenShareHint);
+        Assert.Equal(noEncoderMessage + MacHints.HardwareEncodeUnsupported + UnixDependencyHints.SoftwareEncoderHint, probeFailed.ScreenShareHint);
         Assert.Empty(probeFailed.Notices);
         Assert.True(probeFailed.CanView);
         var entries = ScreenShare.Streaming.ScreenShareUi.CapabilityEntries(probeFailed);
@@ -709,7 +709,7 @@ public class ScreenShareMacTests(Xunit.Abstractions.ITestOutputHelper output)
     [Fact]
     public void MacCapabilities_ViewingNeedsHevcHardwareDecode()
     {
-        string noDecoderMessage = ScreenShare.Streaming.ScreenShareProtocol.NoHardwareDecoderMessage;
+        string noDecoderMessage = ScreenShare.Streaming.ScreenShareProtocol.NoDecoderMessage;
 
         void AssertCannotView(MacCapabilityInputs inputs, string reason, bool ffmpegNotice)
         {

@@ -38,7 +38,7 @@ public static class ScreenShareUi
         var parts = new List<string>
         {
             "共享中",
-            encoder is { } e ? $"{e.Width}x{e.Height}@{fps}fps" : $"{runningNetworks} 个虚拟网络在线",
+            encoder is { } e ? $"{e.Width}x{e.Height}@{(e.Fps > 0 ? e.Fps : fps)}fps" : $"{runningNetworks} 个虚拟网络在线",
             VideoBitrates.Label(bitrateMbps),
             $"观众 {viewers} 人"
         };
@@ -51,7 +51,7 @@ public static class ScreenShareUi
 
     /// <summary>
     /// 设置页“本机能力”：只列出有问题的项（都正常时为空，页面不显示这一块），每项一行。
-    /// 不能共享 / 观看时取原因的第一句；只能用 H.264 时注明“仅 H.264”。
+    /// 不能共享 / 观看时取原因的第一句；只能用 H.264 时注明“仅 H.264”，只能软件编解码时注明“软件”。
     /// </summary>
     public static List<Dictionary<string, string>> CapabilityEntries(ScreenShareCapabilities caps)
     {
@@ -59,19 +59,23 @@ public static class ScreenShareUi
         var entries = new List<Dictionary<string, string>>();
         if (!caps.CanShare)
         {
-            entries.Add(Entry("共享", "无法共享：" + OneLine(caps.ScreenShareHint ?? caps.WindowShareHint ?? VideoEncoderPolicy.NoAnyHardwareEncoderMessage)));
+            entries.Add(Entry("共享", "无法共享：" + OneLine(caps.ScreenShareHint ?? caps.WindowShareHint ?? VideoEncoderPolicy.NoAnyEncoderMessage)));
         }
         else if (!caps.EncodeCodecs.Contains(VideoCodec.Hevc) && caps.EncodeCodecs.Contains(VideoCodec.H264))
         {
-            entries.Add(Entry("共享", "仅支持 H.264 硬件编码（画质略低）"));
+            entries.Add(Entry("共享", caps.SoftwareEncodeCodecs.Contains(VideoCodec.H264)
+                ? "仅支持 H.264 软件编码（CPU 占用较高）"
+                : "仅支持 H.264 硬件编码（画质略低）"));
         }
         if (!caps.CanView)
         {
-            entries.Add(Entry("观看", "无法观看：" + OneLine(caps.ViewHint ?? ScreenShareProtocol.NoHardwareDecoderMessage)));
+            entries.Add(Entry("观看", "无法观看：" + OneLine(caps.ViewHint ?? ScreenShareProtocol.NoDecoderMessage)));
         }
         else if (!caps.DecodeCodecs.Contains(VideoCodec.Hevc) && caps.DecodeCodecs.Contains(VideoCodec.H264))
         {
-            entries.Add(Entry("观看", "仅支持 H.264 硬件解码"));
+            entries.Add(Entry("观看", caps.SoftwareDecodeCodecs.Contains(VideoCodec.H264)
+                ? "仅支持 H.264 软件解码"
+                : "仅支持 H.264 硬件解码"));
         }
         return entries;
 

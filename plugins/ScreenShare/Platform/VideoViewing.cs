@@ -54,10 +54,13 @@ public interface IViewerPresenter : IDisposable
 }
 
 /// <summary>
-/// 一路 H.265 硬件解码器，由 <see cref="IVideoViewer.CreateDecoder"/> 创建，解出的画面直接交给所属的呈现面。
+/// 一路解码器（硬件优先，H.264 可为软件解码），由 <see cref="IVideoViewer.CreateDecoder"/> 创建，解出的画面直接交给所属的呈现面。
 /// </summary>
 public interface IVideoDecoder : IDisposable
 {
+    /// <summary>软件解码（CPU）：没有可用的 H.264 硬件解码时的回退。状态行据此显示“H.264 软件解码”。</summary>
+    bool IsSoftware => false;
+
     /// <summary>
     /// 解码器已不可用（如解码子进程退出、硬件帧下载失败、输入积压溢出）：观看端会丢弃它并重建（最多 3 次），仍失败则断开。
     /// 同步解码器（Windows）可以恒为 false：观看端另外按“连续多帧没有输出”判定故障。
@@ -91,7 +94,15 @@ public interface IVideoViewer : IViewerPresenter
     /// <summary>本机能否硬件解码 <paramref name="codec"/>（规则同 <see cref="SupportsHardwareDecoding()"/>）。实现应覆盖本成员；默认只支持 H.265。</summary>
     bool SupportsHardwareDecoding(VideoCodec codec) => codec == VideoCodec.Hevc && SupportsHardwareDecoding();
 
-    /// <summary>创建 <paramref name="codec"/> 的硬件解码器（规则同 <see cref="CreateDecoder(int, int)"/>）。实现应覆盖本成员；默认只支持 H.265。</summary>
+    /// <summary>
+    /// 本机能否解码 <paramref name="codec"/>（硬件，或 H.264 的软件回退）。观看端据此填写 hello 的 decoders。默认同 <see cref="SupportsHardwareDecoding(VideoCodec)"/>。
+    /// </summary>
+    bool SupportsDecoding(VideoCodec codec) => SupportsHardwareDecoding(codec);
+
+    /// <summary>
+    /// 创建 <paramref name="codec"/> 的解码器（规则同 <see cref="CreateDecoder(int, int)"/>）：硬件优先，H.264 硬件解码不可用时实现可返回软件解码器。
+    /// 实现应覆盖本成员；默认只支持 H.265。
+    /// </summary>
     IVideoDecoder? CreateDecoder(VideoCodec codec, int width, int height) => codec == VideoCodec.Hevc ? CreateDecoder(width, height) : null;
 }
 

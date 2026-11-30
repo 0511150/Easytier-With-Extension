@@ -98,6 +98,7 @@ public sealed class MacScreenSharePlatform : FfmpegScreenSharePlatform
         HasHevcDecoder = ffmpeg?.HasDecoder("hevc") == true,
         HasH264VideoToolboxEncoder = ffmpeg?.HasEncoder(FfmpegEncoderProfiles.H264VideoToolbox.Name) == true,
         HasH264Decoder = ffmpeg?.HasDecoder("h264") == true,
+        HasSoftwareH264Encoder = ffmpeg is not null && FfmpegEncoderProfiles.SoftwareH264Available(ffmpeg).Count > 0,
         HasVideoToolboxHwAccel = ffmpeg?.HasHwAccel("videotoolbox") == true,
         EncoderProbe = MacProbeState.Failed,
         DecoderProbe = MacProbeState.Failed,

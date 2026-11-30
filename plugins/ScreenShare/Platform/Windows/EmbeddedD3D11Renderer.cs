@@ -8,9 +8,10 @@ using Vortice.Mathematics;
 namespace ScreenShare.Platform.Windows;
 
 /// <summary>
-/// 观看端渲染窗口（hwnd 模式）：在宿主给的容器 HWND 里建子窗口（跨进程父子窗口），D3D11 交换链按比例居中显示硬件解码的 NV12 纹理。
+/// 观看端渲染窗口（hwnd 模式）：在宿主给的容器 HWND 里建子窗口（跨进程父子窗口），D3D11 交换链按比例居中显示硬件解码的 NV12 纹理
+/// （或 H.264 软件解码的内存 NV12 帧，见 <see cref="PresentNv12Frame"/>）。
 /// <list type="bullet">
-///   <item>线程：窗口与消息循环在专用 STA 线程上；解码器在网络线程上调用 <see cref="PresentNv12Texture"/>（设备开启多线程保护，绘制都在 _renderLock 内）。
+///   <item>线程：窗口与消息循环在专用 STA 线程上；解码器在网络线程上调用 <see cref="PresentNv12Texture"/> / <see cref="PresentNv12Frame"/>（设备开启多线程保护，绘制都在 _renderLock 内）。
 ///   光标、远控开关等来自其他线程的状态变化一律投递（PostMessage）到窗口线程处理。</item>
 ///   <item>远控输入：<see cref="ControlEnabled"/> 时把鼠标 / 键盘消息换算成远控消息（坐标相对画面，含黑边）。窗口类带 CS_DBLCLKS，
 ///   远控时第二次按下产生的 *BUTTONDBLCLK 当作普通按下发送；未远控时左键双击触发 <see cref="DoubleClicked"/>（切换独立窗口）。</item>
@@ -126,6 +127,9 @@ float4 PSCursor(VSOut i) : SV_TARGET {
     private ID3D11Texture2D? _nv12Tex;
     private ID3D11ShaderResourceView? _nv12SrvY;
     private ID3D11ShaderResourceView? _nv12SrvUV;
+    // 软件解码帧的 Y / UV 平面（PresentNv12Frame），与 _nv12Tex 二选一，SRV 同样放在 _nv12SrvY / _nv12SrvUV
+    private ID3D11Texture2D? _cpuYTex;
+    private ID3D11Texture2D? _cpuUVTex;
     // 叠加光标纹理（当前形状 + 显示尺寸）
     private ID3D11Texture2D? _cursorTex;
     private ID3D11ShaderResourceView? _cursorSrv;
@@ -342,7 +346,7 @@ float4 PSCursor(VSOut i) : SV_TARGET {
             height = Math.Min(height, (int)srcDesc.Height) & ~1;
             if (width <= 0 || height <= 0) return;
 
-            if (_nv12Tex is null || _videoW != width || _videoH != height)
+            if (_nv12Tex is null || _cpuYTex is not null || _videoW != width || _videoH != height)
             {
                 ReleaseVideoTexturesLocked();
                 sizeChanged = _videoW != width || _videoH != height;
@@ -376,6 +380,56 @@ float4 PSCursor(VSOut i) : SV_TARGET {
         }
     }
 
+    /// <summary>
+    /// 呈现软件解码出的内存 NV12 帧：Y、UV 两个平面分别上传到 R8 / R8G8 纹理（不依赖显卡的 NV12 纹理与视频支持），
+    /// 用与硬件解码相同的着色器绘制。<paramref name="data"/> 只在调用期间有效。
+    /// </summary>
+    public void PresentNv12Frame(IntPtr data, int stride, int planeHeight, int width, int height)
+    {
+        if (_disposed || data == IntPtr.Zero) return;
+        width &= ~1;
+        height &= ~1;
+        if (width <= 0 || height <= 0 || stride < width || planeHeight < height) return;
+        bool sizeChanged = false;
+        lock (_renderLock)
+        {
+            if (_disposed || _device is null || _context is null) return;
+            if (_cpuYTex is null || _videoW != width || _videoH != height)
+            {
+                ReleaseVideoTexturesLocked();
+                sizeChanged = _videoW != width || _videoH != height;
+                _videoW = width;
+                _videoH = height;
+                _cpuYTex = _device.CreateTexture2D(PlaneDescription(width, height, Format.R8_UNorm));
+                _cpuUVTex = _device.CreateTexture2D(PlaneDescription(width / 2, height / 2, Format.R8G8_UNorm));
+                _nv12SrvY = _device.CreateShaderResourceView(_cpuYTex);
+                _nv12SrvUV = _device.CreateShaderResourceView(_cpuUVTex);
+            }
+
+            // UV 平面紧接在 Y 平面（planeHeight 行，含对齐的填充行）之后，行距与 Y 相同
+            _context.UpdateSubresource(_cpuYTex, 0, null, data, (uint)stride, 0);
+            _context.UpdateSubresource(_cpuUVTex!, 0, null, data + stride * planeHeight, (uint)stride, 0);
+            _hasVideoFrame = true;
+            DrawFrameLocked();
+        }
+        if (sizeChanged)
+        {
+            PostCursorUpdate();
+        }
+
+        static Texture2DDescription PlaneDescription(int w, int h, Format format) => new()
+        {
+            Width = (uint)w,
+            Height = (uint)h,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = format,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.ShaderResource
+        };
+    }
+
     private void ReleaseVideoTexturesLocked()
     {
         _nv12SrvY?.Dispose();
@@ -384,6 +438,10 @@ float4 PSCursor(VSOut i) : SV_TARGET {
         _nv12SrvUV = null;
         _nv12Tex?.Dispose();
         _nv12Tex = null;
+        _cpuYTex?.Dispose();
+        _cpuYTex = null;
+        _cpuUVTex?.Dispose();
+        _cpuUVTex = null;
     }
 
     private void ReleaseCursorTextureLocked()

@@ -279,7 +279,7 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// 开始观看：确认宿主提供了可嵌入的画面、本机能硬解 H.265 后切到观看页并连接；任何一步失败都留在列表页并在顶部说明原因。
+    /// 开始观看：确认宿主提供了可嵌入的画面、本机能解码 H.265 / H.264 后切到观看页并连接；任何一步失败都留在列表页并在顶部说明原因。
     /// </summary>
     private static async Task StartWatchingAsync(ServicePeerInfo target, bool autoRequestControl)
     {
@@ -294,12 +294,12 @@ internal static partial class Program
             return;
         }
 
-        // H.265 首选、H.264 备用：两者都不能硬解时不连接
+        // H.265 首选、H.264 备用（H.264 可软件解码）：两者都不能解码时不连接
         var viewer = _viewer;
         var decodable = await Task.Run(() => ScreenShareClient.ProbeDecodable(viewer));
         if (decodable.Count == 0)
         {
-            _viewerNotice = ScreenShareProtocol.NoHardwareDecoderMessage;
+            _viewerNotice = ScreenShareProtocol.NoDecoderMessage;
             await RebuildMainSchemaAsync();
             return;
         }
@@ -335,11 +335,11 @@ internal static partial class Program
 
     /// <summary>
     /// 观看连接失败 / 断开的原因（一次性）：主程序支持 <c>ui.notify</c> 时弹出顶栏通知（精简为一行），页面不再插入“观看提示”；
-    /// 否则降级为列表页顶部的“观看提示”（再次观看时清除）。本机不支持硬件解码属于持续性问题，始终显示在页面上。
+    /// 否则降级为列表页顶部的“观看提示”（再次观看时清除）。本机不能解码属于持续性问题，始终显示在页面上。
     /// </summary>
     private static void SetViewerNotice(string message, string? legacyText = null)
     {
-        if (_notices?.Enabled == true && message != ScreenShareProtocol.NoHardwareDecoderMessage)
+        if (_notices?.Enabled == true && message != ScreenShareProtocol.NoDecoderMessage)
         {
             _viewerNotice = null;
             _notices.Show(ScreenShareNotices.Brief(message), UiNotifySeverities.Warning);
@@ -607,6 +607,7 @@ internal static partial class Program
             .Select(n => n.Ipv4)
             .ToList();
         _server.EncodeCodecs = _caps.EncodeCodecs;
+        _server.SoftwareEncodeCodecs = _caps.SoftwareEncodeCodecs;
         _server.Start(ips);
     }
 

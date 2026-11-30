@@ -7,7 +7,7 @@ namespace ScreenShare.Platform.Unix;
 /// 基于 ffmpeg 子进程的 H.265 / H.264 解码器：访问单元经写入线程送进标准输入（每帧后补一个访问单元分隔符，让 ffmpeg 立即输出这一帧，
 /// 不必等下一帧到达），标准输出读取固定尺寸的 BGRA 帧交给 <see cref="IBgraFrameSink"/>。
 /// 输入积压（ffmpeg 跟不上）或进程退出（含硬件帧下载失败）时 <see cref="IsFaulted"/> 变为 true，观看端会重建解码器并请求关键帧。
-/// 观看端只用 <see cref="CreateHardware"/>（强制硬件帧）；构造函数接受现成的命令行，供测试验证进程管线。
+/// 观看端只用 <see cref="CreateHardware"/>（强制硬件帧；H.264 硬件解码不可用时为软件解码）；构造函数接受现成的命令行，供测试验证进程管线。
 /// </summary>
 public sealed class FfmpegVideoDecoder : IVideoDecoder
 {
@@ -43,7 +43,7 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
         _readerThread.Start();
     }
 
-    /// <summary>H.265 / H.264 硬件解码器（强制硬件帧，见 <see cref="FfmpegArgs.BuildDecode"/>）；ffmpeg 无法启动时抛出。</summary>
+    /// <summary>H.265 / H.264 硬件解码器（强制硬件帧，见 <see cref="FfmpegArgs.BuildDecode"/>），或 <see cref="FfmpegHardwareDecoder.Software"/> 时的 H.264 软件解码器；ffmpeg 无法启动时抛出。</summary>
     public static FfmpegVideoDecoder CreateHardware(
         string ffmpegPath,
         FfmpegHardwareDecoder hardware,
@@ -54,11 +54,17 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
     {
         int w = Math.Max(2, outputWidth);
         int h = Math.Max(2, outputHeight);
-        return new FfmpegVideoDecoder(ffmpegPath, FfmpegArgs.BuildDecode(w, h, hardware, ffmpegVersion, codec), w, h, sink, codec);
+        return new FfmpegVideoDecoder(ffmpegPath, FfmpegArgs.BuildDecode(w, h, hardware, ffmpegVersion, codec), w, h, sink, codec)
+        {
+            IsSoftware = hardware.IsSoftware
+        };
     }
 
     /// <summary>已输出的帧数。</summary>
     public long FramesPresented => Interlocked.Read(ref _framesPresented);
+
+    /// <summary>H.264 软件解码（<see cref="FfmpegHardwareDecoder.Software"/>，不加硬件加速）。</summary>
+    public bool IsSoftware { get; init; }
 
     public bool IsFaulted => !_disposed && (_faulted || _process.HasExited);
 
