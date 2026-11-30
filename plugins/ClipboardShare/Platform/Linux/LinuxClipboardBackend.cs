@@ -229,12 +229,27 @@ public sealed class LinuxClipboardBackend : PollingClipboardBackend
 
         var observation = _tracker.Observe(state.Key, state.ImageSize, Environment.TickCount64);
         if (observation != ClipboardObservation.New) return;
-        if (state.Content is { } content) RaiseCopied(content);
+        if (state.Content is { } content)
+        {
+            // 类型列表与内容是两次调用读的：用户恰好在中间复制了别的东西（如文件管理器复制文件，附带路径文字）时，
+            // 读到的内容和类型列表对不上。交出新内容前再核对一次类型列表，变了就丢弃这次结果、立即重新检查。
+            if (state.TypesKey is { } before && LinuxClipboardFormats.TypesKey(ListTypes()) != before)
+            {
+                _tracker.InvalidateContent();
+                RequestPoll(0);
+                return;
+            }
+            RaiseCopied(content);
+        }
         else if (state.SkipReason is { } reason) RaiseSkipped(reason);
     }
 
     /// <summary>一次检查的结果：内容键，以及要交出的内容或不同步的原因。</summary>
-    private sealed record ClipboardState(string Key, ClipboardContent? Content, string? SkipReason, (int Width, int Height)? ImageSize = null);
+    private sealed record ClipboardState(string Key, ClipboardContent? Content, string? SkipReason, (int Width, int Height)? ImageSize = null)
+    {
+        /// <summary>读取内容前的类型列表（xsel 没有类型列表时为 null）。</summary>
+        public string? TypesKey { get; init; }
+    }
 
     /// <summary>读取剪贴板状态；类型与时间戳都没变、不需要重新读取内容时返回 null。</summary>
     private ClipboardState? ReadState(bool force)
@@ -293,7 +308,7 @@ public sealed class LinuxClipboardBackend : PollingClipboardBackend
             return null;
         }
         _failedReads = 0;
-        return isImage ? ImageState(result.Output, typesKey, token) : TextState(result.Output, choice.Latin1, typesKey, token);
+        return (isImage ? ImageState(result.Output, typesKey, token) : TextState(result.Output, choice.Latin1, typesKey, token)) with { TypesKey = typesKey };
     }
 
     private ClipboardState ReadXselState()
