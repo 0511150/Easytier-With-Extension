@@ -263,6 +263,9 @@ internal sealed class ResponsiveSplit : Panel
     public double RightRatio { get; set; } = 1.0;
     public double Spacing { get; set; } = 20;
 
+    /// <summary>两列时按可用高度测量两栏（填充分组里占满高度，栏内自行滚动）；高度不限时同普通布局。</summary>
+    public bool FillHeight { get; set; }
+
     private bool _twoColumns;
     private double _leftWidth;
 
@@ -285,9 +288,11 @@ internal sealed class ResponsiveSplit : Panel
         {
             _leftWidth = (w - Spacing) * LeftRatio / (LeftRatio + RightRatio);
             double rightWidth = w - Spacing - _leftWidth;
-            left.Measure(new Size(_leftWidth, double.PositiveInfinity));
-            right.Measure(new Size(rightWidth, double.PositiveInfinity));
-            return new Size(w, Math.Max(left.DesiredSize.Height, right.DesiredSize.Height));
+            bool fixedHeight = FillHeight && !double.IsInfinity(availableSize.Height);
+            double h = fixedHeight ? availableSize.Height : double.PositiveInfinity;
+            left.Measure(new Size(_leftWidth, h));
+            right.Measure(new Size(rightWidth, h));
+            return new Size(w, fixedHeight ? h : Math.Max(left.DesiredSize.Height, right.DesiredSize.Height));
         }
 
         left.Measure(new Size(w, double.PositiveInfinity));

@@ -1,7 +1,7 @@
 {
   "id": "mouse-share",
   "name": "共享鼠标",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "author": "EasyTier Extension",
   "description": "用一套键盘鼠标控制虚拟局域网内的多台电脑：拖动排列各台设备的显示器，光标移到相接的屏幕边缘即切换过去，支持按缩放或屏幕尺寸换算",
   "icon": "🖱️",

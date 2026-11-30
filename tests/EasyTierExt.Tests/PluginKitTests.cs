@@ -114,6 +114,45 @@ public class PluginKitTests
     // ---------------- 对端确认 ----------------
 
     [Fact]
+    public void NoticeOverlay_ShowsOnce_UntilContentChanges()
+    {
+        var issues = new NoticeOverlay();
+        UiSection Section(string text) => new() { Id = "platform", Title = "系统支持", Items = [new UiItem { Key = "a", Type = "alert", Value = System.Text.Json.JsonSerializer.SerializeToElement(text) }] };
+
+        var shown = Assert.IsType<UiSection>(issues.Show(Section("缺少 xclip")));
+        Assert.Equal(string.Empty, shown.Overlay);
+        Assert.Equal("platform" + NoticeOverlay.AckSuffix, shown.Items[^1].Key);
+        // 重建页面时照常显示；别的分组的 dismiss 不处理
+        Assert.NotNull(issues.Show(Section("缺少 xclip")));
+        Assert.False(issues.TryHandleAction("settings", UiOverlay.DismissAction));
+        // 点“知道了”（或点外面 / Esc）后同样内容不再显示
+        Assert.True(issues.TryHandleAction("platform" + NoticeOverlay.AckSuffix, "click"));
+        Assert.Null(issues.Show(Section("缺少 xclip")));
+        // 内容变化时再弹出
+        Assert.NotNull(issues.Show(Section("缺少 wl-clipboard")));
+        Assert.True(issues.TryHandleAction("platform", UiOverlay.DismissAction));
+        Assert.Null(issues.Show(Section("缺少 wl-clipboard")));
+    }
+
+    [Fact]
+    public async Task ConsentPrompt_IsCenteredOverlay_AndDismissRejects()
+    {
+        var prompt = new ConsentPrompt<string>(() => Task.CompletedTask, () => Task.CompletedTask, _ => Task.CompletedTask, (r, s) => $"{r}:{s}");
+        var ask = prompt.AskAsync("alice", TimeSpan.FromSeconds(30), CancellationToken.None);
+        Assert.True(await TestWait.UntilAsync(() => prompt.IsPending, TimeSpan.FromSeconds(5)));
+        var section = prompt.BuildSection("共享请求")!;
+        // 主程序 2.0.6 起为页面中央的浮层，不推动页面
+        Assert.Equal(ConsentPrompt<string>.SectionId, section.Id);
+        Assert.Equal(string.Empty, section.Overlay);
+        Assert.True(section.Global); // 在任何页面都弹出，不跳转
+        // 别的分组的 dismiss 不处理；确认浮层被点外面关闭视为拒绝
+        Assert.False(prompt.TryHandleAction("settings", UiOverlay.DismissAction));
+        Assert.False(prompt.TryHandleAction(ConsentPrompt<string>.SectionId, "click"));
+        Assert.True(prompt.TryHandleAction(ConsentPrompt<string>.SectionId, UiOverlay.DismissAction));
+        Assert.False(await ask);
+    }
+
+    [Fact]
     public async Task ConsentPrompt_ShowsOneRequestAtATime_AndRebuildsPage()
     {
         var log = new List<string>();

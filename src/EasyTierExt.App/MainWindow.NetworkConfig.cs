@@ -389,75 +389,7 @@ public sealed partial class MainWindow
             }));
         }
 
-        var currentVer = ClientUpdateService.GetCurrentVersion();
-        var verSummary = !string.IsNullOrWhiteSpace(_updateStatusSummary)
-            ? _updateStatusSummary
-            : $"当前版本 v{currentVer}";
-        var updateActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        updateActions.Children.Add(new TextBlock
-        {
-            Text = verSummary,
-            FontSize = 12.5,
-            VerticalAlignment = VerticalAlignment.Center,
-            Foreground = _latestUpdate?.HasUpdate == true ? RgbBrush(196, 181, 253) : RgbBrush(156, 163, 175)
-        });
-
-        var checkUpdateBtn = new Button
-        {
-            Content = _checkingUpdate ? "检查中..." : "检查更新",
-            IsEnabled = !_checkingUpdate && !_applyingUpdate
-        };
-        checkUpdateBtn.Click += async (_, _) => await CheckForClientUpdateAsync(manual: true);
-        updateActions.Children.Add(checkUpdateBtn);
-
-        if (_latestUpdate is { HasUpdate: true } latest)
-        {
-            if (!string.IsNullOrWhiteSpace(latest.DownloadUrl))
-            {
-                var applyBtn = new Button
-                {
-                    Content = _applyingUpdate ? "正在更新..." : $"更新至 v{latest.LatestVersion} 并重启",
-                    IsEnabled = !_applyingUpdate,
-                    Background = RgbBrush(124, 92, 255),
-                    Foreground = Brushes.White
-                };
-                applyBtn.Click += async (_, _) => await ApplyClientUpdateAndRestartAsync(applyBtn);
-                updateActions.Children.Add(applyBtn);
-            }
-            else
-            {
-                var openReleaseBtn = new Button
-                {
-                    Content = $"前往 Release v{latest.LatestVersion}",
-                    Background = RgbBrush(124, 92, 255),
-                    Foreground = Brushes.White
-                };
-                openReleaseBtn.Click += (_, _) => PlatformShell.OpenUrl(latest.HtmlUrl);
-                updateActions.Children.Add(openReleaseBtn);
-            }
-        }
-
-        globalStack.Children.Add(OptionRow("软件版本与更新 (GitHub)", updateActions));
-
-        if (_latestUpdate is { HasUpdate: true } notes && !string.IsNullOrWhiteSpace(notes.ReleaseNotes))
-        {
-            globalStack.Children.Add(new Border
-            {
-                Background = RgbBrush(26, 26, 32),
-                BorderBrush = RgbBrush(55, 50, 82),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(12, 8, 12, 8),
-                Child = new TextBlock
-                {
-                    Text = $"v{notes.LatestVersion} 更新说明：\n{notes.ReleaseNotes}",
-                    FontSize = 12,
-                    TextWrapping = TextWrapping.Wrap,
-                    Foreground = RgbBrush(209, 213, 219)
-                }
-            });
-        }
-
+        // 软件版本与更新在左上角版本号的浮层里（MainWindow.Update.cs），这里不再重复
         _globalSettingsHost.Child = globalCard;
     }
 

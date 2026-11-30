@@ -95,6 +95,7 @@ public sealed partial class MainWindow
         _activeRoute = route;
         HighlightActiveNav();
         RenderActiveRoute();
+        RefreshGlobalOverlay();
 
         var parts = route.Split(':', 3);
         if (parts.Length == 3 && parts[0] == "plugin")

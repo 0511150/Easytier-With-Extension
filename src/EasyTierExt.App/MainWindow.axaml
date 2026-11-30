@@ -18,7 +18,13 @@
         <!-- Branding Header -->
         <StackPanel Grid.Row="0" VerticalAlignment="Center" Margin="18,10,14,6">
           <TextBlock Text="EasyTier" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6" />
-          <TextBlock x:Name="AppVersionSubText" Text="with Extension" FontSize="11" Foreground="#8E929F" Margin="0,-2,0,0" />
+          <!-- 版本号是链接：点击在下方弹出“软件版本与更新”浮层（MainWindow.Update.cs） -->
+          <StackPanel x:Name="AppVersionRow" Orientation="Horizontal" Margin="0,-2,0,0">
+            <TextBlock x:Name="AppVersionSubText" Text="with Extension · " FontSize="11" Foreground="#8E929F" />
+            <TextBlock x:Name="AppVersionLink" Text="v0.0.0" FontSize="11" Foreground="#A78BFA"
+                       TextDecorations="Underline" Cursor="Hand" Background="Transparent"
+                       ToolTip.Tip="软件版本与更新" />
+          </StackPanel>
         </StackPanel>
 
         <Border Grid.Row="1" Height="1" Background="#28282E" Margin="12,0" />

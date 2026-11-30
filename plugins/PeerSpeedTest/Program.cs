@@ -44,7 +44,8 @@ internal static class Program
     // 他人发来的测速请求
     private static readonly ConsentPrompt<ConsentRequest> Consent = new(
         RebuildSchemaAsync,
-        () => _host!.NavigateToAsync(MainMenuId),
+        // 主程序支持全局浮层时请求直接弹在当前页面上，不跳转
+        () => _host!.HasUiFeature(UiFeatures.GlobalOverlay) ? Task.CompletedTask : _host.NavigateToAsync(MainMenuId),
         text => UpdateValuesAsync(new() { [ConsentPrompt<ConsentRequest>.StatusKey] = text }),
         (r, left) => $"{r.Hostname}（{r.RemoteIp}）请求与你测速：上传 15 秒 + 下载 15 秒 · {left} 秒后自动拒绝",
         StateLock);
@@ -118,7 +119,7 @@ internal static class Program
 
     private static async Task HandleUiActionAsync(EventUiActionParams ev)
     {
-        if (Consent.TryHandleAction(ev.Key)) return;
+        if (Consent.TryHandleAction(ev.Key, ev.Action)) return;
         switch (ev.Key)
         {
             // 节点行“测速”：新主程序从弹出菜单带回线程数，直接开始；旧主程序没有 value，进入页面内的配置行

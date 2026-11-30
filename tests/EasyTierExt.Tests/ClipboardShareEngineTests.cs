@@ -282,10 +282,10 @@ public class ClipboardShareNodeTests
         await WaitUntil(() => a.Peer(b) is { Receiving: false, Link: LinkState.Idle } && b.Peer(a) is { Receiving: false, Link: LinkState.Idle }, "连接断开");
 
         var x1 = a.Copy("A 离线时复制 1");
-        // 两台设备的时钟偏差按握手延迟估算，间隔要明显大于负载下的延迟，排序才确定
-        await Task.Delay(300);
+        // 两台设备的时钟偏差按握手延迟估算，间隔要明显大于负载下的延迟（整套测试并行时可达数百毫秒），排序才确定
+        await Task.Delay(1000);
         var y1 = b.Copy("B 离线时复制 1");
-        await Task.Delay(300);
+        await Task.Delay(1000);
         var x2 = a.Copy("A 离线时复制 2");
         Assert.Null(b.History.Get(x1.Id));
 

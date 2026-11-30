@@ -130,11 +130,33 @@ public sealed partial class DeclarativePluginRenderer
         _fillDepth++;
         try
         {
-            for (int i = 0; i < section.Items.Count; i++)
+            if (string.Equals(section.Layout, "split", StringComparison.OrdinalIgnoreCase))
             {
-                bool last = i == section.Items.Count - 1;
-                _fillTableAllowed = last;
-                Add(CreateItem(pluginId, menuId, section.Items[i], ResolveValue(section.Items[i], cachedValues)), last);
+                // 左右分栏占满分组：左栏最后一个控件（如选源卡片区）与右栏上部各自滚动
+                Add(CreateSplitLayout(pluginId, menuId, section, cachedValues, fill: true), true);
+            }
+            else
+            {
+                // 撑满的是最后一个列表类控件（其后的按钮等按内容高度排在下面）；没有列表时为最后一个控件
+                int star = section.Items.FindLastIndex(i => FillListTypes.Contains(i.Type));
+                if (star < 0) star = section.Items.Count - 1;
+                for (int i = 0; i < section.Items.Count; i++)
+                {
+                    var item = section.Items[i];
+                    _fillTableAllowed = i == star;
+                    var control = CreateItem(pluginId, menuId, item, ResolveValue(item, cachedValues));
+                    if (i == star && item.Type != "table")
+                    {
+                        // 表格自己虚拟化滚动；其他列表在分组内滚动，页面不随之变长
+                        control = new ScrollViewer
+                        {
+                            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                            Content = control
+                        };
+                    }
+                    Add(control, i == star);
+                }
             }
         }
         finally
@@ -156,6 +178,9 @@ public sealed partial class DeclarativePluginRenderer
 
     private int _fillDepth;
     private bool _fillTableAllowed;
+
+    /// <summary>填充分组里撑满剩余高度的列表类控件。</summary>
+    private static readonly HashSet<string> FillListTypes = new(StringComparer.Ordinal) { "table", "card_list", "file_list", "item_list" };
 
     /// <summary>当前创建的表格是否位于填充分组的最后一项（改为虚拟化滚动、撑满剩余高度）。</summary>
     private bool InFillSlot => _fillDepth > 0 && _fillTableAllowed;

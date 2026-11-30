@@ -122,7 +122,8 @@ public static class FileShareUi
             {
                 items.Add(new UiItem { Key = "btn_settings_done", Type = "button", Label = "完成", Primary = true });
             }
-            sections.Add(new UiSection { Id = "settings", Title = "分享设置", Icon = UiIconNames.Settings, Items = items });
+            // 主程序 2.0.6 起为页面中央的浮层，不推动文件列表；旧主程序照常显示在页面中
+            sections.Add(new UiSection { Id = "settings", Title = "分享设置", Icon = UiIconNames.Settings, Items = items, Overlay = string.Empty });
         }
 
         if (m.EditingName is { } editing)
@@ -139,7 +140,7 @@ public static class FileShareUi
             if (!m.EditAll) items.Add(DeviceChecklist("edit_devices", m.DeviceOptions, m.EditIds));
             items.Add(new UiItem { Key = "btn_edit_cancel", Type = "button", Label = "取消" });
             items.Add(new UiItem { Key = "btn_edit_save", Type = "button", Label = "保存", Primary = true });
-            sections.Add(new UiSection { Id = "edit", Title = $"修改分享对象 · {editing}", Icon = UiIconNames.Edit, Items = items });
+            sections.Add(new UiSection { Id = "edit", Title = $"修改分享对象 · {editing}", Icon = UiIconNames.Edit, Items = items, Overlay = string.Empty });
         }
 
         var dirActions = new List<UiRowAction> { new() { Id = "change", Label = "更改", Style = UiItemStyles.Link } };
@@ -148,6 +149,8 @@ public static class FileShareUi
         {
             Id = "files",
             Title = "文件",
+            // 主程序 2.0.6 起占满剩余高度、文件列表在卡片内滚动；旧主程序忽略
+            Fill = true,
             Icon = UiIconNames.Folder,
             HeaderItems =
             [

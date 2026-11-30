@@ -166,6 +166,15 @@ internal static partial class Program
 
     private static async Task OnPageOpenedAsync()
     {
+        // 每次从侧栏切到本页面都刷新：先列出最新的窗口 / 显示器与共享节点，再探测能力、重拍缩略图
+        var thumbnails = RefreshThumbnailsAndPushUiAsync(forceRefresh: true);
+        try
+        {
+            await RefreshPeersTableAsync();
+        }
+        catch
+        {
+        }
         try
         {
             await RefreshCapabilitiesAsync();
@@ -173,7 +182,29 @@ internal static partial class Program
         catch
         {
         }
-        await RefreshThumbnailsAndPushUiAsync(forceRefresh: true);
+        ShowPlatformNotices();
+        await thumbnails;
+    }
+
+    /// <summary>已弹过通知的平台提示（标题 + 内容），本次运行不再重复。</summary>
+    private static readonly HashSet<string> ShownPlatformNotices = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 平台提示（软件编解码、缺少 ffmpeg、Wayland、未授权等）：进入页面时把本次运行还没提示过的合并为一条顶栏通知（悬停看全文），
+    /// 不在页面上放永久的提示分组。旧主程序（不支持通知）仍显示在页面顶部。
+    /// </summary>
+    private static void ShowPlatformNotices()
+    {
+        if (_notices?.Enabled != true) return;
+        List<PlatformNotice> fresh;
+        lock (ShownPlatformNotices)
+        {
+            fresh = _caps.Notices.Where(n => ShownPlatformNotices.Add(n.Title + "\n" + n.Message)).ToList();
+        }
+        if (fresh.Count == 0) return;
+        string text = string.Join(" ｜ ", fresh.Select(n => $"{n.Title}：{ScreenShareUi.OneLine(n.Message)}"));
+        string severity = fresh.Any(n => n.Severity == NoticeSeverity.Warning) ? UiNotifySeverities.Warning : UiNotifySeverities.Info;
+        _notices.Show(text, severity);
     }
 
     private static async Task HandleUiActionAsync(EventUiActionParams ev)
@@ -289,7 +320,7 @@ internal static partial class Program
         if (_client is null || _viewer is null)
         {
             // 宿主没有提供可嵌入的 viewport（或本平台无法观看）
-            _viewerNotice = _viewerUnavailableReason ?? _caps.ViewHint ?? "无法打开观看画面，请稍后重试。";
+            SetViewerNotice(_viewerUnavailableReason ?? _caps.ViewHint ?? "无法打开观看画面，请稍后重试。");
             await RebuildMainSchemaAsync();
             return;
         }
@@ -299,7 +330,7 @@ internal static partial class Program
         var decodable = await Task.Run(() => ScreenShareClient.ProbeDecodable(viewer));
         if (decodable.Count == 0)
         {
-            _viewerNotice = ScreenShareProtocol.NoDecoderMessage;
+            SetViewerNotice(ScreenShareProtocol.NoDecoderMessage);
             await RebuildMainSchemaAsync();
             return;
         }
@@ -335,11 +366,11 @@ internal static partial class Program
 
     /// <summary>
     /// 观看连接失败 / 断开的原因（一次性）：主程序支持 <c>ui.notify</c> 时弹出顶栏通知（精简为一行），页面不再插入“观看提示”；
-    /// 否则降级为列表页顶部的“观看提示”（再次观看时清除）。本机不能解码属于持续性问题，始终显示在页面上。
+    /// 否则降级为列表页顶部的“观看提示”（再次观看时清除）。页面上不保留永久提示。
     /// </summary>
     private static void SetViewerNotice(string message, string? legacyText = null)
     {
-        if (_notices?.Enabled == true && message != ScreenShareProtocol.NoDecoderMessage)
+        if (_notices?.Enabled == true)
         {
             _viewerNotice = null;
             _notices.Show(ScreenShareNotices.Brief(message), UiNotifySeverities.Warning);
@@ -751,12 +782,12 @@ internal static partial class Program
         await ThumbnailRefreshLock.WaitAsync();
         try
         {
-            if (forceRefresh)
-            {
-                ThumbnailCache.Clear();
-            }
-
             RefreshSourceListsMetadata();
+
+            // 先推送最新的窗口 / 显示器列表（已有缩略图的先沿用旧图），切换到本页面后立刻看到刷新结果，再逐个重拍缩略图
+            var liveKeys = _capturableWindows.Select(w => $"win:{w.Id}").Concat(_capturableMonitors.Select(m => $"mon:{m.Id}")).ToHashSet(StringComparer.Ordinal);
+            foreach (var stale in ThumbnailCache.Keys.Where(k => !liveKeys.Contains(k)).ToList()) ThumbnailCache.TryRemove(stale, out _);
+            if (forceRefresh) await PushSourcePickerAsync();
 
             if (Settings.CaptureSource == "window")
             {
@@ -778,20 +809,7 @@ internal static partial class Program
                 }
             }
 
-            if (_ipc is null || _inViewerMode) return;
-            await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
-            {
-                MenuId = MainMenuId,
-                Values = new Dictionary<string, JsonElement>
-                {
-                    ["source_picker"] = JsonSerializer.SerializeToElement(new UiSourcePickerState
-                    {
-                        ActiveTab = Settings.CaptureSource,
-                        SelectedId = SelectedSourceCardId(),
-                        Cards = BuildCurrentSourceCards()
-                    })
-                }
-            });
+            await PushSourcePickerAsync();
         }
         catch
         {
@@ -800,6 +818,24 @@ internal static partial class Program
         {
             ThumbnailRefreshLock.Release();
         }
+    }
+
+    private static async Task PushSourcePickerAsync()
+    {
+        if (_ipc is null || _inViewerMode) return;
+        await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
+        {
+            MenuId = MainMenuId,
+            Values = new Dictionary<string, JsonElement>
+            {
+                ["source_picker"] = JsonSerializer.SerializeToElement(new UiSourcePickerState
+                {
+                    ActiveTab = Settings.CaptureSource,
+                    SelectedId = SelectedSourceCardId(),
+                    Cards = BuildCurrentSourceCards()
+                })
+            }
+        });
     }
 
     private static string SelectedSourceCardId() => Settings.CaptureSource == "fullscreen"
@@ -918,6 +954,8 @@ internal static partial class Program
                         ct.ValueKind == JsonValueKind.True;
             // 本机无法观看（如缺少 ffmpeg）时不显示“观看 / 远控”按钮，原因见页面顶部提示
             bool watchable = sharing && _caps.CanView;
+            // 只列出正在共享的节点（没开共享的节点无法观看，列出来没有意义）
+            if (!sharing) continue;
 
             rows.Add(new Dictionary<string, JsonElement>
             {
@@ -927,7 +965,7 @@ internal static partial class Program
                 ["ipv4"] = JsonSerializer.SerializeToElement(p.Ipv4),
                 ["route_type"] = JsonSerializer.SerializeToElement(p.RouteType.ToUpperInvariant()),
                 ["latency_ms"] = JsonSerializer.SerializeToElement(p.LatencyMs),
-                ["spec"] = JsonSerializer.SerializeToElement(sharing ? spec : "未开启共享"),
+                ["spec"] = JsonSerializer.SerializeToElement(spec),
                 ["control"] = JsonSerializer.SerializeToElement(ctrl ? "已开启被控" : "未开启被控"),
                 ["sharing_state"] = JsonSerializer.SerializeToElement(watchable),
                 ["can_control"] = JsonSerializer.SerializeToElement(watchable && ctrl)
@@ -1123,9 +1161,9 @@ internal static partial class Program
                 ]
             });
         }
-        if (_caps.Notices.Count > 0)
+        if (_caps.Notices.Count > 0 && _notices?.Enabled != true)
         {
-            // 平台限制（缺少 ffmpeg、Wayland、未授权等）放在最上方；Windows 上没有
+            // 只在不支持顶栏通知的旧主程序上：平台限制放在最上方（新主程序进入页面时弹一次通知，见 ShowPlatformNotices）
             sections.Add(new UiSection
             {
                 Id = "platform_notices",
@@ -1144,7 +1182,7 @@ internal static partial class Program
         sections.Add(new UiSection
         {
             Id = "peers",
-            Title = "组网内共享节点",
+            Title = "正在共享的节点",
             Items =
             [
                 new UiItem
@@ -1152,6 +1190,7 @@ internal static partial class Program
                     Key = "peers_table",
                     Type = "table",
                     Label = "在线节点",
+                    Placeholder = "暂无节点在共享屏幕",
                     Columns =
                     [
                         new() { Key = "network_name", Label = "所属网络" },
@@ -1188,6 +1227,8 @@ internal static partial class Program
         {
             Id = "screen_share",
             Title = "屏幕共享",
+            // 主程序 2.0.6 起占满节点表下方的剩余高度：选源卡片区内部滚动，“开始共享”始终可见；旧主程序忽略
+            Fill = true,
             Layout = "split",
             Items = shareItems
         });

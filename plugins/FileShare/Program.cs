@@ -31,6 +31,8 @@ internal static class Program
     private static bool _canOpenPath;
     /// <summary>临时反馈（连接宿主后创建）：主程序支持时为顶栏通知，否则为页面内的提示。</summary>
     private static PluginNotifier? _notices;
+    /// <summary>已弹过通知的分享服务异常（同一错误不重复通知）。</summary>
+    private static string? _notifiedBindError;
     /// <summary>主程序支持新界面组件时使用设计稿布局，否则保持原来的表格布局。</summary>
     private static bool _modern;
     private static bool _showSettings;
@@ -255,7 +257,13 @@ internal static class Program
                 await CloseSettingsAsync(sharePending: true);
                 break;
             case "btn_settings_cancel":
+            case "settings" when ev.Action == UiOverlay.DismissAction:
                 await CloseSettingsAsync(sharePending: false);
+                break;
+            case "edit" when ev.Action == UiOverlay.DismissAction:
+                if (_editingShareId is null) break;
+                _editingShareId = null;
+                await RebuildSchemaAsync();
                 break;
             case "btn_download_all":
                 DownloadAll();
@@ -890,13 +898,20 @@ internal static class Program
         {
             notice = new { message = _activity, severity = _activitySeverity, visible = true };
         }
-        else if (_server?.LastBindError is { } err)
+        else if (_server?.LastBindError is { } err && _notices?.Enabled != true)
         {
+            // 旧主程序（没有顶栏通知）：显示在提示条里
             notice = new { message = $"分享服务异常：{err}", severity = "error", visible = true };
         }
         else
         {
             notice = new { message = string.Empty, visible = false };
+        }
+        // 支持通知时分享服务异常只弹一次顶栏通知（同一错误不重复），页面上不常驻
+        string? bindError = _server?.LastBindError;
+        if (_notices?.Enabled == true && bindError != Interlocked.Exchange(ref _notifiedBindError, bindError) && bindError is not null)
+        {
+            _notices.Show("分享服务异常：" + bindError, UiNotifySeverities.Error);
         }
 
         return new Dictionary<string, object?>

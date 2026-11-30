@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -71,6 +72,118 @@ public sealed class NotificationTests : IDisposable
         v.TransformToVisual(root) is { } m ? new Rect(v.Bounds.Size).TransformToAABB(m) : default;
 
     // ---------------- 宿主组件 ----------------
+
+    [AvaloniaFact]
+    public void VersionLink_OpensUpdatePopup_AndSettingsNoLongerHaveUpdateRow()
+    {
+        var window = CreateWindow();
+        window.Show();
+        try
+        {
+            Settle();
+            // 左上角：“with Extension · ” + 版本号链接
+            Assert.Equal("with Extension · ", window.AppVersionSubText.Text);
+            Assert.Equal($"v{EasyTierExt.HostCore.Update.ClientUpdateService.GetCurrentVersion()}", window.AppVersionLink.Text);
+            Assert.Null(window.UpdatePopup);
+
+            // 点击版本号：在其下方弹出“软件版本与更新”浮层，不占页面位置
+            var p = window.AppVersionLink.TranslatePoint(new Point(window.AppVersionLink.Bounds.Width / 2, window.AppVersionLink.Bounds.Height / 2), window)!.Value;
+            window.MouseDown(p, MouseButton.Left);
+            window.MouseUp(p, MouseButton.Left);
+            Settle();
+            var popup = Assert.IsType<Avalonia.Controls.Primitives.Popup>(window.UpdatePopup);
+            Assert.True(popup.IsOpen);
+            Assert.Same(window.AppVersionLink, popup.PlacementTarget);
+            var texts = popup.Child!.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains("软件版本与更新", texts);
+            Assert.Contains(popup.Child!.GetLogicalDescendants().OfType<Button>(), b => b.Content as string == "检查更新");
+
+            // 再点一次关闭
+            popup.IsOpen = false;
+            Settle();
+            Assert.False(popup.IsOpen);
+
+            // 快捷设置页里不再有“软件版本与更新”
+            window.NavigateTo("core:quick");
+            Settle();
+            Assert.DoesNotContain(window.ContentHost.GetLogicalDescendants().OfType<TextBlock>(), t => (t.Text ?? "").Contains("软件版本与更新"));
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void GlobalOverlay_ShowsOnAnyPage_ExceptThePluginsOwnPage()
+    {
+        var window = CreateWindow();
+        window.Show();
+        try
+        {
+            Settle();
+            UiPageSchema Schema(bool asking) => new()
+            {
+                Sections = asking
+                    ?
+                    [
+                        new UiSection { Id = "peers", Title = "节点" },
+                        new UiSection
+                        {
+                            Id = ConsentPrompt<string>.SectionId,
+                            Title = "共享请求",
+                            Overlay = string.Empty,
+                            Global = true,
+                            Items =
+                            [
+                                new UiItem { Key = ConsentPrompt<string>.StatusKey, Type = "status", Label = "请求", Value = JsonSerializer.SerializeToElement("还剩 10 秒") },
+                                new UiItem { Key = ConsentPrompt<string>.AcceptKey, Type = "button", Label = "同意" }
+                            ]
+                        }
+                    ]
+                    : [new UiSection { Id = "peers", Title = "节点" }]
+            };
+
+            // 用户在概览页：插件提交带全局浮层的页面 → 当前页面上弹出，不跳转
+            window.OnPluginSchemaUpdated("demo", "main", Schema(asking: true));
+            Settle();
+            var popup = Assert.IsType<Avalonia.Controls.Primitives.Popup>(window.GlobalOverlayPopup);
+            Assert.True(popup.IsOpen);
+            Assert.False(popup.IsLightDismissEnabled);
+            Assert.Contains(popup.Child!.GetLogicalDescendants(), c => c is Button { Content: "同意" } || c is TextBlock { Text: "同意" });
+            Assert.DoesNotContain(popup.Child!.GetLogicalDescendants().OfType<TextBlock>(), t => t.Text == "节点");
+
+            // 倒计时等值更新同步到浮层
+            window.OnPluginValuesUpdated("demo", "main", new() { [ConsentPrompt<string>.StatusKey] = JsonSerializer.SerializeToElement("还剩 9 秒") });
+            Settle();
+            Assert.Contains(popup.Child!.GetLogicalDescendants().OfType<TextBlock>(), t => (t.Text ?? "").Contains("还剩 9 秒"));
+
+            // 进入该插件页面时由页面自己的浮层显示，全局浮层收起；离开后再弹出
+            window.NavigateTo("plugin:demo:main");
+            Settle();
+            Assert.False(popup.IsOpen);
+            window.NavigateTo("core:quick");
+            Settle();
+            Assert.True(popup.IsOpen);
+
+            // 请求处理完（插件不再提交该分组）→ 收起
+            window.OnPluginSchemaUpdated("demo", "main", Schema(asking: false));
+            Settle();
+            Assert.False(popup.IsOpen);
+
+            // 插件停止时也收起
+            window.OnPluginSchemaUpdated("demo", "main", Schema(asking: true));
+            Settle();
+            Assert.True(popup.IsOpen);
+            window.OnPluginStopped("demo");
+            Settle();
+            Assert.False(popup.IsOpen);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
 
     [AvaloniaFact]
     public async Task TopBarNotification_ShowsPrefixedSingleLine_WithoutChangingLayout()

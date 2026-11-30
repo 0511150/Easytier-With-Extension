@@ -370,6 +370,92 @@ public sealed class SpeedTestUiHeadlessTests
         }
     }
 
+    [AvaloniaFact]
+    public void FillSection_CardList_ScrollsInsideCard_TopStaysVisible()
+    {
+        var actions = new List<EventUiActionParams>();
+        var (window, viewport, renderer) = Create(actions, 900, 700);
+        using var _ = viewport;
+        var cards = Enumerable.Range(0, 40).Select(i => new { id = $"c{i}", text = $"第 {i} 条记录" }).ToArray();
+        var schema = new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection { Id = "status", Compact = true, Items = [new UiItem { Key = "s", Type = "status", Label = "状态", Value = J("已共享 1 台") }] },
+                new UiSection
+                {
+                    Id = "history", Title = "剪贴板历史", Fill = true,
+                    Items = [new UiItem { Key = "history", Type = "card_list", Value = J(cards) }, new UiItem { Key = "btn_clear", Type = "button", Label = "清空历史" }]
+                }
+            ]
+        };
+        var root = renderer.Render(PluginId, MenuId, schema, null);
+        window.Content = root;
+        window.Show();
+        try
+        {
+            Layout(window);
+            var scroller = Assert.IsType<ScrollViewer>(root);
+            // 整页不滚动：内容高度等于可见高度
+            Assert.InRange(scroller.Extent.Height, 0, scroller.Viewport.Height + 2);
+            // 历史在卡片内滚动，“清空历史”按钮在可见区域内
+            var inner = Descendants<ScrollViewer>(root).First(s => !ReferenceEquals(s, scroller) && s.Content is Control c && Texts(c).Any(t => t == "第 0 条记录"));
+            Assert.True(inner.Extent.Height > inner.Viewport.Height + 50);
+            var clear = Descendants<Button>(root).First(b => Texts(b).Contains("清空历史"));
+            var p = clear.TranslatePoint(new Point(0, clear.Bounds.Height), scroller)!.Value;
+            Assert.True(p.Y <= scroller.Bounds.Height + 1);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public void FillSection_Split_SourcePickerScrolls_PrimaryButtonVisible()
+    {
+        var actions = new List<EventUiActionParams>();
+        var (window, viewport, renderer) = Create(actions, 1100, 700);
+        using var _ = viewport;
+        var sourceCards = Enumerable.Range(0, 24).Select(i => new UiSourceCard { Id = $"w{i}", Title = $"窗口 {i}" }).ToList();
+        var schema = new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection { Id = "peers", Title = "正在共享的节点", Items = [new UiItem { Key = "t", Type = "text", Value = J("节点") }] },
+                new UiSection
+                {
+                    Id = "share", Title = "屏幕共享", Layout = "split", Fill = true,
+                    Items =
+                    [
+                        new UiItem { Key = "src", Type = "source_picker", Column = "left", ActiveTab = "window", Cards = sourceCards },
+                        new UiItem { Key = "fps", Type = "status", Label = "帧率", Value = J("30") },
+                        new UiItem { Key = "btn_share", Type = "button", Label = "开始共享", Primary = true }
+                    ]
+                }
+            ]
+        };
+        var root = renderer.Render(PluginId, MenuId, schema, null);
+        window.Content = root;
+        window.Show();
+        try
+        {
+            Layout(window);
+            var scroller = Assert.IsType<ScrollViewer>(root);
+            Assert.InRange(scroller.Extent.Height, 0, scroller.Viewport.Height + 2);
+            var btn = Descendants<Button>(root).First(b => Texts(b).Contains("开始共享"));
+            var p = btn.TranslatePoint(new Point(0, btn.Bounds.Height), scroller)!.Value;
+            Assert.True(p.Y <= scroller.Bounds.Height + 1);
+            // 选源卡片区在内部滚动
+            var picker = Descendants<ScrollViewer>(root).First(s => s.Content is UniformWrapPanel);
+            Assert.True(picker.Extent.Height > picker.Viewport.Height + 50);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     public static IEnumerable<object[]> Phases() => Enum.GetValues<SpeedTestPhase>().Select(p => new object[] { p });
 
     [AvaloniaTheory]

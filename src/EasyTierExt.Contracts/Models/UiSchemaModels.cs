@@ -55,6 +55,23 @@ public sealed class UiSection
     /// </summary>
     [JsonPropertyName("fill")]
     public bool Fill { get; set; }
+
+    /// <summary>
+    /// 浮层显示（<see cref="UiFeatures.Overlay"/>，主程序 2.0.6 起）：分组不占页面位置，弹出为一层覆盖在页面上方的卡片，
+    /// 不推动其他内容。值为锚点控件的 key（如打开它的按钮，浮层显示在其下方、右对齐）；为空字符串或找不到该控件时显示在页面中央。
+    /// 点击浮层外或按 Esc 关闭，宿主回传 <c>{ key: 分组 id, action: "dismiss" }</c>，插件应随后不再提交该分组。
+    /// 旧主程序忽略，照常显示在页面中。
+    /// </summary>
+    [JsonPropertyName("overlay")]
+    public string? Overlay { get; set; }
+
+    /// <summary>
+    /// 全局浮层（<see cref="UiFeatures.GlobalOverlay"/>，主程序 2.0.6 起，与 <see cref="Overlay"/> 一起使用）：
+    /// 用户不在本插件页面时（概览、其他插件等），主程序也把该分组弹出在当前页面中央，用于对端请求连接等需要立刻处理的提示；
+    /// 不跳转页面、不推动页面内容，点浮层外不关闭（只能通过分组内按钮处理）。在本插件页面时与普通浮层相同。旧主程序忽略。
+    /// </summary>
+    [JsonPropertyName("global")]
+    public bool Global { get; set; }
 }
 
 public sealed class UiItem
@@ -175,6 +192,13 @@ public sealed class UiItem
     /// </summary>
     [JsonPropertyName("expandable")]
     public bool Expandable { get; set; }
+}
+
+/// <summary><see cref="UiFeatures.Overlay"/> 浮层分组的约定。</summary>
+public static class UiOverlay
+{
+    /// <summary>浮层被点外面或 Esc 关闭时回传的 action（key 为分组 id）。</summary>
+    public const string DismissAction = "dismiss";
 }
 
 /// <summary><see cref="UiFeatures.Visibility"/> 的值键。</summary>
@@ -342,9 +366,15 @@ public static class UiFeatures
     /// <summary>分组 <c>fill</c> 占满页面剩余高度，其中的表格虚拟化滚动。</summary>
     public const string SectionFill = "section_fill";
 
+    /// <summary>分组 <c>overlay</c>：弹出为覆盖在页面上方的浮层，不推动页面内容（主程序 2.0.6 起，见 <see cref="UiSection.Overlay"/>）。</summary>
+    public const string Overlay = "overlay";
+
+    /// <summary>分组 <c>global</c>：浮层在任何页面都弹出（对端请求等），插件不必跳转到自己的页面（主程序 2.0.6 起，见 <see cref="UiSection.Global"/>）。</summary>
+    public const string GlobalOverlay = "global_overlay";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
-        Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill];
+        Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay];
 }
 
 public sealed class UiSelectOption
