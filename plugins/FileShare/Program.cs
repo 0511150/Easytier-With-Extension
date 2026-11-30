@@ -29,6 +29,8 @@ internal static class Program
     private static bool _canPickFiles;
     private static bool _canPickFolder;
     private static bool _canOpenPath;
+    /// <summary>临时反馈（连接宿主后创建）：主程序支持时为顶栏通知，否则为页面内的提示。</summary>
+    private static PluginNotifier? _notices;
     /// <summary>主程序支持新界面组件时使用设计稿布局，否则保持原来的表格布局。</summary>
     private static bool _modern;
     private static bool _showSettings;
@@ -93,12 +95,13 @@ internal static class Program
         _canPickFiles = _host.HasHostFeature(HostFeatures.PickFiles);
         _canPickFolder = _host.HasHostFeature(HostFeatures.PickFolder);
         _canOpenPath = _host.HasHostFeature(HostFeatures.OpenPath);
+        _notices = new PluginNotifier(_host, SetLegacyActivity);
         _modern = FileShareUi.Supported(_host.HasUiFeature, _host.HasHostFeature);
         _networks = await _host.GetNetworksAsync();
 
         _hasher = new ShareHasher(_store);
         _server = new FileShareServer(_store);
-        _server.Delivered += (_, _, name) => SetActivity($"{(string.IsNullOrWhiteSpace(name) ? "对方" : name)} 已下载完一个文件");
+        _server.Delivered += (_, _, name) => SetActivity($"{(string.IsNullOrWhiteSpace(name) ? "对方" : name)} 已下载你的分享", "success");
         _server.SetBindAddresses(HostNetworks.RunningAddresses(_networks));
 
         await RebuildSchemaAsync();
@@ -172,7 +175,7 @@ internal static class Program
                     .Select(p => p.Trim('"')).Where(p => p.Length > 0).ToList();
                 if (paths.Count == 0)
                 {
-                    SetActivity("请先在上方输入要分享的文件完整路径（每行一个）");
+                    SetActivity("请先输入文件路径", "warning");
                     break;
                 }
                 if (AddShares(paths))
@@ -196,7 +199,7 @@ internal static class Program
                 if (_editingShareId is { } id && _store.Get(id) is { } share)
                 {
                     _store.SetAudience(id, _editAll, _editIds);
-                    SetActivity($"已更新 {share.Name} 的分享对象：{AudienceText(_editAll, _editIds)}");
+                    SetActivity($"已更新分享对象 {share.Name}", "success");
                 }
                 _editingShareId = null;
                 await RebuildSchemaAsync();
@@ -213,7 +216,7 @@ internal static class Program
                 break;
             case "btn_refresh":
                 await RefreshRemoteListsAsync();
-                SetActivity("已刷新分享给我的文件");
+                SetActivity("已刷新文件列表");
                 break;
             case "incoming" when !string.IsNullOrEmpty(ev.RowId):
                 await HandleIncomingRowAsync(ev.Action, ev.RowId);
@@ -292,7 +295,7 @@ internal static class Program
         {
             if (!_settings.NewAllDevices && _settings.NewDeviceIds.Count == 0)
             {
-                SetActivity("请先勾选要分享给哪些设备，或选择“所有人”", "warning");
+                SetActivity("请先选择分享对象", "warning");
                 return;
             }
             _pendingPaths = [];
@@ -315,7 +318,7 @@ internal static class Program
             targets = IncomingEntries().Where(e => FileShareUi.IsPending(e.State)).Select(e => (e.Peer, e.File)).ToList();
         }
         foreach (var (peer, file) in targets) StartDownload(peer, file);
-        SetActivity(targets.Count == 0 ? "没有待下载的文件" : $"开始下载 {targets.Count} 个文件");
+        SetActivity(targets.Count == 0 ? "没有待下载的文件" : $"已开始下载 {targets.Count} 个文件");
     }
 
     /// <summary>请主程序打开文件 / 文件夹，或在文件管理器中显示（只传下载目录、本次下载完成的文件与分享列表里的文件）。</summary>
@@ -325,11 +328,11 @@ internal static class Program
         try
         {
             bool revealed = await _host.OpenPathAsync(MenuId, path, reveal);
-            if (revealed && !reveal) SetActivity("出于安全考虑，程序和脚本类文件不会直接打开，已在文件夹中显示");
+            if (revealed && !reveal) SetActivity("程序类文件已改为在文件夹中显示");
         }
         catch (Exception ex)
         {
-            SetActivity($"无法打开：{ex.Message}", "error");
+            SetActivity("无法打开该文件", "error", ex.Message);
         }
     }
 
@@ -348,7 +351,7 @@ internal static class Program
             case "remove":
                 _store.Remove(id);
                 if (_editingShareId == id) _editingShareId = null;
-                SetActivity($"已取消分享 {share.Name}（原文件不受影响）");
+                SetActivity($"已取消分享 {share.Name}");
                 await RebuildSchemaAsync();
                 break;
             case "reveal":
@@ -367,7 +370,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            SetActivity($"无法打开文件选择框：{ex.Message}", "error");
+            SetActivity("无法打开文件选择框", "error", ex.Message);
             return;
         }
         if (paths.Length == 0) return;
@@ -386,18 +389,16 @@ internal static class Program
                 // 新布局：先记下这些文件，展开“分享设置”让用户选对象，选好后点“分享”
                 _pendingPaths = _pendingPaths.Concat(paths).Distinct(StringComparer.Ordinal).ToList();
                 _showSettings = true;
-                SetActivity("请先选择这些文件要分享给谁", "warning");
+                SetActivity("请先选择分享对象", "warning");
                 return true;
             }
-            SetActivity("请先选择要分享给哪些设备，或选择“所有人”");
+            SetActivity("请先选择分享对象", "warning");
             return false;
         }
         var (added, skipped) = _store.Add(paths, all, ids);
         _hasher?.Kick();
-        var parts = new List<string>();
-        if (added.Count > 0) parts.Add($"已分享 {added.Count} 个文件给{AudienceText(all, ids)}");
-        if (skipped.Count > 0) parts.Add($"{skipped.Count} 个未添加：{skipped[0].Reason}");
-        SetActivity(string.Join("；", parts), skipped.Count > 0 ? "warning" : "success");
+        SetActivity(FileShareUi.AddSharesNotice(added.Count, skipped.Count, skipped.Count > 0 ? skipped[0].Reason : null),
+            skipped.Count > 0 ? "warning" : "success");
         return added.Count > 0;
     }
 
@@ -411,7 +412,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            SetActivity($"无法打开文件夹选择框：{ex.Message}", "error");
+            SetActivity("无法打开文件夹选择框", "error", ex.Message);
         }
     }
 
@@ -427,12 +428,12 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            SetActivity($"下载目录无效：{ex.Message}", "error");
+            SetActivity("下载目录无效", "error", ex.Message);
             return;
         }
         _settings.DownloadDirectory = path;
         SaveSettings();
-        SetActivity($"下载目录已改为 {path}");
+        SetActivity("下载目录已更改", "success");
         _ = Quietly.RunAsync(RebuildSchemaAsync);
     }
 
@@ -545,6 +546,8 @@ internal static class Program
         {
             case "download" when peer is not null && file is not null:
                 StartDownload(peer, file);
+                // 顶栏通知（只在主程序支持通知时；旧主程序上行内的进度已经说明）
+                if (_notices?.Enabled == true) SetActivity($"已开始下载 {file.Name}");
                 break;
             case "cancel":
                 lock (Lock)
@@ -562,7 +565,7 @@ internal static class Program
                 {
                     try { File.Delete(part); } catch { }
                 }
-                SetActivity($"已删除 {file.Name} 的下载进度");
+                SetActivity($"已删除下载进度 {file.Name}");
                 break;
         }
     }
@@ -602,7 +605,7 @@ internal static class Program
                     Downloads.Remove(key);
                     Completed[key] = (file.Sha256!, path);
                 }
-                SetActivity($"已下载 {file.Name}，保存为 {path}", "success");
+                SetActivity($"已下载 {file.Name}", "success");
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -612,7 +615,7 @@ internal static class Program
             catch (Exception ex)
             {
                 job.Error = ex is FileShareException or IOException or UnauthorizedAccessException ? ex.Message : $"下载失败：{ex.Message}";
-                SetActivity($"{file.Name} 下载失败：{job.Error}", "error");
+                SetActivity($"下载失败 {file.Name}", "error", job.Error);
                 if (ex is FileShareException { Code: FileShareProtocol.ErrorChanged or FileShareProtocol.ErrorNotFound or FileShareProtocol.ErrorOffline })
                 {
                     _ = Task.Run(RefreshRemoteListsAsync);
@@ -645,8 +648,18 @@ internal static class Program
 
     private static void MarkDirty() => Interlocked.Exchange(ref _dirty, 1);
 
-    /// <summary>最近动态：旧布局显示在“最近动态”一行；新布局在标题下方的提示条显示 8 秒（severity：info / success / warning / error）。</summary>
-    private static void SetActivity(string text, string severity = "info")
+    /// <summary>
+    /// 临时反馈（severity：info / success / warning / error）：主程序支持 <c>ui.notify</c> 时弹出顶栏通知，不占用页面；
+    /// 否则降级为原来的显示（旧布局的“最近动态”一行，新布局标题下方的提示条显示 8 秒），<paramref name="detail"/>（如错误原因）只在降级显示时接在后面。
+    /// </summary>
+    private static void SetActivity(string text, string severity = "info", string? detail = null)
+    {
+        if (_notices is { Enabled: true } notices) notices.Show(text, severity);
+        else SetLegacyActivity(string.IsNullOrWhiteSpace(detail) ? text : $"{text}：{detail}", severity);
+    }
+
+    /// <summary>降级显示：旧主程序上原来的“最近动态” / 提示条。</summary>
+    private static void SetLegacyActivity(string text, string severity)
     {
         _activity = $"{DateTime.Now:HH:mm:ss} {text}";
         _activitySeverity = severity;

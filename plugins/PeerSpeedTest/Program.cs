@@ -21,6 +21,8 @@ internal static class Program
     private static JsonFileStore _store = null!;
 
     private static PluginHost? _host;
+    /// <summary>临时反馈（连接宿主后创建）：主程序支持时取消 / 失败的结果改为顶栏通知。</summary>
+    private static PluginNotifier? _notices;
     private static SpeedTestServer? _server;
     private static List<HostNetworkStatus> _networks = [];
     private static List<ServicePeerInfo> _servicePeers = [];
@@ -74,6 +76,7 @@ internal static class Program
             UiAction = PluginHostEvents.ForMenu(MainMenuId, HandleUiActionAsync)
         });
         await _host.ConnectAsync();
+        _notices = new PluginNotifier(_host, (_, _) => { });
         _modern = SpeedTestUi.SupportsModern(_host.HasUiFeature);
         _networks = await _host.GetNetworksAsync();
 
@@ -403,7 +406,26 @@ internal static class Program
             LastResults[target.PeerId] = entry.Summary();
         }
         _store.Save("history.json", _history);
+        NotifyOutcome(runId);
         RequestRender();
+    }
+
+    /// <summary>
+    /// 主程序支持 <c>ui.notify</c> 时：已取消 / 失败 / 等待超时弹出一行通知并回到空闲（记录里仍有这一次的结果）；
+    /// 旧主程序上保持原来的结果行（带“重试 / 关闭”）。
+    /// </summary>
+    private static void NotifyOutcome(int runId)
+    {
+        if (_notices is not { Enabled: true } notices) return;
+        (string Text, string Severity)? notice;
+        lock (StateLock)
+        {
+            if (Machine.RunId != runId) return;
+            notice = SpeedTestUi.OutcomeNotice(Machine.Snapshot());
+            if (notice is null) return;
+            Machine.Dismiss();
+        }
+        notices.Show(notice.Value.Text, notice.Value.Severity);
     }
 
     private static void Advance(int runId, SpeedTestStage stage)

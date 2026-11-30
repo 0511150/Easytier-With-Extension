@@ -1,3 +1,4 @@
+using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.PluginKit;
 using EasyTierExt.PluginKit.Setup;
@@ -74,7 +75,7 @@ internal static partial class Program
             await Quietly.RunAsync(RebuildSchemaAsync);
             // 仍有缺少的组件时页面上还有这一节，显示安装结果
             if (_deps.HasFixable || !result.Success) await SetDependencyStatusAsync(OneLine(result.Message), installing: false);
-            else SetNotice("运行依赖已安装");
+            else SetNotice("运行依赖已安装", UiNotifySeverities.Success);
         }
         finally
         {

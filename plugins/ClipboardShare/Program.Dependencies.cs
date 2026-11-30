@@ -1,3 +1,4 @@
+using EasyTierExt.Contracts.Ipc;
 using ClipboardShare.Platform.Linux;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.PluginKit;
@@ -72,7 +73,7 @@ internal static partial class Program
             await RetryClipboardAsync();
             await Quietly.RunAsync(RebuildSchemaAsync);
             if (_deps.HasFixable || !result.Success) await SetDependencyStatusAsync(OneLine(result.Message), installing: false);
-            else SetActivity("运行依赖已安装");
+            else SetActivity("运行依赖已安装", UiNotifySeverities.Success);
         }
         finally
         {

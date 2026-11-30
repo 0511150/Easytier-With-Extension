@@ -56,7 +56,12 @@ internal static partial class Program
     private static ClipEntry? _currentLocalClip;
     /// <summary>“共享设备”表：默认收起，只在顶部显示一行状态；还没有共享任何设备时默认展开。</summary>
     private static readonly CollapsiblePanel DevicesPanel = new("btn_devices");
+
+    /// <summary>同步设置默认收起，由顶部“同步设置”按钮展开（与“管理设备”并排）。</summary>
+    private static readonly CollapsiblePanel SettingsPanel = new("btn_settings", expanded: false, expandLabel: "同步设置", collapseLabel: "收起设置");
     private static string _activity = string.Empty;
+    /// <summary>临时反馈（连接宿主后创建）：主程序支持时为顶栏通知（页面不再有“最近动态”），否则写入顶部的“最近动态”。</summary>
+    private static PluginNotifier? _notices;
     private static readonly ConsentPrompt<PairRequestInfo> Consent = new(
         RebuildSchemaAsync,
         () => _host!.NavigateToAsync(MenuId),
@@ -94,6 +99,7 @@ internal static partial class Program
             UiAction = PluginHostEvents.ForMenu(MenuId, HandleUiActionAsync)
         });
         await _host.ConnectAsync();
+        _notices = new PluginNotifier(_host, (text, _) => SetLegacyActivity(text));
         _networks = await _host.GetNetworksAsync();
         _deps = await Task.Run(CheckDependencies);
 
@@ -116,7 +122,7 @@ internal static partial class Program
         _node.UpdateEndpoints(BuildEndpoints());
 
         var clipboard = StartClipboard();
-        if (!clipboard.IsRunning) SetActivity("无法监听系统剪贴板，复制的内容不会同步");
+        if (!clipboard.IsRunning) SetActivity("无法监听系统剪贴板", UiNotifySeverities.Error);
         else await Quietly.RunAsync(() => CaptureInitialClipboardAsync(clipboard));
 
         // 缺少剪贴板工具等问题在页面顶部的“系统支持”中说明（Windows 上没有这一节，页面与 1.0 一致）
@@ -152,7 +158,7 @@ internal static partial class Program
     private static async Task HandleUiActionAsync(EventUiActionParams ev)
     {
         if (Consent.TryHandleAction(ev.Key)) return;
-        if (DevicesPanel.TryHandleAction(ev.Key))
+        if (DevicesPanel.TryHandleAction(ev.Key) || SettingsPanel.TryHandleAction(ev.Key))
         {
             await Quietly.RunAsync(RebuildSchemaAsync);
             return;
@@ -170,18 +176,18 @@ internal static partial class Program
                 {
                     case "share" when peer.Pairing is { Revoked: false, SendEnabled: false }:
                         node.SetSendEnabled(peer.DeviceId, true);
-                        SetActivity($"已恢复向 {peer.Name} 发送，只同步恢复之后复制的内容");
+                        SetActivity($"已恢复向 {peer.Name} 发送", UiNotifySeverities.Success);
                         break;
                     case "share":
                         StartPair(peer);
                         break;
                     case "pause":
                         node.SetSendEnabled(peer.DeviceId, false);
-                        SetActivity($"已暂停向 {peer.Name} 发送，期间复制的内容恢复后也不会补发");
+                        SetActivity($"已暂停向 {peer.Name} 发送");
                         break;
                     case "unpair":
                         node.Unpair(peer.DeviceId);
-                        SetActivity($"已取消与 {peer.Name} 的共享，再次共享需要对方重新同意");
+                        SetActivity($"已取消与 {peer.Name} 共享");
                         break;
                 }
                 break;
@@ -193,13 +199,13 @@ internal static partial class Program
             case "btn_clear":
                 _history.Clear();
                 Thumbnails.Clear();
-                SetActivity("已清空本机历史（其他设备的历史不受影响）");
+                SetActivity("已清空本机历史", UiNotifySeverities.Success);
                 break;
             case "sync_enabled" when ev.Value is { ValueKind: JsonValueKind.True or JsonValueKind.False } v:
                 _settings.SyncEnabled = v.GetBoolean();
                 _store.Save("settings.json", _settings);
                 node.SetSyncEnabled(_settings.SyncEnabled);
-                SetActivity(_settings.SyncEnabled ? "已开启同步" : "已关闭同步：复制的内容只记录在本机，重新开启后也不会补发");
+                SetActivity(_settings.SyncEnabled ? "已开启同步" : "已关闭同步");
                 break;
             case "ttl" when ev.Value is { ValueKind: JsonValueKind.Number } v:
                 _settings.TtlMinutes = v.GetInt32();
@@ -233,7 +239,7 @@ internal static partial class Program
     {
         var clipboard = ClipboardPlatform.CreateBackend();
         clipboard.Copied += OnClipboardCopied;
-        clipboard.Skipped += SetActivity;
+        clipboard.Skipped += OnClipboardSkipped;
         clipboard.Start();
         _clipboard = clipboard;
         return clipboard;
@@ -243,7 +249,7 @@ internal static partial class Program
     {
         if (clipboard is null) return;
         clipboard.Copied -= OnClipboardCopied;
-        clipboard.Skipped -= SetActivity;
+        clipboard.Skipped -= OnClipboardSkipped;
         try { clipboard.Dispose(); } catch { }
     }
 
@@ -258,9 +264,8 @@ internal static partial class Program
             StopClipboard(previous);
             var clipboard = await Task.Run(StartClipboard);
             var caps = clipboard.Capabilities;
-            SetActivity(!clipboard.IsRunning ? "无法监听系统剪贴板，复制的内容不会同步"
-                : caps.HasAttention ? $"已重新检测剪贴板，当前使用 {caps.BackendName}，请查看“系统支持”中的提示"
-                : $"已重新检测剪贴板，当前使用 {caps.BackendName}");
+            if (!clipboard.IsRunning) SetActivity("无法监听系统剪贴板", UiNotifySeverities.Error);
+            else SetActivity($"已重新检测，使用 {caps.BackendName}", caps.HasAttention ? UiNotifySeverities.Warning : UiNotifySeverities.Success);
             await Quietly.RunAsync(RebuildSchemaAsync);
         }
         finally
@@ -286,7 +291,7 @@ internal static partial class Program
         var now = DateTime.UtcNow;
         if (ToEntry(content, now, out string? skipped) is not { } entry)
         {
-            if (skipped is not null) SetActivity(skipped);
+            if (skipped is not null) OnClipboardSkipped(skipped);
             return;
         }
         RecordAndPublishLocal(entry, now);
@@ -368,17 +373,17 @@ internal static partial class Program
         _node?.Publish(entry);
 
         int connected = _node?.GetPeers().Count(p => p.Link == LinkState.Connected) ?? 0;
-        SetActivity(localOnly ? $"已记录{KindText(entry)}（{(_settings.SyncEnabled ? "图片同步已关闭" : "同步已关闭")}，不发送）"
+        // 每次复制都有：只写入旧主程序的“最近动态”，不弹通知（历史列表里已经能看到）
+        SetActivity(localOnly ? $"已记录{KindText(entry)}，未发送"
             : connected > 0 ? $"已将{KindText(entry)}发送到 {connected} 台设备"
-            : $"已记录{KindText(entry)}，设备连接后自动补发");
+            : $"已记录{KindText(entry)}，连接后补发", quiet: true);
     }
 
     private static async Task OnClipsReceivedAsync(ClipsReceivedEventArgs e)
     {
         var newest = e.Entries.MaxBy(x => x.TimeUtc)!;
-        SetActivity(e.Merge
-            ? $"已与 {e.Name} 合并 {e.Entries.Count} 条记录"
-            : $"收到 {e.Name} 复制的{KindText(newest)}");
+        if (e.Merge) SetActivity($"已与 {e.Name} 合并 {e.Entries.Count} 条记录");
+        else SetActivity($"收到 {e.Name} 复制的{KindText(newest)}", quiet: true);
 
         if (!_settings.AutoWrite) return;
         lock (StateLock)
@@ -395,7 +400,7 @@ internal static partial class Program
         }
         catch (Exception ex)
         {
-            SetActivity($"写入剪贴板失败：{ex.Message}");
+            SetActivity("写入剪贴板失败", UiNotifySeverities.Error, detail: ex.Message);
         }
     }
 
@@ -409,7 +414,7 @@ internal static partial class Program
         }
         catch (Exception ex)
         {
-            SetActivity($"写入剪贴板失败：{ex.Message}");
+            SetActivity("写入剪贴板失败", UiNotifySeverities.Error, detail: ex.Message);
             return;
         }
         // 视为一次新的复制：移到最前并同步给其他设备
@@ -438,25 +443,18 @@ internal static partial class Program
         if (!peer.Online || peer.PairingInProgress) return;
         _ = Task.Run(async () =>
         {
-            SetActivity($"已向 {peer.Name} 发送共享请求，等待对方同意（最多 60 秒）");
+            SetActivity($"已向 {peer.Name} 发送共享请求");
             var result = await _node!.RequestPairAsync(peer.DeviceId);
-            SetActivity(result switch
-            {
-                PairResult.Accepted => $"{peer.Name} 已同意，开始同步剪贴板",
-                PairResult.Rejected => $"{peer.Name} 拒绝了共享请求",
-                PairResult.Timeout => $"{peer.Name} 未在 60 秒内同意",
-                PairResult.Busy => $"{peer.Name} 正在处理其他共享请求，请稍后再试",
-                PairResult.Paused => $"{peer.Name} 已关闭同步，暂时无法共享",
-                PairResult.Unreachable => $"无法连接到 {peer.Name}，请确认对方在线并允许插件通过防火墙",
-                _ => $"向 {peer.Name} 发起共享失败"
-            });
+            var (text, severity) = ClipNotices.PairResult(peer.Name, result);
+            SetActivity(text, severity);
         });
     }
 
     private static Task<bool> AskConsentAsync(PairRequestInfo request, CancellationToken ct) =>
         Consent.AskAsync(request, TimeSpan.FromMilliseconds(ClipProtocol.ConsentTimeoutMs), ct, answered: accepted => SetActivity(accepted
-                ? $"已同意与 {request.Name} 共享剪贴板"
-                : ct.IsCancellationRequested ? $"{request.Name} 的共享请求已超时" : $"已拒绝 {request.Name} 的共享请求"));
+                ? $"已同意与 {request.Name} 共享"
+                : ct.IsCancellationRequested ? $"{request.Name} 的请求已超时" : $"已拒绝 {request.Name} 的请求",
+            accepted ? UiNotifySeverities.Success : UiNotifySeverities.Info));
 
     // ---------------- 网络与设备 ----------------
 
@@ -550,7 +548,31 @@ internal static partial class Program
         });
     }
 
-    private static void SetActivity(string text)
+    /// <summary>主程序支持 <c>ui.notify</c>：临时反馈改用顶栏通知，页面顶部不再显示“最近动态”。</summary>
+    private static bool NotifyMode => _notices?.Enabled == true;
+
+    /// <summary>
+    /// 临时反馈：主程序支持 <c>ui.notify</c> 时弹出顶栏通知（<paramref name="quiet"/> 的高频动态不弹出，历史列表里已能看到）；
+    /// 否则降级写入顶部的“最近动态”。
+    /// </summary>
+    private static void SetActivity(string text, string severity = UiNotifySeverities.Info, bool quiet = false, string? detail = null)
+    {
+        if (_notices is { Enabled: true } notices)
+        {
+            if (!quiet) notices.Show(text, severity);
+        }
+        else
+        {
+            // 旧主程序：原来的“最近动态”，错误原因接在后面
+            SetLegacyActivity(string.IsNullOrWhiteSpace(detail) ? text : $"{text}：{detail}");
+        }
+    }
+
+    /// <summary>剪贴板内容被跳过（文件、超过大小限制等）。</summary>
+    private static void OnClipboardSkipped(string reason) => SetActivity(reason, UiNotifySeverities.Warning);
+
+    /// <summary>降级显示：旧主程序上顶部的“最近动态”。</summary>
+    private static void SetLegacyActivity(string text)
     {
         _activity = $"{DateTime.Now:HH:mm:ss} {text}";
         ScheduleDevicesRefresh();
@@ -566,9 +588,9 @@ internal static partial class Program
             var values = new Dictionary<string, object?>
             {
                 ["devices_table"] = BuildDeviceRows(node),
-                ["status"] = BuildStatusText(node),
-                ["activity"] = string.IsNullOrEmpty(_activity) ? "复制文字或图片后会立即发送给已共享的设备" : _activity
+                ["status"] = BuildStatusText(node)
             };
+            if (!NotifyMode) values["activity"] = string.IsNullOrEmpty(_activity) ? "复制文字或图片后会立即发送给已共享的设备" : _activity;
             string json = JsonSerializer.Serialize(values);
             if (json == _lastDevicesJson) return;
             await UpdateValuesAsync(values);
@@ -760,8 +782,10 @@ internal static partial class Program
             Items =
             [
                 new UiItem { Key = "status", Type = "status", Value = J(string.Empty) },
-                new UiItem { Key = "activity", Type = "status", Value = J(string.Empty) },
-                DevicesPanel.ToggleButton()
+                // 旧主程序的“最近动态”；支持通知时临时反馈改为顶栏通知，这里不再占位
+                .. NotifyMode ? Array.Empty<UiItem>() : [new UiItem { Key = "activity", Type = "status", Value = J(string.Empty) }],
+                DevicesPanel.ToggleButton(),
+                SettingsPanel.ToggleButton()
             ]
         });
 
@@ -825,8 +849,18 @@ internal static partial class Program
                     Value = J(_settings.AutoWrite)
                 }
         };
-        AddDependencyItems(settingsItems);
-        sections.Add(new UiSection { Id = "settings", Title = "同步设置", Items = settingsItems });
+        if (SettingsPanel.Expanded)
+        {
+            sections.Add(new UiSection { Id = "settings", Title = "同步设置", Items = settingsItems });
+        }
+
+        // 缺少运行依赖时单独显示（不随同步设置收起）
+        var dependencyItems = new List<UiItem>();
+        AddDependencyItems(dependencyItems);
+        if (dependencyItems.Count > 0)
+        {
+            sections.Add(new UiSection { Id = "dependencies", Title = "运行依赖", Items = dependencyItems });
+        }
 
         sections.Add(new UiSection
         {

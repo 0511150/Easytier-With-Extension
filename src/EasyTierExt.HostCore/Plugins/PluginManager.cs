@@ -603,6 +603,24 @@ public sealed class PluginManager : IAsyncDisposable
                     return new UiOpenPathResult { Revealed = revealed };
                 }
 
+                case IpcMethods.UiNotify:
+                {
+                    var req = @params?.Deserialize<UiNotifyParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少通知参数。");
+                    if (!_uiBridge.HostFeatureList.Contains(HostFeatures.Notify))
+                    {
+                        throw new NotSupportedException("当前宿主不支持通知。");
+                    }
+                    var text = SanitizeNotifyText(req.Text) ?? throw new ArgumentException("通知文本不能为空。");
+                    var severity = UiNotifySeverities.Normalize(req.Severity);
+                    int durationMs = UiNotifyParams.ResolveDurationMs(severity, req.DurationMs);
+                    var name = _installed.TryGetValue(authenticatedPluginId, out var owner) && !string.IsNullOrWhiteSpace(owner.Manifest.Name)
+                        ? SanitizeViewportPopoutTitle(owner.Manifest.Name) ?? authenticatedPluginId
+                        : authenticatedPluginId;
+                    _uiBridge.ShowPluginNotification(authenticatedPluginId, name, text, severity, durationMs);
+                    return new { ok = true };
+                }
+
                 default:
                     throw new MissingMethodException($"未知的 IPC 方法: {method}");
             }
@@ -732,6 +750,51 @@ public sealed class PluginManager : IAsyncDisposable
             text = text[..length].TrimEnd();
         }
         return text.Length == 0 ? null : text;
+    }
+
+    /// <summary>
+    /// ui.notify 的文本：换行、制表符换成空格，其余控制字符与双向文本控制符去掉，连续空白合并为一个，去掉首尾空白；
+    /// 超过 <see cref="UiNotifyParams.MaxTextLength"/> 字时截断并以“…”结尾（不拆开代理对）。结果为空时返回 null。
+    /// </summary>
+    public static string? SanitizeNotifyText(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return null;
+        }
+
+        var builder = new System.Text.StringBuilder(Math.Min(text.Length, UiNotifyParams.MaxTextLength * 2));
+        bool pendingSpace = false;
+        foreach (char c in text)
+        {
+            if (char.IsControl(c) || IsBidiControl(c) || char.IsWhiteSpace(c))
+            {
+                // 空白（含换行、制表符）合并为一个空格；其余控制字符直接去掉
+                if (char.IsWhiteSpace(c))
+                {
+                    pendingSpace = builder.Length > 0;
+                }
+                continue;
+            }
+            if (pendingSpace)
+            {
+                builder.Append(' ');
+                pendingSpace = false;
+            }
+            builder.Append(c);
+        }
+
+        var result = builder.ToString();
+        if (result.Length > UiNotifyParams.MaxTextLength)
+        {
+            int length = UiNotifyParams.MaxTextLength - 1;
+            if (char.IsHighSurrogate(result[length - 1]))
+            {
+                length--;
+            }
+            result = result[..length].TrimEnd() + "…";
+        }
+        return result.Length == 0 ? null : result;
     }
 
     /// <summary>双向文本控制符：LRE..RLO（U+202A–U+202E）、LRI..PDI（U+2066–U+2069）、LRM / RLM、阿拉伯字母标记（U+061C）。</summary>

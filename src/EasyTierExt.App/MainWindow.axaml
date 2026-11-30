@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:c="using:EasyTierExt.App.Controls"
         x:Class="EasyTierExt.App.MainWindow"
         Title="EasyTier with Extension"
         Width="1140" Height="740"
@@ -81,6 +82,9 @@
           </Border>
 
           <Border x:Name="DragTitleRegion" Grid.Column="3" Background="Transparent" />
+
+          <!-- 一行临时通知：浮在状态胶囊右侧的空白区域（* 列）上，宽度由该列决定，出现 / 消失都不改变顶栏与页面布局 -->
+          <c:TopBarNotification x:Name="TopNotification" Grid.Column="3" Margin="12,0,16,0" />
         </Grid>
       </Border>
 

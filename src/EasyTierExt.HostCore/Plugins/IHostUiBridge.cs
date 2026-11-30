@@ -56,6 +56,15 @@ public interface IHostUiBridge
     Task<bool> OpenPathAsync(string pluginId, string menuId, string path, bool reveal) =>
         Task.FromException<bool>(new NotSupportedException("当前宿主不支持打开文件。"));
 
+    /// <summary>
+    /// ui.notify：在主窗口顶栏显示一行临时通知（“插件名 · 文本”），不论当前显示哪个页面；新通知替换旧通知。
+    /// 参数已由 PluginManager 校验：<paramref name="text"/> 为不含换行 / 控制字符的一行（不超过 120 字），
+    /// <paramref name="severity"/> 为 <see cref="UiNotifySeverities"/> 之一，<paramref name="durationMs"/> 已夹在 1.5–10 秒。
+    /// 只有在 <see cref="HostFeatureList"/> 声明了 <see cref="HostFeatures.Notify"/> 时才会被调用；可能来自任意线程。
+    /// </summary>
+    void ShowPluginNotification(string pluginId, string pluginName, string text, string severity, int durationMs) =>
+        throw new NotSupportedException("当前宿主不支持通知。");
+
     /// <summary>插件已停止或退出（可能被调用多次）：界面层应关闭该插件的独立窗口等资源，不必再通知插件。</summary>
     void OnPluginStopped(string pluginId)
     {

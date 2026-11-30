@@ -145,6 +145,35 @@ public sealed class PluginHost : IAsyncDisposable
         return result?.Revealed ?? false;
     }
 
+    /// <summary>宿主是否支持 <c>ui.notify</c>（<see cref="HostFeatures.Notify"/>）：支持时临时反馈改用顶栏通知，不再占用页面。</summary>
+    public bool CanNotify => _ipc is not null && HasHostFeature(HostFeatures.Notify);
+
+    /// <summary>
+    /// 在主窗口顶栏弹出一行临时通知（<c>ui.notify</c>，宿主自动加上插件名称）。文本要精简：一行、建议不超过 20 个汉字，
+    /// 不带时间戳与句号，不重复插件名（见插件开发规范“通知”一节）。
+    /// 宿主不支持（<see cref="CanNotify"/> 为 false）、未连接或请求失败时返回 false，插件应改用原来的页面内显示（降级）。
+    /// </summary>
+    /// <param name="severity"><see cref="UiNotifySeverities"/>：info / success / warning / error。</param>
+    /// <param name="durationMs">显示时长，缺省 4 秒（error 6 秒），宿主夹在 1.5–10 秒之间。</param>
+    public async Task<bool> NotifyAsync(string text, string severity = UiNotifySeverities.Info, int? durationMs = null)
+    {
+        if (!CanNotify || string.IsNullOrWhiteSpace(text)) return false;
+        try
+        {
+            await Ipc.SendRequestAsync<object>(IpcMethods.UiNotify, new UiNotifyParams
+            {
+                Text = text,
+                Severity = severity == UiNotifySeverities.Info ? null : severity,
+                DurationMs = durationMs
+            }).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     // ---------------- 请求 ----------------
 
     public async Task<List<HostNetworkStatus>> GetNetworksAsync() =>

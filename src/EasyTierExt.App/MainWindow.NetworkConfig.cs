@@ -4,6 +4,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using EasyTierExt.App.Native;
+using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Update;
 
@@ -238,7 +239,7 @@ public sealed partial class MainWindow
         {
             if (await SaveAsync())
             {
-                await ShowMessageAsync("已保存", $"网络 '{profile.DisplayName}' 配置已保存。");
+                ShowNotification("网络配置已保存", UiNotifySeverities.Success);
             }
         }
 

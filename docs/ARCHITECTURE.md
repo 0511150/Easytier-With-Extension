@@ -31,7 +31,7 @@
 6. **IPC**：插件与宿主之间为 JSON-RPC 2.0，Windows 用命名管道，Linux / macOS 用 Unix Domain Socket（宿主统一传 `--pipe`，插件用 `PipeEndpoint.NormalizeName` 换算）。
 7. **viewport 嵌入**：Windows 为 HWND 模式（插件把子窗口 `SetParent` 进宿主容器）；Linux / macOS 为 shared_memory 模式——插件用 `ViewportSharedBuffer` 写三缓冲帧文件（seqlock），`ui.attachViewportSurface` 登记、每帧发 `ui.viewportFrame`，宿主绘制并把键鼠转成 `event.viewportInput`（归一化坐标、PC Set-1 扫描码）。2.0 宿主还支持独立窗口（`ui.setViewportPopout` / `event.viewportPopoutChanged`）与光标（`ui.viewportCursor`），通过 `UiGetViewportHostResult.Features` 声明。
 8. **插件媒体与输入（Linux / macOS）**：屏幕采集、编解码、音频经系统 **ffmpeg** 子进程实现（macOS 还查找 `/opt/homebrew/bin`、`/usr/local/bin`）；键鼠注入 Linux 用 XTest，macOS 用 CoreGraphics `CGEventPost`；剪贴板 Linux 用 `wl-copy`/`wl-paste` 或 `xclip`/`xsel`，macOS 用 NSPasteboard。Wayland 下全局采集 / 注入受限，需检测并提示。三平台节点网络协议相同，可以互通。
-9. **宿主外壳能力**（2.0.1 起）：插件没有自己的窗口，系统文件 / 文件夹选择框由宿主代为弹出（`ui.pickFiles` / `ui.pickFolder`，Avalonia StorageProvider，只在该插件页面显示时可用、同一时间一个）；能力通过 `plugin.hello` 应答的 `features`（`HostFeatures`）声明，插件缺少能力时降级为手动输入路径（见官方插件 FileShare）。
+9. **宿主外壳能力**（2.0.1 起）：插件没有自己的窗口，系统文件 / 文件夹选择框由宿主代为弹出（`ui.pickFiles` / `ui.pickFolder`，Avalonia StorageProvider，只在该插件页面显示时可用、同一时间一个）；能力通过 `plugin.hello` 应答的 `features`（`HostFeatures`）声明，插件缺少能力时降级为手动输入路径（见官方插件 FileShare）。2.0.3 起的 `ui.notify`（`notify`）在主窗口顶栏弹出一行临时通知（`Controls/TopBarNotification`：浮在顶栏 `*` 列上，不改变布局；新通知替换旧通知，插件通知前缀插件名称），主程序自身的临时提示（已保存、已安装 / 卸载 / 导入插件、已是最新版本）也用它；插件的临时反馈一律用通知，旧主程序上降级为页面内显示（规范见插件开发规范 3.5）。
 10. **客户端更新**：Release 每个平台一个包 `EasyTier-with-Extension-<rid>-v<版本>.zip|.tar.gz`，客户端只认本平台的包；Windows on ARM 上的 x64 仿真客户端优先换成 win-arm64 包（`PlatformInfo.ClientUpdateRids`）。更新时核心继续运行：Windows 脚本覆盖前处理 `core\` 下的文件——内容相同（SHA256 相等）的不复制，不同且被占用（运行中的 easytier-core、已加载的 wintun.dll / WinDivert 等）的先改名为 `<文件名>.old-<时间戳>` 再复制新文件，新界面启动时删除不再被占用的 `*.old-*`；Unix 脚本先删除再复制（新 inode），运行中的核心继续使用旧文件。新核心在重新启动该网络后生效。Linux setcap 方式下新核心文件不带文件能力，更新后再询问一次（见第 1 条）。
 
 ## 4. 插件公共库（PluginKit）
@@ -42,6 +42,7 @@
 | --- | --- |
 | `PluginLaunchArgs` | 解析 `--pipe` / `--plugin-id` / `--token` / `--data-dir`；单独调试运行时按 `AppDataPaths` 算出与宿主相同的数据目录 |
 | `PluginHost` + `PluginHostEvents` | 连接宿主管道、`plugin.hello` 握手、按类型分发宿主通知（`event.shutdown` 与断开结束 `Exited`），封装 `host.getNetworks`、`discovery.*`、`ui.setSchema` / `ui.updateValues` / `ui.navigateTo`；其他请求用 `Ipc`。宿主新增通知时在 `PluginHostEvents` 加一项 |
+| `PluginNotifier` | 临时反馈：主程序支持 `ui.notify` 时弹出顶栏通知，否则调用插件原来的页面内显示（`PluginHost.CanNotify` / `NotifyAsync`） |
 | `JsonFileStore` | 数据目录下的 JSON 文件：读失败返回 null，写入先写临时文件再替换 |
 | `ConsentPrompt<T>` | 对端请求（配对、测速）在页面上等待本机用户同意：一次一个、倒计时、同意（绿色，在左）/ 拒绝（红色，在右）按钮与确认区 |
 | `CollapsiblePanel` | 可收起的页面区域（配对型插件的设备表）：顶部状态栏里的“管理设备 / 收起设备”按钮，插件自己切换并重建 schema，旧主程序同样可用 |
