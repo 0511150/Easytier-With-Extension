@@ -46,7 +46,8 @@ public class UiScreenshotTests
                     Items =
                     [
                         new UiItem { Key = "status", Type = "status", Value = JsonSerializer.SerializeToElement("OSAKASTAR · 已共享 1 台 · 正在同步 0 台") },
-                        new UiItem { Key = "btn_devices", Type = "button", Label = "管理设备" },
+                        new UiItem { Key = "btn_toggle", Type = "icon_button", Icon = UiIconNames.Wifi, Severity = "success", Label = "同步已开启 · 点击关闭" },
+                        new UiItem { Key = "btn_devices", Type = "icon_button", Icon = UiIconNames.Monitor, Label = "管理设备" },
                         new UiItem { Key = "btn_settings", Type = "icon_button", Icon = UiIconNames.Settings, Label = "同步设置" }
                     ]
                 },
@@ -204,6 +205,43 @@ public class UiScreenshotTests
     }
 
     [AvaloniaFact]
+    public void ScreenShareTopAndPanelChips()
+    {
+        var caps = ScreenShare.Streaming.ScreenShareUi.CapabilityChips(new ScreenShare.Platform.ScreenShareCapabilities
+        {
+            EncodeCodecs = [ScreenShare.Media.VideoCodec.Hevc, ScreenShare.Media.VideoCodec.H264],
+            DecodeCodecs = [ScreenShare.Media.VideoCodec.Hevc, ScreenShare.Media.VideoCodec.H264]
+        });
+        var status = ScreenShare.Streaming.ScreenShareUi.StatusChips(null, true, true, null, 1, null, 30, 8, 0, null);
+        var (top, details) = ScreenShare.Streaming.ScreenShareUi.SplitForPanel(status, caps);
+        Shot("screen-share-top-and-panel", new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "top", Compact = true,
+                    Items =
+                    [
+                        new UiItem { Key = "share_status", Type = "chips", Value = J(top) },
+                        new UiItem { Key = "btn_share_panel", Type = "button", Label = "共享屏幕", Icon = UiIconNames.Monitor, Style = UiItemStyles.Accent }
+                    ]
+                },
+                new UiSection
+                {
+                    Id = "share_panel", Title = "共享屏幕", Overlay = "btn_share_panel",
+                    Items =
+                    [
+                        new UiItem { Key = "share_audio", Type = "switch", Label = "共享声音", Value = J(true) },
+                        new UiItem { Key = "share_details", Type = "chips", Value = J(details) },
+                        new UiItem { Key = "btn_toggle_share", Type = "button", Primary = true, Danger = true, Label = "停止共享" }
+                    ]
+                }
+            ]
+        }, 1000, 520);
+    }
+
+    [AvaloniaFact]
     public void ScreenSharePeersWithSelf()
     {
         if (AvaloniaTestApp.ShotDirectory is null) return;
@@ -267,6 +305,24 @@ public class UiScreenshotTests
         for (int i = 0; i < 6; i++) { Dispatcher.UIThread.RunJobs(); editor.UpdateLayout(); }
         editor.CaptureRenderedFrame()?.Save(Path.Combine(dir, "file-edit-window.png"));
         editor.Close();
+        main.Close();
+        try { Directory.Delete(data, true); } catch { }
+    }
+
+    [AvaloniaFact]
+    public void MainWindow_SourceManagerPopover()
+    {
+        if (AvaloniaTestApp.ShotDirectory is not { } dir) return;
+        Directory.CreateDirectory(dir);
+        var data = Path.Combine(Path.GetTempPath(), $"et_shot_{Guid.NewGuid():N}");
+        var main = new EasyTierExt.App.MainWindow(new EasyTierExt.App.MainWindowOptions { DataRootDirectory = data, StartBackgroundServices = false }) { Width = 1140, Height = 740 };
+        main.Show();
+        main.NavigateTo("market:main");
+        NetworkAdvancedUiTests.Pump(main);
+        main.GetVisualDescendants().OfType<Button>().First(b => ToolTip.GetTip(b) as string == "来源管理")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        for (int i = 0; i < 10; i++) { Dispatcher.UIThread.RunJobs(); main.UpdateLayout(); System.Threading.Thread.Sleep(30); }
+        main.CaptureRenderedFrame()?.Save(Path.Combine(dir, "source-manager-popover.png"));
         main.Close();
         try { Directory.Delete(data, true); } catch { }
     }

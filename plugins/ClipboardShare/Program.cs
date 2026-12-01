@@ -223,6 +223,13 @@ internal static partial class Program
                 node.SetSyncEnabled(_settings.SyncEnabled);
                 SetActivity(_settings.SyncEnabled ? "已开启同步" : "已关闭同步");
                 break;
+            case "btn_toggle":
+                _settings.SyncEnabled = !_settings.SyncEnabled;
+                _store.Save("settings.json", _settings);
+                node.SetSyncEnabled(_settings.SyncEnabled);
+                await UpdateValuesAsync(new() { ["btn_toggle"] = ToggleValue(), ["sync_enabled"] = _settings.SyncEnabled });
+                SetActivity(_settings.SyncEnabled ? "已开启同步" : "已关闭同步");
+                break;
             case "ttl" when ev.Value is { ValueKind: JsonValueKind.Number } v:
                 _settings.TtlMinutes = v.GetInt32();
                 _settings.Normalize();
@@ -778,6 +785,17 @@ internal static partial class Program
         _ => $"{minutes / 60} 小时"
     };
 
+    /// <summary>主程序支持图标按钮（section_header）。</summary>
+    private static bool UseIcons => _host?.HasUiFeature(UiFeatures.SectionHeader) == true;
+
+    /// <summary>同步开关图标：开启为绿色无线图标，关闭为红色带 X 的无线图标；悬停提示说明点击后的动作。</summary>
+    private static string ToggleIcon => _settings.SyncEnabled ? UiIconNames.Wifi : UiIconNames.WifiOff;
+    private static string ToggleSeverity => _settings.SyncEnabled ? "success" : "error";
+    private static string ToggleTip => _settings.SyncEnabled
+        ? "同步已开启 · 点击关闭（关闭后不发送也不接收）"
+        : "同步已关闭 · 点击开启";
+    private static object ToggleValue() => new { label = ToggleTip, icon = ToggleIcon, severity = ToggleSeverity, disabled = false };
+
     private static Task UpdateValuesAsync(Dictionary<string, object?> values) =>
         _host?.UpdateValuesAsync(MenuId, values) ?? Task.CompletedTask;
 
@@ -815,6 +833,8 @@ internal static partial class Program
                 new UiItem { Key = "status", Type = "status", Value = J(string.Empty) },
                 // 旧主程序的“最近动态”；支持通知时临时反馈改为顶栏通知，这里不再占位
                 .. NotifyMode ? Array.Empty<UiItem>() : [new UiItem { Key = "activity", Type = "status", Value = J(string.Empty) }],
+                // 主程序支持图标按钮时：同步开关为绿色 / 红色（带 X）的无线图标，与共享鼠标一致
+                .. UseIcons ? [new UiItem { Key = "btn_toggle", Type = "icon_button", Label = ToggleTip, Icon = ToggleIcon, Severity = ToggleSeverity }] : Array.Empty<UiItem>(),
                 // 还没有共享设备时设备表是主要内容、常驻页面，不显示“管理设备”（不让按钮改变页面布局）
                 // 主程序支持图标按钮时“管理设备”显示为电脑图标
                 .. HasActivePairs()
@@ -866,12 +886,6 @@ internal static partial class Program
         {
                 new UiItem
                 {
-                    Key = "sync_enabled", Type = "switch", Label = "同步剪贴板",
-                    Subtitle = "关闭后不发送也不接收，期间复制的内容只记录在本机，重新开启后也不会补发",
-                    Value = J(_settings.SyncEnabled)
-                },
-                new UiItem
-                {
                     Key = "ttl", Type = "select", Label = "自动清除",
                     Subtitle = "按复制时间计算，不限条数；历史不写入磁盘",
                     Value = J(_settings.TtlMinutes),
@@ -890,6 +904,16 @@ internal static partial class Program
                     Value = J(_settings.AutoWrite)
                 }
         };
+        if (!UseIcons)
+        {
+            // 旧主程序没有图标按钮：同步开关仍放在同步设置里
+            settingsItems.Insert(0, new UiItem
+            {
+                Key = "sync_enabled", Type = "switch", Label = "同步剪贴板",
+                Subtitle = "关闭后不发送也不接收，期间复制的内容只记录在本机，重新开启后也不会补发",
+                Value = J(_settings.SyncEnabled)
+            });
+        }
         if (SettingsPanel.Expanded)
         {
             // 主程序 2.0.6 起弹出为浮层（锚在“同步设置”按钮下方），不推动下面的剪贴板历史；旧主程序照常显示在页面中

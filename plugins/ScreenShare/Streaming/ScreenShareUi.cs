@@ -107,6 +107,24 @@ public static class ScreenShareUi
         return chips;
     }
 
+    /// <summary>
+    /// 页面顶栏只放主要状态（共享中 / 未开启 / 就绪 / 观众人数 / 警告），其余（在线网络数或编码尺寸、码率、当前编码、本机能力）
+    /// 放进“共享屏幕”浮层。
+    /// </summary>
+    public static (List<Chip> Top, List<Chip> Details) SplitForPanel(List<Chip> status, List<Chip> capabilities)
+    {
+        var top = new List<Chip>();
+        var details = new List<Chip>();
+        bool sharing = status.Count > 0 && status[0].Text == "共享中";
+        for (int i = 0; i < status.Count; i++)
+        {
+            bool primary = !sharing || i == 0 || status[i].Text.StartsWith("观众 ", StringComparison.Ordinal);
+            (primary ? top : details).Add(status[i]);
+        }
+        details.AddRange(capabilities);
+        return (top, details);
+    }
+
     /// <summary>本机能力标签：共享（上传图标）与观看（下载图标）各一个，如“H.265 HW”“H.264 SW”“不可用”，原因在提示里。</summary>
     public static List<Chip> CapabilityChips(ScreenShareCapabilities caps)
     {
