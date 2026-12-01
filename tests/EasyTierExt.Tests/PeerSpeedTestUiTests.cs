@@ -84,7 +84,12 @@ public sealed class PeerSpeedTestUiTests
         var schema = SpeedTestUi.BuildSchema(model, modern: true);
         var console = schema.Sections.Single(s => s.Id == SpeedTestUi.SectionConsole);
         Assert.True(console.Hidden);
-        Assert.True(schema.Sections.Single(s => s.Id == SpeedTestUi.SectionHistory).Fill);
+        // 测速记录收在“测速记录”按钮里：平时不在页面上，打开后是锚在按钮下的浮层；当前测速占满剩余高度
+        Assert.DoesNotContain(schema.Sections, s => s.Id == SpeedTestUi.SectionHistory);
+        Assert.True(console.Fill);
+        Assert.Contains(schema.Sections[0].HeaderItems!, i => i.Key == SpeedTestUi.KeyHistoryButton);
+        var open = SpeedTestUi.BuildSchema(model with { HistoryOpen = true }, modern: true);
+        Assert.Equal(SpeedTestUi.KeyHistoryButton, open.Sections.Single(s => s.Id == SpeedTestUi.SectionHistory).Overlay);
         Assert.True(console.Items.Single(i => i.Key == SpeedTestUi.KeyChart).Hidden);
     }
 

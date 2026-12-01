@@ -72,6 +72,8 @@ internal static partial class Program
         RefreshSourceListsMetadata();
 
         _server = new ScreenShareServer(Settings, _platform);
+        // 节点列表里别人看到的缩略图：当前共享的窗口 / 屏幕
+        _server.ThumbnailProvider = CaptureSharedThumbnailAsync;
         _server.StateChanged += () =>
         {
             _ = PushMetaUpdateAsync();
@@ -164,8 +166,29 @@ internal static partial class Program
         }
     };
 
+    /// <summary>最近一次进入本页面的时间：之后 3 分钟内每 10 秒更新一次节点缩略图。</summary>
+    private static DateTime _pageOpenedAt = DateTime.MinValue;
+
+    private static int _thumbnailLoopStarted;
+
+    private static void StartRemoteThumbnailLoop()
+    {
+        if (Interlocked.Exchange(ref _thumbnailLoopStarted, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+            while (await timer.WaitForNextTickAsync())
+            {
+                if (_inViewerMode || DateTime.UtcNow - _pageOpenedAt > TimeSpan.FromMinutes(3)) continue;
+                KickRemoteThumbnails();
+            }
+        });
+    }
+
     private static async Task OnPageOpenedAsync()
     {
+        _pageOpenedAt = DateTime.UtcNow;
+        StartRemoteThumbnailLoop();
         // 每次从侧栏切到本页面都刷新：先列出最新的窗口 / 显示器与共享节点，再探测能力、重拍缩略图
         var thumbnails = RefreshThumbnailsAndPushUiAsync(forceRefresh: true);
         try
@@ -215,7 +238,17 @@ internal static partial class Program
         {
             switch (ev.Key)
             {
-                case "peers_table" when (ev.Action == "watch" || ev.Action == "control_watch") && !string.IsNullOrWhiteSpace(ev.RowId):
+                case "btn_share_panel":
+                    _sharePanelOpen = !_sharePanelOpen;
+                    await RebuildMainSchemaAsync();
+                    if (_sharePanelOpen) _ = RefreshThumbnailsAndPushUiAsync(forceRefresh: true);
+                    break;
+                case "share_panel" when ev.Action == UiOverlay.DismissAction:
+                    if (!_sharePanelOpen) break;
+                    _sharePanelOpen = false;
+                    await RebuildMainSchemaAsync();
+                    break;
+                case "peers_table" or "peers_grid" when (ev.Action == "watch" || ev.Action == "control_watch") && !string.IsNullOrWhiteSpace(ev.RowId):
                 {
                     if (!_caps.CanView) break;
                     var target = _servicePeers.FirstOrDefault(p => $"{p.NetworkId}|{p.Ipv4}" == ev.RowId);
@@ -264,6 +297,12 @@ internal static partial class Program
                     break;
                 case "btn_toggle_share":
                     await ToggleSharingAsync();
+                    if (ModernLayout && _sharingEnabled && _sharePanelOpen)
+                    {
+                        // 开始共享后收起浮层，回到节点列表
+                        _sharePanelOpen = false;
+                        await RebuildMainSchemaAsync();
+                    }
                     break;
                 case "btn_install_deps":
                     await InstallDependenciesAsync();
@@ -805,7 +844,9 @@ internal static partial class Program
                 {
                     string key = $"mon:{m.Id}";
                     if (!forceRefresh && ThumbnailCache.ContainsKey(key)) continue;
-                    ThumbnailCache[key] = await _platform.Sources.CaptureMonitorThumbnailAsync(m, ThumbnailWidth, ThumbnailHeight);
+                    // 按屏幕比例取缩略图（不留黑边），界面上占满卡片宽度
+                    var (tw, th) = ScreenShareUi.MonitorThumbnailSize(m.Width, m.Height);
+                    ThumbnailCache[key] = await _platform.Sources.CaptureMonitorThumbnailAsync(m, tw, th);
                 }
             }
 
@@ -885,8 +926,119 @@ internal static partial class Program
             spec,
             audio = EffectiveShareAudio,
             control = Settings.AllowRemoteControl,
-            viewers = _server?.ActiveViewerCount ?? 0
+            viewers = _server?.ActiveViewerCount ?? 0,
+            // 共享的窗口标题 / 屏幕名（节点列表显示，2.0.5 起）
+            title = _sharingEnabled ? SharedSourceTitle() : null
         });
+    }
+
+    /// <summary>正在共享的窗口标题或屏幕名（最长 60 字），找不到时为 null。</summary>
+    private static string? SharedSourceTitle()
+    {
+        string? title = Settings.CaptureSource == "window"
+            ? _capturableWindows.FirstOrDefault(w => w.Id == Settings.TargetWindowId) is { } w
+                ? (string.IsNullOrWhiteSpace(w.Title) ? w.ProcessName : w.Title)
+                : null
+            : _capturableMonitors.FirstOrDefault(m => m.Id == Settings.TargetMonitorId)?.DisplayLabel;
+        if (string.IsNullOrWhiteSpace(title)) return null;
+        title = title.Trim();
+        return title.Length > 60 ? title[..60] + "…" : title;
+    }
+
+    /// <summary>共享中画面的缩略图（给别人的节点列表）：窗口按 16:9 取，屏幕按屏幕比例取。</summary>
+    private static async Task<string?> CaptureSharedThumbnailAsync()
+    {
+        if (!_sharingEnabled) return null;
+        if (Settings.CaptureSource == "window")
+        {
+            return await _platform.Sources.CaptureWindowThumbnailAsync(Settings.TargetWindowId, 384, 216);
+        }
+        var monitor = _capturableMonitors.FirstOrDefault(m => m.Id == Settings.TargetMonitorId) ?? _capturableMonitors.FirstOrDefault();
+        if (monitor is null) return null;
+        var (w, h) = ScreenShareUi.MonitorThumbnailSize(monitor.Width, monitor.Height);
+        return await _platform.Sources.CaptureMonitorThumbnailAsync(monitor, w, h);
+    }
+
+    /// <summary>
+    /// 新布局（主程序支持浮层、缩略图网格与小标签）：上方一行状态标签 + “共享屏幕”按钮，下方为正在共享的节点缩略图网格，
+    /// 选源与共享设置收进“共享屏幕”浮层。
+    /// </summary>
+    private static bool ModernLayout =>
+        _host is { } h && h.HasUiFeature(UiFeatures.Overlay) && h.HasUiFeature(UiFeatures.TileGrid) && h.HasUiFeature(UiFeatures.Chips);
+
+    /// <summary>“共享屏幕”浮层是否打开。</summary>
+    private static bool _sharePanelOpen;
+
+    /// <summary>其他节点共享画面的缩略图（键为节点行 id），null 为拿不到。</summary>
+    private static readonly ConcurrentDictionary<string, string?> RemoteThumbnails = new(StringComparer.Ordinal);
+
+    private static int _remoteThumbnailsBusy;
+
+    /// <summary>后台向每个正在共享的节点要缩略图，拿到后刷新列表（同时只有一轮）。</summary>
+    private static void KickRemoteThumbnails()
+    {
+        if (!ModernLayout || Interlocked.Exchange(ref _remoteThumbnailsBusy, 1) == 1) return;
+        var targets = _servicePeers.Where(IsPeerSharing).ToList();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                bool changed = false;
+                await Task.WhenAll(targets.Select(async p =>
+                {
+                    string id = PeerRowId(p);
+                    string? image = await ScreenShareClient.FetchThumbnailAsync(p.Ipv4, p.Port > 0 ? p.Port : ScreenShareServer.ControlPort, TimeSpan.FromSeconds(4));
+                    if (image is null && RemoteThumbnails.ContainsKey(id)) return; // 这次没拿到时沿用上次的图
+                    RemoteThumbnails[id] = image;
+                    changed = true;
+                }));
+                var live = targets.Select(PeerRowId).ToHashSet(StringComparer.Ordinal);
+                foreach (var stale in RemoteThumbnails.Keys.Where(k => !live.Contains(k)).ToList()) RemoteThumbnails.TryRemove(stale, out _);
+                if (changed) await RefreshPeersTableAsync(kickThumbnails: false);
+            }
+            catch
+            {
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _remoteThumbnailsBusy, 0);
+            }
+        });
+    }
+
+    private static string PeerRowId(ServicePeerInfo p) => $"{p.NetworkId}|{p.Ipv4}";
+
+    private static string? MetaString(ServicePeerInfo p, string name) =>
+        p.Meta.ValueKind == JsonValueKind.Object && p.Meta.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static bool MetaBool(ServicePeerInfo p, string name) =>
+        p.Meta.ValueKind == JsonValueKind.Object && p.Meta.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+
+    private static bool IsPeerSharing(ServicePeerInfo p) =>
+        p.Meta.ValueKind == JsonValueKind.Object && p.Meta.TryGetProperty("sharing", out var sh) && sh.ValueKind == JsonValueKind.True;
+
+    /// <summary>宿主支持 <c>chips</c> 时状态与本机能力显示为一行小标签。</summary>
+    private static bool UseChips => _host?.HasUiFeature(UiFeatures.Chips) == true;
+
+    /// <summary>状态行的值：chips 时为状态标签 + 本机能力标签，否则为一行文字。</summary>
+    private static JsonElement BuildShareStatusValue()
+    {
+        if (!UseChips) return JsonSerializer.SerializeToElement(BuildShareStatusText());
+        int viewers = _server?.ActiveViewerCount ?? 0;
+        bool available = _sharingEnabled || IsTabAvailable(Settings.CaptureSource);
+        var chips = ScreenShareUi.StatusChips(
+            _statusOverride,
+            _sharingEnabled,
+            available,
+            Settings.CaptureSource == "window" ? _caps.WindowShareHint : _caps.ScreenShareHint,
+            _networks.Count(n => n.Running),
+            viewers > 0 ? _server?.CurrentEncoder : null,
+            Settings.Fps,
+            _server?.BitrateMbps ?? VideoBitrates.Default,
+            viewers,
+            _sharingEnabled ? _server?.CodecNote : null);
+        chips.AddRange(ScreenShareUi.CapabilityChips(_caps));
+        return JsonSerializer.SerializeToElement(chips);
     }
 
     private static string BuildShareStatusText()
@@ -932,15 +1084,33 @@ internal static partial class Program
             MenuId = MainMenuId,
             Values = new Dictionary<string, JsonElement>
             {
-                ["share_status"] = JsonSerializer.SerializeToElement(BuildShareStatusText()),
+                ["share_status"] = BuildShareStatusValue(),
                 ["btn_toggle_share"] = JsonSerializer.SerializeToElement(button)
             }
         });
     }
 
-    private static async Task RefreshPeersTableAsync()
+    private static async Task RefreshPeersTableAsync(bool kickThumbnails = true)
     {
         if (_ipc is null || _inViewerMode) return;
+        if (ModernLayout)
+        {
+            // 缩略图网格：缩略图 + 名称 / IP / 共享内容三个小标签 + 观看 / 远控
+            var tiles = _servicePeers.Where(IsPeerSharing).Select(p =>
+            {
+                string id = PeerRowId(p);
+                bool fetched = RemoteThumbnails.TryGetValue(id, out var image);
+                return ScreenShareUi.PeerTile(id, p.Hostname, p.Ipv4, MetaString(p, "title"), MetaString(p, "spec"),
+                    MetaBool(p, "control"), _caps.CanView, image, fetched);
+            }).ToList();
+            await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
+            {
+                MenuId = MainMenuId,
+                Values = new Dictionary<string, JsonElement> { ["peers_grid"] = JsonSerializer.SerializeToElement(tiles) }
+            });
+            if (kickThumbnails) KickRemoteThumbnails();
+            return;
+        }
         var rows = new List<Dictionary<string, JsonElement>>();
         foreach (var p in _servicePeers)
         {
@@ -1090,8 +1260,8 @@ internal static partial class Program
             Value = JsonSerializer.SerializeToElement(Settings.AllowRemoteControl)
         });
 
-        // 能力提示：只在不能共享 / 观看或只能用 H.264 时显示，每项一行
-        var capabilityEntries = ScreenShareUi.CapabilityEntries(_caps);
+        // 能力提示：支持 chips 时与状态合成一行小标签（悬停看说明）；否则只在不能共享 / 观看或只能用 H.264 时显示，每项一行
+        List<Dictionary<string, string>> capabilityEntries = UseChips ? [] : ScreenShareUi.CapabilityEntries(_caps);
         if (capabilityEntries.Count > 0)
         {
             rightItems.Add(new UiItem
@@ -1105,14 +1275,16 @@ internal static partial class Program
         }
         AddDependencyItems(rightItems);
 
-        rightItems.Add(new UiItem
-        {
-            Key = "share_status",
-            Type = "status",
-            Column = "right",
-            Label = "当前状态",
-            Value = JsonSerializer.SerializeToElement(BuildShareStatusText())
-        });
+        rightItems.Add(UseChips
+            ? new UiItem { Key = "share_status", Type = "chips", Column = "right", Value = BuildShareStatusValue() }
+            : new UiItem
+            {
+                Key = "share_status",
+                Type = "status",
+                Column = "right",
+                Label = "当前状态",
+                Value = BuildShareStatusValue()
+            });
 
         rightItems.Add(new UiItem
         {
@@ -1177,6 +1349,43 @@ internal static partial class Program
                     Value = JsonSerializer.SerializeToElement(n.Message)
                 }).ToList()
             });
+        }
+
+        if (ModernLayout)
+        {
+            // 上：状态标签 + “共享屏幕”按钮（打开浮层）；下：正在共享的节点缩略图网格占满剩余高度
+            sections.Insert(0, new UiSection
+            {
+                Id = "top",
+                Compact = true,
+                Items =
+                [
+                    new UiItem { Key = "share_status", Type = "chips", Value = BuildShareStatusValue() },
+                    new UiItem { Key = "btn_share_panel", Type = "button", Label = "共享屏幕", Icon = UiIconNames.Monitor, Style = UiItemStyles.Accent }
+                ]
+            });
+            sections.Add(new UiSection
+            {
+                Id = "peers",
+                Title = "正在共享的节点",
+                Fill = true,
+                Items =
+                [
+                    new UiItem { Key = "peers_grid", Type = "tile_grid", Placeholder = "暂无节点在共享屏幕", Value = JsonSerializer.SerializeToElement(Array.Empty<object>()) }
+                ]
+            });
+            if (_sharePanelOpen)
+            {
+                sections.Add(new UiSection
+                {
+                    Id = "share_panel",
+                    Title = "共享屏幕",
+                    Layout = "split",
+                    Overlay = "btn_share_panel",
+                    Items = shareItems.Where(i => i.Key != "share_status").ToList()
+                });
+            }
+            return new UiPageSchema { Sections = sections };
         }
 
         sections.Add(new UiSection

@@ -20,6 +20,9 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>浮层卡片的最大宽度。</summary>
     internal const double OverlayMaxWidth = 640;
 
+    /// <summary><c>layout: "split"</c> 浮层的最大宽度。</summary>
+    internal const double OverlaySplitMaxWidth = 980;
+
     private readonly Dictionary<string, Control> _anchors = new(StringComparer.Ordinal);
 
     /// <summary>当前页面的浮层（键为分组 id），供测试检查。</summary>
@@ -33,13 +36,38 @@ public sealed partial class DeclarativePluginRenderer
         if (!string.IsNullOrEmpty(key)) _anchors.TryAdd(key, control);
     }
 
+    /// <summary>
+    /// 浮层挂在这个面板上（主窗口的页面容器，Popup 不占布局空间）；设置后插件只增删 / 修改浮层分组时
+    /// 可用 <see cref="TryUpdateOverlaysOnly"/> 原地更新浮层，不重建页面（避免闪烁）。未设置时浮层挂在页面根部。
+    /// </summary>
+    public Panel? OverlayHost { get; set; }
+
+    /// <summary>上次渲染的页面（插件 / 菜单）与非浮层分组的 JSON。</summary>
+    private string? _renderedPage;
+    private string? _renderedBaseJson;
+    private readonly Dictionary<string, string> _overlayJson = new(StringComparer.Ordinal);
+    private string _renderedPluginId = string.Empty;
+    private string _renderedMenuId = string.Empty;
+    private Control? _renderedPageContent;
+
     private void BeginOverlays()
     {
         _anchors.Clear();
+        CloseOverlaysSilently();
+        _overlayJson.Clear();
+    }
+
+    /// <summary>关闭当前所有浮层，不回传 dismiss（页面被替换或重新渲染时）。</summary>
+    public void CloseOverlaysSilently()
+    {
         _closingOverlaysForRender = true;
         try
         {
-            foreach (var popup in Overlays.Values) popup.IsOpen = false;
+            foreach (var popup in Overlays.Values)
+            {
+                popup.IsOpen = false;
+                (popup.Parent as Panel)?.Children.Remove(popup);
+            }
         }
         finally
         {
@@ -48,9 +76,144 @@ public sealed partial class DeclarativePluginRenderer
         Overlays.Clear();
     }
 
-    /// <summary>把浮层挂到页面根部（Popup 本身不占布局空间），页面显示后打开。没有浮层时原样返回页面。</summary>
+    /// <summary>记下本次渲染的页面，供 <see cref="TryUpdateOverlaysOnly"/> 比较。</summary>
+    private void RememberRenderedPage(string pluginId, string menuId, UiPageSchema schema, Control pageContent)
+    {
+        _renderedPluginId = pluginId;
+        _renderedMenuId = menuId;
+        _renderedPage = pluginId + "\n" + menuId;
+        _renderedBaseJson = BaseJson(schema);
+        _renderedValues = BaseValues(schema);
+        _renderedPageContent = pageContent;
+        foreach (var s in schema.Sections.Where(IsOverlaySection)) _overlayJson[s.Id] = JsonSerializer.Serialize(s);
+    }
+
+    private static bool IsOverlaySection(UiSection s) => s.Overlay is not null && s.Items.All(i => i.Type != "viewport");
+
+    /// <summary>非浮层分组的结构 JSON（不含控件的 <c>value</c>：值变化用 <see cref="ApplyValues"/> 原地更新）。</summary>
+    private static string BaseJson(UiPageSchema schema)
+    {
+        var node = JsonSerializer.SerializeToNode(schema.Sections.Where(s => !IsOverlaySection(s)).ToList())!.AsArray();
+        foreach (var section in node.OfType<System.Text.Json.Nodes.JsonObject>())
+        {
+            foreach (var list in new[] { "items", "header_items" })
+            {
+                if (section[list] is System.Text.Json.Nodes.JsonArray items)
+                {
+                    foreach (var item in items.OfType<System.Text.Json.Nodes.JsonObject>()) item.Remove("value");
+                }
+            }
+        }
+        return node.ToJsonString();
+    }
+
+    /// <summary>非浮层控件的初始值（key → JSON），用于原地更新时找出变化的值。</summary>
+    private static Dictionary<string, string> BaseValues(UiPageSchema schema)
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var s in schema.Sections.Where(s => !IsOverlaySection(s)))
+        {
+            foreach (var i in s.Items.Concat(s.HeaderItems ?? []))
+            {
+                if (i.Value is { } v && !string.IsNullOrEmpty(i.Key)) values[i.Key] = v.GetRawText();
+            }
+        }
+        return values;
+    }
+
+    private Dictionary<string, string> _renderedValues = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 同一页面的新 Schema 只有浮层分组不同（打开 / 关闭 / 修改面板）时原地增删浮层，页面其余部分不动，返回 true；
+    /// 否则返回 false（调用方整页重建）。
+    /// </summary>
+    public bool TryUpdateOverlaysOnly(string pluginId, string menuId, UiPageSchema schema, Dictionary<string, JsonElement>? cachedValues)
+    {
+        if (OverlayHost is null || _renderedPageContent is null || _renderedPage != pluginId + "\n" + menuId) return false;
+        if (BaseJson(schema) != _renderedBaseJson) return false;
+
+        // 结构相同、只有控件的值不同：原地更新这些值（缓存的最新值优先，与整页重建时一致）
+        var newValues = BaseValues(schema);
+        var changedValues = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var (key, json) in newValues)
+        {
+            if (_renderedValues.TryGetValue(key, out var old) && old == json) continue;
+            if (cachedValues is not null && cachedValues.ContainsKey(key)) continue;
+            changedValues[key] = JsonDocument.Parse(json).RootElement.Clone();
+        }
+        _renderedValues = newValues;
+        if (changedValues.Count > 0) ApplyValues(changedValues);
+
+        var next = schema.Sections.Where(IsOverlaySection).ToList();
+        var nextIds = next.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        _closingOverlaysForRender = true;
+        try
+        {
+            foreach (var id in Overlays.Keys.ToList())
+            {
+                bool changed = !nextIds.Contains(id) ||
+                               JsonSerializer.Serialize(next.First(s => s.Id == id)) != _overlayJson.GetValueOrDefault(id);
+                if (!changed) continue;
+                var popup = Overlays[id];
+                popup.IsOpen = false;
+                OverlayHost.Children.Remove(popup);
+                Overlays.Remove(id);
+                _overlayJson.Remove(id);
+            }
+        }
+        finally
+        {
+            _closingOverlaysForRender = false;
+        }
+
+        var previous = _renderValues;
+        _renderValues = cachedValues;
+        try
+        {
+            foreach (var section in next.Where(s => !Overlays.ContainsKey(s.Id)))
+            {
+                var card = CreateSectionCard(pluginId, menuId, section, cachedValues, out _);
+                var popup = CreateOverlay(pluginId, menuId, section, card, OverlayHost, _renderedPageContent);
+                OverlayHost.Children.Add(popup);
+                Overlays[section.Id] = popup;
+                _overlayJson[section.Id] = JsonSerializer.Serialize(section);
+                popup.IsOpen = true;
+            }
+        }
+        finally
+        {
+            _renderValues = previous;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 把浮层挂到 <see cref="OverlayHost"/> 或页面根部（Popup 本身不占布局空间），页面显示后打开。
+    /// 挂在页面根部且没有浮层时原样返回页面。
+    /// </summary>
     private Control AttachOverlays(string pluginId, string menuId, Control page, Control pageContent, List<(UiSection Section, Border Card)> overlays)
     {
+        if (OverlayHost is { } host)
+        {
+            foreach (var (section, card) in overlays)
+            {
+                var popup = CreateOverlay(pluginId, menuId, section, card, host, pageContent);
+                host.Children.Add(popup);
+                Overlays[section.Id] = popup;
+            }
+            if (overlays.Count > 0)
+            {
+                var popups = Overlays.Values.ToList();
+                page.AttachedToVisualTree += (_, _) => Dispatcher.UIThread.Post(() =>
+                {
+                    foreach (var popup in popups)
+                    {
+                        if (popup.Tag is not "closed" && popup.Parent is not null) popup.IsOpen = true;
+                    }
+                }, DispatcherPriority.Loaded);
+            }
+            return page;
+        }
         if (overlays.Count == 0) return page;
         var root = new Grid();
         root.Children.Add(page);
@@ -116,6 +279,8 @@ public sealed partial class DeclarativePluginRenderer
         bool anchored = !string.IsNullOrEmpty(section.Overlay) && _anchors.TryGetValue(section.Overlay, out _);
         var popup = new Popup
         {
+            // 画在主窗口内（不是独立的置顶小窗口），不会盖住其他程序
+            ShouldUseOverlayLayer = true,
             Child = new Border { Padding = new Thickness(12, 4, 12, 20), Child = card },
             IsLightDismissEnabled = true,
             // 点浮层外只关闭浮层，不同时点到下面的控件（如再次点打开它的按钮）
@@ -129,9 +294,11 @@ public sealed partial class DeclarativePluginRenderer
         void Size()
         {
             double pageWidth = pageContent.Bounds.Width > 0 ? pageContent.Bounds.Width : root.Bounds.Width;
-            card.Width = Math.Max(280, Math.Min(OverlayMaxWidth, pageWidth - 24));
+            // 左右分栏的浮层（如选源 + 设置）更宽，宽屏时两栏并排
+            double max = string.Equals(section.Layout, "split", StringComparison.OrdinalIgnoreCase) ? OverlaySplitMaxWidth : OverlayMaxWidth;
+            card.Width = Math.Max(280, Math.Min(max, pageWidth - 24));
             double height = TopLevel.GetTopLevel(root)?.ClientSize.Height ?? 800;
-            card.MaxHeight = Math.Max(240, height * 0.7);
+            card.MaxHeight = Math.Max(240, height * (max > OverlayMaxWidth ? 0.85 : 0.7));
         }
 
         popup.Opened += (_, _) =>

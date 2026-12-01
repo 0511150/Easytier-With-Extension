@@ -83,7 +83,7 @@ public sealed class UiItem
     /// Supported: switch, select, segmented, source_picker, input, number, status, button, table, chart, viewport,
     /// text, alert, badge, divider, progress, slider, checkbox, radio, checklist, textarea, password, link, image,
     /// key_value, stats, button_group, card_list, screen_layout,
-    /// icon_button / file_list / drop_zone / path（<see cref="UiFeatures"/> 声明后可用）
+    /// icon_button / file_list / drop_zone / path / chips / tile_grid（<see cref="UiFeatures"/> 声明后可用）
     /// </summary>
     [JsonPropertyName("type")]
     public string Type { get; set; } = "status";
@@ -372,9 +372,21 @@ public static class UiFeatures
     /// <summary>分组 <c>global</c>：浮层在任何页面都弹出（对端请求等），插件不必跳转到自己的页面（主程序 2.0.6 起，见 <see cref="UiSection.Global"/>）。</summary>
     public const string GlobalOverlay = "global_overlay";
 
+    /// <summary>
+    /// <c>chips</c> 紧凑标签行（主程序 2.0.8 起）：value 为 <c>[{ text, tip?, icon?, severity? }]</c>，标签宽度随文字，
+    /// <c>tip</c> 悬停显示完整说明；severity 缺省为灰色。用于把状态 / 能力等长文字压成几个小标签。
+    /// </summary>
+    public const string Chips = "chips";
+
+    /// <summary>
+    /// <c>tile_grid</c> 缩略图网格（主程序 2.0.8 起）：value 为 <c>[{ id, image_base64?, placeholder?, chips: [chip], actions: [{ id, label, style?, disabled? }] }]</c>，
+    /// 每格缩略图占满宽度、按图片比例，下面一行小标签和操作按钮；点按钮回传 <c>action: 操作 id</c> + <c>row_id</c>，点缩略图等同第一个可用操作。
+    /// </summary>
+    public const string TileGrid = "tile_grid";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
-        Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay];
+        Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid];
 }
 
 public sealed class UiSelectOption

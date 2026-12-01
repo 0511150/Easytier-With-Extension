@@ -389,7 +389,7 @@ public sealed partial class MainWindow
             }));
         }
 
-        // 软件版本与更新在左上角版本号的浮层里（MainWindow.Update.cs），这里不再重复
+        // 检查更新与更新在左上角版本号旁（MainWindow.Update.cs），这里不再重复
         _globalSettingsHost.Child = globalCard;
     }
 

@@ -816,9 +816,9 @@ internal static partial class Program
                 // 旧主程序的“最近动态”；支持通知时临时反馈改为顶栏通知，这里不再占位
                 .. NotifyMode ? Array.Empty<UiItem>() : [new UiItem { Key = "activity", Type = "status", Value = J(string.Empty) }],
                 // 还没有共享设备时设备表是主要内容、常驻页面，不显示“管理设备”（不让按钮改变页面布局）
-                .. HasActivePairs() ? [DevicesPanel.ToggleButton()] : Array.Empty<UiItem>(),
+                .. HasActivePairs() ? [DevicesPanel.ToggleButton(_host?.HasUiFeature(UiFeatures.Overlay) == true)] : Array.Empty<UiItem>(),
                 // 主程序支持图标按钮时“同步设置”显示为齿轮图标（悬停显示文字）
-                _host?.HasUiFeature(UiFeatures.SectionHeader) == true ? SettingsPanel.ToggleIconButton(UiIconNames.Settings) : SettingsPanel.ToggleButton()
+                _host?.HasUiFeature(UiFeatures.SectionHeader) == true ? SettingsPanel.ToggleIconButton(UiIconNames.Settings, keepLabel: true) : SettingsPanel.ToggleButton(_host?.HasUiFeature(UiFeatures.Overlay) == true)
             ]
         });
 

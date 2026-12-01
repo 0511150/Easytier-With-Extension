@@ -18,6 +18,33 @@ public sealed class ScreenShareConnectException(string message) : Exception(mess
 /// </summary>
 public sealed class ScreenShareClient : IAsyncDisposable
 {
+    /// <summary>
+    /// 向共享端要一张共享画面的缩略图（节点列表用，<see cref="ScreenShareProtocol.Types.Thumbnail"/>）：
+    /// 连上后发一行请求、读一行回复即断开，不占观众名额。对方版本过旧、没有图或超时返回 null，不抛异常。
+    /// </summary>
+    public static async Task<string?> FetchThumbnailAsync(string host, int port, TimeSpan timeout, CancellationToken ct = default)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(timeout);
+        try
+        {
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(host, port, cts.Token);
+            var stream = tcp.GetStream();
+            byte[] request = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new ControlMsg { Type = ScreenShareProtocol.Types.Thumbnail }) + "\n");
+            await stream.WriteAsync(request, cts.Token);
+            var reader = new BoundedLineReader(stream, ScreenShareProtocol.MaxThumbnailMessageBytes);
+            string? line = await reader.ReadLineAsync(cts.Token);
+            if (string.IsNullOrEmpty(line)) return null;
+            var msg = JsonSerializer.Deserialize<ControlMsg>(line);
+            return msg?.Type == ScreenShareProtocol.Types.Thumbnail && msg.Image is { Length: > 0 } image ? image : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     /// <summary>解码器收到关键帧之后，连续这么多帧送入仍没有画面输出，判定解码器故障。</summary>
     private const int MaxFramesWithoutOutput = 90;
 

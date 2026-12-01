@@ -322,7 +322,7 @@ internal static class Program
                 return;
             }
             _pendingPaths = [];
-            AddShares(pending);
+            AddShares(pending, confirmed: true);
         }
         else
         {
@@ -400,21 +400,22 @@ internal static class Program
         if (AddShares(paths)) await RebuildSchemaAsync();
     }
 
-    /// <summary>按“新分享的对象”添加分享；页面需要重建（有文件被加入，或新布局里展开了分享设置）时返回 true。</summary>
-    private static bool AddShares(IReadOnlyList<string> paths)
+    /// <summary>
+    /// 添加分享；页面需要重建（有文件被加入，或新布局里弹出了“分享 N 个文件”）时返回 true。
+    /// 新布局先记下文件、弹出浮层选分享对象（<paramref name="confirmed"/> 为 false），点“分享”后再按所选对象添加。
+    /// </summary>
+    private static bool AddShares(IReadOnlyList<string> paths, bool confirmed = false)
     {
+        if (_modern && !confirmed)
+        {
+            _pendingPaths = _pendingPaths.Concat(paths).Distinct(StringComparer.Ordinal).ToList();
+            _showSettings = true;
+            return true;
+        }
         bool all = _settings.NewAllDevices;
         var ids = _settings.NewDeviceIds;
         if (!all && ids.Count == 0)
         {
-            if (_modern)
-            {
-                // 新布局：先记下这些文件，展开“分享设置”让用户选对象，选好后点“分享”
-                _pendingPaths = _pendingPaths.Concat(paths).Distinct(StringComparer.Ordinal).ToList();
-                _showSettings = true;
-                SetActivity("请先选择分享对象", "warning");
-                return true;
-            }
             SetActivity("请先选择分享对象", "warning");
             return false;
         }
@@ -1155,7 +1156,9 @@ internal static class Program
 
         public void Normalize()
         {
-            if (string.IsNullOrWhiteSpace(DownloadDirectory) || !Path.IsPathFullyQualified(DownloadDirectory))
+            // 旧版本默认直接下载到“下载”文件夹：改为其中的 Easytier_FileShare
+            if (string.IsNullOrWhiteSpace(DownloadDirectory) || !Path.IsPathFullyQualified(DownloadDirectory) ||
+                SafeFileNames.IsBareSystemDownloads(DownloadDirectory))
             {
                 DownloadDirectory = SafeFileNames.DefaultDownloadDirectory();
             }

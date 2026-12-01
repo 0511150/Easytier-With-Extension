@@ -62,7 +62,6 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     private ClientUpdateCheckResult? _latestUpdate;
     private bool _checkingUpdate;
     private bool _applyingUpdate;
-    private string _updateStatusSummary = string.Empty;
 
     public MainWindow() : this(new MainWindowOptions())
     {
@@ -565,26 +564,11 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         {
             var res = await _updateService.CheckForUpdateAsync();
             _latestUpdate = res;
-            if (res.HasUpdate)
-            {
-                _updateStatusSummary = $"当前 v{res.CurrentVersion} · 发现新版本 v{res.LatestVersion}";
-                UpdateBannerText.Text = $"发现新版本 v{res.LatestVersion} · 点击更新";
-                UpdateBannerPill.IsVisible = true;
-            }
-            else
-            {
-                _updateStatusSummary = $"当前 v{res.CurrentVersion}（已是最新）";
-                UpdateBannerPill.IsVisible = false;
-                if (manual) ShowNotification("已是最新版本", UiNotifySeverities.Success);
-            }
+            if (manual) NotifyUpdateCheckResult(res);
         }
         catch (Exception ex)
         {
-            if (manual)
-            {
-                _updateStatusSummary = $"当前 v{ClientUpdateService.GetCurrentVersion()} · 检查失败";
-                await ShowMessageAsync("检查更新失败", ex.Message);
-            }
+            if (manual) ShowNotification($"检查更新失败：{ex.Message}", UiNotifySeverities.Error);
         }
         finally
         {
@@ -593,20 +577,14 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         }
     }
 
-    private async Task ApplyClientUpdateAndRestartAsync(Button triggerBtn)
+    private async Task ApplyClientUpdateAndRestartAsync()
     {
         if (_applyingUpdate || _latestUpdate is null || !_latestUpdate.HasUpdate) return;
         _applyingUpdate = true;
-        triggerBtn.IsEnabled = false;
-        triggerBtn.Content = "准备下载...";
         SetUpdateLinkProgress("准备下载");
 
         var progress = new Progress<double>(pct =>
-            Dispatcher.UIThread.Post(() =>
-            {
-                triggerBtn.Content = $"下载中 {(int)pct}%";
-                SetUpdateLinkProgress($"下载中 {(int)pct}%");
-            }));
+            Dispatcher.UIThread.Post(() => SetUpdateLinkProgress($"下载中 {(int)pct}%")));
 
         try
         {
@@ -615,7 +593,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
                 _config.GithubMirrorPrefix,
                 progress);
 
-            triggerBtn.Content = "正在重启更新...";
+            SetUpdateLinkProgress("正在重启");
             _isExitingForReal = true;
             // 更新后重启：核心继续运行（新版主程序启动后接管），只结束插件与界面；新版主程序按原逻辑启动已启用的（更新后的）插件
             _etManager.KeepCoresRunningOnDispose();
@@ -629,10 +607,8 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         catch (Exception ex)
         {
             _applyingUpdate = false;
-            triggerBtn.IsEnabled = true;
-            triggerBtn.Content = $"更新至 v{_latestUpdate.LatestVersion} 并重启";
-            RefreshUpdateUi();
-            await ShowMessageAsync("更新失败", ex.Message);
+            SetUpdateLinkProgress(null);
+            ShowNotification($"更新失败：{ex.Message}", UiNotifySeverities.Error);
         }
     }
 

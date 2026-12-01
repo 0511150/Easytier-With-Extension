@@ -200,6 +200,44 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
 
     public int ActiveViewerCount => _viewers.Count;
 
+    /// <summary>
+    /// 观看端列表请求缩略图时调用（<see cref="ScreenShareProtocol.Types.Thumbnail"/>），返回共享画面缩略图的 base64；
+    /// 为 null 或返回 null 时回复不带图片。结果缓存 <see cref="ThumbnailCacheTime"/>，多个观看端同时刷新不会反复截图。
+    /// </summary>
+    public Func<Task<string?>>? ThumbnailProvider { get; set; }
+
+    /// <summary>缩略图缓存时间。</summary>
+    public static readonly TimeSpan ThumbnailCacheTime = TimeSpan.FromSeconds(4);
+
+    private readonly SemaphoreSlim _thumbnailGate = new(1, 1);
+    private string? _thumbnailCache;
+    private DateTime _thumbnailAt = DateTime.MinValue;
+
+    private async Task<string?> GetThumbnailAsync()
+    {
+        if (ThumbnailProvider is not { } provider) return null;
+        await _thumbnailGate.WaitAsync();
+        try
+        {
+            if (DateTime.UtcNow - _thumbnailAt < ThumbnailCacheTime) return _thumbnailCache;
+            string? image = null;
+            try
+            {
+                image = await provider().WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            catch
+            {
+            }
+            _thumbnailCache = image is { Length: > 0 and < ScreenShareProtocol.MaxThumbnailMessageBytes - 256 } ? image : null;
+            _thumbnailAt = DateTime.UtcNow;
+            return _thumbnailCache;
+        }
+        finally
+        {
+            _thumbnailGate.Release();
+        }
+    }
+
     /// <summary>当前编码器，如“H.265 硬件编码”；还没开始编码时为 null。</summary>
     public string? EncoderDescription => _streamer?.CurrentEncoder?.Description;
 
@@ -486,6 +524,16 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             }
             helloReceived();
             var hello = TryParse(helloLine);
+            if (hello?.Type == ScreenShareProtocol.Types.Thumbnail)
+            {
+                // 观看端列表的缩略图：回一行后断开，不计入观众
+                await writer.WriteLineAsync(JsonSerializer.Serialize(new ControlMsg
+                {
+                    Type = ScreenShareProtocol.Types.Thumbnail,
+                    Image = await GetThumbnailAsync()
+                }));
+                return;
+            }
             if (hello is null || hello.Type != ScreenShareProtocol.Types.Hello) return;
             if (hello.Proto is not >= ScreenShareProtocol.Version)
             {

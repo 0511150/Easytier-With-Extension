@@ -99,6 +99,7 @@ public sealed partial class DeclarativePluginRenderer
             }
         }
 
+        RememberRenderedPage(pluginId, menuId, schema, normalStack);
         if (!hasViewport)
         {
             _viewportController.HideAll();
@@ -386,6 +387,8 @@ public sealed partial class DeclarativePluginRenderer
         "image" => CreateImage(item, initial),
         "key_value" => CreateKeyValue(item, initial),
         "stats" => CreateStats(item, initial),
+        "chips" => CreateChips(item, initial),
+        "tile_grid" => CreateTileGrid(pluginId, menuId, item, initial),
         "checkbox" => CreateCheckBox(pluginId, menuId, item, initial),
         "card_list" => CreateCardList(pluginId, menuId, item, initial),
         "file_list" => CreateFileList(pluginId, menuId, item, initial),
@@ -929,6 +932,7 @@ public sealed partial class DeclarativePluginRenderer
         }
 
         ApplyButtonTheme();
+        if (!item.Primary) KeepButtonWidth(pluginId, menuId, item.Key, btn);
 
         btn.Click += async (_, _) => await RaiseAsync(pluginId, menuId, item.Key, "click", null);
         RegisterAnchor(item.Key, btn);
@@ -959,6 +963,28 @@ public sealed partial class DeclarativePluginRenderer
             }
         };
         return btn;
+    }
+
+    /// <summary>各按钮出现过的最大宽度（键为插件 / 页面 / 按钮 key，跨页面重建保留，只在界面线程读写）。</summary>
+    private static readonly Dictionary<string, double> ButtonWidths = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 按钮文字变化（如“分享文件”↔“收起”“下载中 45%”）时宽度只增不减，旁边的按钮不会因此左右移动；
+    /// 文字居中。页面重建后同一按钮沿用之前的宽度。
+    /// </summary>
+    private static void KeepButtonWidth(string pluginId, string menuId, string key, Button btn)
+    {
+        string id = $"{pluginId}\n{menuId}\n{key}";
+        btn.HorizontalContentAlignment = HorizontalAlignment.Center;
+        if (ButtonWidths.TryGetValue(id, out var known)) btn.MinWidth = known;
+        btn.SizeChanged += (_, e) =>
+        {
+            double w = Math.Ceiling(e.NewSize.Width);
+            if (btn.HorizontalAlignment == HorizontalAlignment.Stretch || w <= 0 || w > 360) return;
+            if (ButtonWidths.TryGetValue(id, out var max) && max >= w) return;
+            ButtonWidths[id] = w;
+            btn.MinWidth = w;
+        };
     }
 
     /// <summary>
@@ -1471,18 +1497,22 @@ public sealed partial class DeclarativePluginRenderer
                 var img = new Image { Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
                 thumbGrid.Children.Add(fallbackLabel);
                 thumbGrid.Children.Add(img);
-                cardStack.Children.Add(new Border
+                // 缩略图占满卡片宽度，高度按图片比例（没有图时 16:9），不留黑边
+                var thumbBox = new AspectBox
                 {
-                    Height = 112,
-                    CornerRadius = new CornerRadius(6),
-                    Background = Brush(Color.FromArgb(255, 17, 17, 20)),
-                    ClipToBounds = true,
-                    Child = thumbGrid
-                });
+                    Child = new Border
+                    {
+                        CornerRadius = new CornerRadius(6),
+                        Background = Brush(Color.FromArgb(255, 17, 17, 20)),
+                        ClipToBounds = true,
+                        Child = thumbGrid
+                    }
+                };
+                cardStack.Children.Add(thumbBox);
 
                 if (!string.IsNullOrWhiteSpace(card.ThumbnailBase64))
                 {
-                    _ = LoadThumbnailAsync(img, fallbackLabel, card.ThumbnailBase64!);
+                    _ = LoadThumbnailAsync(img, fallbackLabel, card.ThumbnailBase64!, thumbBox);
                 }
 
                 var titleTb = new TextBlock
@@ -1539,14 +1569,15 @@ public sealed partial class DeclarativePluginRenderer
     }
 
     /// <summary>在后台线程解码缩略图（宽 288 像素），完成后回到界面线程显示并隐藏占位文字。</summary>
-    private static async Task LoadThumbnailAsync(Image image, TextBlock? fallbackLabel, string base64)
+    private static async Task LoadThumbnailAsync(Image image, TextBlock? fallbackLabel, string base64, AspectBox? box = null)
     {
         try
         {
-            var bmp = await Task.Run(() => DecodeBitmap(base64, 288)).ConfigureAwait(false);
+            var bmp = await Task.Run(() => DecodeBitmap(base64, 480)).ConfigureAwait(false);
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 image.Source = bmp;
+                if (box is not null && bmp.Size.Height > 0) box.Aspect = bmp.Size.Width / bmp.Size.Height;
                 if (fallbackLabel is not null) fallbackLabel.IsVisible = false;
             });
         }

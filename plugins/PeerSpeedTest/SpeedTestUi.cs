@@ -34,7 +34,8 @@ public sealed record SpeedPageModel(
     bool? CurveExpanded,
     string? ExpandedHistoryId,
     int DefaultStreams,
-    DateTime Now);
+    DateTime Now,
+    bool HistoryOpen = false);
 
 /// <summary>
 /// 对端测速页面（状态驱动 + 渐进式披露）。两种布局由同一个 <see cref="SpeedPageModel"/> 派生：
@@ -87,6 +88,7 @@ public static class SpeedTestUi
     public const string KeyHistory = "history_table";
     public const string KeyRefresh = "btn_refresh";
     public const string KeyClearHistory = "btn_clear_history";
+    public const string KeyHistoryButton = "btn_history";
 
     // 旧布局的键
     public const string SectionConfig = "config";
@@ -184,13 +186,18 @@ public static class SpeedTestUi
     {
         var vis = Visibility(m);
         bool Hidden(string id) => !vis[id];
-        return
-        [
+        var sections = new List<UiSection>
+        {
             new UiSection
             {
                 Id = SectionSpeed,
                 Title = "网络测速",
-                HeaderItems = [new UiItem { Key = KeyRefresh, Type = "icon_button", Label = "刷新节点", Icon = UiIconNames.Refresh }],
+                HeaderItems =
+                [
+                    new UiItem { Key = KeyRefresh, Type = "icon_button", Label = "刷新节点", Icon = UiIconNames.Refresh },
+                    // 测速记录收在按钮里（浮层），页面上只有节点与当前测速
+                    new UiItem { Key = KeyHistoryButton, Type = "button", Label = "测速记录", Icon = UiIconNames.Document }
+                ],
                 Items =
                 [
                     new UiItem { Key = KeyNotice, Type = "text", Hidden = Hidden(KeyNotice) },
@@ -219,6 +226,8 @@ public static class SpeedTestUi
             {
                 Id = SectionConsole,
                 Hidden = Hidden(SectionConsole),
+                // 当前测速占满剩余高度、内容过高时在卡片内滚动，页面本身不滚动
+                Fill = true,
                 Items =
                 [
                     new UiItem { Key = KeyIncoming, Type = "activity", Hidden = Hidden(KeyIncoming) },
@@ -226,12 +235,15 @@ public static class SpeedTestUi
                     new UiItem { Key = KeyMetrics, Type = "metrics", Hidden = Hidden(KeyMetrics) },
                     new UiItem { Key = KeyChart, Type = "chart", Hidden = Hidden(KeyChart), Value = UiValues.Json(BuildChart(m)) }
                 ]
-            },
+            }
+        };
+        if (!m.HistoryOpen) return sections;
+        sections.Add(
             new UiSection
             {
                 Id = SectionHistory,
                 Title = "测速记录",
-                Fill = true,
+                Overlay = KeyHistoryButton,
                 HeaderItems = [new UiItem { Key = KeyClearHistory, Type = "button", Label = "清空" }],
                 Items =
                 [
@@ -252,8 +264,8 @@ public static class SpeedTestUi
                         Rows = []
                     }
                 ]
-            }
-        ];
+            });
+        return sections;
     }
 
     private static List<UiSection> LegacySections(SpeedPageModel m)

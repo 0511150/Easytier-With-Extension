@@ -56,8 +56,8 @@ public static class FileShareUi
     /// <summary>合并列表里“接收的文件”行 id 的前缀。</summary>
     public const string IncomingPrefix = "r:";
 
-    /// <summary>“分享文件”按钮的文字：拖放区展开时为“收起”。</summary>
-    public static string AddButtonLabel(bool dropOpen) => dropOpen ? "收起" : "分享文件";
+    /// <summary>“分享文件”按钮的文字：展开 / 收起拖放区时不变（按钮宽度不变，旁边的按钮不移动）。</summary>
+    public static string AddButtonLabel(bool dropOpen) => "分享文件";
 
     /// <summary>新布局需要的全部能力。</summary>
     public static bool Supported(Func<string, bool> hasUiFeature, Func<string, bool> hasHostFeature) =>
@@ -101,12 +101,12 @@ public static class FileShareUi
 
         if (m.ShowSettings)
         {
+            // 先选文件、再选分享对象：添加文件后弹出，默认沿用上次的选择
             var items = new List<UiItem>
             {
                 new()
                 {
-                    Key = "new_audience", Type = "radio", Label = "新分享给",
-                    Subtitle = "“所有人”包括现在和以后加入的所有设备、所有网络",
+                    Key = "new_audience", Type = "segmented", Label = "分享给",
                     Value = J(m.NewAllDevices ? "all" : "devices"),
                     Options = [UiValues.Option("所有人", "all"), UiValues.Option("指定设备", "devices")]
                 }
@@ -114,16 +114,16 @@ public static class FileShareUi
             if (!m.NewAllDevices) items.Add(DeviceChecklist("new_devices", m.DeviceOptions, m.NewDeviceIds));
             if (m.PendingShareCount > 0)
             {
-                items.Add(new UiItem { Key = "pending_text", Type = "text", Value = J($"有 {m.PendingShareCount} 个文件等待分享：选好分享对象后点“分享”。") });
-                items.Add(new UiItem { Key = "btn_settings_cancel", Type = "button", Label = "不分享了" });
-                items.Add(new UiItem { Key = "btn_settings_done", Type = "button", Label = $"分享 {m.PendingShareCount} 个文件", Primary = true });
+                items.Add(new UiItem { Key = "btn_settings_cancel", Type = "button", Label = "取消" });
+                items.Add(new UiItem { Key = "btn_settings_done", Type = "button", Label = "分享", Primary = true });
             }
             else
             {
                 items.Add(new UiItem { Key = "btn_settings_done", Type = "button", Label = "完成", Primary = true });
             }
+            string title = m.PendingShareCount > 0 ? $"分享 {m.PendingShareCount} 个文件" : "分享设置";
             // 主程序 2.0.6 起为页面中央的浮层，不推动文件列表；旧主程序照常显示在页面中
-            sections.Add(new UiSection { Id = "settings", Title = "分享设置", Icon = UiIconNames.Settings, Items = items, Overlay = string.Empty });
+            sections.Add(new UiSection { Id = "settings", Title = title, Icon = UiIconNames.Upload, Items = items, Overlay = string.Empty });
         }
 
         if (m.EditingName is { } editing)
@@ -168,7 +168,6 @@ public static class FileShareUi
                 new UiItem
                 {
                     Key = "drop", Type = "drop_zone", Label = "将文件拖到这里，或点击选择文件",
-                    Placeholder = AudienceSummary(m.NewAllDevices), Menu = SettingsMenu(m.NewAllDevices),
                     Hidden = m.CanToggleDrop ? !m.DropOpen : null
                 },
                 new UiItem

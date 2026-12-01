@@ -36,6 +36,9 @@ internal static class Program
 
     // 界面推送：新主程序只推送变化的值；旧主程序在结构变化时重新提交 Schema
     private static bool _modern;
+
+    /// <summary>“测速记录”浮层是否打开（新布局）。</summary>
+    private static bool _historyOpen;
     private static readonly SemaphoreSlim RenderGate = new(1, 1);
     private static int _renderQueued;
     private static readonly Dictionary<string, string> Pushed = new(StringComparer.Ordinal);
@@ -159,6 +162,15 @@ internal static class Program
             case SpeedTestUi.KeyDismiss:
                 lock (StateLock) Machine.Dismiss();
                 break;
+            case SpeedTestUi.KeyHistoryButton when _modern:
+                _historyOpen = !_historyOpen;
+                await RebuildSchemaAsync();
+                return;
+            case SpeedTestUi.SectionHistory when ev.Action == UiOverlay.DismissAction:
+                if (!_historyOpen) return;
+                _historyOpen = false;
+                await RebuildSchemaAsync();
+                return;
             case SpeedTestUi.KeyRefresh:
                 _servicePeers = await _host!.GetServicePeersAsync();
                 break;
@@ -466,7 +478,7 @@ internal static class Program
             : (_server?.ListeningCount ?? 0) == 0 ? "暂无在线虚拟网络" : null;
 
         return new SpeedPageModel(Machine.Snapshot(), peers, incoming, BusyElsewhere, notice, _history.ToList(),
-            _curveExpanded, _expandedHistoryId, _settings.Streams, now);
+            _curveExpanded, _expandedHistoryId, _settings.Streams, now, _historyOpen);
     }
 
     /// <summary>请求刷新界面：多次请求合并为一次，按顺序执行。</summary>

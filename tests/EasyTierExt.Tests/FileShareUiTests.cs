@@ -63,7 +63,9 @@ public sealed class FileShareUiTests
         Assert.Equal(["drop_zone", "file_list", "path"], back.Sections[1].Items.Select(i => i.Type));
         // 主程序不支持 visibility 时拖放区一直显示
         Assert.Null(back.Sections[1].Items[0].Hidden);
-        Assert.Equal("新分享默认给：指定设备", back.Sections[1].Items[0].Placeholder);
+        // 先选文件再选分享对象：拖放区不再有“新分享默认给”
+        Assert.Null(back.Sections[1].Items[0].Placeholder);
+        Assert.Null(back.Sections[1].Items[0].Menu);
         var path = back.Sections[1].Items.Single(i => i.Type == "path");
         Assert.Equal(["change", "open_dir"], path.RowActions!.Select(a => a.Id));
         Assert.Equal(UiItemStyles.Link, path.RowActions![0].Style);
@@ -81,7 +83,8 @@ public sealed class FileShareUiTests
         var open = FileShareUi.BuildPage(Model() with { CanToggleDrop = true, DropOpen = true });
         files = open.Sections.Single(s => s.Id == "files");
         Assert.False(files.Items.Single(i => i.Key == "drop").Hidden);
-        Assert.Equal("收起", files.HeaderItems!.Single(i => i.Key == "btn_add").Label);
+        // 展开后文字不变，按钮宽度不变
+        Assert.Equal("分享文件", files.HeaderItems!.Single(i => i.Key == "btn_add").Label);
     }
 
     [Fact]
@@ -91,7 +94,10 @@ public sealed class FileShareUiTests
         Assert.Equal(["header", "settings", "edit", "files"], page.Sections.Select(s => s.Id));
         var settings = page.Sections.Single(s => s.Id == "settings");
         Assert.Contains(settings.Items, i => i.Key == "new_devices" && i.Type == "checklist");
-        Assert.Equal("分享 3 个文件", settings.Items.Single(i => i.Key == "btn_settings_done").Label);
+        // 添加文件后弹出“分享 3 个文件”，在浮层里选分享对象
+        Assert.Equal("分享 3 个文件", settings.Title);
+        Assert.Equal("分享", settings.Items.Single(i => i.Key == "btn_settings_done").Label);
+        Assert.Equal("segmented", settings.Items.Single(i => i.Key == "new_audience").Type);
         Assert.DoesNotContain(page.Sections[^1].Items.Single(i => i.Type == "path").RowActions!, a => a.Id == "open_dir");
 
         // “⋯”菜单标出当前的默认对象

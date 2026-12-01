@@ -1,7 +1,7 @@
 {
   "id": "file-share",
   "name": "文件分享",
-  "version": "2.0.4",
+  "version": "2.0.5",
   "author": "EasyTier Extension",
   "description": "把本机文件挂到虚拟局域网上：只记录路径不复制，文件留在原处就一直在线；可分享给指定设备或所有人（含以后加入的设备），对方自己点下载才接收，支持断点续传与 SHA-256 校验",
   "icon": "📁",
