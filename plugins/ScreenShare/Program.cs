@@ -54,6 +54,8 @@ internal static partial class Program
     {
         var launch = PluginLaunchArgs.Parse(args, "screen-share");
         _store = new JsonFileStore(launch.DataDirectory);
+        ShareLog.Init(launch.DataDirectory);
+        ShareLog.Write($"插件启动 {typeof(Program).Assembly.GetName().Version} {System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture} 远程桌面={IsRemoteSession()}");
         LoadSettings();
 
         // 平台能力探测（Linux / macOS 会运行 ffmpeg）与连接宿主并行
@@ -635,6 +637,7 @@ internal static partial class Program
             var host = ViewerHostInfo.From(vpHost, width, height, visible);
             _viewerHost = host;
             var viewer = _platform.CreateViewer(host, new IpcViewportChannel(_ipc, MainMenuId));
+            ShareLog.Write($"观看窗口：mode={vpHost.Mode} hwnd={vpHost.Hwnd} {width}x{height} visible={visible} → {(viewer is null ? "创建失败" : "已创建")}");
             if (viewer is null)
             {
                 _viewerUnavailableReason = OperatingSystem.IsWindows() && host.IsSharedMemory
@@ -650,14 +653,31 @@ internal static partial class Program
             _client.Disconnected += reason => _ = OnClientDisconnectedAsync(reason);
             // 2.0.6 起不再弹出独立窗口：观看画面始终填满插件页面（双击不做任何事）
         }
-        catch
+        catch (Exception ex)
         {
+            ShareLog.Write($"观看窗口初始化出错：{ex.GetType().Name} {ex.Message}");
         }
         finally
         {
             RendererInitLock.Release();
         }
     }
+
+    /// <summary>是否运行在远程桌面会话里（只用于诊断日志）。</summary>
+    private static bool IsRemoteSession()
+    {
+        try
+        {
+            return OperatingSystem.IsWindows() && GetSystemMetricsNative(0x1000 /* SM_REMOTESESSION */) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetSystemMetrics")]
+    private static extern int GetSystemMetricsNative(int index);
 
     private static void StartServerOnAllNetworks()
     {

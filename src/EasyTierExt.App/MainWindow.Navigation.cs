@@ -102,10 +102,22 @@ public sealed partial class MainWindow
         RenderActiveRoute();
         RefreshGlobalOverlay();
 
+        // 打开页面就拿最新数据，不用再点刷新：插件页面通知插件推送，插件中心检查插件源与更新，概览刷新节点
         var parts = route.Split(':', 3);
         if (parts.Length == 3 && parts[0] == "plugin")
         {
             _ = _pluginManager.SendPageOpenedAsync(parts[1], parts[2]);
+        }
+        else if (route == MarketRoute)
+        {
+            RefreshMarketplaceOnOpen();
+        }
+        else if (route == "core:overview")
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (_activeRoute == "core:overview") RefreshOverviewInPlace();
+            });
         }
     }
 

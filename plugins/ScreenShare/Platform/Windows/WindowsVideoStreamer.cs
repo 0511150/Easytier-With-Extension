@@ -169,6 +169,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
             }
 
             staging = CreateStagingTexture(device, srcW, srcH);
+            Streaming.ShareLog.Write($"开始采集：{capturer.GetType().Name} {srcW}x{srcH} → {encoder!.Width}x{encoder.Height}@{fps} {encoder.Description}");
             bool hasCapturedFrame = false;
             long ptsHns = 0;
             long lastEncodeTick = Environment.TickCount64;
@@ -309,6 +310,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
         }
         catch (Exception ex)
         {
+            Streaming.ShareLog.Write($"采集 / 编码出错：{ex.GetType().Name} {ex.Message}");
             if (isWindowMode)
             {
                 notifyTargetClosed = true;

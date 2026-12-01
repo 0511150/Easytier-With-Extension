@@ -304,6 +304,25 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void ShareLog_WritesTimestampedLinesToDataDirectory()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"ss_log_{Guid.NewGuid():N}");
+        var previous = ShareLog.FilePath;
+        try
+        {
+            ShareLog.Init(dir);
+            ShareLog.Write("观众接入：测试");
+            var text = File.ReadAllText(Path.Combine(dir, "screen-share.log"));
+            Assert.Matches(@"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} 观众接入：测试", text);
+        }
+        finally
+        {
+            if (previous is not null) ShareLog.Init(Path.GetDirectoryName(previous)!);
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
     public void Server_MediaAddress_FollowsViewerReportOnlyWhenTcpLooksLocal()
     {
         var viewerIp = IPAddress.Parse("10.10.10.100");
@@ -317,11 +336,17 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
         Assert.Equal(viewerIp, ScreenShareServer.ResolveViewerMediaAddress(IPAddress.Parse("::ffff:10.10.10.10"), "10.10.10.100", IsLocal));
         // 观众没报或报了无效地址：照旧
         Assert.Equal(self, ScreenShareServer.ResolveViewerMediaAddress(self, null, IsLocal));
-        foreach (var bad in new[] { "127.0.0.1", "0.0.0.0", "255.255.255.255", "224.0.0.1", "not-an-ip" })
+        foreach (var bad in new[] { "127.0.0.1", "0.0.0.0", "255.255.255.255", "224.0.0.1", "not-an-ip", "10.10.10.10" })
         {
             Assert.Equal(self, ScreenShareServer.ResolveViewerMediaAddress(self, bad, IsLocal));
         }
+        // 代理把来源改成了其他外部地址：观众报的地址在本机所在的组网网段里时按它发送，网段外仍按来源
+        bool OnVirtualNet(IPAddress ip) => ip.ToString().StartsWith("10.10.10.", StringComparison.Ordinal);
+        var proxied = IPAddress.Parse("100.64.0.5");
+        Assert.Equal(viewerIp, ScreenShareServer.ResolveViewerMediaAddress(proxied, "10.10.10.100", IsLocal, OnVirtualNet));
+        Assert.Equal(proxied, ScreenShareServer.ResolveViewerMediaAddress(proxied, "8.8.8.8", IsLocal, OnVirtualNet));
         Assert.True(ScreenShareServer.IsLocalAddress(IPAddress.Loopback));
+        Assert.False(ScreenShareServer.IsOnLocalSubnet(IPAddress.Parse("203.0.113.7")));
     }
 
     [Fact]
