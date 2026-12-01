@@ -64,7 +64,7 @@ public class ScreenShareCodecPolicyTests
     [Fact]
     public void Bitrates_DefaultEight_AndSixOptions()
     {
-        Assert.Equal(8, VideoBitrates.Default);
+        Assert.Equal(2, VideoBitrates.Default);
         Assert.Equal([2, 4, 8, 12, 16, 20], VideoBitrates.Options);
         Assert.All(VideoBitrates.Options, mbps => Assert.True(VideoBitrates.IsValid(mbps)));
         Assert.False(VideoBitrates.IsValid(6));

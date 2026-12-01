@@ -81,8 +81,8 @@ public sealed partial class UiGalleryWindow : Window
                     [
                         new UiItem { Key = "last_action", Type = "status", Value = J("最近操作会显示在这里；拖动窗口宽度查看各控件的自适应效果") },
                         new UiItem { Key = "tb_mute", Type = "button", Label = "静音" },
-                        new UiItem { Key = "tb_control", Type = "button", Label = "对方未开启被控", Disabled = true },
-                        new UiItem { Key = "tb_exit", Type = "button", Label = "断开并返回", Danger = true }
+                        new UiItem { Key = "tb_control", Type = "button", Label = "远控" },
+                        new UiItem { Key = "tb_exit", Type = "button", Label = "离开", Danger = true }
                     ]
                 },
                 new UiSection

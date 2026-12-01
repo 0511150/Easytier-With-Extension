@@ -44,7 +44,8 @@ public sealed partial class DeclarativePluginRenderer
     /// </summary>
     private Control CreateTileGrid(string pluginId, string menuId, UiItem item, JsonElement? initial)
     {
-        var panel = new UniformWrapPanel { MinItemWidth = 220, ColumnSpacing = 12, RowSpacing = 12 };
+        // 固定两栏：只有一格时也只占左栏，缩略图宽度占满单栏、高度按画面比例
+        var panel = new UniformWrapPanel { MinItemWidth = 220, FixedColumns = 2, ColumnSpacing = 12, RowSpacing = 12 };
         var placeholder = WrapText(string.IsNullOrWhiteSpace(item.Placeholder) ? "暂无内容" : item.Placeholder!, 13, TextMuted);
         var root = new StackPanel { Spacing = 0 };
         root.Children.Add(placeholder);

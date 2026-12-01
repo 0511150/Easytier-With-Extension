@@ -3,6 +3,7 @@ using System.Text.Json;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.PluginKit;
+using ScreenShare.Media;
 using ScreenShare.Platform;
 using ScreenShare.Streaming;
 
@@ -31,6 +32,10 @@ internal static partial class Program
     private static ScreenShareServer? _server;
     private static ScreenShareClient? _client;
     private static IVideoViewer? _viewer;
+    /// <summary>本次启动是否已记录过硬件解码检查（只记一次）。</summary>
+    private static bool _hardwareDecodeLogged;
+    /// <summary>共享中直接显示在页面“共享设置”里的项（帧率、共享声音、允许远控）。</summary>
+    private static readonly HashSet<string> LiveShareSettingKeys = ["fps", "share_audio", "allow_control"];
     private static List<HostNetworkStatus> _networks = [];
     private static List<ServicePeerInfo> _servicePeers = [];
     private static List<CapturableWindowInfo> _capturableWindows = [];
@@ -299,9 +304,9 @@ internal static partial class Program
                     break;
                 case "btn_toggle_share":
                     await ToggleSharingAsync();
-                    if (ModernLayout && _sharingEnabled && _sharePanelOpen)
+                    if (ModernLayout)
                     {
-                        // 开始共享后收起浮层，回到节点列表
+                        // 开始 / 停止共享后都收起浮层，回到节点列表；页面随共享状态显示或去掉“共享设置”
                         _sharePanelOpen = false;
                         await RebuildMainSchemaAsync();
                     }
@@ -319,6 +324,12 @@ internal static partial class Program
                     await _client.ToggleMuteAsync();
                     break;
                 case "btn_control" when _client is not null:
+                    // 按钮始终可点（黑色普通按钮）：对方没开放被控时只提示
+                    if (!_client.RemoteAllowsControl && !_client.IsControlling)
+                    {
+                        _notices?.Show("对方未开启被控", UiNotifySeverities.Warning);
+                        break;
+                    }
                     await _client.ToggleControlAsync();
                     break;
                 case "bitrate" when _client is not null:
@@ -366,6 +377,15 @@ internal static partial class Program
         // H.265 首选、H.264 备用（H.264 可软件解码）：两者都不能解码时不连接
         var viewer = _viewer;
         var decodable = await Task.Run(() => ScreenShareClient.ProbeDecodable(viewer));
+        if (!_hardwareDecodeLogged)
+        {
+            // 每次启动记录一次：启动时的能力检查与观看窗口自己的硬件解码检查（两者结果不同时据此定位）
+            _hardwareDecodeLogged = true;
+            ShareLog.Write($"启动时检查：可解码 [{string.Join(",", _caps.DecodeCodecs.Select(VideoCodecs.WireName))}]" +
+                           $"（软件 [{string.Join(",", _caps.SoftwareDecodeCodecs.Select(VideoCodecs.WireName))}]）{(_caps.ViewHint is { Length: > 0 } hint ? "：" + hint : "")}");
+            string? detail = await Task.Run(() => { try { return viewer.DescribeHardwareDecoding(); } catch (Exception ex) { return ex.Message; } });
+            if (detail is not null) ShareLog.Write($"观看窗口硬件解码检查：{detail}");
+        }
         if (decodable.Count == 0)
         {
             SetViewerNotice(ScreenShareProtocol.NoDecoderMessage);
@@ -1226,9 +1246,7 @@ internal static partial class Program
             _notifiedCodecSerial = _client.CodecNoticeSerial;
             if (_client.CodecNoticeBrief is { } brief) _notices?.Show(brief);
         }
-        string ctrlLabel = !_client.RemoteAllowsControl
-            ? "对方未开启被控"
-            : (_client.IsControlling ? "释放远控 (Ctrl+Alt+Esc)" : "申请远控");
+        string ctrlLabel = _client.IsControlling ? "释放远控 (Ctrl+Alt+Esc)" : "远控";
 
         var values = new Dictionary<string, JsonElement>
         {
@@ -1238,7 +1256,7 @@ internal static partial class Program
             ["btn_control"] = JsonSerializer.SerializeToElement(new
             {
                 label = ctrlLabel,
-                disabled = !_client.RemoteAllowsControl
+                disabled = false
             })
         };
         if (UseViewportMessage)
@@ -1425,6 +1443,22 @@ internal static partial class Program
                     new UiItem { Key = "btn_share_panel", Type = "button", Label = "共享屏幕", Icon = UiIconNames.Monitor, Style = UiItemStyles.Accent }
                 ]
             });
+            if (_sharingEnabled)
+            {
+                // 共享中：帧率、共享声音、允许远控直接放在页面上（不用打开浮层），浮层里不再重复
+                sections.Add(new UiSection
+                {
+                    Id = "sharing_settings",
+                    Title = "共享设置",
+                    Items = shareItems.Where(i => LiveShareSettingKeys.Contains(i.Key)).Select(i =>
+                    {
+                        var copy = JsonSerializer.Deserialize<UiItem>(JsonSerializer.Serialize(i))!;
+                        copy.Column = null;
+                        copy.Stacked = false;
+                        return copy;
+                    }).ToList()
+                });
+            }
             sections.Add(new UiSection
             {
                 Id = "peers",
@@ -1447,7 +1481,7 @@ internal static partial class Program
                     Items = shareItems.Select(i => i.Key == "share_status" && UseChips
                             ? new UiItem { Key = "share_details", Type = "chips", Column = "right", Value = BuildShareDetailsValue() }
                             : i)
-                        .Where(i => i.Key != "share_status").ToList()
+                        .Where(i => i.Key != "share_status" && !(_sharingEnabled && LiveShareSettingKeys.Contains(i.Key))).ToList()
                 });
             }
             return new UiPageSchema { Sections = sections };

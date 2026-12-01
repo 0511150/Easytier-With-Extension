@@ -208,6 +208,11 @@ float4 PSCursor(VSOut i) : SV_TARGET {
     /// <summary>D3D11 设备与交换链是否就绪。</summary>
     public bool HasDevice => _swapChain is not null;
 
+    private string? _deviceInfo;
+
+    /// <summary>渲染设备的诊断信息（显卡名、特性级别、视频支持、NV12 采样、初始化错误；写入日志用）。</summary>
+    public string DeviceDiagnostics => $"设备={(_device is not null ? "有" : "无")} 交换链={(_swapChain is not null ? "有" : "无")} {_deviceInfo}".TrimEnd();
+
     /// <summary>窗口线程最近一次应用的光标显示方式（诊断 / 测试用）。</summary>
     public RemoteCursorDisplay CursorDisplay
     {
@@ -580,8 +585,9 @@ float4 PSCursor(VSOut i) : SV_TARGET {
                 {
                     InitD3D11();
                 }
-                catch
+                catch (Exception ex)
                 {
+                    _deviceInfo += $" 初始化失败={ex.GetType().Name} {ex.Message}";
                     // 没有可用的 D3D11 设备：窗口照常存在（不能解码，观看前的硬解检查会给出提示）
                     lock (_renderLock)
                     {
@@ -628,14 +634,16 @@ float4 PSCursor(VSOut i) : SV_TARGET {
     private void InitD3D11()
     {
         // VideoSupport 是 DXVA 硬件解码的前提；个别驱动不支持时退回普通设备（此时不能解码，只能清屏）
-        _videoSupport = D3D11.D3D11CreateDevice(
+        var videoResult = D3D11.D3D11CreateDevice(
             null,
             DriverType.Hardware,
             DeviceCreationFlags.BgraSupport | DeviceCreationFlags.VideoSupport,
             [FeatureLevel.Level_11_1, FeatureLevel.Level_11_0],
-            out _device).Success;
+            out _device);
+        _videoSupport = videoResult.Success;
         if (!_videoSupport)
         {
+            _deviceInfo = $"视频设备创建失败 0x{videoResult.Code:X8}";
             D3D11.D3D11CreateDevice(
                 null,
                 DriverType.Hardware,
@@ -654,6 +662,14 @@ float4 PSCursor(VSOut i) : SV_TARGET {
 
         using var dxgiDevice = _device.QueryInterface<IDXGIDevice>();
         using var adapter = dxgiDevice.GetAdapter();
+        try
+        {
+            _deviceInfo = $"显卡={adapter.Description.Description} 特性级别={_device.FeatureLevel} 视频支持={_videoSupport} NV12采样={_nv12Sampleable}" +
+                          (_deviceInfo is null ? "" : $" {_deviceInfo}");
+        }
+        catch
+        {
+        }
         using var factory = adapter.GetParent<IDXGIFactory2>();
 
         _swapChain = factory.CreateSwapChainForHwnd(_device, _hwnd, new SwapChainDescription1

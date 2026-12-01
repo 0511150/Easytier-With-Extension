@@ -57,7 +57,7 @@
 
 - **只用硬件编解码，H.265 优先、H.264 备用**，没有软件编解码。共享端只有一路编码，整场用同一格式：取共享端能硬件编码、且全部观众都能硬件解码的第一个（`VideoCodecNegotiation`），观众进出或编码器无法启动时重新选择并重建编码器；改用 H.264 时两端都显示原因。Windows 用 Media Foundation 硬件 MFT + D3D11（H.264 解码器为系统自带，不需要 HEVC 视频扩展），Linux / macOS 用 ffmpeg（VA-API / NVENC / QSV / VideoToolbox）。
 - **协议 v2**（TCP 39600 按行 JSON，UDP 39601）：`hello` / `welcome` 带 `proto: 2`，版本不符时说明原因后断开；2.0.1 起 `hello` 带 `decoders`（缺失视为只能解 H.265），`welcome` / `video_config` 带 `codec` 与 `codec_note`。UDP 视频包类型 `0x03`（H.265）/ `0x04`（H.264）。光标位置与形状单独发送（`cursor` / `cursor_shape`），画面里不含光标；远控只支持“使用主控端鼠标”。
-- **码率**由观看端选择（2/4/8/12/16/20 Mbps，共享端默认 8 Mbps，实时生效）；**分辨率**由共享端决定，观看端只做等比缩放。
+- **码率**由观看端选择（2/4/8/12/16/20 Mbps，共享端默认 2 Mbps，实时生效）；**分辨率**由共享端决定，观看端只做等比缩放。
 - 观看时可弹出独立窗口（宿主 `popout` 能力）；宿主缺少新能力时插件降级运行。
 
 历史的迁移工作规格存档在 [archive/](archive/)，仅供参考，以本文与代码为准。
