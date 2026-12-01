@@ -56,17 +56,19 @@ public sealed class FileShareUiTests
         var json = JsonSerializer.Serialize(page);
         var back = JsonSerializer.Deserialize<UiPageSchema>(json)!;
         // 分享和接收合在一张“文件”卡片里
-        Assert.Equal(["header", "files"], back.Sections.Select(s => s.Id));
-        Assert.Equal("header", back.Sections[0].Layout);
-        Assert.Equal(UiIconNames.Folder, back.Sections[1].Icon);
-        Assert.Equal(["pending_badge", "btn_refresh", "btn_download_all", "btn_add"], back.Sections[1].HeaderItems!.Select(i => i.Key));
-        Assert.Equal(["drop_zone", "file_list", "path"], back.Sections[1].Items.Select(i => i.Type));
+        // 页面名称与在线网络数在主程序顶栏，页面里不再重复标题行
+        Assert.Equal(["files"], back.Sections.Select(s => s.Id));
+        Assert.Equal(UiIconNames.Folder, back.Sections[0].Icon);
+        Assert.Equal(["pending_badge", "btn_refresh", "btn_download_all", "btn_add"], back.Sections[0].HeaderItems!.Select(i => i.Key));
+        Assert.Equal(["drop_zone", "file_list", "path"], back.Sections[0].Items.Select(i => i.Type));
         // 主程序不支持 visibility 时拖放区一直显示
-        Assert.Null(back.Sections[1].Items[0].Hidden);
+        Assert.Null(back.Sections[0].Items[0].Hidden);
         // 先选文件再选分享对象：拖放区不再有“新分享默认给”
-        Assert.Null(back.Sections[1].Items[0].Placeholder);
-        Assert.Null(back.Sections[1].Items[0].Menu);
-        var path = back.Sections[1].Items.Single(i => i.Type == "path");
+        Assert.Null(back.Sections[0].Items[0].Placeholder);
+        Assert.Null(back.Sections[0].Items[0].Menu);
+        // 主程序不支持顶栏通知：保留一行提示
+        Assert.Equal(["header", "files"], FileShareUi.BuildPage(Model() with { LegacyNotice = true }).Sections.Select(s => s.Id));
+        var path = back.Sections[0].Items.Single(i => i.Type == "path");
         Assert.Equal(["change", "open_dir"], path.RowActions!.Select(a => a.Id));
         Assert.Equal(UiItemStyles.Link, path.RowActions![0].Style);
         Assert.Equal(UiIconNames.External, path.RowActions![1].Icon);
@@ -91,7 +93,7 @@ public sealed class FileShareUiTests
     public void BuildPage_SettingsAndEditSections_AndNoOpenDirWithoutOpenPath()
     {
         var page = FileShareUi.BuildPage(Model() with { ShowSettings = true, PendingShareCount = 3, EditingName = "a.zip", CanOpenPath = false });
-        Assert.Equal(["header", "settings", "edit", "files"], page.Sections.Select(s => s.Id));
+        Assert.Equal(["settings", "edit", "files"], page.Sections.Select(s => s.Id));
         var settings = page.Sections.Single(s => s.Id == "settings");
         Assert.Contains(settings.Items, i => i.Key == "new_devices" && i.Type == "checklist");
         // 添加文件后弹出“分享 3 个文件”，在浮层里选分享对象

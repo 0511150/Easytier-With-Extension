@@ -22,6 +22,9 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
     /// <summary>编码器故障的重建次数上限。</summary>
     private const int MaxEncoderFaults = 3;
 
+    /// <summary>画面静止时重发上一帧的间隔（毫秒）。</summary>
+    internal const int StaticRefreshIntervalMs = 1000;
+
     private string EncoderFaultMessage =>
         $"{VideoCodecs.DisplayName(_options.Codec)} {(_software ? "软件" : "硬件")}编码器多次出错，已停止共享。";
 
@@ -168,6 +171,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
             staging = CreateStagingTexture(device, srcW, srcH);
             bool hasCapturedFrame = false;
             long ptsHns = 0;
+            long lastEncodeTick = Environment.TickCount64;
 
             while (!ct.IsCancellationRequested)
             {
@@ -239,6 +243,12 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
                     repeatLastFrame = true;
                 }
 
+                // 画面长时间静止（DXGI 不出新帧）：每秒重发一次上一帧，码流不中断，观众丢了关键帧也能及时发现并重新请求
+                if (Environment.TickCount64 - lastEncodeTick >= StaticRefreshIntervalMs)
+                {
+                    repeatLastFrame = true;
+                }
+
                 if (capturer.TryAcquireFrame(out var gpuTex) && gpuTex is not null)
                 {
                     int curSrcW = Math.Max(2, capturer.Width);
@@ -275,6 +285,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
                     ConvertStagingToNv12(context, staging, srcW, srcH, encoder!.Nv12Buffer, dstW, dstH);
                     encoder.EncodeNv12(ptsHns, frameDurationHns);
                     ptsHns += frameDurationHns;
+                    lastEncodeTick = Environment.TickCount64;
                 }
                 else if (repeatLastFrame && hasCapturedFrame)
                 {
@@ -282,6 +293,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
                     ConvertStagingToNv12(context, staging, srcW, srcH, encoder!.Nv12Buffer, dstW, dstH);
                     encoder.EncodeNv12(ptsHns, frameDurationHns);
                     ptsHns += frameDurationHns;
+                    lastEncodeTick = Environment.TickCount64;
                 }
 
                 int elapsed = (int)(Environment.TickCount64 - startTick);

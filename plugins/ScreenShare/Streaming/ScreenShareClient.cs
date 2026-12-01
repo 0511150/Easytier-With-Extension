@@ -67,6 +67,16 @@ public sealed class ScreenShareClient : IAsyncDisposable
     private const int FramesToConfirmDecoder = 30;
 
     private static readonly TimeSpan DecoderRetryDelay = TimeSpan.FromSeconds(1);
+
+    /// <summary>第一帧出现之前请求关键帧的间隔。</summary>
+    public TimeSpan FirstFrameKeyFrameInterval { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>连上这么久仍没收到任何视频包时，状态行提示还没收到画面。</summary>
+    public TimeSpan NoVideoHintAfter { get; set; } = TimeSpan.FromSeconds(5);
+
+    private long _sessionStartTicks;
+    private long _lastVideoPacketTicks;
+    private volatile bool _noVideoHint;
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(10);
 
     private readonly IVideoViewer _viewer;
@@ -249,6 +259,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
                 Type = ScreenShareProtocol.Types.Hello,
                 ViewerName = Environment.MachineName,
                 UdpPort = localUdpPort,
+                // 本机在组网里的地址：TCP 经代理转发时共享端据此发送画面
+                UdpHost = IPAddress.TryParse(localBindIp, out var hostIp) && !hostIp.Equals(IPAddress.Any) ? localBindIp : null,
                 Proto = ScreenShareProtocol.Version,
                 Decoders = VideoCodecs.ToWireList(decodable)
             });
@@ -287,8 +299,12 @@ public sealed class ScreenShareClient : IAsyncDisposable
         SafeViewer(() => _viewer.UpdateCursor(null));
         StateChanged?.Invoke();
 
+        Volatile.Write(ref _sessionStartTicks, Stopwatch.GetTimestamp());
+        Volatile.Write(ref _lastVideoPacketTicks, 0);
+        _noVideoHint = false;
         _ = Task.Run(() => TcpReadLoopAsync(reader, session, ct));
         _ = Task.Run(() => UdpReceiveLoopAsync(session, sharerAddress, ct));
+        _ = Task.Run(() => FirstFrameWatchdogAsync(session, ct));
 
         if (autoRequestControl && RemoteAllowsControl)
         {
@@ -537,6 +553,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
                 // 视频包：0x03 H.265 / 0x04 H.264；本机不能硬解的格式与其他类型忽略
                 if (!VideoCodecs.TryFromPacketType(buf[2], out var packetCodec) || buf.Length <= 19) continue;
+                Volatile.Write(ref _lastVideoPacketTicks, Stopwatch.GetTimestamp());
                 if (!_decodable.Contains(packetCodec)) continue;
 
                 uint frameId = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(3, 4));
@@ -618,6 +635,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
     {
         string suffix = _decoding ? $" · {VideoCodecs.DecoderDescriptionOf(_streamCodec, _decoderSoftware)}" : string.Empty;
         if (_waitingForKeyFrame) suffix += $" · {ScreenShareProtocol.WaitingForKeyFrameHint}";
+        else if (_noVideoHint && !_decoding) suffix += $" · {ScreenShareProtocol.NoVideoYetHint}";
         RemoteLabel = $"正在观看: {_displayLabel} ({_streamWidth}x{_streamHeight}@{_streamFps}fps{suffix})" +
                       (!CodecNoticeInLabel || string.IsNullOrWhiteSpace(CodecNotice) ? string.Empty : "\n" + CodecNotice);
     }
@@ -756,6 +774,55 @@ public sealed class ScreenShareClient : IAsyncDisposable
         {
             UpdateRemoteLabel();
             StateChanged?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// 第一帧出现之前：每秒请求一次关键帧（画面静止时共享端不出新帧，丢了一个关键帧分片就会一直等下去）；
+    /// 连上 <see cref="NoVideoHintAfter"/> 仍没收到任何视频包时在状态行说明，出画面后停止。
+    /// </summary>
+    private async Task FirstFrameWatchdogAsync(int session, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(FirstFrameKeyFrameInterval, ct);
+                if (session != Volatile.Read(ref _session)) return;
+                bool decoding, failed;
+                lock (_decoderLock)
+                {
+                    decoding = _decoding;
+                    failed = _decodeFailed;
+                }
+                if (failed) return;
+                if (decoding)
+                {
+                    if (_noVideoHint)
+                    {
+                        _noVideoHint = false;
+                        UpdateRemoteLabel();
+                        StateChanged?.Invoke();
+                    }
+                    continue;
+                }
+
+                await SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.Pli });
+                var elapsed = Stopwatch.GetElapsedTime(Volatile.Read(ref _sessionStartTicks));
+                bool hint = Volatile.Read(ref _lastVideoPacketTicks) == 0 && elapsed >= NoVideoHintAfter;
+                if (hint != _noVideoHint)
+                {
+                    _noVideoHint = hint;
+                    UpdateRemoteLabel();
+                    StateChanged?.Invoke();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
         }
     }
 

@@ -323,8 +323,8 @@ public sealed class FileUiHeadlessTests
         {
             Layout(window);
             double Y(string text) => Descendants<TextBlock>(root).First(t => t.Text == text).TranslatePoint(default, root)!.Value.Y;
-            // 从上到下：标题行 → “文件”卡片（拖放区 + 分享和接收合在一起的列表）
-            Assert.True(Y("文件分享") < Y("文件"));
+            // 页面名称在主程序顶栏，页面里不再重复标题行；“文件”卡片（拖放区 + 分享和接收合在一起的列表）
+            Assert.DoesNotContain("文件分享", Texts(root));
             Assert.True(Y("文件") < Y("将文件拖到这里，或点击选择文件"));
             Assert.DoesNotContain(Texts(root), t => t is "我分享的文件" or "接收文件");
             // 分享设置、修改分享对象是浮层，不占页面位置

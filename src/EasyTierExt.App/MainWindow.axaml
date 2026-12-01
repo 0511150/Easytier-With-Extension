@@ -16,10 +16,10 @@
       <Grid RowDefinitions="56,Auto,Auto,Auto,Auto,*">
 
         <!-- Branding Header -->
-        <StackPanel Grid.Row="0" VerticalAlignment="Center" Margin="18,10,14,6">
-          <TextBlock Text="EasyTier" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6" />
+        <StackPanel x:Name="SidebarHeader" Grid.Row="0" VerticalAlignment="Stretch" Background="Transparent" Margin="0">
+          <TextBlock Text="EasyTier" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6" Margin="18,12,14,0" />
           <!-- 点版本号检查更新，有新版本时点“Update”更新（MainWindow.Update.cs） -->
-          <StackPanel x:Name="AppVersionRow" Orientation="Horizontal" Margin="0,-2,0,0">
+          <StackPanel x:Name="AppVersionRow" Orientation="Horizontal" Margin="18,-2,14,0">
             <TextBlock x:Name="AppVersionSubText" Text="with Extension · " FontSize="11" Foreground="#8E929F" />
             <TextBlock x:Name="AppVersionLink" Text="v0.0.0" FontSize="11" Foreground="#A78BFA"
                        TextDecorations="Underline" Cursor="Hand" Background="Transparent"
@@ -69,8 +69,9 @@
     <Grid Grid.Column="1" RowDefinitions="46,*">
 
       <!-- Top Bar -->
-      <Border Grid.Row="0" Background="#161619" BorderBrush="#28282E" BorderThickness="0,0,0,1">
-        <Grid ColumnDefinitions="Auto,Auto,Auto,*">
+      <Border x:Name="TopBar" Grid.Row="0" Background="#161619" BorderBrush="#28282E" BorderThickness="0,0,0,1">
+        <!-- Windows 上顶栏兼作标题栏：可拖动、双击最大化，最右侧为最小化 / 最大化 / 关闭（Controls/WindowChrome.cs） -->
+        <Grid x:Name="TopBarGrid" ColumnDefinitions="Auto,Auto,Auto,*,Auto">
           <TextBlock x:Name="PageTitleText" Grid.Column="0" Text="网络概览"
                      FontSize="14.5" FontWeight="SemiBold" Foreground="#F3F4F6"
                      VerticalAlignment="Center" Margin="20,0,12,0" />

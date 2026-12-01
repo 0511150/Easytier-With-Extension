@@ -89,6 +89,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         }
 
         InitializeUpdateLink();
+        InitializeWindowChrome();
 
         var appDataDir = options.DataRootDirectory ?? ClientConfigStore.GetDefaultAppDataRoot();
         _configStore = new ClientConfigStore(appDataDir, _baseDir);

@@ -48,7 +48,8 @@ public class NetworkConfigTomlTests
         Assert.True(v.Dhcp);
         Assert.True(v.GameCompat);
         Assert.Equal([NetworkProfile.DefaultPeer], v.Peers);
-        Assert.Equal(NetworkFormValues.ProtocolDefault, v.Protocol);
+        // 新建网络的“协议”默认 QUIC
+        Assert.Equal(NetworkFormValues.ProtocolQuic, v.Protocol);
         Assert.False(NetworkConfigToml.EnsureGenerated(p, HostOs.Windows));
 
         // 当前平台：默认网卡名按平台（macOS 不写 dev_name）

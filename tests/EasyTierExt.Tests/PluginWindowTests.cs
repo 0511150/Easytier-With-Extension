@@ -114,6 +114,38 @@ public sealed class PluginWindowTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void WindowsChrome_NoSystemTitleBar_CaptionButtonsInTopBar()
+    {
+        if (!EasyTierExt.App.Controls.WindowChrome.Enabled) return;
+        var main = new MainWindow(new MainWindowOptions { DataRootDirectory = _dataDir, StartBackgroundServices = false });
+        main.Show();
+        try
+        {
+            Settle();
+            Assert.True(main.ExtendClientAreaToDecorationsHint);
+            Assert.Equal(Avalonia.Platform.ExtendClientAreaChromeHints.NoChrome, main.ExtendClientAreaChromeHints);
+            var captions = main.GetVisualDescendants().OfType<Border>()
+                .Where(b => Equals(b.Tag, EasyTierExt.App.Controls.WindowChrome.CaptionTag)).ToList();
+            Assert.Equal(["最小化", "最大化", "关闭"], captions.Select(c => ToolTip.GetTip(c) as string));
+            // 窗口按钮在顶栏最右侧
+            var close = captions[2];
+            var p = Avalonia.VisualExtensions.TranslatePoint(close, new Avalonia.Point(close.Bounds.Width, 0), main)!.Value;
+            Assert.True(Math.Abs(p.X - main.Bounds.Width) < 1 && p.Y < 1, $"{p}");
+
+            // 分离出的插件窗口同样
+            var window = main.OpenPluginWindow("demo", "main");
+            Settle();
+            Assert.True(window.ExtendClientAreaToDecorationsHint);
+            Assert.Equal(3, window.GetVisualDescendants().OfType<Border>().Count(b => Equals(b.Tag, EasyTierExt.App.Controls.WindowChrome.CaptionTag)));
+            window.Close();
+        }
+        finally
+        {
+            main.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void DetachedViewportSlot_StaysVisible_WhenMainWindowSwitchesPages()
     {
         var mainWindow = new Window { Width = 800, Height = 600 };

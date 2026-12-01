@@ -182,6 +182,46 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
 {
     public const int ControlPort = 39600;
     public const int MediaUdpPort = 39601;
+
+    /// <summary>
+    /// 媒体 UDP 发往哪里：通常是 TCP 来源地址。TCP 经组网代理（KCP / QUIC 代理）转发时来源可能是本机自己的地址，
+    /// 画面会发回本机、观众一直黑屏：此时改用观众在 hello 里报的地址（须是有效的单播地址）。来源是外部地址时不采用观众报的地址。
+    /// </summary>
+    public static IPAddress ResolveViewerMediaAddress(IPAddress tcpRemote, string? reportedHost, Func<IPAddress, bool> isLocal)
+    {
+        var remote = NormalizeAddress(tcpRemote);
+        if (!isLocal(remote)) return remote;
+        if (IPAddress.TryParse(reportedHost, out var reported))
+        {
+            reported = NormalizeAddress(reported);
+            if (!IPAddress.IsLoopback(reported) && !reported.Equals(IPAddress.Any) && !reported.Equals(IPAddress.IPv6Any) &&
+                !reported.Equals(IPAddress.Broadcast) && !IsMulticast(reported))
+            {
+                return reported;
+            }
+        }
+        return remote;
+    }
+
+    private static bool IsMulticast(IPAddress ip) =>
+        ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? (ip.GetAddressBytes()[0] & 0xF0) == 0xE0 : ip.IsIPv6Multicast;
+
+    /// <summary>是否是本机的地址（回环或本机任一网卡的地址）。</summary>
+    public static bool IsLocalAddress(IPAddress ip)
+    {
+        ip = NormalizeAddress(ip);
+        if (IPAddress.IsLoopback(ip)) return true;
+        try
+        {
+            return System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+                .Any(a => NormalizeAddress(a.Address).Equals(ip));
+        }
+        catch
+        {
+            return false;
+        }
+    }
     private const int MaxSlicePayload = 1160;
     private static readonly StreamGeometry DefaultGeometry = new(1920, 1080, 1920, 1080);
 
@@ -590,7 +630,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             int viewerUdpPort = hello.UdpPort > 0 ? hello.UdpPort : MediaUdpPort;
             var decoders = VideoCodecs.ParseWireList(hello.Decoders);
             string viewerName = string.IsNullOrWhiteSpace(hello.ViewerName) ? remoteIp.ToString() : hello.ViewerName.Trim();
-            var session = new ViewerSession(sessionId, generation, tcp, writer, new IPEndPoint(remoteIp, viewerUdpPort), viewerName, decoders);
+            var mediaIp = ResolveViewerMediaAddress(remoteIp, hello.UdpHost, IsLocalAddress);
+            var session = new ViewerSession(sessionId, generation, tcp, writer, new IPEndPoint(mediaIp, viewerUdpPort), viewerName, decoders);
 
             // 选择整场格式：新观众与在场观众、共享端没有共同格式时拒绝新观众；格式变了就重建编码器并通知在场观众
             string? reject = null;

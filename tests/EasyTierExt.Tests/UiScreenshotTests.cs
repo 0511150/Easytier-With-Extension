@@ -159,6 +159,24 @@ public class UiScreenshotTests
     }
 
     [AvaloniaFact]
+    public void MainWindow_NetworkConfig()
+    {
+        if (AvaloniaTestApp.ShotDirectory is not { } dir) return;
+        Directory.CreateDirectory(dir);
+        var data = Path.Combine(Path.GetTempPath(), $"et_shot_{Guid.NewGuid():N}");
+        var main = new EasyTierExt.App.MainWindow(new EasyTierExt.App.MainWindowOptions { DataRootDirectory = data, StartBackgroundServices = false })
+        {
+            Width = 1140, Height = 740
+        };
+        main.Show();
+        main.NavigateTo("core:quick");
+        for (int i = 0; i < 6; i++) { Dispatcher.UIThread.RunJobs(); main.UpdateLayout(); }
+        main.CaptureRenderedFrame()?.Save(Path.Combine(dir, "main-network-config.png"));
+        main.Close();
+        try { Directory.Delete(data, true); } catch { }
+    }
+
+    [AvaloniaFact]
     public void ClipboardHistoryHeader()
     {
         Shot("clipboard-history", new UiPageSchema
