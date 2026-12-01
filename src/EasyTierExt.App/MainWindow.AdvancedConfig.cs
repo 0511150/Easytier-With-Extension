@@ -1,0 +1,723 @@
+using System.Net;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using EasyTierExt.App.Controls;
+using EasyTierExt.Contracts.Models;
+using EasyTierExt.HostCore.Configuration;
+
+namespace EasyTierExt.App;
+
+/// <summary>
+/// 网络配置页的“高级设置 / 端口转发 / 访问控制”三个折叠分组（参照官方配置生成器的表单）：每个控件直接改写当前网络的 TOML，
+/// 未识别的内容与注释原样保留；保存仍由页面上的“保存配置”完成。
+/// </summary>
+public sealed partial class MainWindow
+{
+    private const double AdvancedControlWidth = 436;
+
+    /// <summary>当前在网络配置页编辑的网络（测试用）。</summary>
+    internal NetworkProfile SelectedProfileForTest => GetSelectedProfile();
+
+    /// <summary>高级设置 / 端口转发 / 访问控制三个标签的内容。<paramref name="get"/> / <paramref name="set"/> 读写页面当前的 TOML。</summary>
+    private List<(string Title, Control Content)> BuildAdvancedSections(Func<string> get, Action<string> set)
+    {
+        try
+        {
+            return
+            [
+                (NetworkTabAdvanced, BuildAdvancedSettings(get, set)),
+                (NetworkTabPortForward, BuildPortForwards(get, set)),
+                (NetworkTabAcl, BuildAccessControl(get, set))
+            ];
+        }
+        catch (FormatException ex)
+        {
+            // 配置文件本身有误：表单无法读取，提示到文件编辑里修正
+            var message = $"配置文件有误，请先在“文件编辑”中修正：{ex.Message}";
+            return [(NetworkTabAdvanced, MutedText(message)), (NetworkTabPortForward, MutedText(message)), (NetworkTabAcl, MutedText(message))];
+        }
+    }
+    // ================= 高级设置 =================
+
+    private Control BuildAdvancedSettings(Func<string> get, Action<string> set)
+    {
+        var stack = new StackPanel { Spacing = 10 };
+
+        // 功能开关：三列勾选框，悬停显示说明
+        stack.Children.Add(SubTitle("功能开关"));
+        var flags = new Avalonia.Controls.Primitives.UniformGrid { Columns = 3 };
+        foreach (var flag in AdvancedNetworkConfig.Flags)
+        {
+            var box = new CheckBox
+            {
+                Content = flag.Label,
+                IsChecked = AdvancedNetworkConfig.GetFlag(get(), flag),
+                MinWidth = 0,
+                Margin = new Thickness(0, 0, 8, 0),
+                Tag = flag.Key
+            };
+            ToolTip.SetTip(box, flag.Tip);
+            box.IsCheckedChanged += (_, _) => set(AdvancedNetworkConfig.SetFlag(get(), flag, box.IsChecked == true));
+            flags.Children.Add(box);
+        }
+        stack.Children.Add(flags);
+
+        stack.Children.Add(Divider());
+        stack.Children.Add(OptionRow("子网代理 CIDR",
+            CreateListEditor(AdvancedNetworkConfig.GetProxyNetworks(get()), "如 192.168.1.0/24，映射写 网段->网段",
+                list => set(AdvancedNetworkConfig.SetProxyNetworks(get(), list)), IsProxyNetwork),
+            "把本机所在的局域网共享给虚拟网络中的其他节点"));
+        stack.Children.Add(OptionRow("监听地址",
+            CreateListEditor(AdvancedNetworkConfig.GetList(get(), "listeners"), "如 tcp://0.0.0.0:11010",
+                list => set(AdvancedNetworkConfig.SetList(get(), "listeners", list, keepEmpty: true)), IsListenerUrl),
+            "其他节点可以连接的地址；不填表示不监听，只主动连接 Peer"));
+        stack.Children.Add(OptionRow("监听映射",
+            CreateListEditor(AdvancedNetworkConfig.GetList(get(), "mapped_listeners"), "如 tcp://1.2.3.4:11010",
+                list => set(AdvancedNetworkConfig.SetList(get(), "mapped_listeners", list)), IsListenerUrl),
+            "手动指定监听地址的公网地址，其他节点用它连接本机"));
+        stack.Children.Add(OptionRow("出口节点",
+            CreateListEditor(AdvancedNetworkConfig.GetList(get(), "exit_nodes"), "出口节点的虚拟 IP",
+                list => set(AdvancedNetworkConfig.SetList(get(), "exit_nodes", list)), v => IPAddress.TryParse(v, out _)),
+            "经这些节点访问外网，排在前面的优先"));
+
+        stack.Children.Add(OptionRow("TUN 接口名称", CreateTextField(
+            AdvancedNetworkConfig.GetString(get(), "flags", "dev_name"), NetworkConfigToml.GetDefaultDeviceName(HostCore.Platform.HostOsInfo.Current) ?? "系统分配",
+            v => AdvancedNetworkConfig.SetString(get(), "flags", "dev_name", v), set)));
+        stack.Children.Add(OptionRow("MTU", CreateTextField(
+            AdvancedNetworkConfig.GetNumber(get(), "flags", "mtu"), "默认 1380（加密时 1360）",
+            v => AdvancedNetworkConfig.SetNumber(get(), "flags", "mtu", v), set)));
+        stack.Children.Add(OptionRow("实例接收限速", CreateTextField(
+            AdvancedNetworkConfig.GetRecvLimitMbps(get()), "不限",
+            v => AdvancedNetworkConfig.SetRecvLimitMbps(get(), v), set, unit: "Mbit/s"),
+            "限制本网络的总入站速率"));
+
+        // 点击开启类：开关打开后显示设置项
+        var portal = AdvancedNetworkConfig.GetVpnPortal(get());
+        var cidrBox = new TextBox { Text = portal?.ClientCidr ?? AdvancedNetworkConfig.DefaultVpnPortalCidr, Watermark = "客户端网段" };
+        var listenBox = new TextBox { Text = portal?.Listen ?? AdvancedNetworkConfig.DefaultVpnPortalListen, Watermark = "WireGuard 监听" };
+        ToolTip.SetTip(cidrBox, "VPN 客户端分配到的网段");
+        ToolTip.SetTip(listenBox, "WireGuard 服务监听的地址与端口");
+        var portalFields = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 8 };
+        Grid.SetColumn(listenBox, 1);
+        portalFields.Children.Add(cidrBox);
+        portalFields.Children.Add(listenBox);
+        void WritePortal(bool on)
+        {
+            bool valid = IsCidr(cidrBox.Text) && AdvancedNetworkConfig.IsSocketAddress(listenBox.Text);
+            MarkInvalid(cidrBox, on && !IsCidr(cidrBox.Text));
+            MarkInvalid(listenBox, on && !AdvancedNetworkConfig.IsSocketAddress(listenBox.Text));
+            if (!on) set(AdvancedNetworkConfig.SetVpnPortal(get(), null));
+            else if (valid) set(AdvancedNetworkConfig.SetVpnPortal(get(), (cidrBox.Text!.Trim(), listenBox.Text!.Trim())));
+        }
+        var portalSwitch = CreateOptionalSwitch(portal is not null, portalFields, WritePortal);
+        cidrBox.TextChanged += (_, _) => { if (portalSwitch.IsChecked == true) WritePortal(true); };
+        listenBox.TextChanged += (_, _) => { if (portalSwitch.IsChecked == true) WritePortal(true); };
+        stack.Children.Add(OptionalRow("VPN Portal", "允许 WireGuard 客户端接入虚拟网络", portalSwitch, portalFields));
+
+        var whitelistBox = new TextBox { Text = AdvancedNetworkConfig.GetString(get(), "flags", "relay_network_whitelist"), Watermark = "网络名，空格分隔，支持 *" };
+        if (string.IsNullOrEmpty(whitelistBox.Text)) whitelistBox.Text = "*";
+        void WriteWhitelist(bool on) => set(on
+            ? AdvancedNetworkConfig.SetString(get(), "flags", "relay_network_whitelist", string.IsNullOrWhiteSpace(whitelistBox.Text) ? " " : whitelistBox.Text)
+            : AdvancedNetworkConfig.Remove(get(), "flags", "relay_network_whitelist"));
+        var whitelistSwitch = CreateOptionalSwitch(AdvancedNetworkConfig.Has(get(), "flags", "relay_network_whitelist"), whitelistBox, WriteWhitelist);
+        whitelistBox.TextChanged += (_, _) => { if (whitelistSwitch.IsChecked == true) WriteWhitelist(true); };
+        stack.Children.Add(OptionalRow("网络白名单", "只为这些网络中转流量；不开启时为所有网络中转", whitelistSwitch, whitelistBox));
+
+        var routes = CreateListEditor(AdvancedNetworkConfig.GetList(get(), "routes"), "如 192.168.0.0/16",
+            list => set(AdvancedNetworkConfig.SetList(get(), "routes", list, keepEmpty: true)), IsCidr);
+        var routesSwitch = CreateOptionalSwitch(AdvancedNetworkConfig.Has(get(), "", "routes"), routes,
+            on => set(on ? AdvancedNetworkConfig.SetList(get(), "routes", ListEditorValues(routes), keepEmpty: true) : AdvancedNetworkConfig.Remove(get(), "", "routes")));
+        stack.Children.Add(OptionalRow("自定义路由", "手动指定路由网段，会停用子网代理与其他节点传播的路由", routesSwitch, routes));
+
+        var socksPort = AdvancedNetworkConfig.GetSocks5Port(get());
+        var socksBox = new TextBox { Text = (socksPort ?? AdvancedNetworkConfig.DefaultSocks5Port).ToString(), Watermark = "端口" };
+        void WriteSocks(bool on)
+        {
+            bool ok = int.TryParse(socksBox.Text, out var p) && p is > 0 and < 65536;
+            MarkInvalid(socksBox, on && !ok);
+            if (!on) set(AdvancedNetworkConfig.SetSocks5Port(get(), null));
+            else if (ok) set(AdvancedNetworkConfig.SetSocks5Port(get(), p));
+        }
+        var socksSwitch = CreateOptionalSwitch(socksPort is not null, socksBox, WriteSocks);
+        socksBox.TextChanged += (_, _) => { if (socksSwitch.IsChecked == true) WriteSocks(true); };
+        stack.Children.Add(OptionalRow("socks5 服务器", "本机开一个 socks5 代理，经它访问虚拟网络", socksSwitch, socksBox));
+        return stack;
+    }
+
+    // ================= 端口转发 =================
+
+    private Control BuildPortForwards(Func<string> get, Action<string> set)
+    {
+        var stack = new StackPanel { Spacing = 8 };
+        stack.Children.Add(MutedText("把本机端口转发到虚拟网络中的地址，如本机 UDP 0.0.0.0:12345 转发到 10.126.126.1:23456"));
+        var rows = new StackPanel { Spacing = 8 };
+        var entries = new List<(ComboBox Proto, TextBox Bind, TextBox Dst)>();
+
+        void Write()
+        {
+            foreach (var (_, b, d) in entries)
+            {
+                MarkInvalid(b, b.Text?.Length > 0 && !AdvancedNetworkConfig.IsSocketAddress(b.Text));
+                MarkInvalid(d, d.Text?.Length > 0 && !AdvancedNetworkConfig.IsSocketAddress(d.Text));
+            }
+            // 地址不完整或格式不对的条目暂不写入（红框提示）
+            set(AdvancedNetworkConfig.SetPortForwards(get(), entries
+                .Where(e => AdvancedNetworkConfig.IsSocketAddress(e.Bind.Text) && AdvancedNetworkConfig.IsSocketAddress(e.Dst.Text))
+                .Select(e => new PortForwardEntry(e.Proto.SelectedIndex == 1 ? "udp" : "tcp", e.Bind.Text!, e.Dst.Text!))));
+        }
+
+        void AddRow(PortForwardEntry entry)
+        {
+            var proto = new ComboBox { Width = 86, VerticalAlignment = VerticalAlignment.Center };
+            proto.Items.Add(new ComboBoxItem { Content = "TCP" });
+            proto.Items.Add(new ComboBoxItem { Content = "UDP" });
+            proto.SelectedIndex = entry.Proto == "udp" ? 1 : 0;
+            var bind = new TextBox { Text = entry.Bind, Watermark = "本机地址，如 0.0.0.0:12345" };
+            var dst = new TextBox { Text = entry.Destination, Watermark = "目标地址，如 10.126.126.1:23456" };
+            var remove = IconButton(UiIcons.Create(UiIconNames.Trash, 15, RgbBrush(248, 113, 113)), "删除");
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,*,Auto"), ColumnSpacing = 8 };
+            var arrow = new TextBlock { Text = "→", VerticalAlignment = VerticalAlignment.Center, Foreground = RgbBrush(156, 163, 175) };
+            Grid.SetColumn(bind, 1);
+            Grid.SetColumn(arrow, 2);
+            Grid.SetColumn(dst, 3);
+            Grid.SetColumn(remove, 4);
+            row.Children.Add(proto);
+            row.Children.Add(bind);
+            row.Children.Add(arrow);
+            row.Children.Add(dst);
+            row.Children.Add(remove);
+            var item = (proto, bind, dst);
+            entries.Add(item);
+            rows.Children.Add(row);
+            proto.SelectionChanged += (_, _) => Write();
+            bind.TextChanged += (_, _) => Write();
+            dst.TextChanged += (_, _) => Write();
+            remove.Click += (_, _) =>
+            {
+                entries.Remove(item);
+                rows.Children.Remove(row);
+                Write();
+            };
+        }
+
+        foreach (var e in AdvancedNetworkConfig.GetPortForwards(get())) AddRow(e);
+        stack.Children.Add(rows);
+        var add = new Button { Content = "+ 添加端口转发" };
+        add.Click += (_, _) => AddRow(new PortForwardEntry("tcp", "0.0.0.0:", ""));
+        stack.Children.Add(add);
+        return stack;
+    }
+
+    // ================= 访问控制 =================
+
+    private Control BuildAccessControl(Func<string> get, Action<string> set)
+    {
+        var chains = AdvancedNetworkConfig.GetAclChains(get());
+        var root = new StackPanel { Spacing = 10 };
+        var list = new StackPanel { Spacing = 12 };
+
+        void Save() => set(AdvancedNetworkConfig.SetAclChains(get(), chains));
+
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        header.Children.Add(MutedText("访问控制列表：限制节点之间的通信。规则按从上到下的顺序匹配，没有匹配的规则时按默认动作处理"));
+        var addChain = new Button { Content = "+ 添加规则链" };
+        var menu = new MenuFlyout();
+        foreach (var (type, label) in AdvancedNetworkConfig.ChainTypes)
+        {
+            var mi = new MenuItem { Header = label };
+            mi.Click += (_, _) =>
+            {
+                chains.Add(new AclChain { Name = UniqueChainName(chains, type), ChainType = type });
+                Save();
+                Rebuild();
+            };
+            menu.Items.Add(mi);
+        }
+        addChain.Flyout = menu;
+        Grid.SetColumn(addChain, 1);
+        header.Children.Add(addChain);
+        root.Children.Add(header);
+        root.Children.Add(list);
+
+        void Rebuild()
+        {
+            list.Children.Clear();
+            if (chains.Count == 0)
+            {
+                list.Children.Add(MutedText("还没有规则链，所有通信都允许"));
+                return;
+            }
+            for (int i = 0; i < chains.Count; i++)
+            {
+                list.Children.Add(BuildChainCard(chains, i, Save, Rebuild));
+            }
+        }
+
+        Rebuild();
+        return root;
+    }
+
+    private static string UniqueChainName(List<AclChain> chains, string type)
+    {
+        for (int n = 1; ; n++)
+        {
+            var name = n == 1 ? type : $"{type} {n}";
+            if (chains.All(c => c.Name != name)) return name;
+        }
+    }
+
+    private Control BuildChainCard(List<AclChain> chains, int index, Action save, Action rebuild)
+    {
+        var chain = chains[index];
+        var nameBox = new TextBox { Text = chain.Name, Watermark = "规则链名称", MinWidth = 160 };
+        nameBox.TextChanged += (_, _) =>
+        {
+            chains[index] = chains[index] with { Name = (nameBox.Text ?? string.Empty).Trim() };
+            save();
+        };
+        var typeCombo = new ComboBox { MinWidth = 96, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var (_, label) in AdvancedNetworkConfig.ChainTypes) typeCombo.Items.Add(new ComboBoxItem { Content = label });
+        typeCombo.SelectedIndex = Math.Max(0, Array.FindIndex(AdvancedNetworkConfig.ChainTypes, t => t.Type == chain.ChainType));
+        typeCombo.SelectionChanged += (_, _) =>
+        {
+            chains[index] = chains[index] with { ChainType = AdvancedNetworkConfig.ChainTypes[Math.Max(0, typeCombo.SelectedIndex)].Type };
+            save();
+        };
+        ToolTip.SetTip(typeCombo, "入站：发给本机的流量；出站：本机发出的流量；转发：经本机子网代理的流量");
+        var defaultCombo = ActionCombo(chain.DefaultAction);
+        defaultCombo.SelectionChanged += (_, _) =>
+        {
+            chains[index] = chains[index] with { DefaultAction = defaultCombo.SelectedIndex == 1 ? AdvancedNetworkConfig.AclDrop : AdvancedNetworkConfig.AclAllow };
+            save();
+        };
+        ToolTip.SetTip(defaultCombo, "没有匹配的规则时的动作");
+        var enabled = new ToggleSwitch { IsChecked = chain.Enabled, OnContent = "启用", OffContent = "停用", MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
+        enabled.IsCheckedChanged += (_, _) =>
+        {
+            chains[index] = chains[index] with { Enabled = enabled.IsChecked == true };
+            save();
+        };
+        var remove = IconButton(UiIcons.Create(UiIconNames.Trash, 15, RgbBrush(248, 113, 113)), "删除规则链");
+        remove.Click += (_, _) =>
+        {
+            chains.RemoveAt(index);
+            save();
+            rebuild();
+        };
+
+        var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        top.Children.Add(nameBox);
+        top.Children.Add(typeCombo);
+        top.Children.Add(new TextBlock { Text = "默认", VerticalAlignment = VerticalAlignment.Center, Foreground = RgbBrush(156, 163, 175) });
+        top.Children.Add(defaultCombo);
+        top.Children.Add(enabled);
+        var topRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        topRow.Children.Add(top);
+        Grid.SetColumn(remove, 1);
+        topRow.Children.Add(remove);
+
+        var rules = new StackPanel { Spacing = 0 };
+        if (chain.Rules.Count > 0)
+        {
+            rules.Children.Add(RuleRow("", "规则名称", "匹配", "动作", null, isHeader: true));
+        }
+        for (int r = 0; r < chain.Rules.Count; r++)
+        {
+            int ri = r;
+            var rule = chain.Rules[r];
+            var check = new CheckBox { IsChecked = rule.Enabled, MinWidth = 0 };
+            ToolTip.SetTip(check, "启用这条规则");
+            check.IsCheckedChanged += (_, _) =>
+            {
+                var updated = chains[index].Rules.ToList();
+                updated[ri] = updated[ri] with { Enabled = check.IsChecked == true };
+                chains[index] = chains[index] with { Rules = updated };
+                save();
+            };
+            var edit = IconButton(UiIcons.Create(UiIconNames.Edit, 14, RgbBrush(209, 213, 219)), "编辑");
+            edit.Click += async (_, _) =>
+            {
+                if (await EditAclRuleAsync(chains[index].Rules[ri]) is { } changed)
+                {
+                    var updated = chains[index].Rules.ToList();
+                    updated[ri] = changed;
+                    chains[index] = chains[index] with { Rules = updated };
+                    save();
+                    rebuild();
+                }
+            };
+            var del = IconButton(UiIcons.Create(UiIconNames.Trash, 14, RgbBrush(248, 113, 113)), "删除");
+            del.Click += (_, _) =>
+            {
+                var updated = chains[index].Rules.ToList();
+                updated.RemoveAt(ri);
+                chains[index] = chains[index] with { Rules = updated };
+                save();
+                rebuild();
+            };
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+            actions.Children.Add(edit);
+            actions.Children.Add(del);
+            rules.Children.Add(RuleRow(check, rule.Name, AdvancedNetworkConfig.DescribeMatch(rule),
+                rule.Action == AdvancedNetworkConfig.AclDrop ? "丢弃" : "允许", actions, isHeader: false,
+                drop: rule.Action == AdvancedNetworkConfig.AclDrop));
+        }
+
+        var addRule = new Button { Content = "+ 添加规则" };
+        addRule.Click += async (_, _) =>
+        {
+            if (await EditAclRuleAsync(new AclRule { Name = $"规则 {chains[index].Rules.Count + 1}" }) is { } created)
+            {
+                chains[index] = chains[index] with { Rules = [.. chains[index].Rules, created] };
+                save();
+                rebuild();
+            }
+        };
+
+        var stack = new StackPanel { Spacing = 10 };
+        stack.Children.Add(topRow);
+        stack.Children.Add(rules);
+        stack.Children.Add(addRule);
+        return new Border
+        {
+            Background = RgbBrush(24, 24, 28),
+            BorderBrush = RgbBrush(46, 46, 53),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14, 12, 14, 12),
+            Child = stack
+        };
+    }
+
+    private static Control RuleRow(object first, string name, string match, string action, Control? actions, bool isHeader, bool drop = false)
+    {
+        var g = new Grid { ColumnDefinitions = new ColumnDefinitions("36,2*,4*,64,72"), MinHeight = isHeader ? 26 : 34 };
+        IBrush fg = isHeader ? RgbBrush(156, 163, 175) : RgbBrush(229, 231, 235);
+        double size = isHeader ? 12 : 13;
+        Control firstCell = first as Control ?? new TextBlock { Text = first as string ?? string.Empty };
+        firstCell.VerticalAlignment = VerticalAlignment.Center;
+        g.Children.Add(firstCell);
+        var cells = new[] { name, match, action };
+        for (int i = 0; i < cells.Length; i++)
+        {
+            var tb = new TextBlock
+            {
+                Text = cells[i],
+                FontSize = size,
+                Foreground = !isHeader && i == 2 ? (drop ? RgbBrush(248, 113, 113) : RgbBrush(74, 222, 128)) : fg,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            if (!isHeader) ToolTip.SetTip(tb, cells[i]);
+            Grid.SetColumn(tb, i + 1);
+            g.Children.Add(tb);
+        }
+        if (actions is not null)
+        {
+            actions.HorizontalAlignment = HorizontalAlignment.Right;
+            Grid.SetColumn(actions, 4);
+            g.Children.Add(actions);
+        }
+        return new Border
+        {
+            Padding = new Thickness(8, 2, 6, 2),
+            Background = isHeader ? RgbBrush(30, 30, 35) : null,
+            BorderBrush = RgbBrush(42, 42, 48),
+            BorderThickness = isHeader ? new Thickness(0) : new Thickness(0, 0, 0, 1),
+            CornerRadius = isHeader ? new CornerRadius(6) : new CornerRadius(0),
+            Child = g
+        };
+    }
+
+    private static ComboBox ActionCombo(string action)
+    {
+        var combo = new ComboBox { MinWidth = 86, VerticalAlignment = VerticalAlignment.Center };
+        combo.Items.Add(new ComboBoxItem { Content = "允许" });
+        combo.Items.Add(new ComboBoxItem { Content = "丢弃" });
+        combo.SelectedIndex = action == AdvancedNetworkConfig.AclDrop ? 1 : 0;
+        return combo;
+    }
+
+    /// <summary>编辑规则的对话框；取消时返回 null。</summary>
+    private async Task<AclRule?> EditAclRuleAsync(AclRule rule)
+    {
+        var name = new TextBox { Text = rule.Name, Watermark = "规则名称" };
+        var enabled = new CheckBox { Content = "启用", IsChecked = rule.Enabled, MinWidth = 0 };
+        var description = new TextBox { Text = rule.Description, Watermark = "描述（可不填）" };
+        var action = ActionCombo(rule.Action);
+        var protocol = new ComboBox { MinWidth = 120 };
+        foreach (var (_, label) in AdvancedNetworkConfig.Protocols) protocol.Items.Add(new ComboBoxItem { Content = label });
+        protocol.SelectedIndex = Math.Max(0, Array.FindIndex(AdvancedNetworkConfig.Protocols, p => p.Value == rule.Protocol));
+        var srcIps = new TextBox { Text = string.Join(", ", rule.SourceIps), Watermark = "如 10.126.126.0/24，留空为任意" };
+        var dstIps = new TextBox { Text = string.Join(", ", rule.DestinationIps), Watermark = "如 10.126.126.2/32，留空为任意" };
+        var srcPorts = new TextBox { Text = string.Join(", ", rule.SourcePorts), Watermark = "如 80, 1000-2000" };
+        var dstPorts = new TextBox { Text = string.Join(", ", rule.Ports), Watermark = "如 80, 1000-2000" };
+        var error = new TextBlock { Foreground = RgbBrush(248, 113, 113), FontSize = 12.5, TextWrapping = TextWrapping.Wrap, IsVisible = false };
+
+        Control Field(string label, Control c)
+        {
+            var s = new StackPanel { Spacing = 4 };
+            s.Children.Add(new TextBlock { Text = label, FontSize = 12.5, Foreground = RgbBrush(209, 213, 219) });
+            s.Children.Add(c);
+            return s;
+        }
+        Grid Pair(Control a, Control b)
+        {
+            var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 12 };
+            Grid.SetColumn(b, 1);
+            g.Children.Add(a);
+            g.Children.Add(b);
+            return g;
+        }
+
+        var nameRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+        nameRow.Children.Add(Field("规则名称", name));
+        enabled.VerticalAlignment = VerticalAlignment.Bottom;
+        Grid.SetColumn(enabled, 1);
+        nameRow.Children.Add(enabled);
+        var content = new StackPanel { Spacing = 12 };
+        content.Children.Add(nameRow);
+        content.Children.Add(Field("描述", description));
+        content.Children.Add(Pair(Field("动作", action), Field("协议", protocol)));
+        content.Children.Add(Field("来源 IP", srcIps));
+        content.Children.Add(Field("目的 IP", dstIps));
+        content.Children.Add(Pair(Field("来源端口", srcPorts), Field("目的端口", dstPorts)));
+        content.Children.Add(error);
+
+        AclRule? result = null;
+        bool ok = await AppDialogs.ShowCustomAsync(this, "编辑规则", content, "保存", onPrimary: () =>
+        {
+            string? problem =
+                string.IsNullOrWhiteSpace(name.Text) ? "请填写规则名称"
+                : AdvancedNetworkConfig.SplitList(srcIps.Text).FirstOrDefault(v => !IsCidrOrIp(v)) is { } badSrc ? $"来源 IP 格式不对：{badSrc}"
+                : AdvancedNetworkConfig.SplitList(dstIps.Text).FirstOrDefault(v => !IsCidrOrIp(v)) is { } badDst ? $"目的 IP 格式不对：{badDst}"
+                : AdvancedNetworkConfig.SplitList(srcPorts.Text).FirstOrDefault(v => !IsPortRange(v)) is { } badSp ? $"来源端口格式不对：{badSp}"
+                : AdvancedNetworkConfig.SplitList(dstPorts.Text).FirstOrDefault(v => !IsPortRange(v)) is { } badDp ? $"目的端口格式不对：{badDp}"
+                : null;
+            error.Text = problem ?? string.Empty;
+            error.IsVisible = problem is not null;
+            if (problem is not null) return Task.FromResult(false);
+            result = rule with
+            {
+                Name = name.Text!.Trim(),
+                Enabled = enabled.IsChecked == true,
+                Description = (description.Text ?? string.Empty).Trim(),
+                Action = action.SelectedIndex == 1 ? AdvancedNetworkConfig.AclDrop : AdvancedNetworkConfig.AclAllow,
+                Protocol = AdvancedNetworkConfig.Protocols[Math.Max(0, protocol.SelectedIndex)].Value,
+                SourceIps = AdvancedNetworkConfig.SplitList(srcIps.Text),
+                DestinationIps = AdvancedNetworkConfig.SplitList(dstIps.Text),
+                SourcePorts = AdvancedNetworkConfig.SplitList(srcPorts.Text),
+                Ports = AdvancedNetworkConfig.SplitList(dstPorts.Text)
+            };
+            return Task.FromResult(true);
+        }, width: 560);
+        return ok ? result : null;
+    }
+
+    // ================= 通用控件 =================
+
+    private static TextBlock SubTitle(string text) => new()
+    {
+        Text = text,
+        FontSize = 13,
+        FontWeight = FontWeight.SemiBold,
+        Foreground = RgbBrush(229, 231, 235)
+    };
+
+    private static TextBlock MutedText(string text) => new()
+    {
+        Text = text,
+        FontSize = 12.5,
+        TextWrapping = TextWrapping.Wrap,
+        VerticalAlignment = VerticalAlignment.Center,
+        Foreground = RgbBrush(156, 163, 175)
+    };
+
+    private static Border Divider() => new() { Height = 1, Background = RgbBrush(46, 46, 53), Margin = new Thickness(0, 4, 0, 4) };
+
+    private static Button IconButton(Control? icon, string tip)
+    {
+        var b = new Button
+        {
+            Content = icon,
+            Padding = new Thickness(7),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTip.SetTip(b, tip);
+        return b;
+    }
+
+    private static readonly IBrush InvalidBorder = RgbBrush(248, 113, 113);
+
+    private static void MarkInvalid(TextBox box, bool invalid)
+    {
+        if (invalid) box.BorderBrush = InvalidBorder;
+        else box.ClearValue(TextBox.BorderBrushProperty);
+    }
+
+    /// <summary>单值输入框：输入有效时写入（<paramref name="apply"/> 返回 null 表示无效，红框提示且不写入）。</summary>
+    private static Control CreateTextField(string value, string watermark, Func<string?, string?> apply, Action<string> set, string? unit = null)
+    {
+        var box = new TextBox { Text = value, Watermark = watermark, Width = unit is null ? AdvancedControlWidth : AdvancedControlWidth - 64 };
+        box.TextChanged += (_, _) =>
+        {
+            var updated = apply(box.Text);
+            MarkInvalid(box, updated is null);
+            if (updated is not null) set(updated);
+        };
+        if (unit is null) return box;
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        row.Children.Add(box);
+        row.Children.Add(new TextBlock { Text = unit, Width = 56, VerticalAlignment = VerticalAlignment.Center, Foreground = RgbBrush(156, 163, 175) });
+        return row;
+    }
+
+    /// <summary>“点击开启”类选项的开关：打开时显示设置项并写入，关闭时删除对应配置。</summary>
+    private static ToggleSwitch CreateOptionalSwitch(bool on, Control fields, Action<bool> toggled)
+    {
+        var sw = new ToggleSwitch { IsChecked = on, OnContent = "开启", OffContent = "关闭", MinWidth = 0 };
+        fields.IsVisible = on;
+        sw.IsCheckedChanged += (_, _) =>
+        {
+            fields.IsVisible = sw.IsChecked == true;
+            toggled(sw.IsChecked == true);
+        };
+        return sw;
+    }
+
+    /// <summary>标题 + 说明 + 右侧开关一行，开关打开时下面显示设置项（与右侧控件对齐）。</summary>
+    private static Control OptionalRow(string label, string description, ToggleSwitch toggle, Control fields)
+    {
+        var stack = new StackPanel { Spacing = 6 };
+        stack.Children.Add(OptionRow(label, toggle, description));
+        fields.HorizontalAlignment = HorizontalAlignment.Right;
+        if (fields is Layoutable l && double.IsNaN(l.Width)) l.Width = AdvancedControlWidth;
+        stack.Children.Add(fields);
+        return stack;
+    }
+
+    /// <summary>
+    /// 列表输入：已添加的条目显示为可删除的小标签，下面一个输入框，回车或点“添加”加入。
+    /// <paramref name="validate"/> 不通过时红框提示、不加入。
+    /// </summary>
+    private static Control CreateListEditor(IEnumerable<string> initial, string watermark, Action<List<string>> changed, Func<string, bool>? validate = null)
+    {
+        var values = initial.ToList();
+        var chips = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
+        var input = new TextBox { Watermark = watermark };
+        var add = new Button { Content = "添加", VerticalAlignment = VerticalAlignment.Stretch };
+        var inputRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        Grid.SetColumn(add, 1);
+        inputRow.Children.Add(input);
+        inputRow.Children.Add(add);
+        var root = new StackPanel { Spacing = 6, Width = AdvancedControlWidth, Tag = values };
+
+        void RebuildChips()
+        {
+            chips.Children.Clear();
+            foreach (var v in values.ToList())
+            {
+                var text = new TextBlock { Text = v, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Foreground = RgbBrush(229, 231, 235) };
+                var x = new Button
+                {
+                    Content = "✕",
+                    FontSize = 10,
+                    Padding = new Thickness(4, 0),
+                    MinHeight = 0,
+                    Background = Brushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    Foreground = RgbBrush(156, 163, 175),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                ToolTip.SetTip(x, "删除");
+                x.Click += (_, _) =>
+                {
+                    values.Remove(v);
+                    RebuildChips();
+                    changed(values.ToList());
+                };
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+                row.Children.Add(text);
+                row.Children.Add(x);
+                chips.Children.Add(new Border
+                {
+                    Background = RgbBrush(40, 40, 47),
+                    BorderBrush = RgbBrush(58, 58, 66),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(8, 2, 2, 2),
+                    Child = row
+                });
+            }
+            chips.IsVisible = values.Count > 0;
+        }
+
+        void Add()
+        {
+            var v = (input.Text ?? string.Empty).Trim();
+            if (v.Length == 0) return;
+            if (validate is not null && !validate(v))
+            {
+                MarkInvalid(input, true);
+                ToolTip.SetTip(input, "格式不对");
+                return;
+            }
+            MarkInvalid(input, false);
+            ToolTip.SetTip(input, null);
+            input.Text = string.Empty;
+            if (values.Contains(v)) return;
+            values.Add(v);
+            RebuildChips();
+            changed(values.ToList());
+        }
+
+        add.Click += (_, _) => Add();
+        input.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                Add();
+            }
+        };
+        input.TextChanged += (_, _) => MarkInvalid(input, false);
+        RebuildChips();
+        root.Children.Add(chips);
+        root.Children.Add(inputRow);
+        return root;
+    }
+
+    /// <summary>列表输入里的当前条目。</summary>
+    private static List<string> ListEditorValues(Control editor) => editor.Tag is List<string> l ? l.ToList() : [];
+
+    private static bool IsCidr(string? v)
+    {
+        var parts = (v ?? string.Empty).Trim().Split('/');
+        return parts.Length == 2 && IPAddress.TryParse(parts[0], out var ip) && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+            && int.TryParse(parts[1], out var len) && len is >= 0 and <= 32;
+    }
+
+    private static bool IsCidrOrIp(string v) => IsCidr(v) || IPAddress.TryParse(v, out _) || (v.Contains('/') && IPNetwork.TryParse(v, out _));
+
+    private static bool IsProxyNetwork(string v)
+    {
+        var parts = v.Split("->", StringSplitOptions.TrimEntries);
+        return parts.Length is 1 or 2 && parts.All(IsCidr);
+    }
+
+    private static bool IsListenerUrl(string v) =>
+        Uri.TryCreate(v.Trim(), UriKind.Absolute, out var u) && u.Scheme is "tcp" or "udp" or "ws" or "wss" or "wg" or "quic" or "faketcp" or "ring" && u.Port > 0;
+
+    private static bool IsPortRange(string v)
+    {
+        var parts = v.Split('-', StringSplitOptions.TrimEntries);
+        return parts.Length is 1 or 2 && parts.All(p => int.TryParse(p, out var n) && n is > 0 and < 65536);
+    }
+}

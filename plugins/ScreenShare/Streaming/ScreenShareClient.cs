@@ -77,6 +77,9 @@ public sealed class ScreenShareClient : IAsyncDisposable
     private long _sessionStartTicks;
     private long _lastVideoPacketTicks;
     private volatile bool _noVideoHint;
+
+    /// <summary>本次观看收到过、但因来源地址不是共享端而丢弃的媒体包："来源|共享端"（居中提示据此说明）。</summary>
+    private volatile string? _foreignSource;
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(10);
 
     private readonly IVideoViewer _viewer;
@@ -158,6 +161,15 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
     public string RemoteLabel { get; private set; } = "未连接任何共享节点";
 
+    /// <summary>
+    /// 宿主支持画面区域居中提示（viewport_message）时为 true：还没出画面的原因不再接在 <see cref="RemoteLabel"/> 后面（太长会撑乱工具栏），
+    /// 改由 <see cref="CenterMessage"/> 显示在画面中间。
+    /// </summary>
+    public bool HintsInViewport { get; set; }
+
+    /// <summary>画面区域的居中提示（<see cref="HintsInViewport"/> 时）：出画面之前说明在等什么，出画面后为 null。</summary>
+    public string? CenterMessage { get; private set; } = ScreenShareUi.ViewerConnectingMessage;
+
     public event Action? StateChanged;
 
     /// <summary>连接被对方关闭或因错误断开（参数为给用户看的原因）。调用 <see cref="DisconnectAsync"/> 主动断开时不触发。</summary>
@@ -206,6 +218,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
         IReadOnlyList<VideoCodec>? decodeCodecs = null)
     {
         await DisconnectAsync();
+        CenterMessage = ScreenShareUi.ViewerConnectingMessage;
 
         var decodable = decodeCodecs ?? ProbeDecodable(_viewer);
         if (decodable.Count == 0)
@@ -303,6 +316,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
         Volatile.Write(ref _sessionStartTicks, Stopwatch.GetTimestamp());
         Volatile.Write(ref _lastVideoPacketTicks, 0);
+        _foreignSource = null;
         _noVideoHint = false;
         _ = Task.Run(() => TcpReadLoopAsync(reader, session, ct));
         _ = Task.Run(() => UdpReceiveLoopAsync(session, sharerAddress, ct));
@@ -547,7 +561,13 @@ public sealed class ScreenShareClient : IAsyncDisposable
                     if (!loggedForeign)
                     {
                         loggedForeign = true;
+                        _foreignSource = $"{NormalizeAddress(res.RemoteEndPoint.Address)}|{NormalizeAddress(sharerAddress)}";
                         ShareLog.Write($"忽略来自 {res.RemoteEndPoint} 的媒体包（只接受对端 {sharerAddress}）");
+                        if (_noVideoHint)
+                        {
+                            UpdateRemoteLabel();
+                            StateChanged?.Invoke();
+                        }
                     }
                     continue;
                 }
@@ -648,7 +668,16 @@ public sealed class ScreenShareClient : IAsyncDisposable
     private void UpdateRemoteLabel()
     {
         string suffix = _decoding ? $" · {VideoCodecs.DecoderDescriptionOf(_streamCodec, _decoderSoftware)}" : string.Empty;
-        if (_waitingForKeyFrame) suffix += $" · {ScreenShareProtocol.WaitingForKeyFrameHint}";
+        if (HintsInViewport)
+        {
+            // 出画面之前的提示放到画面中间；出画面后丢包等关键帧的短提示仍接在状态后面
+            CenterMessage = _decoding ? null
+                : _noVideoHint ? (_foreignSource is { } foreign ? ScreenShareProtocol.ForeignSourceMessage(foreign.Split('|')[0], foreign.Split('|')[1]) : ScreenShareProtocol.NoVideoYetCenterMessage)
+                : _waitingForKeyFrame ? ScreenShareProtocol.WaitingForKeyFrameHint
+                : ScreenShareProtocol.WaitingForVideoMessage;
+            if (_decoding && _waitingForKeyFrame) suffix += $" · {ScreenShareProtocol.WaitingForKeyFrameHint}";
+        }
+        else if (_waitingForKeyFrame) suffix += $" · {ScreenShareProtocol.WaitingForKeyFrameHint}";
         else if (_noVideoHint && !_decoding) suffix += $" · {ScreenShareProtocol.NoVideoYetHint}";
         RemoteLabel = $"正在观看: {_displayLabel} ({_streamWidth}x{_streamHeight}@{_streamFps}fps{suffix})" +
                       (!CodecNoticeInLabel || string.IsNullOrWhiteSpace(CodecNotice) ? string.Empty : "\n" + CodecNotice);

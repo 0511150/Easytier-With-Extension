@@ -78,21 +78,23 @@ public sealed class MainWindowHeadlessTests : IDisposable
             Dispatcher.UIThread.RunJobs();
 
             var nameBox = FindOptionControl<TextBox>(window.ContentHost, "网络名称");
-            var secretBox = FindOptionControl<TextBox>(window.ContentHost, "网络密钥");
-            var tomlBox = window.ContentHost.GetLogicalDescendants().OfType<TextBox>()
-                .Single(b => b.AcceptsReturn && !b.IsReadOnly);
 
-            // 普通设置 → TOML
+            // 普通设置 → 配置文件（文件编辑窗口打开时显示页面当前的内容）
             nameBox.Text = "headless-net";
             Dispatcher.UIThread.RunJobs();
-            Assert.Equal("headless-net", NetworkConfigToml.Read(tomlBox.Text ?? string.Empty).NetworkName);
-
-            // TOML → 普通设置
-            var current = NetworkConfigToml.Read(tomlBox.Text ?? string.Empty);
-            tomlBox.Text = NetworkConfigToml.Apply(tomlBox.Text ?? string.Empty, current with { NetworkSecret = "headless-secret" });
+            window.ContentHost.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Tag, MainWindow.FileEditButtonTag))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
-            Assert.Equal("headless-secret", secretBox.Text);
-            Assert.Equal("headless-net", nameBox.Text);
+            var editor = window.OwnedWindows.OfType<TomlEditorWindow>().Single();
+            Assert.Equal("headless-net", NetworkConfigToml.Read(editor.Editor.Text ?? string.Empty).NetworkName);
+
+            // 配置文件 → 普通设置：文件编辑保存后页面按新文件显示
+            var current = NetworkConfigToml.Read(editor.Editor.Text ?? string.Empty);
+            editor.Editor.Text = NetworkConfigToml.Apply(editor.Editor.Text ?? string.Empty, current with { NetworkSecret = "headless-secret" });
+            await editor.SaveAsync();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal("headless-secret", FindOptionControl<TextBox>(window.ContentHost, "网络密钥").Text);
+            Assert.Equal("headless-net", FindOptionControl<TextBox>(window.ContentHost, "网络名称").Text);
         }
         finally
         {

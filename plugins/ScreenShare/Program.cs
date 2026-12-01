@@ -561,8 +561,12 @@ internal static partial class Program
             Settings.AllowRemoteControl = false; // 下次共享默认不允许远控
         }
 
+        // 开始共享时列表第一格出现本机预览（立即去拍），停止时去掉
+        _selfThumbnail = null;
+        _selfThumbnailFetched = false;
         await RefreshShareStatusUiAsync();
         await PushMetaUpdateAsync();
+        await RefreshPeersTableAsync();
     }
 
     private static async Task ExitViewerModeAsync()
@@ -648,7 +652,7 @@ internal static partial class Program
 
             _viewer = viewer;
             // 主程序支持顶栏通知时，格式变化（改用 H.264 / 恢复 H.265）弹出通知，不再作为第二行接在观看状态后面
-            _client = new ScreenShareClient(viewer, _platform.CreateAudioPlayer()) { CodecNoticeInLabel = _notices?.Enabled != true };
+            _client = new ScreenShareClient(viewer, _platform.CreateAudioPlayer()) { CodecNoticeInLabel = _notices?.Enabled != true, HintsInViewport = UseViewportMessage };
             _client.StateChanged += () => _ = RefreshViewerToolbarAsync();
             _client.Disconnected += reason => _ = OnClientDisconnectedAsync(reason);
             // 2.0.6 起不再弹出独立窗口：观看画面始终填满插件页面（双击不做任何事）
@@ -992,7 +996,12 @@ internal static partial class Program
 
     private static int _remoteThumbnailsBusy;
 
-    /// <summary>后台向每个正在共享的节点要缩略图，拿到后刷新列表（同时只有一轮）。</summary>
+    /// <summary>本机共享画面的预览（网格第一格），null 为还没拍到或拍不到。</summary>
+    private static string? _selfThumbnail;
+
+    private static bool _selfThumbnailFetched;
+
+    /// <summary>后台向每个正在共享的节点要缩略图、拍本机共享画面的预览，拿到后刷新列表（同时只有一轮）。</summary>
     private static void KickRemoteThumbnails()
     {
         if (!ModernLayout || Interlocked.Exchange(ref _remoteThumbnailsBusy, 1) == 1) return;
@@ -1002,6 +1011,17 @@ internal static partial class Program
             try
             {
                 bool changed = false;
+                if (_sharingEnabled)
+                {
+                    string? self = null;
+                    try { self = await CaptureSharedThumbnailAsync(); } catch { }
+                    if (self is not null || !_selfThumbnailFetched)
+                    {
+                        changed |= self != _selfThumbnail || !_selfThumbnailFetched;
+                        _selfThumbnail = self;
+                        _selfThumbnailFetched = true;
+                    }
+                }
                 await Task.WhenAll(targets.Select(async p =>
                 {
                     string id = PeerRowId(p);
@@ -1121,6 +1141,11 @@ internal static partial class Program
                 return ScreenShareUi.PeerTile(id, p.Hostname, p.Ipv4, MetaString(p, "title"), MetaString(p, "spec"),
                     MetaBool(p, "control"), _caps.CanView, image, fetched);
             }).ToList();
+            // 本机在共享时排第一格，显示自己共享画面的预览
+            if (_sharingEnabled)
+            {
+                tiles.Insert(0, ScreenShareUi.SelfTile(Environment.MachineName, SharedSourceTitle(), _selfThumbnail, _selfThumbnailFetched));
+            }
             await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
             {
                 MenuId = MainMenuId,
@@ -1200,6 +1225,11 @@ internal static partial class Program
                 disabled = !_client.RemoteAllowsControl
             })
         };
+        if (UseViewportMessage)
+        {
+            // 出画面之前的提示显示在画面中间（深色底），工具栏只留简短状态
+            values["main_canvas"] = JsonSerializer.SerializeToElement(new { message = _client.CenterMessage });
+        }
 
         try
         {
@@ -1473,7 +1503,10 @@ internal static partial class Program
     }
 
     private static UiPageSchema BuildViewerSchema() =>
-        ScreenShareUi.BuildViewerSchema(supportsPopout: false, _client?.BitrateMbps ?? VideoBitrates.Default);
+        ScreenShareUi.BuildViewerSchema(supportsPopout: false, _client?.BitrateMbps ?? VideoBitrates.Default, UseViewportMessage);
+
+    /// <summary>宿主支持画面区域居中提示（主程序 2.0.12 起）：提示放到画面中间，工具栏精简为一行。</summary>
+    private static bool UseViewportMessage => _host?.HasUiFeature(UiFeatures.ViewportMessage) == true;
 
     private static void LoadSettings()
     {

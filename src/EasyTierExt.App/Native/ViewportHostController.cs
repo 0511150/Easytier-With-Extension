@@ -177,6 +177,32 @@ public sealed class ViewportHostController : IDisposable
         }
     }
 
+    /// <summary>
+    /// 画面区域显示居中提示时暂时隐藏原生画面（HWND 模式的子窗口盖在界面之上，不隐藏就挡住提示；画面还没出来时它是透明的）。
+    /// 只影响原生窗口的显示，不通知插件：插件照常解码与绘制，取消提示后立即可见。
+    /// </summary>
+    public void SetNativeSuppressed(string pluginId, string menuId, bool suppressed)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_disposed || !_slots.TryGetValue(MakeKey(pluginId, menuId), out var slot) || slot.NativeSuppressed == suppressed)
+        {
+            return;
+        }
+        slot.NativeSuppressed = suppressed;
+        if (suppressed)
+        {
+            HideNative(slot);
+        }
+        else
+        {
+            UpdateSlot(slot);
+        }
+    }
+
+    /// <summary>原生画面是否因居中提示而隐藏（测试用）。</summary>
+    internal bool IsNativeSuppressed(string pluginId, string menuId) =>
+        _slots.TryGetValue(MakeKey(pluginId, menuId), out var slot) && slot.NativeSuppressed;
+
     /// <summary>离开插件页面时隐藏全部未弹出的槽位并通知插件 visible = false（独立窗口里的画面继续显示）。</summary>
     public void HideAll()
     {
@@ -662,7 +688,12 @@ public sealed class ViewportHostController : IDisposable
             slot.Height = size.Height;
             slot.Visible = true;
 
-            if (place && slot.Hwnd != IntPtr.Zero && OperatingSystem.IsWindows())
+            if (slot.NativeSuppressed)
+            {
+                // 正在显示居中提示：原生画面保持隐藏，下次取消提示时按最新位置显示
+                HideNative(slot);
+            }
+            else if (place && slot.Hwnd != IntPtr.Zero && OperatingSystem.IsWindows())
             {
                 Win32Interop.PlaceAndShow(slot.Hwnd, position.X, position.Y, size.Width, size.Height);
                 slot.NativeShown = true;
@@ -993,6 +1024,9 @@ public sealed class ViewportHostController : IDisposable
 
         /// <summary>原生子窗口当前是否已显示。</summary>
         public bool NativeShown { get; set; }
+
+        /// <summary>插件要求在画面区域显示居中提示：原生子窗口暂时隐藏（插件不知情，照常认为画面可见）。</summary>
+        public bool NativeSuppressed { get; set; }
 
         public bool Subscribed { get; set; }
         public EventHandler? LayoutHandler { get; set; }

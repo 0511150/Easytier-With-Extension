@@ -58,6 +58,16 @@ public static class ScreenShareProtocol
     /// <summary>连上后一直没收到任何视频包时的状态提示。</summary>
     public const string NoVideoYetHint = "还没收到对方的画面：对方屏幕可能已锁定、关闭或休眠，或网络拦截了 UDP";
 
+    /// <summary>画面中间的提示（宿主支持 viewport_message）：已连上、还没出画面。</summary>
+    public const string WaitingForVideoMessage = "已连接，正在等待画面…";
+
+    /// <summary>画面中间的提示：连上后一直没收到任何视频包。</summary>
+    public const string NoVideoYetCenterMessage = "还没收到对方的画面\n对方屏幕可能已锁定、关闭或休眠，或网络拦截了 UDP";
+
+    /// <summary>画面中间的提示：收到了媒体包，但来源地址不是共享端（组网转发改了来源地址），已按安全规则丢弃。</summary>
+    public static string ForeignSourceMessage(string source, string sharer) =>
+        $"收到了画面数据，但来自 {source}，不是对方的地址 {sharer}\n地址校验没通过，画面已丢弃";
+
     /// <summary>远端关闭连接（停止共享、退出或网络中断）时的提示。</summary>
     public const string RemoteClosedMessage = "与对方的连接已断开（对方可能已停止共享）。";
 
