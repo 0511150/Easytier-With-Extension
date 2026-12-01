@@ -44,7 +44,9 @@ public class PublishedPeerSpeedTestSmokeTest
             var keys = schema.Sections.SelectMany(s => s.Items).Select(i => i.Key).ToList();
             // 新主程序（声明全部 ui_features）使用状态驱动的新布局
             Assert.Contains("peers", keys);
-            Assert.Contains("history_table", keys);
+            // 测速记录收进按钮浮层，未打开时页面上只有按钮
+            Assert.Contains("btn_history", keys);
+            Assert.DoesNotContain("history_table", keys);
             Assert.Contains("task", keys);
             Assert.Contains(schema.Sections.SelectMany(s => s.Items), i => i.Key == "chart" && i.Type == "chart");
             Assert.DoesNotContain("allow_incoming", keys);
