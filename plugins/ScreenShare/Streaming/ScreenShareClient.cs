@@ -267,13 +267,15 @@ public sealed class ScreenShareClient : IAsyncDisposable
             reader = new BoundedLineReader(stream, ScreenShareProtocol.MaxSharerMessageBytes);
             _writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
 
+            // 本机在组网里的地址：TCP 经代理（KCP / QUIC）转发时共享端看到的来源不是本机，必须据此发送画面。
+            // 宿主没给出地址时，用这条 TCP 连接的本机地址（系统按路由选的组网网卡地址）
+            string? udpHost = ResolveUdpHost(localBindIp, ((IPEndPoint)_tcp.Client.LocalEndPoint!).Address);
             await SendControlMsgAsync(new ControlMsg
             {
                 Type = ScreenShareProtocol.Types.Hello,
                 ViewerName = Environment.MachineName,
                 UdpPort = localUdpPort,
-                // 本机在组网里的地址：TCP 经代理转发时共享端据此发送画面
-                UdpHost = IPAddress.TryParse(localBindIp, out var hostIp) && !hostIp.Equals(IPAddress.Any) ? localBindIp : null,
+                UdpHost = udpHost,
                 Proto = ScreenShareProtocol.Version,
                 Decoders = VideoCodecs.ToWireList(decodable)
             });
@@ -282,7 +284,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
                 ?? throw new ScreenShareConnectException("对方没有响应握手，请稍后重试。");
             welcome = ParseWelcome(welcomeLine);
             welcomeCodec = ResolveCodec(welcome.Codec, decodable);
-            ShareLog.Write($"观看 {displayLabel}：TCP {targetVirtualIp}:{port}（对端 {sharerAddress}），本机 UDP {localBindIp}:{localUdpPort}，" +
+            ShareLog.Write($"观看 {displayLabel}：TCP {targetVirtualIp}:{port}（对端 {sharerAddress}），本机 UDP {localBindIp}:{localUdpPort}（告知对方 {udpHost ?? "无"}），" +
                            $"可解码 [{string.Join(",", decodable.Select(VideoCodecs.WireName))}]，对方 {VideoCodecs.WireName(welcomeCodec)} {welcome.Width}x{welcome.Height}@{welcome.Fps}");
         }
         catch (Exception ex)
@@ -533,6 +535,19 @@ public sealed class ScreenShareClient : IAsyncDisposable
     }
 
     private static IPAddress NormalizeAddress(IPAddress ip) => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
+
+    /// <summary>
+    /// 握手里告诉共享端的本机地址：优先用宿主给的组网地址（原样），没有时用 TCP 连接的本机地址（回环不算）；都没有时为 null。
+    /// </summary>
+    public static string? ResolveUdpHost(string? localBindIp, IPAddress? tcpLocalAddress)
+    {
+        if (IPAddress.TryParse(localBindIp, out var bound) && !bound.Equals(IPAddress.Any) && !bound.Equals(IPAddress.IPv6Any)) return NormalizeAddress(bound).ToString();
+        if (tcpLocalAddress is not null && IsUsable(NormalizeAddress(tcpLocalAddress))) return NormalizeAddress(tcpLocalAddress).ToString();
+        return null;
+
+        static bool IsUsable(IPAddress ip) =>
+            !ip.Equals(IPAddress.Any) && !ip.Equals(IPAddress.IPv6Any) && !IPAddress.IsLoopback(ip);
+    }
 
     /// <summary>UDP 包是否来自共享端：来源 IP 必须与 TCP 对端一致（其他节点伪造的包会冻结画面或向解码器注入码流）。</summary>
     public static bool IsFromSharer(IPEndPoint? source, IPAddress sharerAddress) =>
