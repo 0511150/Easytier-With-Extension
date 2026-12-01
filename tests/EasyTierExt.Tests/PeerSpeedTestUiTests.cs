@@ -20,7 +20,7 @@ public sealed class PeerSpeedTestUiTests
     internal static SpeedPageModel Model(SpeedTestStateMachine m, IReadOnlyList<PeerView>? peers = null, IReadOnlyList<HistoryEntry>? history = null,
         bool? curve = null, string? expanded = null, IncomingView? incoming = null, string? notice = null, DateTime? now = null) =>
         new(m.Snapshot(), peers ?? [Peer(), Peer("n|10.0.0.3", "DESKTOP-PC")], incoming, incoming is not null, notice,
-            history ?? [], curve, expanded, 4, now ?? T0.AddSeconds(5));
+            history ?? [], curve, expanded, 8, now ?? T0.AddSeconds(5));
 
     internal static (SpeedTestStateMachine M, int RunId) Machine(SpeedTestPhase phase)
     {
@@ -78,7 +78,7 @@ public sealed class PeerSpeedTestUiTests
         Assert.Equal(UiTones.Success, rows[0].GetProperty("dot").GetString());
         // 每行的线程菜单勾选上次的选择
         var menu = rows[0].GetProperty("menus").GetProperty("test").EnumerateArray().ToList();
-        Assert.Contains(menu, i => i.TryGetProperty("id", out var id) && id.GetString() == "4" && i.GetProperty("checked").GetBoolean());
+        Assert.Contains(menu, i => i.TryGetProperty("id", out var id) && id.GetString() == "8" && i.GetProperty("checked").GetBoolean());
 
         // 新布局：全部区域都在 Schema 里，按状态隐藏
         var schema = SpeedTestUi.BuildSchema(model, modern: true);
@@ -254,25 +254,32 @@ public sealed class PeerSpeedTestUiTests
         var model = Model(m);
         var task = El(SpeedTestUi.BuildValues(model, true)[SpeedTestUi.KeyTask]);
         var ids = task.GetProperty("actions").EnumerateArray().Select(a => a.GetProperty("id").GetString()).ToList();
-        Assert.Equal(["streams:1", "streams:4", "streams:8", "cancel"], ids);
+        Assert.Equal(["streams:1", "streams:8", "cancel"], ids);
 
         var legacy = SpeedTestUi.BuildSchema(model, false);
         var config = legacy.Sections.Single(s => s.Id == SpeedTestUi.SectionConfig);
         Assert.Equal(["cfg_status", "cfg_streams", "btn_start", "btn_cancel"], config.Items.Select(i => i.Key));
-        Assert.Equal(["1 线程", "4 线程", "8 线程"], config.Items[1].Options!.Select(o => o.Label));
+        Assert.Equal(["单线程", "多线程"], config.Items[1].Options!.Select(o => o.Label));
 
-        // 对端只支持 1 线程：菜单里 4 / 8 不可选，并说明
+        // 对端只支持 1 线程：菜单里多线程不可选，并说明
         var old = Peer(maxStreams: 1);
         var m2 = new SpeedTestStateMachine();
         m2.Configure(TargetOf(old));
         var model2 = Model(m2, peers: [old]);
         var task2 = El(SpeedTestUi.BuildValues(model2, true)[SpeedTestUi.KeyTask]);
         Assert.Contains("最多支持 1 线程", task2.GetProperty("sub").GetString());
-        Assert.True(task2.GetProperty("actions")[2].GetProperty("disabled").GetBoolean());
-        var menu = El(SpeedTestUi.StreamsMenu(4, 1)).EnumerateArray().Where(i => i.TryGetProperty("id", out _)).ToList();
+        Assert.True(task2.GetProperty("actions")[1].GetProperty("disabled").GetBoolean());
+        var menu = El(SpeedTestUi.StreamsMenu(8, 1)).EnumerateArray().Where(i => i.TryGetProperty("id", out _)).ToList();
+        Assert.Equal(["单线程 · 接近单个应用", "多线程 · 更易跑满带宽（对方不支持）"], menu.Select(i => i.GetProperty("label").GetString()));
         Assert.False(menu[0].GetProperty("disabled").GetBoolean());
-        Assert.True(menu[2].GetProperty("disabled").GetBoolean());
-        Assert.Contains("对方不支持", menu[2].GetProperty("label").GetString());
+        Assert.True(menu[1].GetProperty("disabled").GetBoolean());
+
+        // 对端最多 4 条：多线程仍可选，按 4 条测速
+        var mid = new SpeedTestStateMachine();
+        mid.Configure(TargetOf(Peer(maxStreams: 4)));
+        mid.Start(8, T0);
+        Assert.Equal(4, mid.Streams);
+        Assert.False(El(SpeedTestUi.StreamsMenu(8, 4)).EnumerateArray().Last().GetProperty("disabled").GetBoolean());
     }
 
     [Fact]

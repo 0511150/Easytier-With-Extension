@@ -116,7 +116,7 @@ public sealed partial class UiGalleryWindow : Window
                         },
                         new UiItem { Key = "fps", Type = "segmented", Stacked = true, Label = "帧率", Value = J(15), Options = [O("15 FPS", 15), O("30 FPS", 30), O("60 FPS", 60)] },
                         new UiItem { Key = "audio", Type = "switch", Label = "共享声音", Value = J(true) },
-                        new UiItem { Key = "remote", Type = "switch", Label = "允许远控", Value = J(true) },
+                        new UiItem { Key = "remote", Type = "switch", Label = "允许远控", Value = J(false) },
                         new UiItem { Key = "share_status", Type = "status", Label = "当前状态", Value = J("未开启 · 就绪（生效到全部 1 个在线网络）") },
                         new UiItem { Key = "share", Type = "button", Primary = true, Label = "开始共享" }
                     ]

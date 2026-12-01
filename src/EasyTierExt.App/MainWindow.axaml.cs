@@ -533,6 +533,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         }
         _servicesDisposed = true;
 
+        try { CloseAllPluginWindows(); } catch { }
         try { _viewportController.Dispose(); } catch { }
         try { await _pluginManager.DisposeAsync(); } catch { }
         try { await _discovery.DisposeAsync(); } catch { }
@@ -626,6 +627,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             {
                 RenderPluginPage(pluginId, menuId);
             }
+            UpdateDetachedSchema(pluginId, menuId, schema);
             UpdateGlobalSections(pluginId, menuId, schema);
         });
     }
@@ -638,6 +640,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             {
                 _activePluginRenderer.ApplyValues(values);
             }
+            ApplyDetachedValues(pluginId, menuId, values);
             ApplyGlobalValues(pluginId, menuId, values);
         });
     }
@@ -687,7 +690,11 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     /// <summary>ui.notify：插件通知前缀插件名称，不论当前在哪个页面都显示（参数已由 PluginManager 校验）。</summary>
     public void ShowPluginNotification(string pluginId, string pluginName, string text, string severity, int durationMs) =>
         Dispatcher.UIThread.Post(() =>
-            TopNotification.Show("plugin:" + pluginId, pluginName, text, severity, TimeSpan.FromMilliseconds(durationMs)));
+        {
+            // 页面已分离到独立窗口：通知显示在那个窗口的顶栏
+            if (TryShowDetachedNotification(pluginId, pluginName, text, severity, durationMs)) return;
+            TopNotification.Show("plugin:" + pluginId, pluginName, text, severity, TimeSpan.FromMilliseconds(durationMs));
+        });
 
     /// <summary>同一时间只允许一个插件请求的文件选择框（只在界面线程读写）。</summary>
     private bool _pluginPickerOpen;

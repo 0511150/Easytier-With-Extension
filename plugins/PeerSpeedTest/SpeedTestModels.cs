@@ -7,11 +7,11 @@ namespace PeerSpeedTest;
 internal sealed class SpeedSettings
 {
     /// <summary>上次选择的并发线程（弹出菜单里的勾选项 / 旧主程序选择行的默认值）。</summary>
-    public int Streams { get; set; } = 4;
+    public int Streams { get; set; } = 8;
 
     public void Normalize()
     {
-        if (Streams is not (1 or 4 or 8)) Streams = 4;
+        if (Streams is not (1 or 8)) Streams = 8; // 旧版的 4 线程归为多线程
     }
 }
 

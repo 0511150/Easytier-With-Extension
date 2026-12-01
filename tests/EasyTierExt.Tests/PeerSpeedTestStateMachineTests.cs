@@ -31,10 +31,10 @@ public sealed class PeerSpeedTestStateMachineTests
 
         Assert.True(m.Configure(Target()));
         Assert.Equal(SpeedTestPhase.Configuring, m.Phase);
-        int runId = m.Start(4, T0)!.Value;
+        int runId = m.Start(8, T0)!.Value;
         Assert.Equal(SpeedTestPhase.Pending, m.Phase);
         Assert.Equal(T0, m.PendingSince);
-        Assert.Equal(4, m.Streams);
+        Assert.Equal(8, m.Streams);
 
         Assert.True(m.Accept(runId));
         Assert.Equal(SpeedTestPhase.Running, m.Phase);
@@ -191,11 +191,11 @@ public sealed class PeerSpeedTestStateMachineTests
 
     [Theory]
     [InlineData(1, 8, 1, 1)]
-    [InlineData(4, 8, 4, 4)]
+    [InlineData(4, 8, 8, 8)]   // 旧版的 4 线程归为多线程
     [InlineData(8, 8, 8, 8)]
     [InlineData(8, 1, 8, 1)]   // 旧对端只能 1 线程：按 1 线程测速并说明
     [InlineData(8, 4, 8, 4)]
-    [InlineData(5, 8, 4, 4)]   // 非法值取不超过它的选项
+    [InlineData(5, 8, 8, 8)]   // 只有单线程 / 多线程两档
     [InlineData(0, 8, 1, 1)]
     public void Start_NormalizesStreams_AndRespectsPeerLimit(int requested, int max, int expectedRequested, int expectedStreams)
     {

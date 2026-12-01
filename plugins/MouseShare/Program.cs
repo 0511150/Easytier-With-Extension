@@ -767,7 +767,9 @@ internal static partial class Program
             if ((flags & DirtyStatus) != 0)
             {
                 values["status"] = BuildStatusText();
-                values["btn_toggle"] = new { label = _settings.Enabled ? "暂停共享" : "恢复共享", disabled = false, danger = false };
+                values["btn_toggle"] = UseIcons
+                    ? new { label = ToggleTip, icon = ToggleIcon, severity = ToggleSeverity, disabled = false }
+                    : new { label = _settings.Enabled ? "暂停共享" : "恢复共享", disabled = false, danger = false };
             }
             if ((flags & DirtyLayout) != 0) values["layout"] = BuildLayoutValue();
             if ((flags & DirtyDevices) != 0) values["devices"] = BuildDeviceRows();
@@ -940,7 +942,9 @@ internal static partial class Program
             sections.Add(issues);
         }
 
-        // 顶部一行状态；设备表默认收起（配对后长期使用，平时不需要），由“管理设备”展开
+        // 顶部一行状态；设备表默认收起（配对后长期使用，平时不需要），由“管理设备”展开。
+        // 主程序支持图标按钮时：共享开关为绿色 / 红色（带 X）的无线图标，管理设备为电脑图标，“识别”放在“屏幕排列”标题旁
+        bool icons = UseIcons;
         sections.Add(new UiSection
         {
             Id = "overview",
@@ -948,10 +952,14 @@ internal static partial class Program
             Items =
             [
                 new UiItem { Key = "status", Type = "status", Value = J(BuildStatusText()) },
-                new UiItem { Key = "btn_identify", Type = "button", Label = "识别" },
-                new UiItem { Key = "btn_toggle", Type = "button", Label = _settings.Enabled ? "暂停共享" : "恢复共享" },
+                .. icons ? Array.Empty<UiItem>() : [new UiItem { Key = "btn_identify", Type = "button", Label = "识别" }],
+                icons
+                    ? new UiItem { Key = "btn_toggle", Type = "icon_button", Label = ToggleTip, Icon = ToggleIcon, Severity = ToggleSeverity }
+                    : new UiItem { Key = "btn_toggle", Type = "button", Label = _settings.Enabled ? "暂停共享" : "恢复共享" },
                 // 还没有配对设备时设备表是主要内容、常驻页面，不显示“管理设备”
-                .. _peers.Count > 0 ? [DevicesPanel.ToggleButton(_host?.HasUiFeature(UiFeatures.Overlay) == true)] : Array.Empty<UiItem>()
+                .. _peers.Count > 0
+                    ? [icons ? DevicesPanel.ToggleIconButton(UiIconNames.Monitor, keepLabel: true) : DevicesPanel.ToggleButton(_host?.HasUiFeature(UiFeatures.Overlay) == true)]
+                    : Array.Empty<UiItem>()
             ]
         });
 
@@ -1006,7 +1014,15 @@ internal static partial class Program
                 Value = J(HostSupportsContext ? "拖动矩形调整位置；右键显示器可设置它的大小（远端设备的显示器也可以）" : "拖动矩形调整位置；点击显示器可设置它的大小（远端设备的显示器也可以）")
             });
         }
-        sections.Add(new UiSection { Id = "arrange", Title = "屏幕排列", Items = arrangeItems });
+        sections.Add(new UiSection
+        {
+            Id = "arrange",
+            Title = "屏幕排列",
+            // 排列画布占满剩余高度（主程序 2.0.9 起），页面不出现滚动条
+            Fill = true,
+            HeaderItems = icons ? [new UiItem { Key = "btn_identify", Type = "button", Label = "识别" }] : null,
+            Items = arrangeItems
+        });
 
         // 显示器设置：右键（旧主程序为左键）某台显示器后显示，修改远端显示器时随排列同步给对方
         if (panel)
@@ -1034,6 +1050,14 @@ internal static partial class Program
 
         return new UiPageSchema { Sections = sections };
     }
+
+    /// <summary>主程序支持图标按钮（section_header）。</summary>
+    private static bool UseIcons => _host?.HasUiFeature(UiFeatures.SectionHeader) == true;
+
+    /// <summary>共享开关图标：开启为绿色无线图标，暂停为红色带 X 的无线图标；悬停提示说明点击后的动作。</summary>
+    private static string ToggleIcon => _settings.Enabled ? UiIconNames.Wifi : UiIconNames.WifiOff;
+    private static string ToggleSeverity => _settings.Enabled ? "success" : "error";
+    private static string ToggleTip => _settings.Enabled ? "共享已开启 · 点击暂停" : "共享已暂停 · 点击恢复";
 
     private static Task UpdateValuesAsync(Dictionary<string, object?> values) =>
         _host?.UpdateValuesAsync(MainMenuId, values) ?? Task.CompletedTask;

@@ -55,7 +55,8 @@ internal sealed class ScreenLayoutView
 
     public Control Root { get; }
 
-    public ScreenLayoutView(UiItem item, JsonElement? initial, Func<string, JsonElement, Task> raise)
+    /// <param name="fill">位于填充分组：高度随可用空间撑满（不低于 <see cref="MinAutoHeight"/>），不按宽度计算。</param>
+    public ScreenLayoutView(UiItem item, JsonElement? initial, Func<string, JsonElement, Task> raise, bool fill = false)
     {
         _raise = raise;
         _canvas = new Canvas();
@@ -70,12 +71,10 @@ internal sealed class ScreenLayoutView
             IsHitTestVisible = false
         };
 
-        bool fixedHeight = item.Max is > 120;
-        _host = new Grid
-        {
-            Height = fixedHeight ? item.Max!.Value : MinAutoHeight,
-            ClipToBounds = true
-        };
+        bool fixedHeight = !fill && item.Max is > 120;
+        _host = new Grid { ClipToBounds = true };
+        if (fill) _host.MinHeight = MinAutoHeight;
+        else _host.Height = fixedHeight ? item.Max!.Value : MinAutoHeight;
         _host.Children.Add(_dots);
         _host.Children.Add(_canvas);
         _host.Children.Add(_placeholder);
@@ -100,7 +99,7 @@ internal sealed class ScreenLayoutView
             Child = _host
         };
         Root = root;
-        if (!fixedHeight)
+        if (!fixedHeight && !fill)
         {
             // 未指定 max 时高度随宽度变化，宽窗口下排列不至于太小
             root.SizeChanged += (_, e) =>

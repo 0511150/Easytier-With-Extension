@@ -114,6 +114,124 @@ public class OverlayInPlaceTests
         window.Close();
     }
 
+    [AvaloniaFact]
+    public void CompactToolbar_IconButton_HasNoLabel_AndSitsInOneRowWithButtons()
+    {
+        var window = new Window { Width = 1300, Height = 400 };
+        using var viewport = new ViewportHostController(window, (_, _) => Task.CompletedTask);
+        var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, viewport);
+        var schema = new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "overview", Compact = true,
+                    Items =
+                    [
+                        new UiItem { Key = "status", Type = "status", Value = JsonSerializer.SerializeToElement("本机 · 已共享 1 台") },
+                        new UiItem { Key = "btn_devices", Type = "button", Label = "管理设备" },
+                        new UiItem { Key = "btn_settings", Type = "icon_button", Icon = UiIconNames.Settings, Label = "同步设置" }
+                    ]
+                }
+            ]
+        };
+        window.Content = renderer.Render("p-toolbar", "m", schema, null);
+        window.Show();
+        Settle(window);
+
+        var all = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window).ToList();
+        // “同步设置”只是悬停提示，页面上没有这行文字
+        Assert.DoesNotContain(all.OfType<TextBlock>(), t => t.Text == "同步设置");
+        var buttons = all.OfType<Button>().ToList();
+        Assert.Equal(2, buttons.Count);
+        var devices = buttons.Single(b => ToolTip.GetTip(b) is null);
+        var settings = buttons.Single(b => (ToolTip.GetTip(b) as string) == "同步设置");
+        // 两个按钮在同一行：垂直中心对齐，图标按钮在文字按钮右侧
+        var pd = Avalonia.VisualExtensions.TranslatePoint(devices, new Avalonia.Point(0, devices.Bounds.Height / 2), window)!.Value;
+        var ps = Avalonia.VisualExtensions.TranslatePoint(settings, new Avalonia.Point(0, settings.Bounds.Height / 2), window)!.Value;
+        Assert.True(Math.Abs(pd.Y - ps.Y) < 4, $"{pd.Y} vs {ps.Y}");
+        Assert.True(ps.X > pd.X);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public void Buttons_NoDuplicateLabel_AndAdjacentButtonsShareOneRow()
+    {
+        var window = new Window { Width = 700, Height = 500 };
+        using var viewport = new ViewportHostController(window, (_, _) => Task.CompletedTask);
+        var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, viewport);
+        var schema = new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "s", Title = "分享 2 个文件",
+                    Items =
+                    [
+                        new UiItem { Key = "clear", Type = "button", Label = "清空历史" },
+                        new UiItem { Key = "cancel", Type = "button", Label = "取消" },
+                        new UiItem { Key = "ok", Type = "button", Label = "分享", Primary = true }
+                    ]
+                }
+            ]
+        };
+        window.Content = renderer.Render("p-btnrow", "m", schema, null);
+        window.Show();
+        Settle(window);
+
+        var texts = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window).OfType<TextBlock>().Select(t => t.Text).ToList();
+        // 每个按钮的文字只出现一次（按钮自己），左侧不再重复一遍
+        Assert.Single(texts, t => t == "清空历史");
+        Assert.Single(texts, t => t == "取消");
+        Assert.Single(texts, t => t == "分享");
+
+        var buttons = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window).OfType<Button>().ToList();
+        Button B(string text) => buttons.Single(b => Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(b).OfType<TextBlock>().Any(t => t.Text == text));
+        var cancel = B("取消");
+        var ok = B("分享");
+        var pc = Avalonia.VisualExtensions.TranslatePoint(cancel, new Avalonia.Point(0, 0), window)!.Value;
+        var po = Avalonia.VisualExtensions.TranslatePoint(ok, new Avalonia.Point(0, 0), window)!.Value;
+        // “取消 | 分享”同一行、等宽，分享在右
+        Assert.True(Math.Abs(pc.Y - po.Y) < 1, $"{pc.Y} vs {po.Y}");
+        Assert.True(po.X > pc.X);
+        Assert.True(Math.Abs(cancel.Bounds.Width - ok.Bounds.Width) < 1);
+        Assert.Equal(cancel.Bounds.Height, ok.Bounds.Height, 0.5);
+        window.Close();
+    }
+
+    [Fact]
+    public void FileShare_DropZoneIsOverlay_AndAudienceDefaultsToEveryone()
+    {
+        var closed = FileSharePlugin.FileShareUi.BuildPage(new FileSharePlugin.FileSharePageModel(
+            true, [], [], false, 0, null, true, [], true, "D:\\dl", CanToggleDrop: true, DropOpen: false, DropOverlay: true));
+        // 拖放区不在文件卡片里
+        Assert.DoesNotContain(closed.Sections.SelectMany(s => s.Items), i => i.Type == "drop_zone");
+        var open = FileSharePlugin.FileShareUi.BuildPage(new FileSharePlugin.FileSharePageModel(
+            true, [], [], false, 0, null, true, [], true, "D:\\dl", CanToggleDrop: true, DropOpen: true, DropOverlay: true));
+        var panel = open.Sections.Single(s => s.Id == FileSharePlugin.FileShareUi.DropPanelId);
+        Assert.Equal("btn_add", panel.Overlay);
+        Assert.Equal("drop_zone", Assert.Single(panel.Items).Type);
+        Assert.Single(open.Sections.Where(s => s.Id == "files").SelectMany(s => s.Items), i => i.Type == "file_list");
+
+        // 分享对象：所有人 / 指定用户
+        var pending = FileSharePlugin.FileShareUi.BuildPage(new FileSharePlugin.FileSharePageModel(
+            true, [], [], true, 2, null, true, [], true, "D:\\dl", DropOverlay: true));
+        var audience = pending.Sections.Single(s => s.Id == "settings").Items.Single(i => i.Key == "new_audience");
+        Assert.Equal(["所有人", "指定用户"], audience.Options!.Select(o => o.Label));
+        Assert.Equal("all", audience.Value!.Value.GetString());
+    }
+
+    [Fact]
+    public void ScreenShare_AllowRemoteControl_IsOffByDefault_AndNeverSaved()
+    {
+        var on = new ScreenShare.Streaming.ShareSettings { AllowRemoteControl = true };
+        Assert.DoesNotContain("allow_control", JsonSerializer.Serialize(on));
+        var loaded = JsonSerializer.Deserialize<ScreenShare.Streaming.ShareSettings>("{\"allow_control\":true}")!;
+        Assert.False(loaded.AllowRemoteControl);
+    }
+
     [Fact]
     public void FileShare_DefaultDownloadDirectory_IsSubfolderOfDownloads()
     {

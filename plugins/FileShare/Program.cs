@@ -39,6 +39,8 @@ internal static class Program
     /// <summary>新布局：主程序支持 visibility 时拖放区平时收起，点“分享文件”展开。</summary>
     private static bool _canToggleDrop;
     private static bool _dropOpen;
+    /// <summary>主程序支持浮层：拖放区弹在“分享文件”按钮下方，不占文件列表的位置。</summary>
+    private static bool _dropOverlay;
     /// <summary>新布局：还没选分享对象时拖入 / 选择的文件，选好对象后再分享。</summary>
     private static List<string> _pendingPaths = [];
     private static string _activitySeverity = "info";
@@ -103,6 +105,7 @@ internal static class Program
         _notices = new PluginNotifier(_host, SetLegacyActivity);
         _modern = FileShareUi.Supported(_host.HasUiFeature, _host.HasHostFeature);
         _canToggleDrop = _modern && _host.HasUiFeature(UiFeatures.Visibility);
+        _dropOverlay = _modern && _host.HasUiFeature(UiFeatures.Overlay);
         _networks = await _host.GetNetworksAsync();
 
         _hasher = new ShareHasher(_store);
@@ -168,6 +171,15 @@ internal static class Program
             case "new_devices" when ev.Value is { ValueKind: JsonValueKind.Array } v:
                 _settings.NewDeviceIds = ReadIds(v);
                 SaveSettings();
+                break;
+            case "btn_add" when _dropOverlay:
+                _dropOpen = !_dropOpen;
+                await RebuildSchemaAsync();
+                break;
+            case FileShareUi.DropPanelId when ev.Action == UiOverlay.DismissAction:
+                if (!_dropOpen) break;
+                _dropOpen = false;
+                await RebuildSchemaAsync();
                 break;
             case "btn_add" when _canToggleDrop:
                 _dropOpen = !_dropOpen;
@@ -241,10 +253,12 @@ internal static class Program
 
             // ---- 新布局（拖放区、分享设置、全部下载、保存位置） ----
             case "drop" when ev.Action == "pick":
+                if (_dropOverlay) _dropOpen = false; // 选好文件后弹出“分享 N 个文件”，拖放浮层收起
                 await PickAndAddAsync();
                 break;
             case "drop" when ev.Action == "drop" && ev.Value is { ValueKind: JsonValueKind.Array } v:
             {
+                if (_dropOverlay) _dropOpen = false;
                 var paths = v.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String)
                     .Select(e => e.GetString()!).Where(p => p.Length > 0).ToList();
                 if (paths.Count > 0 && AddShares(paths)) await RebuildSchemaAsync();
@@ -408,6 +422,8 @@ internal static class Program
     {
         if (_modern && !confirmed)
         {
+            // 每次新分享默认给所有人，需要时再改为指定用户
+            if (_pendingPaths.Count == 0) _settings.NewAllDevices = true;
             _pendingPaths = _pendingPaths.Concat(paths).Distinct(StringComparer.Ordinal).ToList();
             _showSettings = true;
             return true;
@@ -939,7 +955,7 @@ internal static class Program
             SharedFile? editing = _editingShareId is { } eid ? _store.Get(eid) : null;
             return FileShareUi.BuildPage(new FileSharePageModel(
                 _settings.NewAllDevices, _settings.NewDeviceIds, DeviceOptions(), _showSettings, _pendingPaths.Count,
-                editing?.Name, _editAll, _editIds, _canOpenPath, _settings.DownloadDirectory, _canToggleDrop, _dropOpen));
+                editing?.Name, _editAll, _editIds, _canOpenPath, _settings.DownloadDirectory, _canToggleDrop, _dropOpen, _dropOverlay));
         }
         return BuildLegacySchema();
     }
@@ -959,7 +975,7 @@ internal static class Program
                 Key = "new_audience", Type = "radio", Label = "分享给",
                 Subtitle = "“所有人”包括现在和以后加入的所有设备、所有网络",
                 Value = J(_settings.NewAllDevices ? "all" : "devices"),
-                Options = [UiValues.Option("所有人", "all"), UiValues.Option("指定设备", "devices")]
+                Options = [UiValues.Option("所有人", "all"), UiValues.Option("指定用户", "devices")]
             }
         };
         if (!_settings.NewAllDevices) shareItems.Add(DeviceChecklist("new_devices", options, _settings.NewDeviceIds));
@@ -1007,7 +1023,7 @@ internal static class Program
                 {
                     Key = "edit_audience", Type = "radio", Label = "分享给",
                     Value = J(_editAll ? "all" : "devices"),
-                    Options = [UiValues.Option("所有人", "all"), UiValues.Option("指定设备", "devices")]
+                    Options = [UiValues.Option("所有人", "all"), UiValues.Option("指定用户", "devices")]
                 }
             };
             if (!_editAll) editItems.Add(DeviceChecklist("edit_devices", options, _editIds));
@@ -1062,10 +1078,10 @@ internal static class Program
 
     private static UiItem DeviceChecklist(string key, List<(string Id, string Label)> options, List<string> selected) =>
         options.Count == 0
-            ? new UiItem { Key = key + "_empty", Type = "text", Label = "设备", Value = J("暂未发现其他运行本插件的设备，可先选择“所有人”") }
+            ? new UiItem { Key = key + "_empty", Type = "text", Label = "用户", Value = J("暂未发现其他用户（对方也需安装本插件），可先选择“所有人”") }
             : new UiItem
             {
-                Key = key, Type = "checklist", Label = "设备",
+                Key = key, Type = "checklist", Label = "用户",
                 Subtitle = "按设备识别，对方换了 IP 或网络也不受影响",
                 Value = J(selected),
                 Options = options.Select(o => UiValues.Option(o.Label, o.Id)).ToList()
@@ -1151,7 +1167,7 @@ internal static class Program
     private sealed class Settings
     {
         public string DownloadDirectory { get; set; } = string.Empty;
-        public bool NewAllDevices { get; set; }
+        public bool NewAllDevices { get; set; } = true;
         public List<string> NewDeviceIds { get; set; } = [];
 
         public void Normalize()

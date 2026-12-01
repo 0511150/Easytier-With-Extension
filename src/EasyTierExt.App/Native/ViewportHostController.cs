@@ -38,6 +38,8 @@ public sealed class ViewportHostController : IDisposable
 
     // 以下字段只在界面线程访问
     private string? _activeKey;
+    /// <summary>页面已分离到独立窗口（PluginPageWindow）的槽位：不受主窗口切换页面影响，始终跟随所在窗口显示。</summary>
+    private readonly HashSet<string> _detachedKeys = new(StringComparer.Ordinal);
     private volatile bool _disposed;
 
     public ViewportHostController(
@@ -115,12 +117,64 @@ public sealed class ViewportHostController : IDisposable
         }
 
         var slot = GetOrAddSlot(pluginId, menuId);
-        _activeKey = slot.Key;
         var host = EnsureHost(slot);
-
-        HideAllExcept(slot.Key);
+        if (!_detachedKeys.Contains(slot.Key))
+        {
+            // 主窗口的页面：同一时刻只显示这一个槽位（分离窗口里的槽位不受影响）
+            _activeKey = slot.Key;
+            HideAllExcept(slot.Key);
+        }
         UpdateSlot(slot);
         return host;
+    }
+
+    /// <summary>
+    /// 插件页面分离到独立窗口 / 收回（界面线程）。分离后该槽位不再随主窗口切换页面而隐藏；
+    /// 收回（窗口关闭前调用）时 HWND 模式先把槽位子窗口挂回主窗口并隐藏，避免随页面窗口销毁而连带销毁插件的画面窗口。
+    /// </summary>
+    public void SetPageDetached(string pluginId, string menuId, bool detached)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_disposed)
+        {
+            return;
+        }
+        var key = MakeKey(pluginId ?? string.Empty, menuId ?? string.Empty);
+        if (detached)
+        {
+            _detachedKeys.Add(key);
+            if (_activeKey == key)
+            {
+                _activeKey = null;
+            }
+            return;
+        }
+        if (!_detachedKeys.Remove(key) || !_slots.TryGetValue(key, out var slot) || slot.Popout is not null)
+        {
+            return;
+        }
+        HideNative(slot);
+        if (slot.Hwnd != IntPtr.Zero && OperatingSystem.IsWindows())
+        {
+            var main = GetParentHwnd();
+            if (main != IntPtr.Zero && main != slot.ParentHwnd && Win32Interop.Reparent(slot.Hwnd, main))
+            {
+                slot.ParentHwnd = main;
+            }
+        }
+        SetHidden(slot);
+    }
+
+    /// <summary>页面是否已分离到独立窗口。</summary>
+    public bool IsPageDetached(string pluginId, string menuId) => _detachedKeys.Contains(MakeKey(pluginId, menuId));
+
+    /// <summary>按画面元素当前的位置与缩放重新定位槽位（所在窗口缩放比例变化时）。</summary>
+    public void RefreshSlot(string pluginId, string menuId)
+    {
+        if (!_disposed && _slots.TryGetValue(MakeKey(pluginId, menuId), out var slot))
+        {
+            UpdateSlot(slot);
+        }
     }
 
     /// <summary>离开插件页面时隐藏全部未弹出的槽位并通知插件 visible = false（独立窗口里的画面继续显示）。</summary>
@@ -502,7 +556,7 @@ public sealed class ViewportHostController : IDisposable
     {
         foreach (var (key, slot) in _slots)
         {
-            if (key != activeKey && slot.Popout is null)
+            if (key != activeKey && slot.Popout is null && !_detachedKeys.Contains(key))
             {
                 SetHidden(slot);
             }
@@ -542,7 +596,7 @@ public sealed class ViewportHostController : IDisposable
             return;
         }
         var popout = slot.Popout;
-        if (popout is null && _activeKey != slot.Key)
+        if (popout is null && _activeKey != slot.Key && !_detachedKeys.Contains(slot.Key))
         {
             return;
         }

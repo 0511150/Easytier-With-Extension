@@ -41,7 +41,8 @@ public sealed record FileSharePageModel(
     bool CanOpenPath,
     string DownloadDirectory,
     bool CanToggleDrop = false,
-    bool DropOpen = false);
+    bool DropOpen = false,
+    bool DropOverlay = false);
 
 /// <summary>
 /// 文件分享页面的新布局（主程序声明 section_header / file_list / drop_zone / path_bar 界面能力与 pick_files / pick_folder 时启用）：
@@ -108,7 +109,7 @@ public static class FileShareUi
                 {
                     Key = "new_audience", Type = "segmented", Label = "分享给",
                     Value = J(m.NewAllDevices ? "all" : "devices"),
-                    Options = [UiValues.Option("所有人", "all"), UiValues.Option("指定设备", "devices")]
+                    Options = [UiValues.Option("所有人", "all"), UiValues.Option("指定用户", "devices")]
                 }
             };
             if (!m.NewAllDevices) items.Add(DeviceChecklist("new_devices", m.DeviceOptions, m.NewDeviceIds));
@@ -134,7 +135,7 @@ public static class FileShareUi
                 {
                     Key = "edit_audience", Type = "radio", Label = "分享给",
                     Value = J(m.EditAll ? "all" : "devices"),
-                    Options = [UiValues.Option("所有人", "all"), UiValues.Option("指定设备", "devices")]
+                    Options = [UiValues.Option("所有人", "all"), UiValues.Option("指定用户", "devices")]
                 }
             };
             if (!m.EditAll) items.Add(DeviceChecklist("edit_devices", m.DeviceOptions, m.EditIds));
@@ -165,11 +166,15 @@ public static class FileShareUi
             ],
             Items =
             [
-                new UiItem
-                {
-                    Key = "drop", Type = "drop_zone", Label = "将文件拖到这里，或点击选择文件",
-                    Hidden = m.CanToggleDrop ? !m.DropOpen : null
-                },
+                // 主程序支持浮层时拖放区弹在“分享文件”按钮下方，不占文件列表的位置
+                .. m.DropOverlay ? Array.Empty<UiItem>() :
+                [
+                    new UiItem
+                    {
+                        Key = "drop", Type = "drop_zone", Label = "将文件拖到这里，或点击选择文件",
+                        Hidden = m.CanToggleDrop ? !m.DropOpen : null
+                    }
+                ],
                 new UiItem
                 {
                     Key = "files", Type = "file_list",
@@ -180,26 +185,39 @@ public static class FileShareUi
             ]
         });
 
+        if (m.DropOverlay && m.DropOpen)
+        {
+            sections.Add(new UiSection
+            {
+                Id = DropPanelId,
+                Overlay = "btn_add",
+                Items = [new UiItem { Key = "drop", Type = "drop_zone", Label = "将文件拖到这里，或点击选择文件" }]
+            });
+        }
+
         return new UiPageSchema { Sections = sections };
     }
 
+    /// <summary>拖放区浮层的区块 id（点浮层外关闭时回传 dismiss）。</summary>
+    public const string DropPanelId = "drop_panel";
+
     /// <summary>拖放区菜单按钮的文字（2.0.5 起的主程序直接显示在按钮上，旧主程序作为提示）。</summary>
-    public static string AudienceSummary(bool allDevices) => allDevices ? "新分享默认给：所有人" : "新分享默认给：指定设备";
+    public static string AudienceSummary(bool allDevices) => allDevices ? "新分享默认给：所有人" : "新分享默认给：指定用户";
 
     /// <summary>拖放区菜单：新分享的默认对象。</summary>
     public static JsonElement SettingsMenu(bool allDevices) => J(new object[]
     {
         new { label = "新分享默认给", disabled = true },
         new { id = "aud_all", label = "所有人", @checked = allDevices },
-        new { id = "aud_devices", label = "指定设备…", @checked = !allDevices }
+        new { id = "aud_devices", label = "指定用户…", @checked = !allDevices }
     });
 
     public static UiItem DeviceChecklist(string key, IReadOnlyList<(string Id, string Label)> options, IReadOnlyList<string> selected) =>
         options.Count == 0
-            ? new UiItem { Key = key + "_empty", Type = "text", Label = "设备", Value = J("暂未发现其他运行本插件的设备，可先选择“所有人”") }
+            ? new UiItem { Key = key + "_empty", Type = "text", Label = "用户", Value = J("暂未发现其他用户（对方也需安装本插件），可先选择“所有人”") }
             : new UiItem
             {
-                Key = key, Type = "checklist", Label = "设备",
+                Key = key, Type = "checklist", Label = "用户",
                 Subtitle = "按设备识别，对方换了 IP 或网络也不受影响",
                 Value = J(selected),
                 Options = options.Select(o => UiValues.Option(o.Label, o.Id)).ToList()

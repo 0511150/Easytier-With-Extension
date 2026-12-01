@@ -13,27 +13,67 @@ namespace ScreenShare.Streaming;
 
 public static class ResolutionPresets
 {
-    public static readonly IReadOnlyList<(string Key, string Label)> All =
+    public const string Aspect169 = "16:9";
+    public const string Aspect1610 = "16:10";
+
+    /// <summary>预设：常见 16:9 / 16:10 分辨率，标签只写尺寸和通俗叫法（不写 WUXGA 之类的英文缩写）。</summary>
+    private static readonly (string Key, int W, int H, string Aspect, string Label)[] Presets =
     [
-        ("original", "原始分辨率"),
-        // 16:9 常见显示器 / 笔记本分辨率
-        ("3840x2160", "[16:9] 3840x2160 (4K / 2160p)"),
-        ("2560x1440", "[16:9] 2560x1440 (2K / 1440p)"),
-        ("1920x1080", "[16:9] 1920x1080 (FHD / 1080p)"),
-        ("1600x900", "[16:9] 1600x900 (HD+ / 900p)"),
-        ("1366x768", "[16:9] 1366x768 (WXGA)"),
-        ("1280x720", "[16:9] 1280x720 (HD / 720p)"),
-        // 16:10 常见笔记本 / 专业显示器分辨率
-        ("3840x2400", "[16:10] 3840x2400 (4K+ / WQUXGA)"),
-        ("3200x2000", "[16:10] 3200x2000 (3.2K)"),
-        ("2880x1800", "[16:10] 2880x1800 (2.8K)"),
-        ("2560x1600", "[16:10] 2560x1600 (2.5K / WQXGA)"),
-        ("2240x1400", "[16:10] 2240x1400 (2.2K)"),
-        ("1920x1200", "[16:10] 1920x1200 (FHD+ / WUXGA)"),
-        ("1680x1050", "[16:10] 1680x1050 (WSXGA+)"),
-        ("1440x900", "[16:10] 1440x900 (WXGA+)"),
-        ("1280x800", "[16:10] 1280x800 (WXGA)")
+        ("3840x2160", 3840, 2160, Aspect169, "3840×2160（4K）"),
+        ("2560x1440", 2560, 1440, Aspect169, "2560×1440（2K）"),
+        ("1920x1080", 1920, 1080, Aspect169, "1920×1080（1080p）"),
+        ("1600x900", 1600, 900, Aspect169, "1600×900（900p）"),
+        ("1366x768", 1366, 768, Aspect169, "1366×768"),
+        ("1280x720", 1280, 720, Aspect169, "1280×720（720p）"),
+        ("3840x2400", 3840, 2400, Aspect1610, "3840×2400（4K+）"),
+        ("3200x2000", 3200, 2000, Aspect1610, "3200×2000（3.2K）"),
+        ("2880x1800", 2880, 1800, Aspect1610, "2880×1800（2.8K）"),
+        ("2560x1600", 2560, 1600, Aspect1610, "2560×1600（2.5K）"),
+        ("2240x1400", 2240, 1400, Aspect1610, "2240×1400（2.2K）"),
+        ("1920x1200", 1920, 1200, Aspect1610, "1920×1200"),
+        ("1680x1050", 1680, 1050, Aspect1610, "1680×1050"),
+        ("1440x900", 1440, 900, Aspect1610, "1440×900"),
+        ("1280x800", 1280, 800, Aspect1610, "1280×800")
     ];
+
+    /// <summary>全部可识别的取值（含 original），用于校验保存的设置。</summary>
+    public static readonly IReadOnlyList<(string Key, string Label)> All =
+        [("original", "原始分辨率"), .. Presets.Select(p => (p.Key, $"{p.Aspect} · {p.Label}"))];
+
+    /// <summary>屏幕宽高比：16:9 / 16:10，其他比例返回空字符串。</summary>
+    public static string AspectOf(int w, int h)
+    {
+        if (w <= 0 || h <= 0) return string.Empty;
+        double r = (double)w / h;
+        if (Math.Abs(r - 16.0 / 9) < 0.02) return Aspect169;
+        if (Math.Abs(r - 1.6) < 0.02) return Aspect1610;
+        return string.Empty;
+    }
+
+    /// <summary>
+    /// 某块屏幕可选的分辨率：原始分辨率（带实际尺寸）+ 与屏幕同比例、且比屏幕小的预设（放大没有意义）。
+    /// 屏幕不是 16:9 / 16:10 时两种比例都列出并标明比例。尺寸未知（≤ 0）时不按大小筛选。
+    /// </summary>
+    public static IReadOnlyList<(string Key, string Label)> For(int srcW, int srcH)
+    {
+        string aspect = AspectOf(srcW, srcH);
+        bool known = srcW > 0 && srcH > 0;
+        var list = new List<(string Key, string Label)> { ("original", known ? $"原始分辨率（{srcW}×{srcH}）" : "原始分辨率") };
+        foreach (var p in Presets)
+        {
+            if (aspect.Length > 0 && p.Aspect != aspect) continue;
+            if (known && (p.W >= srcW || p.H >= srcH)) continue;
+            list.Add((p.Key, aspect.Length > 0 ? p.Label : $"{p.Aspect} · {p.Label}"));
+        }
+        return list;
+    }
+
+    /// <summary>保存的分辨率不在这块屏幕的选项里（换了屏幕）时回到原始分辨率。</summary>
+    public static string FitTo(string? resolution, int srcW, int srcH)
+    {
+        var norm = Normalize(resolution);
+        return For(srcW, srcH).Any(o => o.Key == norm) ? norm : "original";
+    }
 
     public static string Normalize(string? value)
     {
@@ -116,7 +156,8 @@ public sealed class ShareSettings
     [JsonPropertyName("share_audio")]
     public bool ShareAudio { get; set; } = true;
 
-    [JsonPropertyName("allow_control")]
+    /// <summary>允许远控：默认关闭且不保存（旧设置文件里的值被忽略），每次启动插件、每次停止共享后都回到关闭。</summary>
+    [JsonIgnore]
     public bool AllowRemoteControl { get; set; } = false;
 
     [JsonPropertyName("target_network")]
