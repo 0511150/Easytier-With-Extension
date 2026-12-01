@@ -64,7 +64,8 @@ public sealed class EmbeddedD3D11Renderer : IVideoFrameSink, IDisposable
     private static readonly Color4 Background = new(0.05f, 0.05f, 0.06f, 1f);
     private static int s_classCounter;
 
-    private const string ShaderSource = @"
+    // D3DCompile 接收字节数。直接传 UTF-8，避免多字节系统代码页把含中文注释的源码截断。
+    private static ReadOnlySpan<byte> ShaderSource => @"
 struct VSOut {
     float4 pos : SV_POSITION;
     float2 uv  : TEXCOORD0;
@@ -92,7 +93,21 @@ float4 PSMain(VSOut i) : SV_TARGET {
 // 叠加光标：t0 上是预乘 alpha 的 B8G8R8A8 光标纹理（视图采样结果已是 RGBA 顺序），由预乘混合状态叠到画面上
 float4 PSCursor(VSOut i) : SV_TARGET {
     return texY.Sample(sam0, i.uv);
-}";
+}"u8;
+
+    internal static Blob CompileShader(string entryPoint, string profile)
+    {
+        var result = Compiler.Compile(ShaderSource, entryPoint, "shader.hlsl", profile, out var bytecode, out var diagnostics);
+        using (diagnostics)
+        {
+            if (result.Failure)
+            {
+                bytecode?.Dispose();
+                throw new InvalidOperationException($"{entryPoint} 编译失败（{result}） {diagnostics?.AsString()}");
+            }
+        }
+        return bytecode;
+    }
 
     private readonly IntPtr _hostSlotHwnd;
     private readonly ManualResetEventSlim _readyEvent = new(false);
@@ -685,12 +700,12 @@ float4 PSCursor(VSOut i) : SV_TARGET {
 
         CreateRtv();
 
-        var vsBytecode = Compiler.Compile(ShaderSource, "VSMain", "shader.hlsl", "vs_5_0");
-        var psBytecode = Compiler.Compile(ShaderSource, "PSMain", "shader.hlsl", "ps_5_0");
-        var psCursorBytecode = Compiler.Compile(ShaderSource, "PSCursor", "shader.hlsl", "ps_5_0");
-        _vs = _device.CreateVertexShader(vsBytecode.Span);
-        _ps = _device.CreatePixelShader(psBytecode.Span);
-        _psCursor = _device.CreatePixelShader(psCursorBytecode.Span);
+        using var vsBytecode = CompileShader("VSMain", "vs_5_0");
+        using var psBytecode = CompileShader("PSMain", "ps_5_0");
+        using var psCursorBytecode = CompileShader("PSCursor", "ps_5_0");
+        _vs = _device.CreateVertexShader(vsBytecode.AsSpan());
+        _ps = _device.CreatePixelShader(psBytecode.AsSpan());
+        _psCursor = _device.CreatePixelShader(psCursorBytecode.AsSpan());
         _sampler = _device.CreateSamplerState(SamplerDescription.LinearClamp);
         // 预乘 alpha：out = src + dst × (1 − src.a)
         _blendPremultiplied = _device.CreateBlendState(new BlendDescription(Blend.One, Blend.InverseSourceAlpha));

@@ -363,6 +363,21 @@ public class UiScreenshotTests
     }
 
     [AvaloniaFact]
+    public void MainWindow_PluginStopped()
+    {
+        if (AvaloniaTestApp.ShotDirectory is not { } dir) return;
+        Directory.CreateDirectory(dir);
+        var data = Path.Combine(Path.GetTempPath(), $"et_shot_{Guid.NewGuid():N}");
+        var main = new EasyTierExt.App.MainWindow(new EasyTierExt.App.MainWindowOptions { DataRootDirectory = data, StartBackgroundServices = false }) { Width = 1140, Height = 740 };
+        main.Show();
+        main.NavigateTo("plugin:screen-share:main");
+        NetworkAdvancedUiTests.Pump(main);
+        main.CaptureRenderedFrame()?.Save(Path.Combine(dir, "plugin-stopped.png"));
+        main.Close();
+        try { Directory.Delete(data, true); } catch { }
+    }
+
+    [AvaloniaFact]
     public void ScreenShareViewerWaiting()
     {
         var schema = ScreenShare.Streaming.ScreenShareUi.BuildViewerSchema(false, 2, viewportMessage: true);

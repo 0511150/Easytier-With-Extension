@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using EasyTierExt.App.Controls;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Plugins;
@@ -205,15 +206,11 @@ public sealed partial class MainWindow
         var schema = _pluginManager.GetMenuSchema(pluginId, menuId);
         if (schema is null)
         {
+            _activePluginRenderer?.CloseOverlaysSilently();
+            _activePluginRenderer = null;
             _viewportController.HideAll();
             ContentHost.Children.Clear();
-            ContentHost.Children.Add(new TextBlock
-            {
-                Text = "正在等待插件初始化界面...",
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                Foreground = RgbBrush(156, 163, 175)
-            });
+            ContentHost.Children.Add(CreatePluginPendingView(pluginId, menuId));
             return;
         }
 
@@ -237,6 +234,65 @@ public sealed partial class MainWindow
 
         var element = renderer.Render(pluginId, menuId, schema, _pluginManager.GetMenuValues(pluginId, menuId));
         ContentHost.Children.Insert(0, element);
+    }
+
+    /// <summary>插件运行后这么久还没发来界面，视为没有响应（页面给出“重新启动”）。</summary>
+    internal static readonly TimeSpan PluginUiTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>插件页面按钮“重新启动”的 Tag（测试用）。</summary>
+    internal const string PluginRestartButtonTag = "plugin-restart";
+
+    /// <summary>
+    /// 插件还没有界面时的页面：插件在运行且未超时时显示“正在等待”（超时后自动刷新）；
+    /// 插件已退出 / 启动失败 / 长时间没有响应时显示原因和“重新启动”，不再一直停在“正在等待”。
+    /// </summary>
+    private Control CreatePluginPendingView(string pluginId, string menuId)
+    {
+        var running = _pluginManager.GetRunningDuration(pluginId);
+        var panel = new StackPanel
+        {
+            Spacing = 12,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        if (running is { } elapsed && elapsed < PluginUiTimeout)
+        {
+            panel.Children.Add(new TextBlock { Text = "正在等待插件初始化界面...", Foreground = RgbBrush(156, 163, 175) });
+            string route = $"plugin:{pluginId}:{menuId}";
+            DispatcherTimer.RunOnce(() =>
+            {
+                if (_activeRoute == route && _pluginManager.GetMenuSchema(pluginId, menuId) is null) RenderPluginPage(pluginId, menuId);
+            }, PluginUiTimeout - elapsed + TimeSpan.FromMilliseconds(100));
+            return panel;
+        }
+
+        string reason = running is not null ? "插件长时间没有响应" : _pluginManager.GetLastFailure(pluginId) ?? "插件未运行";
+        panel.Children.Add(new TextBlock
+        {
+            Text = reason,
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 520,
+            TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Foreground = RgbBrush(248, 113, 113)
+        });
+        var restart = new Button { Content = "重新启动", Tag = PluginRestartButtonTag, HorizontalAlignment = HorizontalAlignment.Center };
+        restart.Click += async (_, _) =>
+        {
+            restart.IsEnabled = false;
+            try
+            {
+                await _pluginManager.StopPluginAsync(pluginId);
+                await _pluginManager.StartPluginAsync(pluginId);
+            }
+            catch (Exception ex)
+            {
+                ShowNotification(ex.Message, EasyTierExt.Contracts.Ipc.UiNotifySeverities.Error);
+            }
+            if (_activeRoute == $"plugin:{pluginId}:{menuId}") RenderPluginPage(pluginId, menuId);
+        };
+        panel.Children.Add(restart);
+        return panel;
     }
 
     #endregion

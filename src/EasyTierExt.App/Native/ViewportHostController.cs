@@ -118,6 +118,7 @@ public sealed class ViewportHostController : IDisposable
 
         var slot = GetOrAddSlot(pluginId, menuId);
         var host = EnsureHost(slot);
+        ReleaseFromPreviousLayout(slot, host);
         if (!_detachedKeys.Contains(slot.Key))
         {
             // 主窗口的页面：同一时刻只显示这一个槽位（分离窗口里的槽位不受影响）
@@ -500,6 +501,10 @@ public sealed class ViewportHostController : IDisposable
             }
         };
         slot.Host = host;
+        host.AttachedToVisualTree += (_, _) =>
+        {
+            if (TopLevel.GetTopLevel(host) is { } top) slot.LastTopLevel = new WeakReference<TopLevel>(top);
+        };
         if (slot.Popout is null)
         {
             DetachFromParent(element);
@@ -510,6 +515,33 @@ public sealed class ViewportHostController : IDisposable
             host.ShowPlaceholder();
         }
         return host;
+    }
+
+    /// <summary>
+    /// 槽位控件要放进新的页面布局（可能在另一个窗口，如右键“在新窗口中打开”）：先从旧父元素取下，
+    /// 再让它原来所在的窗口立即完成一轮布局，把已脱离的槽位移出那个窗口的布局队列。
+    /// 否则新窗口接手后，原窗口下一次布局仍会处理它并抛出“Attempt to call InvalidateArrange on wrong LayoutManager”，主程序闪退。
+    /// </summary>
+    private static void ReleaseFromPreviousLayout(Slot slot, ViewportSlotHost host)
+    {
+        var previous = TopLevel.GetTopLevel(host);
+        if (previous is null && slot.LastTopLevel?.TryGetTarget(out var last) == true) previous = last;
+        DetachFromParent(host);
+        FlushLayout(previous);
+    }
+
+    /// <summary>控件刚从 <paramref name="previous"/> 窗口取下、要放进别的窗口：让原窗口立即完成布局（见 <see cref="ReleaseFromPreviousLayout"/>）。</summary>
+    private static void FlushLayout(TopLevel? previous)
+    {
+        if (previous is null) return;
+        try
+        {
+            previous.UpdateLayout();
+        }
+        catch
+        {
+            // 原窗口已关闭：没有待处理的布局
+        }
     }
 
     private void AttachSurfaceCore(string pluginId, string menuId, string path)
@@ -786,7 +818,9 @@ public sealed class ViewportHostController : IDisposable
         // HWND 模式：先隐藏原生子窗口，等独立窗口完成布局后再挂接并定位（UpdateSlot）
         HideNative(slot);
         host.ShowPlaceholder();
+        var elementWindow = TopLevel.GetTopLevel(element);
         DetachFromParent(element);
+        FlushLayout(elementWindow);
         window.SetElement(element);
 
         slot.Popout = window;
@@ -869,7 +903,9 @@ public sealed class ViewportHostController : IDisposable
 
         if (slot.Host is { } host && element is not null)
         {
+            var elementWindow = TopLevel.GetTopLevel(element);
             DetachFromParent(element);
+            FlushLayout(elementWindow);
             host.ShowElement(element);
         }
 
@@ -999,6 +1035,9 @@ public sealed class ViewportHostController : IDisposable
 
         /// <summary>页面上的包装控件（同一槽位始终同一个实例）。</summary>
         public ViewportSlotHost? Host { get; set; }
+
+        /// <summary>槽位控件最近一次所在的窗口（换到别的窗口前先让它完成布局）。</summary>
+        public WeakReference<TopLevel>? LastTopLevel { get; set; }
 
         /// <summary>画面所在的独立窗口；未弹出时为 null。</summary>
         public ViewportPopoutWindow? Popout { get; set; }

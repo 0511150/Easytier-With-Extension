@@ -39,6 +39,7 @@
 
   <!-- Vortice 只在 Windows 目标引用（D3D11 / DXGI / D3DCompiler） -->
   <ItemGroup Condition="'$(ScreenShareWindowsTarget)' == 'true'">
+    <InternalsVisibleTo Include="EasyTierExt.Tests" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
     <PackageReference Include="Vortice.D3DCompiler" Version="3.8.3" />
   </ItemGroup>

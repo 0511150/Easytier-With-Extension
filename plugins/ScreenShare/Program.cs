@@ -60,7 +60,23 @@ internal static partial class Program
         var launch = PluginLaunchArgs.Parse(args, "screen-share");
         _store = new JsonFileStore(launch.DataDirectory);
         ShareLog.Init(launch.DataDirectory);
+        // 插件意外退出时宿主页面只能停在“已停止”：把原因写进日志
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => ShareLog.Write($"插件异常退出：{e.ExceptionObject}");
+        TaskScheduler.UnobservedTaskException += (_, e) => { ShareLog.Write($"后台任务异常：{e.Exception.GetBaseException()}"); e.SetObserved(); };
         ShareLog.Write($"插件启动 {typeof(Program).Assembly.GetName().Version} {System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture} 远程桌面={IsRemoteSession()}");
+        try
+        {
+            await RunAsync(launch);
+        }
+        catch (Exception ex)
+        {
+            ShareLog.Write($"插件启动失败：{ex}");
+            throw;
+        }
+    }
+
+    private static async Task RunAsync(PluginLaunchArgs launch)
+    {
         LoadSettings();
 
         // 平台能力探测（Linux / macOS 会运行 ffmpeg）与连接宿主并行

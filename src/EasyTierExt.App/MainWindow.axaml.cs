@@ -673,6 +673,13 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         {
             _viewportController.OnPluginStopped(pluginId);
             RemoveGlobalSections(pluginId);
+            // 正在看这个插件的页面且插件已退出：换成“插件已退出 · 重新启动”
+            if (_activeRoute.StartsWith($"plugin:{pluginId}:", StringComparison.Ordinal) &&
+                _pluginManager.GetRunningDuration(pluginId) is null &&
+                _activeRoute.Split(':', 3) is [_, _, var menuId])
+            {
+                RenderPluginPage(pluginId, menuId);
+            }
         });
     }
 
