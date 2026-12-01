@@ -49,6 +49,21 @@ public class ScreenShareChipsTests
     }
 
     [Fact]
+    public void SplitForPanel_TopKeepsStatusAndViewers_RestGoesToSharePanel()
+    {
+        var caps = ScreenShareUi.CapabilityChips(SoftwareOnly);
+        var sharing = ScreenShareUi.StatusChips(null, true, true, null, 1, null, 30, 8, 0, null);
+        var (top, details) = ScreenShareUi.SplitForPanel(sharing, caps);
+        Assert.Equal(["共享中", "观众 0"], top.Select(c => c.Text));
+        Assert.Equal(["1 网络", "8 Mbps", .. caps.Select(c => c.Text)], details.Select(c => c.Text));
+
+        var idle = ScreenShareUi.StatusChips(null, false, true, null, 1, null, 30, 8, 0, null);
+        (top, details) = ScreenShareUi.SplitForPanel(idle, caps);
+        Assert.Equal(["未开启", "就绪"], top.Select(c => c.Text));
+        Assert.Equal(caps.Select(c => c.Text), details.Select(c => c.Text));
+    }
+
+    [Fact]
     public void StatusChips_SharingIdleAndOverride()
     {
         var sharing = ScreenShareUi.StatusChips(null, true, true, null, 1, null, 30, 8, 0, "共享端没有可用的 H.265 硬件编码器，使用 H.264。");

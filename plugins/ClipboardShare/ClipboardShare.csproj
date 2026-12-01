@@ -29,7 +29,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- 允许在 Linux / macOS 主机上还原、构建 Windows 目标（交叉发布 win-x64 / win-arm64 与整体构建解决方案），否则报 NETSDK1100；Windows 主机上不起作用 -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <Version>2.0.8</Version>
+    <Version>2.0.9</Version>
     <ClipboardShareWindowsTarget>false</ClipboardShareWindowsTarget>
     <ClipboardShareWindowsTarget Condition="'$([MSBuild]::GetTargetPlatformIdentifier($(TargetFramework)))' == 'windows'">true</ClipboardShareWindowsTarget>
   </PropertyGroup>

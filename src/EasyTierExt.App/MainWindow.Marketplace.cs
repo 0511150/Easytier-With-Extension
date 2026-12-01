@@ -58,14 +58,15 @@ public sealed partial class MainWindow
         tabsBar.Children.Add(MarketCreateTabButton(MarketTabThirdParty, "第三方商店"));
 
         var actionBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        var importBtn = new Button { Content = "本地导入 (.zip)" };
-        importBtn.Click += async (_, _) => await MarketImportLocalZipAsync();
-
         var sourceMgrBtn = UiIcons.IconButton(UiIconNames.Settings, "来源管理");
-        sourceMgrBtn.Click += async (_, _) => await MarketShowSourceManagerDialogAsync();
+        sourceMgrBtn.Click += (_, _) => MarketShowSourceManager(sourceMgrBtn);
+        if (_sourceManagerPopup is { IsOpen: true })
+        {
+            // 页面重绘：浮层跟随新的按钮
+            _sourceManagerPopup.PlacementTarget = sourceMgrBtn;
+        }
 
         actionBar.Children.Add(CreateMarketUpdateAllButton());
-        actionBar.Children.Add(importBtn);
         actionBar.Children.Add(sourceMgrBtn);
         Grid.SetColumn(tabsBar, 0);
         Grid.SetColumn(actionBar, 1);
@@ -296,7 +297,7 @@ public sealed partial class MainWindow
                     Content = "⚙ 打开来源管理",
                     HorizontalAlignment = HorizontalAlignment.Center
                 };
-                openMgrBtn.Click += async (_, _) => await MarketShowSourceManagerDialogAsync();
+                openMgrBtn.Click += (_, _) => MarketShowSourceManager(openMgrBtn);
                 emptyStack.Children.Add(openMgrBtn);
                 emptyCard.Child = emptyStack;
                 _marketCardsContainer.Children.Add(emptyCard);
@@ -653,12 +654,15 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    private async Task MarketImportLocalZipAsync()
+    /// <summary>来源管理里“导入 .zip”按钮的 Tag（测试用）。</summary>
+    internal const string LocalImportButtonTag = "local-import";
+
+    private async Task MarketImportLocalZipAsync(TopLevel? pickerOwner = null)
     {
         string? zipPath;
         try
         {
-            zipPath = await PlatformShell.PickZipFileAsync(this);
+            zipPath = await PlatformShell.PickZipFileAsync(pickerOwner ?? this);
         }
         catch (Exception ex)
         {
@@ -716,18 +720,27 @@ public sealed partial class MainWindow
 
     #region Source Manager
 
-    private async Task MarketShowSourceManagerDialogAsync()
+    /// <summary>来源管理浮层（画在主窗口内、锚在打开它的按钮下方；测试用）。</summary>
+    internal Popup? SourceManagerPopup => _sourceManagerPopup;
+
+    private Popup? _sourceManagerPopup;
+
+    /// <summary>打开来源管理浮层：点浮层外或按 Esc 关闭，关闭时保存加速前缀并重新加载插件源。</summary>
+    private void MarketShowSourceManager(Control anchor)
     {
+        if (_sourceManagerPopup is { IsOpen: true })
+        {
+            _sourceManagerPopup.PlacementTarget = anchor;
+            return;
+        }
         _config.EnsureSourcesNormalized();
         var rootPanel = new StackPanel { Spacing = 14, HorizontalAlignment = HorizontalAlignment.Stretch };
-
-        // 标题“来源管理”由对话框显示，这里只放副标题
         rootPanel.Children.Add(new TextBlock
         {
-            Text = "管理第三方插件订阅来源",
-            FontSize = 12.5,
-            Foreground = MarketBrush(156, 163, 175),
-            Margin = new Thickness(0, -10, 0, 0)
+            Text = "来源管理",
+            FontSize = 15,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = MarketBrush(243, 244, 246)
         });
 
         // 第三方来源：标题 + 内联编辑器 + 列表
@@ -780,30 +793,17 @@ public sealed partial class MainWindow
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(14),
-            Width = 440,
-            BoxShadow = new BoxShadows(new BoxShadow { OffsetY = 10, Blur = 32, Color = Color.FromArgb(150, 0, 0, 0) }),
+            IsVisible = false,
             Child = editorStack
         };
-        // 编辑器弹出为覆盖在列表上方的浮层（锚在“+ 添加来源”或该来源的“编辑”按钮下方），不推动下面的来源列表
-        var editorPopup = new Popup
+        // 新增 / 编辑来源的表单直接显示在列表上方（浮层里不再嵌套浮层）
+        rootPanel.Children.Add(editorCard);
+        void ShowEditor()
         {
-            // 画在主窗口内（不是独立的置顶小窗口），不会盖住其他程序
-            ShouldUseOverlayLayer = true,
-            Child = new Border { Padding = new Thickness(12, 4, 12, 20), Child = editorCard },
-            IsLightDismissEnabled = true,
-            OverlayDismissEventPassThrough = false,
-            Placement = PlacementMode.BottomEdgeAlignedRight,
-            HorizontalOffset = 12,
-            PlacementTarget = addSourceBtn
-        };
-        thirdHeader.Children.Add(editorPopup);
-        void ShowEditor(Control anchor)
-        {
-            editorPopup.PlacementTarget = anchor;
-            editorPopup.IsOpen = true;
+            editorCard.IsVisible = true;
             Dispatcher.UIThread.Post(() => editorNameBox.Focus(), DispatcherPriority.Loaded);
         }
-        void HideEditor() => editorPopup.IsOpen = false;
+        void HideEditor() => editorCard.IsVisible = false;
 
         var thirdListPanel = new StackPanel { Spacing = 8 };
         rootPanel.Children.Add(thirdListPanel);
@@ -920,7 +920,7 @@ public sealed partial class MainWindow
                     editorNameBox.Text = src.Name;
                     editorUrlBox.Text = src.Url;
                     editorStatusText.IsVisible = false;
-                    ShowEditor(editBtn);
+                    ShowEditor();
                 };
                 var delBtn = new Button { Content = "移除" };
                 delBtn.Click += (_, _) =>
@@ -1018,7 +1018,7 @@ public sealed partial class MainWindow
             editorNameBox.Text = string.Empty;
             editorUrlBox.Text = string.Empty;
             editorStatusText.IsVisible = false;
-            ShowEditor(addSourceBtn);
+            ShowEditor();
         };
 
         editorCancelBtn.Click += (_, _) => HideEditor();
@@ -1079,45 +1079,99 @@ public sealed partial class MainWindow
         mirrorExpander.Resources["ExpanderContentBorderBrush"] = MarketBrush(46, 46, 53);
         rootPanel.Children.Add(mirrorExpander);
 
-        // TextChanged 在文本变化后异步触发：只在内容与校验失败时不同才隐藏提示
-        string? rejectedMirrorText = null;
+        // 本地插件：从 .zip 安装（开发调试用），文件选择框挂在本对话框上
+        var localRow = new Grid { ColumnSpacing = 12 };
+        localRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        localRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        localRow.Children.Add(new TextBlock
+        {
+            Text = "本地插件",
+            FontSize = 13,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = MarketBrush(209, 213, 219)
+        });
+        var importBtn = new Button { Content = "导入 .zip", Tag = LocalImportButtonTag, VerticalAlignment = VerticalAlignment.Center };
+        ToolTip.SetTip(importBtn, "从 .zip 安装插件（开发调试用）");
+        importBtn.Click += async (_, _) => await MarketImportLocalZipAsync(TopLevel.GetTopLevel(importBtn));
+        Grid.SetColumn(importBtn, 1);
+        localRow.Children.Add(importBtn);
+        rootPanel.Children.Add(localRow);
+
+        // 加速前缀边输入边校验（TextChanged 异步触发，含初始赋值）
         mirrorBox.TextChanged += (_, _) =>
         {
-            if (mirrorBox.Text != rejectedMirrorText)
-            {
-                mirrorErrorText.IsVisible = false;
-            }
+            bool ok = MarketIsValidMirrorPrefix(mirrorBox.Text);
+            mirrorErrorText.Text = ok ? string.Empty : MirrorPrefixError;
+            mirrorErrorText.IsVisible = !ok;
         };
 
-        await AppDialogs.ShowCustomAsync(
-            this,
-            "来源管理",
-            rootPanel,
-            primaryText: "完成",
-            closeText: "关闭",
-            onPrimary: () =>
-            {
-                if (MarketIsValidMirrorPrefix(mirrorBox.Text))
-                {
-                    return Task.FromResult(true);
-                }
-                rejectedMirrorText = mirrorBox.Text;
-                mirrorErrorText.Text = "加速前缀需为以 http:// 或 https:// 开头的完整地址，如 https://ghfast.top/";
-                mirrorErrorText.IsVisible = true;
-                mirrorExpander.IsExpanded = true;
-                return Task.FromResult(false);
-            },
-            width: 540);
-
-        // 来源的增删改已即时保存；加速前缀在关闭时保存（格式不正确时保留原值）
-        var prefix = (mirrorBox.Text ?? string.Empty).Trim();
-        if (MarketIsValidMirrorPrefix(prefix))
+        var card = new Border
         {
-            _config.GithubMirrorPrefix = prefix;
-        }
-        _configStore.Save(_config);
-        _ = LoadMarketplaceRegistryAsync();
+            Background = MarketBrush(34, 34, 38),
+            BorderBrush = MarketBrush(58, 58, 66),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(18, 16, 18, 18),
+            Width = 520,
+            Focusable = true,
+            BoxShadow = new BoxShadows(new BoxShadow { OffsetY = 10, Blur = 32, Color = Color.FromArgb(150, 0, 0, 0) }),
+            Child = new ScrollViewer
+            {
+                Content = rootPanel,
+                VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled
+            }
+        };
+        var popup = new Popup
+        {
+            // 画在主窗口内（不是独立窗口），锚在打开它的按钮下方
+            ShouldUseOverlayLayer = true,
+            Child = new Border { Padding = new Thickness(12, 4, 12, 20), Child = card },
+            IsLightDismissEnabled = true,
+            // 点浮层外只关闭浮层，不同时点到下面的控件
+            OverlayDismissEventPassThrough = false,
+            Placement = PlacementMode.BottomEdgeAlignedRight,
+            HorizontalOffset = 12,
+            PlacementTarget = anchor
+        };
+        card.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            e.Handled = true;
+            popup.IsOpen = false;
+        };
+        popup.Opened += (_, _) =>
+        {
+            card.MaxHeight = Math.Max(240, ClientSize.Height * 0.8);
+            card.Focus();
+        };
+        popup.Closed += (_, _) =>
+        {
+            RootGrid.Children.Remove(popup);
+            if (ReferenceEquals(_sourceManagerPopup, popup)) _sourceManagerPopup = null;
+
+            // 来源的增删改已即时保存；加速前缀在关闭时保存（格式不正确时保留原值并提示）
+            var prefix = (mirrorBox.Text ?? string.Empty).Trim();
+            if (MarketIsValidMirrorPrefix(prefix))
+            {
+                _config.GithubMirrorPrefix = prefix;
+            }
+            else
+            {
+                ShowNotification("加速前缀格式不正确，未保存", UiNotifySeverities.Error);
+            }
+            _configStore.Save(_config);
+            _ = LoadMarketplaceRegistryAsync();
+        };
+        // 挂在主窗口根部：插件中心页面重绘时浮层不随之销毁
+        Grid.SetColumnSpan(popup, 2);
+        RootGrid.Children.Add(popup);
+        _sourceManagerPopup = popup;
+        popup.IsOpen = true;
     }
+
+    private const string MirrorPrefixError = "加速前缀需为以 http:// 或 https:// 开头的完整地址，如 https://ghfast.top/";
 
     #endregion
 

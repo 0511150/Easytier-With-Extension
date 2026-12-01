@@ -241,43 +241,48 @@ public sealed class MarketplaceUiTests : IDisposable
         {
             await OpenMarketplaceAsync(window);
 
+            // 来源管理是画在主窗口内的浮层（不是独立窗口），锚在按钮下方
             Buttons(window.ContentHost).Single(b => ToolTip.GetTip(b) as string == "来源管理")
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            await WaitUntilAsync(() => window.OwnedWindows.Count == 1, "来源管理弹窗打开");
-            var dialog = window.OwnedWindows[0];
-            Assert.Equal("来源管理", dialog.Title);
-            Assert.Contains("暂无第三方订阅来源，点击右上角「+ 添加来源」新增。", Texts(dialog));
-
-            // 添加一个指向本地索引的第三方来源：校验后显示插件数量
-            Buttons(dialog).Single(b => b.Content as string == "+ 添加来源").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
-            // 编辑器是覆盖在列表上方的浮层，不推动来源列表
-            var editor = dialog.GetLogicalDescendants().OfType<Avalonia.Controls.Primitives.Popup>().Single();
-            Assert.True(editor.IsOpen);
-            var boxes = dialog.GetLogicalDescendants().OfType<TextBox>().ToList();
-            boxes.Single(t => t.Watermark as string == "如：Community Store").Text = "社区商店";
-            boxes.Single(t => t.Watermark as string == "https://vendor.github.io/store/registry.json").Text = RegistryPath;
-            Buttons(dialog).Single(b => b.Content as string == "保存并校验").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            await WaitUntilAsync(() => Texts(dialog).Contains("2 个插件"), "来源校验完成");
-            Assert.Contains("社区商店", Texts(dialog));
-            Assert.False(editor.IsOpen);
+            Assert.Empty(window.OwnedWindows);
+            var popup = window.SourceManagerPopup;
+            Assert.NotNull(popup);
+            Assert.True(popup!.IsOpen);
+            var panel = (Control)popup.Child!;
+            Assert.Contains("来源管理", Texts(panel));
+            Assert.Contains("暂无第三方订阅来源，点击右上角「+ 添加来源」新增。", Texts(panel));
+            // 本地导入 .zip 在浮层里，页面顶栏不再有
+            Assert.Single(Buttons(panel), b => Equals(b.Tag, MainWindow.LocalImportButtonTag));
+            Assert.DoesNotContain(Buttons(window.ContentHost), b => b.Content as string == "本地导入 (.zip)");
 
-            // 加速前缀格式错误：“完成”不关闭弹窗并提示
+            // 添加一个指向本地索引的第三方来源：表单显示在列表上方，校验后显示插件数量
+            Buttons(panel).Single(b => b.Content as string == "+ 添加来源").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            var boxes = panel.GetLogicalDescendants().OfType<TextBox>().ToList();
+            var nameBox = boxes.Single(t => t.Watermark as string == "如：Community Store");
+            Assert.True(nameBox.IsEffectivelyVisible);
+            nameBox.Text = "社区商店";
+            boxes.Single(t => t.Watermark as string == "https://vendor.github.io/store/registry.json").Text = RegistryPath;
+            Buttons(panel).Single(b => b.Content as string == "保存并校验").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitUntilAsync(() => Texts(panel).Contains("2 个插件"), "来源校验完成");
+            Assert.Contains("社区商店", Texts(panel));
+            Assert.False(nameBox.IsEffectivelyVisible);
+
+            // 加速前缀格式错误：边输入边提示；改对后关闭浮层即保存
             var mirrorBox = boxes.Single(t => (t.Watermark as string ?? string.Empty).StartsWith("可选，如 https://ghfast.top/", StringComparison.Ordinal));
             mirrorBox.Text = "ghfast.top";
-            var done = Buttons(dialog).Single(b => b.Content as string == "完成");
-            done.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
-            Assert.Single(window.OwnedWindows);
-            Assert.Contains(dialog.GetLogicalDescendants().OfType<TextBlock>(),
+            Assert.Contains(panel.GetLogicalDescendants().OfType<TextBlock>(),
                 t => t.IsVisible && (t.Text ?? string.Empty).StartsWith("加速前缀需为", StringComparison.Ordinal));
 
             mirrorBox.Text = "https://ghfast.top/";
-            done.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            popup.IsOpen = false;
             await WaitUntilAsync(
-                () => window.OwnedWindows.Count == 0 &&
+                () => window.SourceManagerPopup is null &&
                       new ClientConfigStore(DataDir).Load().GithubMirrorPrefix == "https://ghfast.top/",
-                "来源管理弹窗关闭并保存");
+                "来源管理浮层关闭并保存");
 
             var saved = new ClientConfigStore(DataDir).Load();
             Assert.Equal("https://ghfast.top/", saved.GithubMirrorPrefix);

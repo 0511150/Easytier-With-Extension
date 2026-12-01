@@ -1062,6 +1062,21 @@ internal static partial class Program
     private static JsonElement BuildShareStatusValue()
     {
         if (!UseChips) return JsonSerializer.SerializeToElement(BuildShareStatusText());
+        var (status, caps) = BuildChipGroups();
+        if (ModernLayout) return JsonSerializer.SerializeToElement(ScreenShareUi.SplitForPanel(status, caps).Top);
+        status.AddRange(caps);
+        return JsonSerializer.SerializeToElement(status);
+    }
+
+    /// <summary>新布局“共享屏幕”浮层里的详细标签：在线网络或编码尺寸、码率、当前编码与本机能力。</summary>
+    private static JsonElement BuildShareDetailsValue()
+    {
+        var (status, caps) = BuildChipGroups();
+        return JsonSerializer.SerializeToElement(ScreenShareUi.SplitForPanel(status, caps).Details);
+    }
+
+    private static (List<ScreenShareUi.Chip> Status, List<ScreenShareUi.Chip> Capabilities) BuildChipGroups()
+    {
         int viewers = _server?.ActiveViewerCount ?? 0;
         bool available = _sharingEnabled || IsTabAvailable(Settings.CaptureSource);
         var chips = ScreenShareUi.StatusChips(
@@ -1075,8 +1090,7 @@ internal static partial class Program
             _server?.BitrateMbps ?? VideoBitrates.Default,
             viewers,
             _sharingEnabled ? _server?.CodecNote : null);
-        chips.AddRange(ScreenShareUi.CapabilityChips(_caps));
-        return JsonSerializer.SerializeToElement(chips);
+        return (chips, ScreenShareUi.CapabilityChips(_caps));
     }
 
     private static string BuildShareStatusText()
@@ -1117,14 +1131,16 @@ internal static partial class Program
         object button = ToggleShareDisabled
             ? new { label = _sharingEnabled ? "停止共享" : "开始共享", danger = _sharingEnabled, disabled = true }
             : new { label = _sharingEnabled ? "停止共享" : "开始共享", danger = _sharingEnabled };
+        var values = new Dictionary<string, JsonElement>
+        {
+            ["share_status"] = BuildShareStatusValue(),
+            ["btn_toggle_share"] = JsonSerializer.SerializeToElement(button)
+        };
+        if (ModernLayout && UseChips && _sharePanelOpen) values["share_details"] = BuildShareDetailsValue();
         await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
         {
             MenuId = MainMenuId,
-            Values = new Dictionary<string, JsonElement>
-            {
-                ["share_status"] = BuildShareStatusValue(),
-                ["btn_toggle_share"] = JsonSerializer.SerializeToElement(button)
-            }
+            Values = values
         });
     }
 
@@ -1427,7 +1443,11 @@ internal static partial class Program
                     Title = "共享屏幕",
                     Layout = "split",
                     Overlay = "btn_share_panel",
-                    Items = shareItems.Where(i => i.Key != "share_status").ToList()
+                    // 顶栏只留主要状态；网络、码率、编码与本机能力的标签放在“开始共享”上方
+                    Items = shareItems.Select(i => i.Key == "share_status" && UseChips
+                            ? new UiItem { Key = "share_details", Type = "chips", Column = "right", Value = BuildShareDetailsValue() }
+                            : i)
+                        .Where(i => i.Key != "share_status").ToList()
                 });
             }
             return new UiPageSchema { Sections = sections };
