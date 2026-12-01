@@ -41,7 +41,7 @@ public class PublishedPeerSpeedTestSmokeTest
 
             await pm.StartPluginAsync(PluginId);
             var schema = await bridge.SchemaReady.Task.WaitAsync(TimeSpan.FromSeconds(20));
-            var keys = schema.Sections.SelectMany(s => s.Items).Select(i => i.Key).ToList();
+            var keys = schema.Sections.SelectMany(s => s.Items.Concat(s.HeaderItems ?? [])).Select(i => i.Key).ToList();
             // 新主程序（声明全部 ui_features）使用状态驱动的新布局
             Assert.Contains("peers", keys);
             // 测速记录收进按钮浮层，未打开时页面上只有按钮
