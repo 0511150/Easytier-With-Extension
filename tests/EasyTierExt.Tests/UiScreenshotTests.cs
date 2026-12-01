@@ -214,7 +214,7 @@ public class UiScreenshotTests
         });
         var status = ScreenShare.Streaming.ScreenShareUi.StatusChips(null, true, true, null, 1, null, 30, 8, 0, null);
         var (top, details) = ScreenShare.Streaming.ScreenShareUi.SplitForPanel(status, caps);
-        Shot("screen-share-top-and-panel", new UiPageSchema
+        var page = new UiPageSchema
         {
             Sections =
             [
@@ -229,6 +229,25 @@ public class UiScreenshotTests
                 },
                 new UiSection
                 {
+                    Id = "sharing_settings", Title = "共享设置",
+                    Items =
+                    [
+                        new UiItem
+                        {
+                            Key = "fps", Type = "segmented", Label = "帧率", Value = J(30),
+                            Options = [new() { Label = "15 FPS", Value = J(15) }, new() { Label = "30 FPS", Value = J(30) }, new() { Label = "60 FPS", Value = J(60) }]
+                        },
+                        new UiItem { Key = "share_audio", Type = "switch", Label = "共享声音", Value = J(false) },
+                        new UiItem { Key = "allow_control", Type = "switch", Label = "允许远控", Value = J(false) }
+                    ]
+                },
+                new UiSection
+                {
+                    Id = "peers", Title = "正在共享的节点", Fill = true,
+                    Items = [new UiItem { Key = "peers_grid", Type = "tile_grid", Placeholder = "暂无节点在共享屏幕", Value = J(Array.Empty<object>()) }]
+                },
+                new UiSection
+                {
                     Id = "share_panel", Title = "共享屏幕", Overlay = "btn_share_panel",
                     Items =
                     [
@@ -238,7 +257,11 @@ public class UiScreenshotTests
                     ]
                 }
             ]
-        }, 1000, 520);
+        };
+        Shot("screen-share-top-and-panel", page, 1000, 520);
+        // 共享中、浮层收起：页面上的“共享设置”
+        page.Sections.RemoveAll(s => s.Id == "share_panel");
+        Shot("screen-share-sharing-settings", page, 1000, 620);
     }
 
     [AvaloniaFact]
@@ -269,6 +292,18 @@ public class UiScreenshotTests
             ScreenShare.Streaming.ScreenShareUi.SelfTile("OSAKASTAR", "显示器 1（2880×1800）", img, true),
             ScreenShare.Streaming.ScreenShareUi.PeerTile("n|10.10.10.10", "GAMING", "10.10.10.10", "显示器 1", null, true, true, null, fetched: true)
         };
+        // 只有一人共享：仍按两栏，缩略图只占左栏
+        Shot("screen-share-single", new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "peers", Title = "正在共享的节点", Fill = true,
+                    Items = [new UiItem { Key = "peers_grid", Type = "tile_grid", Placeholder = "暂无节点在共享屏幕", Value = J(new[] { tiles[1] }) }]
+                }
+            ]
+        }, 1000, 520);
         Shot("screen-share-self", new UiPageSchema
         {
             Sections =

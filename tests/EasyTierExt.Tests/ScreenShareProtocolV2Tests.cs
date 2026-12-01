@@ -52,7 +52,7 @@ public class ScreenShareProtocolV2Tests
             var root = welcome.RootElement;
             Assert.Equal(2, root.GetProperty("proto").GetInt32());
             Assert.Equal("hevc", root.GetProperty("codec").GetString());
-            Assert.Equal(8, root.GetProperty("bitrate_mbps").GetInt32());
+            Assert.Equal(VideoBitrates.Default, root.GetProperty("bitrate_mbps").GetInt32());
             Assert.False(root.TryGetProperty("message", out _)); // null 字段不序列化
             Assert.False(root.TryGetProperty("png", out _));
         }
@@ -78,7 +78,7 @@ public class ScreenShareProtocolV2Tests
         await using var b = await TestViewer.ConnectAsync(server, name: "b");
         await b.ReadAsync("welcome");
         Assert.True(await TestWait.UntilAsync(() => platform.Streamer?.Bitrates.Count > 0, TimeSpan.FromSeconds(5)));
-        Assert.Equal(8, platform.Streamer!.Bitrates[0]);
+        Assert.Equal(VideoBitrates.Default, platform.Streamer!.Bitrates[0]);
 
         // 只接受 2/4/8/12/16/20：其他值忽略
         await a.SendAsync(new { type = "set_bitrate", bitrate_mbps = 6 });
@@ -260,7 +260,7 @@ public class ScreenShareProtocolV2Tests
         await using var client = new ScreenShareClient(viewer, new NullAudioPlayer());
         await client.ConnectAsync("127.0.0.1", server.BoundControlPort!.Value, "127.0.0.1", "peer (127.0.0.1)");
         Assert.True(client.IsConnected);
-        Assert.Equal(8, client.BitrateMbps);
+        Assert.Equal(VideoBitrates.Default, client.BitrateMbps);
         Assert.True(viewer.UpdatedWithUnknownCursor); // 连接后先是“已连接、光标未知”
 
         // H.265 视频经 UDP 0x03 到达，由硬件解码器解码
@@ -366,7 +366,7 @@ public class ScreenShareProtocolV2Tests
 
         var noPopout = ScreenShareUi.BuildViewerSchema(supportsPopout: false, bitrateMbps: 5);
         Assert.DoesNotContain(noPopout.Sections.SelectMany(s => s.Items), i => i.Key == "btn_popout");
-        Assert.Equal(8, noPopout.Sections[0].Items.Single(i => i.Key == "bitrate").Value!.Value.GetInt32());
+        Assert.Equal(VideoBitrates.Default, noPopout.Sections[0].Items.Single(i => i.Key == "bitrate").Value!.Value.GetInt32());
 
         Assert.Equal("收回到页面", ScreenShareUi.PopoutButtonLabel(true));
         Assert.Equal("独立窗口", ScreenShareUi.PopoutButtonLabel(false));

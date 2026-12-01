@@ -23,7 +23,7 @@ public sealed record VideoStreamOptions(VideoCaptureTarget Target, string Resolu
 /// <summary>码率选项（Mbps）。每次开始共享从 <see cref="Default"/> 起步，观看端用 set_bitrate 实时调整。</summary>
 public static class VideoBitrates
 {
-    public const int Default = 8;
+    public const int Default = 2;
 
     public static IReadOnlyList<int> Options { get; } = [2, 4, 8, 12, 16, 20];
 

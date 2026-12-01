@@ -297,7 +297,7 @@ public static class ScreenShareUi
                 }).ToList()
             },
             new() { Key = "btn_mute", Type = "button", Label = "静音" },
-            new() { Key = "btn_control", Type = "button", Label = "对方未开启被控", Disabled = true }
+            new() { Key = "btn_control", Type = "button", Label = "远控" }
         };
         if (!viewportMessage)
         {
@@ -307,7 +307,7 @@ public static class ScreenShareUi
         {
             toolbar.Add(new UiItem { Key = "btn_popout", Type = "button", Label = PopoutButtonLabel(false) });
         }
-        toolbar.Add(new UiItem { Key = "btn_disconnect", Type = "button", Label = "断开并返回", Danger = true });
+        toolbar.Add(new UiItem { Key = "btn_disconnect", Type = "button", Label = "离开", Danger = true });
 
         return new UiPageSchema
         {

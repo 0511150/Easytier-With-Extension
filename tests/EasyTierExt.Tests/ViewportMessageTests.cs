@@ -69,8 +69,8 @@ public class ViewportMessageTests
 
             // 码率下拉与按钮在同一行
             var combo = root.GetVisualDescendants().OfType<ComboBox>().Single();
-            var disconnect = root.GetVisualDescendants().OfType<Button>().Single(b => b.Content is string s && s == "断开并返回"
-                || b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "断开并返回"));
+            var disconnect = root.GetVisualDescendants().OfType<Button>().Single(b => b.Content is string s && s == "离开"
+                || b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "离开"));
             Assert.Same(combo.Parent, disconnect.Parent);
         }
         finally
