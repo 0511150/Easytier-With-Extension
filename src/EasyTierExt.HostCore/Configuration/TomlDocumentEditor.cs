@@ -103,6 +103,64 @@ internal sealed class TomlDocumentEditor
         if (entry is not null) Replace(entry.LineStart, entry.LineEnd, string.Empty);
     }
 
+    /// <summary>键的原始值文本（如 <c>1380</c>、<c>["a", "b"]</c>）；键不存在时为 null。</summary>
+    public string? GetRaw(string section, string key)
+    {
+        var entry = Find(section, key);
+        return entry is null ? null : _text[entry.ValueStart..entry.ValueEnd];
+    }
+
+    /// <summary>
+    /// 按出现顺序列出全部表（不含顶层），每个表的键与原始值。
+    /// 子表（如 <c>[[acl.acl_v1.chains.rules]]</c>）属于它前面最近的同前缀数组表项，由调用方按顺序归属。
+    /// </summary>
+    public List<TomlTable> GetTables() =>
+        _sections.Where(s => s.Name.Length > 0)
+            .Select(s => new TomlTable(s.Name, s.IsArray, s.Entries.Select(e => (e.Key, _text[e.ValueStart..e.ValueEnd])).ToList()))
+            .ToList();
+
+    /// <summary>删除名称满足条件的全部表（含表头与其中的键，顶层不受影响），之后的空行一并收拢。</summary>
+    public void RemoveTables(Func<string, bool> predicate)
+    {
+        for (int i = _sections.Count - 1; i >= 0; i--)
+        {
+            var s = _sections[i];
+            if (s.Name.Length == 0 || !predicate(s.Name)) continue;
+            int end = s.ContentEnd;
+            while (end < _text.Length && _text[end] == '\n') end++;
+            Replace(s.HeaderStart, end, string.Empty);
+        }
+    }
+
+    /// <summary>在文末追加一段 TOML（表头 + 键值），与前文空一行。</summary>
+    public void AppendTables(string block)
+    {
+        if (block.Length > 0) AppendBlock(block.EndsWith('\n') ? block : block + "\n");
+    }
+
+    /// <summary>字符串数组的 TOML 写法：<c>["a", "b"]</c>。</summary>
+    public static string StringArray(IEnumerable<string> values) => "[" + string.Join(", ", values.Select(Quote)) + "]";
+
+    /// <summary>解析原始值中的字符串字面量（带引号）；不是字符串时为 null。</summary>
+    public static string? ParseStringValue(string raw)
+    {
+        if (raw.Length < 2 || raw[0] is not ('"' or '\'')) return null;
+        try
+        {
+            return new TomlDocumentEditor($"v = {raw}\n").GetString("", "v");
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>解析原始值中的字符串数组（只取字符串字面量）。</summary>
+    public static List<string> ParseStringArrayValue(string raw) =>
+        System.Text.RegularExpressions.Regex.Matches(raw, @"""((?:[^""\\]|\\.)*)""|'([^']*)'")
+            .Select(m => m.Groups[1].Success ? (ParseStringValue(m.Value) ?? m.Groups[1].Value) : m.Groups[2].Value)
+            .ToList();
+
     public List<string> GetArrayTableStrings(string section, string key) =>
         _sections.Where(s => s.IsArray && s.Name == section)
             .Select(s => ReadArrayTableString(s, key))
@@ -426,6 +484,12 @@ internal sealed class TomlDocumentEditor
     #endregion
 
     private sealed record Entry(string Key, int LineStart, int LineEnd, int ValueStart, int ValueEnd);
+
+    /// <summary>一个表：名称、是否数组表（<c>[[...]]</c>）、按顺序的键与原始值。</summary>
+    internal sealed record TomlTable(string Name, bool IsArray, List<(string Key, string Raw)> Entries)
+    {
+        public string? Raw(string key) => Entries.FirstOrDefault(e => e.Key == key).Raw;
+    }
 
     private sealed class Section
     {

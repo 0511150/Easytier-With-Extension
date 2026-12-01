@@ -4,6 +4,7 @@ using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using EasyTierExt.App.Controls;
 using EasyTierExt.App.Native;
 using EasyTierExt.Contracts.Models;
@@ -26,7 +27,8 @@ public class UiScreenshotTests
         var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, viewport);
         window.Content = new Border { Padding = new Avalonia.Thickness(20), Child = renderer.Render("shot-" + name, "m", schema, null) };
         window.Show();
-        for (int i = 0; i < 6; i++) { Dispatcher.UIThread.RunJobs(); window.UpdateLayout(); }
+        // 缩略图在后台解码：多跑几轮等它回到界面线程
+        for (int i = 0; i < 10; i++) { Dispatcher.UIThread.RunJobs(); window.UpdateLayout(); System.Threading.Thread.Sleep(30); }
         window.CaptureRenderedFrame()?.Save(Path.Combine(dir, name + ".png"));
         window.Close();
     }
@@ -199,6 +201,83 @@ public class UiScreenshotTests
         main.CaptureRenderedFrame()?.Save(Path.Combine(dir, "main-request-overlay.png"));
         main.Close();
         try { Directory.Delete(data, true); } catch { }
+    }
+
+    [AvaloniaFact]
+    public void ScreenSharePeersWithSelf()
+    {
+        if (AvaloniaTestApp.ShotDirectory is null) return;
+        // 一张渐变图当作缩略图
+        var src = new Border
+        {
+            Width = 384, Height = 216,
+            Background = new LinearGradientBrush
+            {
+                StartPoint = new Avalonia.RelativePoint(0, 0, Avalonia.RelativeUnit.Relative),
+                EndPoint = new Avalonia.RelativePoint(1, 1, Avalonia.RelativeUnit.Relative),
+                GradientStops = { new GradientStop(Color.Parse("#1E3A8A"), 0), new GradientStop(Color.Parse("#7C3AED"), 1) }
+            }
+        };
+        src.Measure(new Avalonia.Size(384, 216));
+        src.Arrange(new Avalonia.Rect(0, 0, 384, 216));
+        using var rtb = new Avalonia.Media.Imaging.RenderTargetBitmap(new Avalonia.PixelSize(384, 216));
+        rtb.Render(src);
+        using var ms = new MemoryStream();
+        rtb.Save(ms);
+        string img = Convert.ToBase64String(ms.ToArray());
+
+        var tiles = new object[]
+        {
+            ScreenShare.Streaming.ScreenShareUi.SelfTile("OSAKASTAR", "显示器 1（2880×1800）", img, true),
+            ScreenShare.Streaming.ScreenShareUi.PeerTile("n|10.10.10.10", "GAMING", "10.10.10.10", "显示器 1", null, true, true, null, fetched: true)
+        };
+        Shot("screen-share-self", new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "peers", Title = "正在共享的节点", Fill = true,
+                    Items = [new UiItem { Key = "peers_grid", Type = "tile_grid", Placeholder = "暂无节点在共享屏幕", Value = J(tiles) }]
+                }
+            ]
+        }, 1000, 520);
+    }
+
+    [AvaloniaFact]
+    public void MainWindow_AdvancedSettings()
+    {
+        if (AvaloniaTestApp.ShotDirectory is not { } dir) return;
+        Directory.CreateDirectory(dir);
+        var data = Path.Combine(Path.GetTempPath(), $"et_shot_{Guid.NewGuid():N}");
+        var main = NetworkAdvancedUiTests.OpenConfigPage(data, NetworkAdvancedUiTests.SampleToml, height: 740);
+        foreach (var tab in new[] { "普通设置", "高级设置", "端口转发", "访问控制", "运行日志" })
+        {
+            main.SelectNetworkConfigTab(tab);
+            NetworkAdvancedUiTests.Pump(main);
+            main.CaptureRenderedFrame()?.Save(Path.Combine(dir, $"main-config-tab-{tab}.png"));
+        }
+        main.SelectNetworkConfigTab("普通设置");
+        NetworkAdvancedUiTests.Pump(main);
+
+        main.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, EasyTierExt.App.MainWindow.FileEditButtonTag))
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        NetworkAdvancedUiTests.Pump(main);
+        var editor = main.OwnedWindows.OfType<EasyTierExt.App.TomlEditorWindow>().Single();
+        for (int i = 0; i < 6; i++) { Dispatcher.UIThread.RunJobs(); editor.UpdateLayout(); }
+        editor.CaptureRenderedFrame()?.Save(Path.Combine(dir, "file-edit-window.png"));
+        editor.Close();
+        main.Close();
+        try { Directory.Delete(data, true); } catch { }
+    }
+
+    [AvaloniaFact]
+    public void ScreenShareViewerWaiting()
+    {
+        var schema = ScreenShare.Streaming.ScreenShareUi.BuildViewerSchema(false, 2, viewportMessage: true);
+        schema.Sections[0].Items[0].Value = J("正在观看: test (10.10.10.254) (2560x1600@60fps)");
+        schema.Sections[1].Items[0].Value = J(new { message = ScreenShare.Streaming.ScreenShareProtocol.NoVideoYetCenterMessage });
+        Shot("screen-share-viewer-waiting", schema, 1100, 700);
     }
 
     [AvaloniaFact]

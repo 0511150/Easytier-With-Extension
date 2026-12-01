@@ -472,9 +472,12 @@ public sealed class EasyTierManager : IAsyncDisposable
     }
 
     /// <summary>由核心检查配置语法（不需要特权，始终由主程序直接执行）；核心缺失时跳过。</summary>
-    public async Task<bool> CheckConfigAsync(string toml)
+    public async Task<bool> CheckConfigAsync(string toml) => await CheckConfigErrorAsync(toml) is null;
+
+    /// <summary>由核心检查配置；通过时返回 null，否则返回核心输出的错误说明（没有输出时为通用说明）。</summary>
+    public async Task<string?> CheckConfigErrorAsync(string toml)
     {
-        if (!IsCoreAvailable) return true;
+        if (!IsCoreAvailable) return null;
 
         CorePrivateFiles.CreateDirectory(_runtimeConfigDir, enforceMode: false);
         var path = Path.Combine(_runtimeConfigDir, $"check-{Guid.NewGuid():N}.tmp");
@@ -482,7 +485,14 @@ public sealed class EasyTierManager : IAsyncDisposable
         {
             await CorePrivateFiles.WriteAllTextAsync(path, toml);
             LocalCoreProcessHost.TryEnsureExecutable(_coreExePath);
-            var psi = new ProcessStartInfo { FileName = _coreExePath, UseShellExecute = false, CreateNoWindow = true };
+            var psi = new ProcessStartInfo
+            {
+                FileName = _coreExePath,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
             psi.ArgumentList.Add("-c");
             psi.ArgumentList.Add(path);
             psi.ArgumentList.Add("--disable-env-parsing");
@@ -490,6 +500,8 @@ public sealed class EasyTierManager : IAsyncDisposable
 
             using var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动核心检查配置");
             _jobObject.AssignProcess(proc);
+            var stdout = proc.StandardOutput.ReadToEndAsync();
+            var stderr = proc.StandardError.ReadToEndAsync();
             try
             {
                 await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
@@ -499,7 +511,9 @@ public sealed class EasyTierManager : IAsyncDisposable
                 proc.Kill(entireProcessTree: true);
                 throw new TimeoutException("核心检查配置超时");
             }
-            return proc.ExitCode == 0;
+            if (proc.ExitCode == 0) return null;
+            string output = ((await stderr) + "\n" + (await stdout)).Replace(path, "config").Trim();
+            return output.Length > 0 ? output : "EasyTier 核心无法解析该配置";
         }
         finally
         {

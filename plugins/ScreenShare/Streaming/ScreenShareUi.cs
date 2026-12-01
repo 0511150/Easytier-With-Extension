@@ -27,7 +27,10 @@ public static class ScreenShareHostEvents
 public static class ScreenShareUi
 {
     /// <summary>远控方式说明（观看端工具栏，远控按钮旁）。</summary>
-    public const string ControlModeHint = "使用主控端鼠标：跟手性更好，部分软件或游戏不兼容。";
+    /// <summary>观看页刚打开、还在连接时画面中间的提示。</summary>
+    public const string ViewerConnectingMessage = "正在连接…";
+
+    public const string ControlModeHint ="使用主控端鼠标：跟手性更好，部分软件或游戏不兼容。";
 
     /// <summary>
     /// 共享中的状态行：编码中为“共享中 · 1920x1080@30fps · 8 Mbps · 观众 2 人 · H.265 硬件编码”，
@@ -168,6 +171,24 @@ public static class ScreenShareUi
         };
     }
 
+    /// <summary>本机正在共享时网格里排第一的一格：只有预览（共享画面缩略图）和“本机 / 共享内容”小标签，没有按钮。</summary>
+    public static Dictionary<string, object?> SelfTile(string hostname, string? title, string? imageBase64, bool fetched)
+    {
+        var chips = new List<Chip> { new(string.IsNullOrWhiteSpace(hostname) ? "本机" : $"本机 · {hostname}", "本机正在共享的画面", null, "success") };
+        if (!string.IsNullOrWhiteSpace(title)) chips.Add(new Chip(title.Length > 24 ? title[..24] + "…" : title, $"正在共享：{title}"));
+        return new Dictionary<string, object?>
+        {
+            ["id"] = SelfTileId,
+            ["image_base64"] = imageBase64,
+            ["placeholder"] = fetched ? "暂无预览" : "正在获取画面",
+            ["chips"] = chips,
+            ["actions"] = Array.Empty<object>()
+        };
+    }
+
+    /// <summary>本机那一格的 id（不会与节点行 id “网络|IP” 冲突）。</summary>
+    public const string SelfTileId = "self";
+
     /// <summary>显示器缩略图尺寸：宽 384，高按屏幕比例（偶数，96～480），缩略图不留黑边。</summary>
     public static (int Width, int Height) MonitorThumbnailSize(int screenWidth, int screenHeight)
     {
@@ -235,7 +256,11 @@ public static class ScreenShareUi
     /// 观看页：紧凑工具栏（状态、码率、远控方式说明、静音、远控、独立窗口、断开）+ viewport。
     /// 宿主不支持 popout 时不放“独立窗口”按钮。码率下拉的值随 welcome / bitrate_state 更新，用户选择后发 set_bitrate。
     /// </summary>
-    public static UiPageSchema BuildViewerSchema(bool supportsPopout, int bitrateMbps)
+    /// <param name="viewportMessage">
+    /// 宿主支持画面区域居中提示（viewport_message）：工具栏只有一行（简短状态 + 不带标签的码率下拉 + 按钮），
+    /// 出画面之前的提示显示在画面中间的深色底上。
+    /// </param>
+    public static UiPageSchema BuildViewerSchema(bool supportsPopout, int bitrateMbps, bool viewportMessage = false)
     {
         var toolbar = new List<UiItem>
         {
@@ -244,7 +269,8 @@ public static class ScreenShareUi
             {
                 Key = "bitrate",
                 Type = "select",
-                Label = "码率",
+                Label = viewportMessage ? string.Empty : "码率",
+                Placeholder = viewportMessage ? "码率" : null,
                 Value = JsonSerializer.SerializeToElement(VideoBitrates.IsValid(bitrateMbps) ? bitrateMbps : VideoBitrates.Default),
                 Options = VideoBitrates.Options.Select(mbps => new UiSelectOption
                 {
@@ -252,10 +278,13 @@ public static class ScreenShareUi
                     Value = JsonSerializer.SerializeToElement(mbps)
                 }).ToList()
             },
-            new() { Key = "control_hint", Type = "status", Label = "远控方式", Value = JsonSerializer.SerializeToElement(ControlModeHint) },
             new() { Key = "btn_mute", Type = "button", Label = "静音" },
             new() { Key = "btn_control", Type = "button", Label = "对方未开启被控", Disabled = true }
         };
+        if (!viewportMessage)
+        {
+            toolbar.Insert(2, new UiItem { Key = "control_hint", Type = "status", Label = "远控方式", Value = JsonSerializer.SerializeToElement(ControlModeHint) });
+        }
         if (supportsPopout)
         {
             toolbar.Add(new UiItem { Key = "btn_popout", Type = "button", Label = PopoutButtonLabel(false) });
@@ -279,7 +308,11 @@ public static class ScreenShareUi
                     Title = "",
                     Items =
                     [
-                        new UiItem { Key = "main_canvas", Type = "viewport", Label = "远程画面" }
+                        new UiItem
+                        {
+                            Key = "main_canvas", Type = "viewport", Label = "远程画面",
+                            Value = viewportMessage ? JsonSerializer.SerializeToElement(new { message = ViewerConnectingMessage }) : (JsonElement?)null
+                        }
                     ]
                 }
             ]

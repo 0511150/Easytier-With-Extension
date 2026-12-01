@@ -19,16 +19,17 @@ public sealed partial class MainWindow
     private ToggleSwitch? _runOnStartupSwitch;
     private bool _suppressStartupSwitchEvents;
     private Border? _globalSettingsHost;
+    private TomlEditorWindow? _tomlEditorWindow;
+
+    /// <summary>“文件编辑”按钮的 Tag（测试用）。</summary>
+    internal const string FileEditButtonTag = "file-edit";
 
     private void RenderNetworkConfigPage()
     {
         var profile = GetSelectedProfile();
         NetworkConfigToml.EnsureGenerated(profile);
-        var stack = new StackPanel { Spacing = 14 };
-        stack.Children.Add(CreateNetworkSelectorBar());
-
-        var card = CreateCard("普通设置");
-        var cardStack = (StackPanel)card.Child!;
+        // 普通设置页的内容（网络表单 + 客户端全局设置）
+        var cardStack = new StackPanel { Spacing = 12 };
 
         var displayBox = new TextBox { Text = profile.DisplayName, MinWidth = 320 };
         // Peer：协议单独选，地址只写主机；不写端口用默认端口（wss 同时连 443）
@@ -77,18 +78,8 @@ public sealed partial class MainWindow
         cardStack.Children.Add(OptionRow("协议", protocolCombo));
         cardStack.Children.Add(OptionRow("联机兼容", compatSwitch));
 
-        // 高级设置：直接编辑 EasyTier TOML 配置
-        var tomlBox = new TextBox
-        {
-            AcceptsReturn = true,
-            Height = 340,
-            FontFamily = MonospaceFont,
-            FontSize = 12.5,
-            TextWrapping = TextWrapping.NoWrap,
-            Text = profile.ConfigToml
-        };
-        ScrollViewer.SetVerticalScrollBarVisibility(tomlBox, ScrollBarVisibility.Auto);
-        ScrollViewer.SetHorizontalScrollBarVisibility(tomlBox, ScrollBarVisibility.Auto);
+        // 当前网络的配置文件（TOML）是唯一数据源：普通设置与高级设置都直接改写它，“文件编辑”窗口编辑全文
+        string currentToml = profile.ConfigToml;
         var tomlError = new TextBlock
         {
             FontSize = 12.5,
@@ -97,7 +88,7 @@ public sealed partial class MainWindow
             IsVisible = false
         };
 
-        string GetToml() => (tomlBox.Text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
+        string GetToml() => currentToml;
 
         NetworkFormValues ReadForm() => new()
         {
@@ -114,14 +105,10 @@ public sealed partial class MainWindow
 
         void ShowTomlError(string? message)
         {
-            tomlError.Text = message is null ? string.Empty : $"config 有误，暂时无法与普通设置同步：{message}";
+            tomlError.Text = message is null ? string.Empty : $"配置文件有误，设置暂时无法同步，请在“文件编辑”中修正：{message}";
             tomlError.IsVisible = message is not null;
         }
 
-        // 记录“最后一次由程序写入的内容”来忽略自身引发的 TextChanged，
-        // 避免快速输入时表单与 TOML 互相覆盖。
-        string? tomlWrittenByForm = null;
-        NetworkFormValues? formWrittenByToml = null;
         bool writingForm = false;
 
         void WriteForm(NetworkFormValues v)
@@ -149,46 +136,19 @@ public sealed partial class MainWindow
             {
                 writingForm = false;
             }
-            formWrittenByToml = ReadForm();
             UpdateAddressBox();
         }
 
         void UpdateAddressBox() => staticIpBox.IsVisible = ipModeCombo.SelectedIndex == 1;
 
-        void OnTomlChanged()
-        {
-            var toml = GetToml();
-            if (toml == tomlWrittenByForm) return;
-            tomlWrittenByForm = null;
-            try
-            {
-                var values = NetworkConfigToml.Read(toml);
-                ShowTomlError(null);
-                if (!values.SameAs(ReadForm())) WriteForm(values);
-            }
-            catch (FormatException ex)
-            {
-                ShowTomlError(ex.Message);
-            }
-        }
-
         void OnFormChanged()
         {
             if (writingForm) return;
             UpdateAddressBox();
-            var form = ReadForm();
-            if (formWrittenByToml is not null && form.SameAs(formWrittenByToml)) return;
-            formWrittenByToml = null;
             try
             {
-                var toml = GetToml();
-                var updated = NetworkConfigToml.Apply(toml, form);
+                currentToml = NetworkConfigToml.Apply(currentToml, ReadForm());
                 ShowTomlError(null);
-                if (updated != toml)
-                {
-                    tomlWrittenByForm = updated;
-                    tomlBox.Text = updated;
-                }
             }
             catch (FormatException ex)
             {
@@ -204,7 +164,6 @@ public sealed partial class MainWindow
         {
             ShowTomlError(ex.Message);
         }
-        formWrittenByToml = ReadForm();
         UpdateAddressBox();
 
         foreach (var box in new[] { peerBox, nameBox, secretBox, hostBox, staticIpBox })
@@ -215,37 +174,40 @@ public sealed partial class MainWindow
         protocolCombo.SelectionChanged += (_, _) => OnFormChanged();
         peerProtocolCombo.SelectionChanged += (_, _) => OnFormChanged();
         compatSwitch.IsCheckedChanged += (_, _) => OnFormChanged();
-        tomlBox.TextChanged += (_, _) => OnTomlChanged();
 
         var autoCheck = new CheckBox { Content = "随软件自动启动", IsChecked = profile.AutoStart, MinWidth = 0 };
 
-        async Task<bool> SaveAsync()
+        // 校验并保存一份配置文件；成功返回 null，否则返回原因
+        async Task<string?> SaveTomlAsync(string toml)
         {
             try
             {
-                var toml = GetToml();
                 NetworkConfigToml.Read(toml);
-                if (!await _etManager.CheckConfigAsync(toml))
+                if (await _etManager.CheckConfigErrorAsync(toml) is { } coreError)
                 {
-                    throw new FormatException("EasyTier 核心无法解析该配置，请检查高级设置中的 TOML 内容。");
+                    return $"EasyTier 核心无法解析该配置。{coreError}";
                 }
                 NetworkConfigToml.Store(profile, toml);
             }
             catch (Exception ex)
             {
-                await ShowMessageAsync("配置有误，未保存", ex.Message);
-                return false;
+                return ex.Message;
             }
 
             profile.DisplayName = (displayBox.Text ?? string.Empty).Trim();
             profile.AutoStart = autoCheck.IsChecked == true;
             _configStore.Save(_config);
-
             // 保存时可能补全了网卡名称等默认项
-            if (GetToml() != profile.ConfigToml)
+            currentToml = profile.ConfigToml;
+            return null;
+        }
+
+        async Task<bool> SaveAsync()
+        {
+            if (await SaveTomlAsync(GetToml()) is { } error)
             {
-                tomlWrittenByForm = profile.ConfigToml;
-                tomlBox.Text = profile.ConfigToml;
+                await ShowMessageAsync("配置有误，未保存", error);
+                return false;
             }
             return true;
         }
@@ -272,6 +234,29 @@ public sealed partial class MainWindow
             }
         }
 
+        // 文件编辑：独立窗口编辑整份配置文件，保存后页面按新文件重新显示
+        void OpenFileEditor()
+        {
+            if (_tomlEditorWindow is { } open)
+            {
+                open.Activate();
+                return;
+            }
+            var window = new TomlEditorWindow(profile.DisplayName, GetToml(), async toml =>
+            {
+                var error = await SaveTomlAsync(toml);
+                if (error is null)
+                {
+                    ShowNotification("配置文件已保存", UiNotifySeverities.Success);
+                    if (_activeRoute == "core:quick") RenderActiveRoute();
+                }
+                return error;
+            });
+            _tomlEditorWindow = window;
+            window.Closed += (_, _) => _tomlEditorWindow = null;
+            window.Show(this);
+        }
+
         StackPanel CreateSaveBar()
         {
             var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 6, 0, 0) };
@@ -292,58 +277,19 @@ public sealed partial class MainWindow
         var btnBar = CreateSaveBar();
         autoCheck.VerticalAlignment = VerticalAlignment.Center;
         btnBar.Children.Add(autoCheck);
-        cardStack.Children.Add(btnBar);
-        stack.Children.Add(card);
-
-        _globalSettingsHost = new Border();
-        stack.Children.Add(_globalSettingsHost);
+        var fileEditBtn = new Button { Content = "文件编辑", Tag = FileEditButtonTag, VerticalAlignment = VerticalAlignment.Bottom };
+        ToolTip.SetTip(fileEditBtn, "在新窗口中直接编辑这个网络的配置文件（TOML）");
+        fileEditBtn.Click += (_, _) => OpenFileEditor();
+        var saveRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        saveRow.Children.Add(btnBar);
+        Grid.SetColumn(fileEditBtn, 1);
+        saveRow.Children.Add(fileEditBtn);
+        cardStack.Children.Add(tomlError);
+        _globalSettingsHost = new Border { Margin = new Thickness(0, 8, 0, 0) };
+        cardStack.Children.Add(_globalSettingsHost);
         RefreshGlobalSettingsCard();
 
-        var tipPanel = new StackPanel { Spacing = 2 };
-        tipPanel.Children.Add(new TextBlock
-        {
-            Text = "直接修改 EasyTier 的 config (TOML)。可在下方网站中调整配置后粘贴到此处：",
-            FontSize = 12.5,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = RgbBrush(156, 163, 175)
-        });
-        var assistantLink = new HyperlinkButton
-        {
-            Content = NetworkConfigToml.AssistantUrl,
-            Padding = new Thickness(0, 2, 0, 2)
-        };
-        assistantLink.Click += (_, _) => PlatformShell.OpenUrl(NetworkConfigToml.AssistantUrl);
-        tipPanel.Children.Add(assistantLink);
-
-        var advStack = new StackPanel { Spacing = 10, Margin = new Thickness(0, 6, 0, 2) };
-        advStack.Children.Add(tipPanel);
-        advStack.Children.Add(tomlBox);
-        advStack.Children.Add(CreateSaveBar());
-
-        var advExpander = new Expander
-        {
-            Header = "高级设置",
-            IsExpanded = false,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Background = RgbBrush(28, 28, 32),
-            BorderBrush = RgbBrush(46, 46, 53),
-            Content = advStack
-        };
-        // Fluent 主题的折叠标题栏另取资源配色：与内容区统一为卡片深色
-        advExpander.Resources["ExpanderHeaderBackground"] = RgbBrush(28, 28, 32);
-        advExpander.Resources["ExpanderHeaderBackgroundPointerOver"] = RgbBrush(35, 35, 41);
-        advExpander.Resources["ExpanderHeaderBackgroundPressed"] = RgbBrush(28, 28, 32);
-        advExpander.Resources["ExpanderHeaderBorderBrush"] = RgbBrush(46, 46, 53);
-        advExpander.Resources["ExpanderHeaderBorderBrushPointerOver"] = RgbBrush(46, 46, 53);
-        advExpander.Resources["ExpanderHeaderBorderBrushPressed"] = RgbBrush(46, 46, 53);
-        advExpander.Resources["ExpanderContentBorderBrush"] = RgbBrush(46, 46, 53);
-        stack.Children.Add(advExpander);
-        stack.Children.Add(tomlError);
-
-        // Logs at the very bottom of Settings
-        var logCard = CreateCard($"核心运行日志 ({profile.DisplayName})");
-        var logStack = (StackPanel)logCard.Child!;
+        // 运行日志页：日志框占满剩余高度
         var clearLogBtn = new Button { Content = "清空日志", HorizontalAlignment = HorizontalAlignment.Right };
         clearLogBtn.Click += (_, _) =>
         {
@@ -354,26 +300,140 @@ public sealed partial class MainWindow
         {
             IsReadOnly = true,
             AcceptsReturn = true,
-            Height = 200,
             FontFamily = MonospaceFont,
             FontSize = 12,
+            VerticalContentAlignment = VerticalAlignment.Top,
             Text = string.Join(Environment.NewLine, _etManager.GetLogs(profile.NetworkId))
         };
         ScrollViewer.SetVerticalScrollBarVisibility(_logTextBox, ScrollBarVisibility.Auto);
-        logStack.Children.Add(clearLogBtn);
-        logStack.Children.Add(_logTextBox);
-        stack.Children.Add(logCard);
+        var logPanel = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 8, Margin = new Thickness(18, 14, 18, 16) };
+        Grid.SetRow(_logTextBox, 1);
+        logPanel.Children.Add(clearLogBtn);
+        logPanel.Children.Add(_logTextBox);
 
+        // 横向标签：普通设置 / 高级设置 / 端口转发 / 访问控制（表单直接改写配置文件，改完点“保存配置”）/ 运行日志
+        var tabs = new List<(string Title, Control Content, bool Saves)> { (NetworkTabGeneral, cardStack, true) };
+        foreach (var (title, content) in BuildAdvancedSections(GetToml, t => currentToml = t))
+        {
+            tabs.Add((title, content, true));
+        }
+        tabs.Add((NetworkTabLogs, logPanel, false));
+
+        var page = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 14 };
+        var tabCard = CreateTabbedCard(tabs, saveRow);
+        Grid.SetRow(tabCard, 1);
+        page.Children.Add(CreateNetworkSelectorBar());
+        page.Children.Add(tabCard);
         ContentHost.Children.Clear();
-        ContentHost.Children.Add(new ScrollViewer { Content = stack });
+        ContentHost.Children.Add(page);
     }
 
+    internal const string NetworkTabGeneral = "普通设置";
+    internal const string NetworkTabAdvanced = "高级设置";
+    internal const string NetworkTabPortForward = "端口转发";
+    internal const string NetworkTabAcl = "访问控制";
+    internal const string NetworkTabLogs = "运行日志";
+
+    /// <summary>网络配置页当前的标签（重新渲染页面时保持）。</summary>
+    private string _networkConfigTab = NetworkTabGeneral;
+
+    /// <summary>切换网络配置页的标签（测试用）。</summary>
+    internal void SelectNetworkConfigTab(string title)
+    {
+        if (_activeRoute == "core:quick" && _selectNetworkTabInPlace is { } select) select(title);
+        else _networkConfigTab = title;
+    }
+
+    /// <summary>当前网络配置页的原地切换标签（不重建页面，未保存的修改保留）。</summary>
+    private Action<string>? _selectNetworkTabInPlace;
+
+    /// <summary>
+    /// 带横向标签的卡片：顶部一行标签（选中的标签下方紫色指示条），中间为标签内容（在卡片内滚动），
+    /// 底部保存栏固定显示（不需要保存的标签隐藏保存栏）。页面本身不滚动。
+    /// </summary>
+    private Border CreateTabbedCard(List<(string Title, Control Content, bool Saves)> tabs, Control saveRow)
+    {
+        if (tabs.All(t => t.Title != _networkConfigTab)) _networkConfigTab = tabs[0].Title;
+        var tabBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(10, 0, 10, 0) };
+        var contentHost = new Border();
+        var saveHost = new Border
+        {
+            Child = saveRow,
+            Padding = new Thickness(18, 10, 18, 14),
+            BorderBrush = RgbBrush(46, 46, 53),
+            BorderThickness = new Thickness(0, 1, 0, 0)
+        };
+        saveRow.Margin = new Thickness(0);
+        var headers = new List<(Border Header, TextBlock Text, Border Indicator)>();
+
+        void Select(int index)
+        {
+            var (title, content, saves) = tabs[index];
+            _networkConfigTab = title;
+            for (int i = 0; i < headers.Count; i++)
+            {
+                bool active = i == index;
+                headers[i].Text.Foreground = active ? RgbBrush(243, 244, 246) : RgbBrush(156, 163, 175);
+                headers[i].Text.FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal;
+                headers[i].Indicator.Background = active ? RgbBrush(124, 92, 255) : Brushes.Transparent;
+            }
+            if (content.Parent is Decorator d) d.Child = null;
+            // 运行日志自己占满高度；其他标签的内容在卡片内滚动
+            contentHost.Child = saves
+                ? new ScrollViewer { Content = new Border { Padding = new Thickness(18, 14, 18, 16), Child = content } }
+                : content;
+            saveHost.IsVisible = saves;
+        }
+
+        for (int i = 0; i < tabs.Count; i++)
+        {
+            int index = i;
+            var text = new TextBlock { Text = tabs[i].Title, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+            var indicator = new Border { Height = 2, CornerRadius = new CornerRadius(1), VerticalAlignment = VerticalAlignment.Bottom };
+            var cell = new Grid();
+            cell.Children.Add(new Border { Padding = new Thickness(14, 13, 14, 12), Child = text });
+            cell.Children.Add(indicator);
+            var header = new Border { Background = Brushes.Transparent, Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand), Child = cell, Tag = "tab:" + tabs[i].Title };
+            header.PointerPressed += (_, e) =>
+            {
+                if (e.GetCurrentPoint(header).Properties.IsLeftButtonPressed) Select(index);
+            };
+            headers.Add((header, text, indicator));
+            tabBar.Children.Add(header);
+        }
+
+        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
+        var barHost = new Border
+        {
+            Child = tabBar,
+            BorderBrush = RgbBrush(46, 46, 53),
+            BorderThickness = new Thickness(0, 0, 0, 1)
+        };
+        Grid.SetRow(contentHost, 1);
+        Grid.SetRow(saveHost, 2);
+        grid.Children.Add(barHost);
+        grid.Children.Add(contentHost);
+        grid.Children.Add(saveHost);
+        Select(tabs.FindIndex(t => t.Title == _networkConfigTab));
+        _selectNetworkTabInPlace = title => { int i = tabs.FindIndex(t => t.Title == title); if (i >= 0) Select(i); };
+        return new Border
+        {
+            Background = RgbBrush(34, 34, 38),
+            BorderBrush = RgbBrush(46, 46, 53),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            ClipToBounds = true,
+            Child = grid
+        };
+    }
     private void RefreshGlobalSettingsCard()
     {
         if (_globalSettingsHost is null) return;
 
-        var globalCard = CreateCard("客户端全局设置");
-        var globalStack = (StackPanel)globalCard.Child!;
+        // 普通设置页下方的一节（与网络无关，切换即生效，不需要保存）
+        var globalStack = new StackPanel { Spacing = 12 };
+        globalStack.Children.Add(Divider());
+        globalStack.Children.Add(SubTitle("客户端全局设置"));
         var startupSwitch = new ToggleSwitch
         {
             IsChecked = _config.RunOnStartup,
@@ -405,7 +465,7 @@ public sealed partial class MainWindow
         }
 
         // 检查更新与更新在左上角版本号旁（MainWindow.Update.cs），这里不再重复
-        _globalSettingsHost.Child = globalCard;
+        _globalSettingsHost.Child = globalStack;
     }
 
     /// <summary>“开机自启动”选项标题：Windows 与原版一致；macOS 常驻菜单栏。</summary>

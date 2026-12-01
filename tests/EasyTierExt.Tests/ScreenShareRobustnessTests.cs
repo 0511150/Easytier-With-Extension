@@ -304,6 +304,54 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task Client_HintsInViewport_ShowsCenterMessage_KeepsLabelShort()
+    {
+        await using var sharer = new UdpFakeSharer();
+        var viewer = new KeyFrameAwareViewer();
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer())
+        {
+            FirstFrameKeyFrameInterval = TimeSpan.FromMilliseconds(100),
+            NoVideoHintAfter = TimeSpan.FromMilliseconds(400),
+            HintsInViewport = true
+        };
+        Assert.Equal(ScreenShareUi.ViewerConnectingMessage, client.CenterMessage);
+        var accept = sharer.AcceptAsync();
+        await client.ConnectAsync("127.0.0.1", sharer.Port, "127.0.0.1", "static");
+        await accept;
+        Assert.Equal(ScreenShareProtocol.WaitingForVideoMessage, client.CenterMessage);
+
+        // 一直没有视频包：原因显示在画面中间，状态行不带长提示
+        Assert.True(await TestWait.UntilAsync(() => client.CenterMessage == ScreenShareProtocol.NoVideoYetCenterMessage, TimeSpan.FromSeconds(5)), client.CenterMessage);
+        Assert.DoesNotContain(ScreenShareProtocol.NoVideoYetHint, client.RemoteLabel);
+        Assert.DoesNotContain("UDP", client.RemoteLabel);
+
+        // 出画面：居中提示消失
+        sharer.SendFrame(IdrFrame);
+        Assert.True(await TestWait.UntilAsync(() => viewer.Presented >= 1 && client.CenterMessage is null, TimeSpan.FromSeconds(5)), client.CenterMessage);
+    }
+
+    [Fact]
+    public async Task Client_ForeignMediaSource_ExplainedInCenterMessage()
+    {
+        // 画面从另一个地址发来（组网转发改了来源地址）：按安全规则丢弃，但画面中间说明原因而不是笼统地“没收到”
+        await using var sharer = new UdpFakeSharer(IPAddress.Parse("127.0.0.2"));
+        var viewer = new KeyFrameAwareViewer();
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer())
+        {
+            FirstFrameKeyFrameInterval = TimeSpan.FromMilliseconds(100),
+            NoVideoHintAfter = TimeSpan.FromMilliseconds(300),
+            HintsInViewport = true
+        };
+        var accept = sharer.AcceptAsync();
+        await client.ConnectAsync("127.0.0.1", sharer.Port, "127.0.0.1", "foreign");
+        await accept;
+        sharer.SendFrame(IdrFrame);
+        string expected = ScreenShareProtocol.ForeignSourceMessage("127.0.0.2", "127.0.0.1");
+        Assert.True(await TestWait.UntilAsync(() => client.CenterMessage == expected, TimeSpan.FromSeconds(5)), client.CenterMessage);
+        Assert.Equal(0, viewer.Presented);
+    }
+
+    [Fact]
     public void ShareLog_WritesTimestampedLinesToDataDirectory()
     {
         var dir = Path.Combine(Path.GetTempPath(), $"ss_log_{Guid.NewGuid():N}");
@@ -882,14 +930,16 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
     private sealed class UdpFakeSharer : IAsyncDisposable
     {
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
-        private readonly UdpClient _udp = new(new IPEndPoint(IPAddress.Loopback, 0));
+        private readonly UdpClient _udp;
         private TcpClient? _tcp;
         private IPEndPoint? _viewer;
         private uint _frameId;
         private int _plis;
 
-        public UdpFakeSharer()
+        /// <param name="udpSource">画面从哪个地址发出（缺省 127.0.0.1，与 TCP 相同）。</param>
+        public UdpFakeSharer(IPAddress? udpSource = null)
         {
+            _udp = new UdpClient(new IPEndPoint(udpSource ?? IPAddress.Loopback, 0));
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         }

@@ -170,7 +170,7 @@ public sealed partial class DeclarativePluginRenderer
 
         if (containsViewport)
         {
-            card.Child = CreateViewportSection(pluginId, menuId, section);
+            card.Child = CreateViewportSection(pluginId, menuId, section, cachedValues);
             return card;
         }
 
@@ -269,7 +269,10 @@ public sealed partial class DeclarativePluginRenderer
         return row;
     }
 
-    private Control CreateViewportSection(string pluginId, string menuId, UiSection section)
+    /// <summary>画面区域居中提示层的 Tag（测试用）。</summary>
+    internal const string ViewportMessageTag = "viewport-message";
+
+    private Control CreateViewportSection(string pluginId, string menuId, UiSection section, Dictionary<string, JsonElement>? cachedValues)
     {
         var vpGrid = new Grid { RowSpacing = 10 };
         bool hasTitle = !string.IsNullOrWhiteSpace(section.Title);
@@ -294,15 +297,61 @@ public sealed partial class DeclarativePluginRenderer
         DetachFromParent(vp);
         vp.HorizontalAlignment = HorizontalAlignment.Stretch;
         vp.VerticalAlignment = VerticalAlignment.Stretch;
+        var vpBackground = Color.FromArgb(255, 13, 13, 15);
+
+        // 居中提示（viewport_message）：深色底 + 居中文字盖住画面区域，原生画面暂时隐藏
+        var messageText = new TextBlock
+        {
+            FontSize = 14,
+            Foreground = Brush(TextBody),
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = 520,
+            LineHeight = 22
+        };
+        var messageLayer = new Border
+        {
+            Background = Brush(vpBackground),
+            Padding = new Thickness(24),
+            IsVisible = false,
+            Child = messageText,
+            Tag = ViewportMessageTag
+        };
+        var layers = new Grid();
+        layers.Children.Add(vp);
+        layers.Children.Add(messageLayer);
+
+        var viewportItem = section.Items.FirstOrDefault(i => i.Type == "viewport");
+        if (viewportItem is not null)
+        {
+            void ApplyMessage(JsonElement v)
+            {
+                string? message = v.ValueKind switch
+                {
+                    JsonValueKind.String => v.GetString(),
+                    JsonValueKind.Object when v.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String => m.GetString(),
+                    _ => null
+                };
+                bool show = !string.IsNullOrWhiteSpace(message);
+                messageText.Text = show ? message!.Trim() : string.Empty;
+                messageLayer.IsVisible = show;
+                _viewportController.SetNativeSuppressed(pluginId, menuId, show);
+            }
+            ApplyMessage(ResolveValue(viewportItem, cachedValues) ?? default);
+            if (!string.IsNullOrEmpty(viewportItem.Key)) _updaters[viewportItem.Key] = ApplyMessage;
+        }
+
         var vpBorder = new Border
         {
-            Background = Brush(Color.FromArgb(255, 13, 13, 15)),
+            Background = Brush(vpBackground),
             CornerRadius = new CornerRadius(6),
             MinHeight = 360,
             ClipToBounds = true,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
-            Child = vp
+            Child = layers
         };
         Grid.SetRow(vpBorder, hasTitle ? 1 : 0);
         vpGrid.Children.Add(vpBorder);
@@ -349,6 +398,15 @@ public sealed partial class DeclarativePluginRenderer
             {
                 // 图标按钮（设置、刷新等）与文字按钮排在同一行右侧；不带文字标签，文字只作悬停提示
                 buttons.Children.Add(CreateIconButton(pluginId, menuId, item, initial));
+            }
+            else if (item.Type == "select" && string.IsNullOrWhiteSpace(item.Label))
+            {
+                // 不带标签的下拉框（如观看页的码率）与按钮排在同一行，不单独占一行
+                var select = CreateSelect(pluginId, menuId, item, initial);
+                select.MinWidth = 110;
+                select.VerticalAlignment = VerticalAlignment.Center;
+                if (!string.IsNullOrWhiteSpace(item.Placeholder)) ToolTip.SetTip(select, item.Placeholder);
+                buttons.Children.Add(select);
             }
             else
             {

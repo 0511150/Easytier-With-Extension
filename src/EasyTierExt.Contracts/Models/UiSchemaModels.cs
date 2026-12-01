@@ -388,9 +388,16 @@ public static class UiFeatures
     /// </summary>
     public const string TileGrid = "tile_grid";
 
+    /// <summary>
+    /// <c>viewport</c> 的居中提示（主程序 2.0.12 起）：更新 viewport 控件的 value 为 <c>{ message }</c>（或字符串），
+    /// message 非空时画面区域显示深色背景与居中文字（原生画面暂时隐藏），为空时恢复显示画面。
+    /// 紧凑工具栏里不带 label 的 <c>select</c> 与按钮排在同一行。
+    /// </summary>
+    public const string ViewportMessage = "viewport_message";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
-        Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid];
+        Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage];
 }
 
 public sealed class UiSelectOption

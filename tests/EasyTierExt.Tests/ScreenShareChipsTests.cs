@@ -119,6 +119,18 @@ public class ScreenShareChipsTests
     }
 
     [Fact]
+    public void SelfTile_PreviewOnly()
+    {
+        var tile = JsonSerializer.SerializeToElement(ScreenShareUi.SelfTile("OSAKASTAR", "显示器 1", "aW1n", fetched: true));
+        Assert.Equal(ScreenShareUi.SelfTileId, tile.GetProperty("id").GetString());
+        Assert.Equal(["本机 · OSAKASTAR", "显示器 1"], tile.GetProperty("chips").EnumerateArray().Select(c => c.GetProperty("text").GetString()));
+        Assert.Equal("aW1n", tile.GetProperty("image_base64").GetString());
+        // 自己的画面不能观看 / 远控，也就没有按钮，点缩略图不触发操作
+        Assert.Empty(tile.GetProperty("actions").EnumerateArray());
+        Assert.Equal("正在获取画面", JsonSerializer.SerializeToElement(ScreenShareUi.SelfTile("", null, null, false)).GetProperty("placeholder").GetString());
+    }
+
+    [Fact]
     public void MonitorThumbnailSize_KeepsScreenAspect()
     {
         Assert.Equal((384, 240), ScreenShareUi.MonitorThumbnailSize(1920, 1200));
