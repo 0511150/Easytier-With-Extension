@@ -88,6 +88,9 @@
 
           <!-- 一行临时通知：浮在状态胶囊右侧的空白区域（* 列）上，宽度由该列决定，出现 / 消失都不改变顶栏与页面布局 -->
           <c:TopBarNotification x:Name="TopNotification" Grid.Column="3" Margin="12,0,16,0" />
+          <!-- 对端请求等全局浮层从通知的位置向下弹出（MainWindow.GlobalOverlay.cs） -->
+          <Border x:Name="NotificationAnchor" Grid.Column="3" Margin="12,7,0,0" Width="1" Height="1"
+                  HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" />
         </Grid>
       </Border>
 

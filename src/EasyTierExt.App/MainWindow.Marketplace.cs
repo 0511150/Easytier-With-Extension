@@ -1123,6 +1123,15 @@ public sealed partial class MainWindow
 
     #region Registry Loading
 
+    private DateTime _registryLoadedAt = DateTime.MinValue;
+
+    /// <summary>打开插件中心时自动检查插件源与更新（刚检查过 10 秒内不重复）。</summary>
+    private void RefreshMarketplaceOnOpen()
+    {
+        if (_registryLoading || DateTime.UtcNow - _registryLoadedAt < TimeSpan.FromSeconds(10)) return;
+        _ = LoadMarketplaceRegistryAsync();
+    }
+
     private async Task LoadMarketplaceRegistryAsync()
     {
         if (_registryLoading) return;
@@ -1155,6 +1164,7 @@ public sealed partial class MainWindow
         {
             _registryLoaded = true;
             _registryLoading = false;
+            _registryLoadedAt = DateTime.UtcNow;
         }
 
         Dispatcher.UIThread.Post(() =>

@@ -41,16 +41,16 @@ public sealed class TopBarNotification : Border
         IsVisible = false;
         Opacity = 0;
         RenderTransform = HiddenOffset;
-        Height = 30;
-        MaxWidth = 520;
+        Height = 32;
+        MaxWidth = 560;
         HorizontalAlignment = HorizontalAlignment.Left;
         VerticalAlignment = VerticalAlignment.Center;
         Padding = new Thickness(12, 0, 14, 0);
-        CornerRadius = new CornerRadius(15);
-        Background = new SolidColorBrush(Color.Parse("#2A2A31"));
-        BorderBrush = new SolidColorBrush(Color.Parse("#3A3A44"));
-        BorderThickness = new Thickness(1);
-        BoxShadow = BoxShadows.Parse("0 4 14 0 #73000000");
+        CornerRadius = new CornerRadius(16);
+        // 比顶栏亮一档的底色 + 按级别着色的边框，一眼能看到
+        Background = new SolidColorBrush(Color.Parse("#30303A"));
+        BorderThickness = new Thickness(1.5);
+        BoxShadow = BoxShadows.Parse("0 6 18 0 #99000000");
         Cursor = new Cursor(StandardCursorType.Hand);
         Transitions =
         [
@@ -61,8 +61,9 @@ public sealed class TopBarNotification : Border
         _dot = new Ellipse { Width = 8, Height = 8, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
         _text = new TextBlock
         {
-            FontSize = 12.5,
-            Foreground = new SolidColorBrush(Color.Parse("#E5E7EB")),
+            FontSize = 13,
+            FontWeight = FontWeight.Medium,
+            Foreground = new SolidColorBrush(Color.Parse("#F9FAFB")),
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.NoWrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -175,6 +176,6 @@ public sealed class TopBarNotification : Border
     {
         var color = SeverityColor(severity);
         _dot.Fill = new SolidColorBrush(color);
-        BorderBrush = new SolidColorBrush(severity == UiNotifySeverities.Info ? Color.Parse("#3A3A44") : Color.FromArgb(0x66, color.R, color.G, color.B));
+        BorderBrush = new SolidColorBrush(Color.FromArgb(0xCC, color.R, color.G, color.B));
     }
 }

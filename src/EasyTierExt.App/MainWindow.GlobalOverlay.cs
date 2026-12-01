@@ -9,7 +9,7 @@ namespace EasyTierExt.App;
 
 /// <summary>
 /// 全局浮层（<see cref="UiSection.Global"/>）：插件页面里标记为 global 的浮层分组（如对端请求连接的同意 / 拒绝），
-/// 用户不在该插件页面时也弹出在当前页面中央，不跳转、不推动页面内容；在该插件页面时由页面自己的浮层显示，这里跳过。
+/// 用户不在该插件页面时也弹出（位置与顶栏通知相同，从顶栏向下展开），不跳转、不推动页面内容；在该插件页面时由页面自己的浮层显示，这里跳过。
 /// 多个插件同时有全局浮层时竖排在同一弹层里。点浮层外不关闭，只能用分组内按钮处理（插件随后不再提交该分组即消失）。
 /// </summary>
 public sealed partial class MainWindow
@@ -80,14 +80,14 @@ public sealed partial class MainWindow
     private void EnsureGlobalPopup()
     {
         if (_globalPopup is not null) return;
-        _globalStack = new StackPanel { Spacing = 12 };
+        _globalStack = new StackPanel { Spacing = 10 };
         _globalPopup = new Popup
         {
             // 画在主窗口内（不是独立的置顶小窗口），不会盖住其他程序
             ShouldUseOverlayLayer = true,
             Child = new Border
             {
-                Padding = new Thickness(12, 4, 12, 20),
+                Padding = new Thickness(0, 0, 12, 12),
                 Child = new ScrollViewer
                 {
                     VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -96,8 +96,11 @@ public sealed partial class MainWindow
                 }
             },
             IsLightDismissEnabled = false,
-            Placement = PlacementMode.Center,
-            PlacementTarget = ContentHost
+            // 与顶栏通知同一个位置：像手机通知一样从顶栏向下展开
+            Placement = PlacementMode.AnchorAndGravity,
+            PlacementAnchor = Avalonia.Controls.Primitives.PopupPositioning.PopupAnchor.TopLeft,
+            PlacementGravity = Avalonia.Controls.Primitives.PopupPositioning.PopupGravity.BottomRight,
+            PlacementTarget = NotificationAnchor
         };
         RootGrid.Children.Add(_globalPopup);
     }

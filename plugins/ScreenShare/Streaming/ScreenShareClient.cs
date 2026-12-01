@@ -269,6 +269,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
                 ?? throw new ScreenShareConnectException("对方没有响应握手，请稍后重试。");
             welcome = ParseWelcome(welcomeLine);
             welcomeCodec = ResolveCodec(welcome.Codec, decodable);
+            ShareLog.Write($"观看 {displayLabel}：TCP {targetVirtualIp}:{port}（对端 {sharerAddress}），本机 UDP {localBindIp}:{localUdpPort}，" +
+                           $"可解码 [{string.Join(",", decodable.Select(VideoCodecs.WireName))}]，对方 {VideoCodecs.WireName(welcomeCodec)} {welcome.Width}x{welcome.Height}@{welcome.Fps}");
         }
         catch (Exception ex)
         {
@@ -528,6 +530,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
         if (udp is null) return;
 
         uint currentFrameId = 0;
+        bool loggedForeign = false;
         VideoCodec frameCodec = VideoCodec.Hevc;
         int expectedSlices = 0;
         byte[]?[]? slices = null;
@@ -539,7 +542,15 @@ public sealed class ScreenShareClient : IAsyncDisposable
             try
             {
                 var res = await udp.ReceiveAsync(ct);
-                if (!IsFromSharer(res.RemoteEndPoint, sharerAddress)) continue;
+                if (!IsFromSharer(res.RemoteEndPoint, sharerAddress))
+                {
+                    if (!loggedForeign)
+                    {
+                        loggedForeign = true;
+                        ShareLog.Write($"忽略来自 {res.RemoteEndPoint} 的媒体包（只接受对端 {sharerAddress}）");
+                    }
+                    continue;
+                }
                 var buf = res.Buffer;
                 if (buf.Length < 15 || buf[0] != 0x45 || buf[1] != 0x54) continue;
 
@@ -553,7 +564,10 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
                 // 视频包：0x03 H.265 / 0x04 H.264；本机不能硬解的格式与其他类型忽略
                 if (!VideoCodecs.TryFromPacketType(buf[2], out var packetCodec) || buf.Length <= 19) continue;
-                Volatile.Write(ref _lastVideoPacketTicks, Stopwatch.GetTimestamp());
+                if (Interlocked.Exchange(ref _lastVideoPacketTicks, Stopwatch.GetTimestamp()) == 0)
+                {
+                    ShareLog.Write($"收到第一个视频包：{VideoCodecs.WireName(packetCodec)} 来自 {res.RemoteEndPoint}");
+                }
                 if (!_decodable.Contains(packetCodec)) continue;
 
                 uint frameId = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(3, 4));
@@ -685,6 +699,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
                 _framesWaitingForKeyFrame = 0;
                 if (_decoder is null)
                 {
+                    ShareLog.Write($"创建 {VideoCodecs.WireName(_streamCodec)} 解码器失败 {_streamWidth}x{_streamHeight}：{unsupported ?? "解码器不可用"}");
                     if (unsupported is not null)
                     {
                         // 显卡不支持这路码流（如分辨率超出硬解上限）：重建也没用，直接断开并说明原因
@@ -737,6 +752,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
                         if (_framesSinceCreate >= FramesToConfirmDecoder) _decoderFailures = 0;
                         if (!_decoding || _waitingForKeyFrame)
                         {
+                            if (!_decoding) ShareLog.Write($"开始出画面：{VideoCodecs.DecoderDescriptionOf(codec, _decoder.IsSoftware)}");
                             _decoding = true;
                             _waitingForKeyFrame = false;
                             labelChanged = true;
@@ -918,6 +934,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
             if (session != _session || _sessionEnded) return;
             _sessionEnded = true;
         }
+        ShareLog.Write($"观看断开：{reason}");
         await DisconnectCoreAsync();
         Disconnected?.Invoke(reason);
     }

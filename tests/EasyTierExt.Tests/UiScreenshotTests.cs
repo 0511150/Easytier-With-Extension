@@ -172,6 +172,31 @@ public class UiScreenshotTests
         main.NavigateTo("core:quick");
         for (int i = 0; i < 6; i++) { Dispatcher.UIThread.RunJobs(); main.UpdateLayout(); }
         main.CaptureRenderedFrame()?.Save(Path.Combine(dir, "main-network-config.png"));
+
+        // 顶栏通知与对端请求（全局浮层）在同一位置
+        main.ShowNotification("已保存配置", "success", 30000);
+        for (int i = 0; i < 6; i++) { Dispatcher.UIThread.RunJobs(); main.UpdateLayout(); }
+        System.Threading.Thread.Sleep(300);
+        for (int i = 0; i < 6; i++) { Dispatcher.UIThread.RunJobs(); Avalonia.Headless.AvaloniaHeadlessPlatform.ForceRenderTimerTick(); }
+        main.CaptureRenderedFrame()?.Save(Path.Combine(dir, "main-notification.png"));
+        main.OnPluginSchemaUpdated("demo", "main", new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "req", Title = "测速请求", Overlay = string.Empty, Global = true,
+                    Items =
+                    [
+                        new UiItem { Key = "req_text", Type = "status", Value = J("GAMING（10.10.10.10）请求与你测速：上传 15 秒 + 下载 15 秒 · 15 秒后自动拒绝") },
+                        new UiItem { Key = "req_ok", Type = "button", Label = "同意", Style = "success" },
+                        new UiItem { Key = "req_no", Type = "button", Label = "拒绝", Danger = true }
+                    ]
+                }
+            ]
+        });
+        for (int i = 0; i < 6; i++) { Dispatcher.UIThread.RunJobs(); main.UpdateLayout(); }
+        main.CaptureRenderedFrame()?.Save(Path.Combine(dir, "main-request-overlay.png"));
         main.Close();
         try { Directory.Delete(data, true); } catch { }
     }

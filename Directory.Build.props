@@ -3,7 +3,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
-    <Version Condition="'$(Version)' == ''">2.0.10</Version>
+    <Version Condition="'$(Version)' == ''">2.0.11</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- 并行构建时用不同的 EtBuildTag（-p:EtBuildTag=xxx）隔离 obj/bin，互不干扰 -->
     <EtBuildTag Condition="'$(EtBuildTag)' == ''">main</EtBuildTag>

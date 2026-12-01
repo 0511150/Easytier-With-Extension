@@ -187,20 +187,46 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     /// 媒体 UDP 发往哪里：通常是 TCP 来源地址。TCP 经组网代理（KCP / QUIC 代理）转发时来源可能是本机自己的地址，
     /// 画面会发回本机、观众一直黑屏：此时改用观众在 hello 里报的地址（须是有效的单播地址）。来源是外部地址时不采用观众报的地址。
     /// </summary>
-    public static IPAddress ResolveViewerMediaAddress(IPAddress tcpRemote, string? reportedHost, Func<IPAddress, bool> isLocal)
+    public static IPAddress ResolveViewerMediaAddress(IPAddress tcpRemote, string? reportedHost, Func<IPAddress, bool> isLocal,
+        Func<IPAddress, bool>? isOnLocalSubnet = null)
     {
         var remote = NormalizeAddress(tcpRemote);
-        if (!isLocal(remote)) return remote;
-        if (IPAddress.TryParse(reportedHost, out var reported))
+        if (!IPAddress.TryParse(reportedHost, out var reported)) return remote;
+        reported = NormalizeAddress(reported);
+        if (reported.Equals(remote) || IPAddress.IsLoopback(reported) || reported.Equals(IPAddress.Any) || reported.Equals(IPAddress.IPv6Any) ||
+            reported.Equals(IPAddress.Broadcast) || IsMulticast(reported) || isLocal(reported))
         {
-            reported = NormalizeAddress(reported);
-            if (!IPAddress.IsLoopback(reported) && !reported.Equals(IPAddress.Any) && !reported.Equals(IPAddress.IPv6Any) &&
-                !reported.Equals(IPAddress.Broadcast) && !IsMulticast(reported))
+            return remote;
+        }
+        // 来源是本机地址（代理转发），或观众报的地址在本机所在的网段里（组网虚拟网段）：按观众报的地址发送。
+        // 其他情况照旧按来源发送，观众不能把画面引到本机网络以外的第三方
+        return isLocal(remote) || (isOnLocalSubnet?.Invoke(reported) ?? false) ? reported : remote;
+    }
+
+    /// <summary>地址是否落在本机某块网卡的 IPv4 网段内（如组网的 10.10.10.0/24）。</summary>
+    public static bool IsOnLocalSubnet(IPAddress ip)
+    {
+        ip = NormalizeAddress(ip);
+        if (ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return false;
+        try
+        {
+            byte[] target = ip.GetAddressBytes();
+            foreach (var addr in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+                         .SelectMany(n => n.GetIPProperties().UnicastAddresses))
             {
-                return reported;
+                if (addr.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork || IPAddress.IsLoopback(addr.Address)) continue;
+                byte[] mask = addr.IPv4Mask.GetAddressBytes();
+                byte[] own = addr.Address.GetAddressBytes();
+                if (mask.All(b => b == 0)) continue;
+                bool same = true;
+                for (int i = 0; i < 4 && same; i++) same = (own[i] & mask[i]) == (target[i] & mask[i]);
+                if (same) return true;
             }
         }
-        return remote;
+        catch
+        {
+        }
+        return false;
     }
 
     private static bool IsMulticast(IPAddress ip) =>
@@ -630,7 +656,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             int viewerUdpPort = hello.UdpPort > 0 ? hello.UdpPort : MediaUdpPort;
             var decoders = VideoCodecs.ParseWireList(hello.Decoders);
             string viewerName = string.IsNullOrWhiteSpace(hello.ViewerName) ? remoteIp.ToString() : hello.ViewerName.Trim();
-            var mediaIp = ResolveViewerMediaAddress(remoteIp, hello.UdpHost, IsLocalAddress);
+            var mediaIp = ResolveViewerMediaAddress(remoteIp, hello.UdpHost, IsLocalAddress, IsOnLocalSubnet);
             var session = new ViewerSession(sessionId, generation, tcp, writer, new IPEndPoint(mediaIp, viewerUdpPort), viewerName, decoders);
 
             // 选择整场格式：新观众与在场观众、共享端没有共同格式时拒绝新观众；格式变了就重建编码器并通知在场观众
@@ -654,6 +680,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 welcomeCodec = _sessionCodec;
                 welcomeNote = _codecNote;
             }
+            ShareLog.Write($"观众接入：{viewerName} TCP 来源 {remoteIp} 报告地址 {hello.UdpHost ?? "-"} → 画面发往 {mediaIp}:{viewerUdpPort}，" +
+                           $"解码 [{string.Join(",", decoders.Select(VideoCodecs.WireName))}] → {(reject is null ? VideoCodecs.WireName(welcomeCodec) : "拒绝：" + reject)}");
             if (reject is not null)
             {
                 await writer.WriteLineAsync(JsonSerializer.Serialize(new ControlMsg { Type = ScreenShareProtocol.Types.Error, Message = reject }));
@@ -1176,8 +1204,29 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         }
     }
 
+    private long _statFrames;
+    private long _statBytes;
+    private long _statSendErrors;
+    private long _statSince = Environment.TickCount64;
+
+    /// <summary>诊断日志：有观众时每 10 秒记一次发出的帧数、字节数与发送失败次数。</summary>
+    private void LogSendStats(int bytes, VideoCodec codec)
+    {
+        Interlocked.Increment(ref _statFrames);
+        Interlocked.Add(ref _statBytes, bytes);
+        long now = Environment.TickCount64;
+        long since = Interlocked.Read(ref _statSince);
+        if (now - since < 10_000 || Interlocked.CompareExchange(ref _statSince, now, since) != since) return;
+        long frames = Interlocked.Exchange(ref _statFrames, 0);
+        long total = Interlocked.Exchange(ref _statBytes, 0);
+        long errors = Interlocked.Exchange(ref _statSendErrors, 0);
+        string targets = string.Join(", ", _viewers.Values.Select(v => v.UdpEndPoint.ToString()));
+        ShareLog.Write($"已发送 {frames} 帧 {total / 1024} KB（{VideoCodecs.WireName(codec)}，{(now - since) / 1000} 秒）→ {targets}；发送失败 {errors} 次");
+    }
+
     private void FanoutVideoFrame(byte[] annexB, long ptsUs, VideoCodec codec)
     {
+        LogSendStats(annexB.Length, codec);
         uint frameId = Interlocked.Increment(ref _frameCounter);
         int sliceCount = (annexB.Length + MaxSlicePayload - 1) / MaxSlicePayload;
         if (sliceCount <= 0) return;
@@ -1200,7 +1249,14 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             int totalLen = 19 + len;
             foreach (var v in _viewers.Values)
             {
-                try { _udpSender.Send(packet, totalLen, v.UdpEndPoint); } catch { }
+                try
+                {
+                    _udpSender.Send(packet, totalLen, v.UdpEndPoint);
+                }
+                catch (Exception ex)
+                {
+                    if (Interlocked.Increment(ref _statSendErrors) == 1) ShareLog.Write($"媒体 UDP 发送失败 → {v.UdpEndPoint}：{ex.Message}");
+                }
             }
         }
     }
