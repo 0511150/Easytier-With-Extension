@@ -55,6 +55,8 @@ public static class ScreenShareProtocol
 
     /// <summary>观看中迟迟收不全关键帧（丢包严重）时状态栏的提示（不断开，收到关键帧后恢复）。</summary>
     public const string WaitingForKeyFrameHint = "网络丢包较多，正在等待关键帧";
+    /// <summary>连上后一直没收到任何视频包时的状态提示。</summary>
+    public const string NoVideoYetHint = "还没收到对方的画面：对方屏幕可能已锁定、关闭或休眠，或网络拦截了 UDP";
 
     /// <summary>远端关闭连接（停止共享、退出或网络中断）时的提示。</summary>
     public const string RemoteClosedMessage = "与对方的连接已断开（对方可能已停止共享）。";
@@ -119,6 +121,11 @@ internal sealed class ControlMsg
     [JsonPropertyName("type")] public string Type { get; set; } = string.Empty;
     [JsonPropertyName("viewer_name")] public string? ViewerName { get; set; }
     [JsonPropertyName("udp_port")] public int UdpPort { get; set; }
+    /// <summary>
+    /// hello：观众接收媒体 UDP 的地址（其虚拟 IP，2.0.6 起）。TCP 经组网代理（KCP / QUIC 代理）转发时共享端看到的来源可能是本机地址，
+    /// 此时改发到这个地址；来源是外部地址时仍按来源发送（不让观众把画面引到第三方）。
+    /// </summary>
+    [JsonPropertyName("udp_host")] public string? UdpHost { get; set; }
     [JsonPropertyName("session_id")] public string? SessionId { get; set; }
     [JsonPropertyName("width")] public int Width { get; set; }
     [JsonPropertyName("height")] public int Height { get; set; }

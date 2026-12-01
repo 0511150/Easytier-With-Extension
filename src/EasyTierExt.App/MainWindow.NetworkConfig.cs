@@ -31,7 +31,18 @@ public sealed partial class MainWindow
         var cardStack = (StackPanel)card.Child!;
 
         var displayBox = new TextBox { Text = profile.DisplayName, MinWidth = 320 };
-        var peerBox = new TextBox { MinWidth = 320, MaxWidth = 520, Watermark = "tcp://host:11010，多个用逗号分隔" };
+        // Peer：协议单独选，地址只写主机；不写端口用默认端口（wss 同时连 443）
+        var peerBox = new TextBox { MinWidth = 236, MaxWidth = 436, Watermark = "主机，多个用逗号分隔；不写端口用默认端口" };
+        var peerProtocolCombo = new ComboBox { MinWidth = 100, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var (scheme, label) in PeerAddresses.Choices)
+        {
+            peerProtocolCombo.Items.Add(new ComboBoxItem { Content = label, Tag = scheme });
+        }
+        ToolTip.SetTip(peerProtocolCombo, "连接 Peer 用的协议；地址里写了 协议:// 的条目按它自己的协议");
+        var peerPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        peerPanel.Children.Add(peerProtocolCombo);
+        peerPanel.Children.Add(peerBox);
+        string PeerScheme() => (peerProtocolCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? PeerAddresses.Tcp;
         var nameBox = new TextBox { MinWidth = 320 };
         var secretBox = new TextBox { MinWidth = 320 };
         var hostBox = new TextBox { MinWidth = 320, Watermark = Environment.MachineName };
@@ -58,7 +69,7 @@ public sealed partial class MainWindow
         ToolTip.SetTip(compatSwitch, "为子网代理和 KCP 代理开启用户网络栈，并绑定物理网卡");
 
         cardStack.Children.Add(OptionRow("配置名称", displayBox));
-        cardStack.Children.Add(OptionRow("Peer 地址", peerBox));
+        cardStack.Children.Add(OptionRow("Peer 地址", peerPanel));
         cardStack.Children.Add(OptionRow("网络名称", nameBox));
         cardStack.Children.Add(OptionRow("网络密钥", secretBox));
         cardStack.Children.Add(OptionRow("节点名", hostBox));
@@ -90,7 +101,8 @@ public sealed partial class MainWindow
 
         NetworkFormValues ReadForm() => new()
         {
-            Peers = (peerBox.Text ?? string.Empty).Split([',', '，'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            Peers = PeerAddresses.Expand(PeerScheme(),
+                (peerBox.Text ?? string.Empty).Split([',', '，'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)),
             NetworkName = (nameBox.Text ?? string.Empty).Trim(),
             NetworkSecret = (secretBox.Text ?? string.Empty).Trim(),
             Hostname = (hostBox.Text ?? string.Empty).Trim(),
@@ -117,7 +129,9 @@ public sealed partial class MainWindow
             writingForm = true;
             try
             {
-                peerBox.Text = string.Join(", ", v.Peers);
+                var (peerScheme, peerEntries) = PeerAddresses.Compact(v.Peers);
+                peerProtocolCombo.SelectedIndex = Math.Max(0, PeerAddresses.Choices.ToList().FindIndex(c => c.Scheme == peerScheme));
+                peerBox.Text = string.Join(", ", peerEntries);
                 nameBox.Text = v.NetworkName;
                 secretBox.Text = v.NetworkSecret;
                 hostBox.Text = v.Hostname;
@@ -199,6 +213,7 @@ public sealed partial class MainWindow
         }
         ipModeCombo.SelectionChanged += (_, _) => OnFormChanged();
         protocolCombo.SelectionChanged += (_, _) => OnFormChanged();
+        peerProtocolCombo.SelectionChanged += (_, _) => OnFormChanged();
         compatSwitch.IsCheckedChanged += (_, _) => OnFormChanged();
         tomlBox.TextChanged += (_, _) => OnTomlChanged();
 

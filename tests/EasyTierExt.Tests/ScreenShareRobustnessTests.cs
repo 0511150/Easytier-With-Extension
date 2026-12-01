@@ -274,6 +274,57 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task Client_NoVideoYet_RequestsKeyFrames_HintsInLabel_AndClearsOnFirstFrame()
+    {
+        await using var sharer = new UdpFakeSharer();
+        var viewer = new KeyFrameAwareViewer();
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer())
+        {
+            FirstFrameKeyFrameInterval = TimeSpan.FromMilliseconds(100),
+            NoVideoHintAfter = TimeSpan.FromMilliseconds(400)
+        };
+        var accept = sharer.AcceptAsync();
+        await client.ConnectAsync("127.0.0.1", sharer.Port, "127.0.0.1", "static");
+        await accept;
+        // 观众在 hello 里报自己的组网地址（TCP 经代理转发时共享端据此发送画面）
+        Assert.Equal("127.0.0.1", sharer.HelloUdpHost);
+
+        // 共享端画面静止、一个视频包都没发：观众反复请求关键帧，并在状态行说明
+        Assert.True(await TestWait.UntilAsync(() => sharer.PliCount >= 3, TimeSpan.FromSeconds(5)), $"PLI {sharer.PliCount}");
+        Assert.True(await TestWait.UntilAsync(() => client.RemoteLabel.Contains(ScreenShareProtocol.NoVideoYetHint), TimeSpan.FromSeconds(5)), client.RemoteLabel);
+        Assert.True(client.IsConnected);
+
+        // 第一帧出现：提示消失，不再请求关键帧
+        sharer.SendFrame(IdrFrame);
+        Assert.True(await TestWait.UntilAsync(() => viewer.Presented >= 1 && !client.RemoteLabel.Contains(ScreenShareProtocol.NoVideoYetHint), TimeSpan.FromSeconds(5)), client.RemoteLabel);
+        await Task.Delay(300);
+        int plis = sharer.PliCount;
+        await Task.Delay(500);
+        Assert.Equal(plis, sharer.PliCount);
+    }
+
+    [Fact]
+    public void Server_MediaAddress_FollowsViewerReportOnlyWhenTcpLooksLocal()
+    {
+        var viewerIp = IPAddress.Parse("10.10.10.100");
+        var self = IPAddress.Parse("10.10.10.10");
+        bool IsLocal(IPAddress ip) => ip.Equals(self) || IPAddress.IsLoopback(ip);
+
+        // 正常：按 TCP 来源发送，不理会观众报的地址（不能把画面引到第三方）
+        Assert.Equal(viewerIp, ScreenShareServer.ResolveViewerMediaAddress(viewerIp, "8.8.8.8", IsLocal));
+        // TCP 经代理转发、来源是本机地址：改发到观众报的地址
+        Assert.Equal(viewerIp, ScreenShareServer.ResolveViewerMediaAddress(self, "10.10.10.100", IsLocal));
+        Assert.Equal(viewerIp, ScreenShareServer.ResolveViewerMediaAddress(IPAddress.Parse("::ffff:10.10.10.10"), "10.10.10.100", IsLocal));
+        // 观众没报或报了无效地址：照旧
+        Assert.Equal(self, ScreenShareServer.ResolveViewerMediaAddress(self, null, IsLocal));
+        foreach (var bad in new[] { "127.0.0.1", "0.0.0.0", "255.255.255.255", "224.0.0.1", "not-an-ip" })
+        {
+            Assert.Equal(self, ScreenShareServer.ResolveViewerMediaAddress(self, bad, IsLocal));
+        }
+        Assert.True(ScreenShareServer.IsLocalAddress(IPAddress.Loopback));
+    }
+
+    [Fact]
     public async Task Client_DecoderGetsKeyFramesButNeverOutputs_StillRebuildsThenDisconnects()
     {
         await using var sharer = new UdpFakeSharer();
@@ -822,6 +873,9 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
 
         public int PliCount => Volatile.Read(ref _plis);
 
+        /// <summary>观众在 hello 里报的媒体地址（udp_host）。</summary>
+        public string? HelloUdpHost { get; private set; }
+
         public async Task AcceptAsync(int width = 1280, int height = 720)
         {
             _tcp = await _listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(10));
@@ -831,6 +885,7 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
             using (var hello = JsonDocument.Parse((await reader.ReadLineAsync())!))
             {
                 _viewer = new IPEndPoint(IPAddress.Loopback, hello.RootElement.GetProperty("udp_port").GetInt32());
+                HelloUdpHost = hello.RootElement.TryGetProperty("udp_host", out var h) ? h.GetString() : null;
             }
             await writer.WriteLineAsync(JsonSerializer.Serialize(new { type = "welcome", session_id = "x", width, height, fps = 30, codec = "hevc", proto = 2, bitrate_mbps = 8 }));
             _ = Task.Run(async () =>

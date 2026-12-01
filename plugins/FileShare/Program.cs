@@ -877,7 +877,6 @@ internal static class Program
 
     private static Dictionary<string, object?> BuildModernValues()
     {
-        int networks = _networks.Count(n => n.Running);
         // 分享和接收合在一个列表里，按分享时间从新到旧
         var files = new List<(long SharedMs, Dictionary<string, object?> Row)>();
         int pending = 0;
@@ -933,10 +932,6 @@ internal static class Program
 
         return new Dictionary<string, object?>
         {
-            ["net_status"] = networks > 0
-                ? new { text = $"在线网络：{networks}", severity = "success", icon = UiIconNames.CheckCircle }
-                : new { text = "暂无在线网络", severity = "warning", icon = UiIconNames.Warning },
-            ["device_name"] = LocalName(),
             ["notice"] = notice,
             ["files"] = files.OrderByDescending(f => f.SharedMs).Select(f => f.Row).ToList(),
             [UiVisibility.Key("drop")] = !_canToggleDrop || _dropOpen,
@@ -955,7 +950,7 @@ internal static class Program
             SharedFile? editing = _editingShareId is { } eid ? _store.Get(eid) : null;
             return FileShareUi.BuildPage(new FileSharePageModel(
                 _settings.NewAllDevices, _settings.NewDeviceIds, DeviceOptions(), _showSettings, _pendingPaths.Count,
-                editing?.Name, _editAll, _editIds, _canOpenPath, _settings.DownloadDirectory, _canToggleDrop, _dropOpen, _dropOverlay));
+                editing?.Name, _editAll, _editIds, _canOpenPath, _settings.DownloadDirectory, _canToggleDrop, _dropOpen, _dropOverlay, LegacyNotice: _notices?.Enabled != true));
         }
         return BuildLegacySchema();
     }

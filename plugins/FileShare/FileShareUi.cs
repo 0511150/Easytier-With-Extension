@@ -42,7 +42,8 @@ public sealed record FileSharePageModel(
     string DownloadDirectory,
     bool CanToggleDrop = false,
     bool DropOpen = false,
-    bool DropOverlay = false);
+    bool DropOverlay = false,
+    bool LegacyNotice = false);
 
 /// <summary>
 /// 文件分享页面的新布局（主程序声明 section_header / file_list / drop_zone / path_bar 界面能力与 pick_files / pick_folder 时启用）：
@@ -83,22 +84,18 @@ public static class FileShareUi
 
     public static UiPageSchema BuildPage(FileSharePageModel m)
     {
-        var sections = new List<UiSection>
+        // 页面名称与在线网络数主程序顶栏已经显示，这里不再重复一行标题；
+        // 只有主程序不支持顶栏通知时保留一行提示（显示添加 / 下载结果）
+        var sections = new List<UiSection>();
+        if (m.LegacyNotice)
         {
-            new()
+            sections.Add(new UiSection
             {
                 Id = "header",
-                Title = "文件分享",
-                Icon = UiIconNames.Folder,
-                Layout = "header",
-                Items =
-                [
-                    new UiItem { Key = "net_status", Type = "status", Icon = UiIconNames.CheckCircle, Severity = "success", Value = J("在线网络：0") },
-                    new UiItem { Key = "device_name", Type = "status", Column = "right", Value = J(string.Empty) },
-                    new UiItem { Key = "notice", Type = "alert", Severity = "info", Value = J(new { message = string.Empty, visible = false }) }
-                ]
-            }
-        };
+                Compact = true,
+                Items = [new UiItem { Key = "notice", Type = "alert", Severity = "info", Value = J(new { message = string.Empty, visible = false }) }]
+            });
+        }
 
         if (m.ShowSettings)
         {

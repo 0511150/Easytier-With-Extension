@@ -14,6 +14,20 @@ public sealed partial class MainWindow
 {
     private readonly Dictionary<string, PluginPageWindow> _pluginWindows = new(StringComparer.Ordinal);
 
+    /// <summary>Windows：去掉系统标题栏，顶栏与侧栏标题区可拖动，窗口按钮放在顶栏最右侧。</summary>
+    private void InitializeWindowChrome()
+    {
+        if (!Controls.WindowChrome.Enabled) return;
+        Controls.WindowChrome.Apply(this, RootGrid);
+        Controls.WindowChrome.MakeDragRegion(this, TopBar);
+        Controls.WindowChrome.MakeDragRegion(this, SidebarHeader);
+        var caption = Controls.WindowChrome.CreateCaptionButtons(this);
+        Grid.SetColumn(caption, 4);
+        TopBarGrid.Children.Add(caption);
+        // 通知不盖住窗口按钮
+        TopNotification.Margin = new Avalonia.Thickness(12, 0, 8, 0);
+    }
+
     /// <summary>已分离的插件页面窗口（测试用）。</summary>
     internal IReadOnlyDictionary<string, PluginPageWindow> PluginWindows => _pluginWindows;
 

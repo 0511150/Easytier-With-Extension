@@ -66,10 +66,14 @@ public sealed class PluginPageWindow : Window
             Margin = new Thickness(20, 0, 12, 0)
         };
         Notification = new TopBarNotification { Margin = new Thickness(12, 0, 16, 0) };
-        var barGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        var barGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
         Grid.SetColumn(Notification, 1);
         barGrid.Children.Add(_titleText);
         barGrid.Children.Add(Notification);
+        // Windows：顶栏兼作标题栏，窗口按钮在最右侧（与主窗口一致）
+        var caption = WindowChrome.CreateCaptionButtons(this);
+        Grid.SetColumn(caption, 2);
+        barGrid.Children.Add(caption);
         var bar = new Border
         {
             Height = 46,
@@ -85,6 +89,8 @@ public sealed class PluginPageWindow : Window
         root.Children.Add(bar);
         root.Children.Add(_contentHost);
         Content = root;
+        WindowChrome.Apply(this, root);
+        WindowChrome.MakeDragRegion(this, bar);
 
         // 换到缩放比例不同的屏幕：画面槽位按新的物理像素重新定位
         ScalingChanged += (_, _) => _viewport.RefreshSlot(PluginId, MenuId);

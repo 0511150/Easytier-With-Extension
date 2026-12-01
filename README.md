@@ -50,7 +50,7 @@
 - **合并 Peer 节点列表**：在同一页面集中展示在线 Peer 节点（包含高亮置顶的本机 `LOCAL` 节点与虚拟 IP；无虚拟 IP 的服务器自动隐藏），支持按所属网络筛选和手动刷新。
 
 ### 2. 网络配置
-- **普通设置**：依次为配置名称、Peer 地址（多个用逗号分隔，留空即独立建网）、网络名称、网络密钥、节点名、地址（`DHCP 自动获取` / `静态 IPv4`）、协议（`Default` / `KCP` / `QUIC`）、联机兼容（默认开启：为子网代理和 KCP 代理开启用户网络栈，并绑定物理网卡）。
+- **普通设置**：依次为配置名称、Peer 地址（左侧选协议 TCP / UDP / QUIC / WS / WSS / FakeTCP，右侧只写主机，多个用逗号分隔，留空即独立建网；不写端口用默认端口：TCP / UDP 11010、WS 11011、WSS / QUIC 11012、FakeTCP 11013，WSS 同时连接 443）、网络名称、网络密钥、节点名、地址（`DHCP 自动获取` / `静态 IPv4`）、协议（`Default` / `KCP` / `QUIC`，新建网络默认 QUIC）、联机兼容（默认开启：为子网代理和 KCP 代理开启用户网络栈，并绑定物理网卡）。
 - **客户端全局设置**：
   - 提供**开机自启动**开关，与系统托盘右键菜单双向同步（`--autostart` 静默启动并驻留托盘，后台自动连接已开启“随软件自动启动”的网络）。Windows 通过任务计划程序（`EasyTierWithExtension_AutoStart`，`HighestAvailable` 权限）免 UAC 启动；Linux 写入 XDG autostart（`~/.config/autostart/easytier-with-extension.desktop`）；macOS 使用用户级 LaunchAgent。
   - 内置 **GitHub 在线更新**（`0511150/Easytier_Extension_v2`）：启动时后台检查最新 GitHub Release，按当前平台选择更新包（Windows / macOS 为 `.zip`，Linux 为 `.tar.gz`），支持一键下载更新（自动复用 GitHub 下载加速前缀并校验 `SHA256`）、覆盖替换并重启客户端（运行中的网络不断线）。入口在左上角 “with Extension · vX.Y.Z”（2.0.8 起）：点版本号检查更新，有新版本时右侧出现 “Update”，点它下载并重启，进度显示在该处；不弹窗。

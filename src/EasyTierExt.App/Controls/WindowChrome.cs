@@ -1,0 +1,132 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Shapes;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Platform;
+using Path = Avalonia.Controls.Shapes.Path;
+
+namespace EasyTierExt.App.Controls;
+
+/// <summary>
+/// Windows 上去掉系统标题栏：页面顶栏兼作标题栏（可拖动、双击最大化），最小化 / 最大化 / 关闭按钮画在顶栏最右侧。
+/// macOS / Linux 保留系统标题栏（红绿灯与窗口管理器的标题栏由系统处理）。
+/// </summary>
+internal static class WindowChrome
+{
+    /// <summary>顶栏兼作标题栏（当前只在 Windows 上）。</summary>
+    public static bool Enabled { get; set; } = OperatingSystem.IsWindows();
+
+    private static readonly IBrush HoverBrush = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255));
+    private static readonly IBrush CloseHoverBrush = new SolidColorBrush(Color.FromRgb(232, 17, 35));
+    private static readonly IBrush GlyphBrush = new SolidColorBrush(Color.FromRgb(209, 213, 219));
+
+    /// <summary>
+    /// 扩展客户区到整个窗口（不画系统标题栏，保留边框缩放与阴影）；最大化时按 <see cref="Window.OffScreenMargin"/> 内缩 <paramref name="root"/>，
+    /// 内容不会伸出屏幕。
+    /// </summary>
+    public static void Apply(Window window, Control root)
+    {
+        if (!Enabled) return;
+        window.ExtendClientAreaToDecorationsHint = true;
+        window.ExtendClientAreaChromeHints = ExtendClientAreaChromeHints.NoChrome;
+        window.ExtendClientAreaTitleBarHeightHint = -1;
+        void UpdateMargin() => root.Margin = window.WindowState == WindowState.Maximized ? window.OffScreenMargin : default;
+        window.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Window.WindowStateProperty || e.Property == Window.OffScreenMarginProperty) UpdateMargin();
+        };
+    }
+
+    /// <summary>
+    /// 让 <paramref name="region"/> 可拖动窗口、双击最大化 / 还原。点在按钮、输入框等可交互控件上时不处理。
+    /// </summary>
+    public static void MakeDragRegion(Window window, Control region)
+    {
+        if (!Enabled) return;
+        region.PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(region).Properties.IsLeftButtonPressed || IsInteractive(e.Source)) return;
+            if (e.ClickCount == 2)
+            {
+                ToggleMaximize(window);
+                e.Handled = true;
+                return;
+            }
+            window.BeginMoveDrag(e);
+        };
+    }
+
+    private static bool IsInteractive(object? source)
+    {
+        for (var c = source as StyledElement; c is not null; c = c.Parent)
+        {
+            if (c is Button or TextBox or ComboBox or ToggleSwitch or CheckBox or Border { Tag: CaptionTag }) return true;
+            // 可点的文字（如版本号、Update 链接）
+            if (c is TextBlock { Cursor: not null } link && link.Cursor != Cursor.Default) return true;
+        }
+        return false;
+    }
+
+    public static void ToggleMaximize(Window window) =>
+        window.WindowState = window.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+    /// <summary>顶栏右侧的最小化 / 最大化（还原）/ 关闭按钮，高度与顶栏一致；未启用时返回不可见的空面板。</summary>
+    public static Control CreateCaptionButtons(Window window, double height = 46)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Stretch, IsVisible = Enabled };
+        if (!Enabled) return panel;
+
+        var maxGlyph = new Path { Stroke = GlyphBrush, StrokeThickness = 1, Width = 10, Height = 10, Stretch = Stretch.None };
+        void UpdateMaxGlyph() => maxGlyph.Data = Geometry.Parse(window.WindowState == WindowState.Maximized
+            ? "M2.5,0.5 H9.5 V7.5 M0.5,2.5 H7.5 V9.5 H0.5 Z"
+            : "M0.5,0.5 H9.5 V9.5 H0.5 Z");
+        UpdateMaxGlyph();
+        window.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Window.WindowStateProperty) UpdateMaxGlyph();
+        };
+
+        panel.Children.Add(CaptionButton(new Path { Data = Geometry.Parse("M0,0.5 H10"), Stroke = GlyphBrush, StrokeThickness = 1, Width = 10, Height = 1 },
+            "最小化", HoverBrush, height, () => window.WindowState = WindowState.Minimized));
+        var max = CaptionButton(maxGlyph, "最大化", HoverBrush, height, () => ToggleMaximize(window));
+        window.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Window.WindowStateProperty)
+                ToolTip.SetTip(max, window.WindowState == WindowState.Maximized ? "还原" : "最大化");
+        };
+        panel.Children.Add(max);
+        panel.Children.Add(CaptionButton(new Path { Data = Geometry.Parse("M0,0 L10,10 M10,0 L0,10"), Stroke = GlyphBrush, StrokeThickness = 1, Width = 10, Height = 10 },
+            "关闭", CloseHoverBrush, height, window.Close));
+        return panel;
+    }
+
+    /// <summary>标题栏按钮：用 Border 自绘（悬停底色由自己控制，不受按钮主题样式影响），松开时在按钮内才执行。</summary>
+    private static Border CaptionButton(Control glyph, string tip, IBrush hover, double height, Action click)
+    {
+        glyph.HorizontalAlignment = HorizontalAlignment.Center;
+        glyph.VerticalAlignment = VerticalAlignment.Center;
+        var btn = new Border
+        {
+            Width = 46,
+            Height = height,
+            Background = Brushes.Transparent,
+            Child = glyph,
+            Tag = CaptionTag
+        };
+        ToolTip.SetTip(btn, tip);
+        Avalonia.Automation.AutomationProperties.SetName(btn, tip);
+        btn.PointerEntered += (_, _) => btn.Background = hover;
+        btn.PointerExited += (_, _) => btn.Background = Brushes.Transparent;
+        btn.PointerPressed += (_, e) => e.Handled = true; // 不触发顶栏拖动
+        btn.PointerReleased += (_, e) =>
+        {
+            e.Handled = true;
+            if (e.InitialPressMouseButton == MouseButton.Left && new Rect(btn.Bounds.Size).Contains(e.GetPosition(btn))) click();
+        };
+        return btn;
+    }
+
+    internal const string CaptionTag = "window-caption-button";
+}

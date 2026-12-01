@@ -443,6 +443,8 @@ public static class NetworkConfigToml
         {
             if (LegacyBool(legacy, flag)) sb.Append($"{flag} = true\n");
         }
+        // 新建的网络默认使用 QUIC 代理（“协议”默认 QUIC）；从旧版迁移的网络沿用原设置
+        if (legacy is null) sb.Append("enable_quic_proxy = true\n");
         return sb.ToString();
     }
 
