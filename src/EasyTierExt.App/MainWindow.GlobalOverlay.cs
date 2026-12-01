@@ -83,6 +83,8 @@ public sealed partial class MainWindow
         _globalStack = new StackPanel { Spacing = 12 };
         _globalPopup = new Popup
         {
+            // 画在主窗口内（不是独立的置顶小窗口），不会盖住其他程序
+            ShouldUseOverlayLayer = true,
             Child = new Border
             {
                 Padding = new Thickness(12, 4, 12, 20),

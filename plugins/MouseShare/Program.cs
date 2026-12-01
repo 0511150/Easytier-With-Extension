@@ -180,6 +180,7 @@ internal static partial class Program
                 await AfterSelectionChangedAsync();
                 break;
             case "btn_monitor_done":
+            case "monitor" when ev.Action == UiOverlay.DismissAction:
                 MonitorPanel.Close();
                 await AfterSelectionChangedAsync();
                 break;
@@ -950,7 +951,7 @@ internal static partial class Program
                 new UiItem { Key = "btn_identify", Type = "button", Label = "识别" },
                 new UiItem { Key = "btn_toggle", Type = "button", Label = _settings.Enabled ? "暂停共享" : "恢复共享" },
                 // 还没有配对设备时设备表是主要内容、常驻页面，不显示“管理设备”
-                .. _peers.Count > 0 ? [DevicesPanel.ToggleButton()] : Array.Empty<UiItem>()
+                .. _peers.Count > 0 ? [DevicesPanel.ToggleButton(_host?.HasUiFeature(UiFeatures.Overlay) == true)] : Array.Empty<UiItem>()
             ]
         });
 
@@ -996,7 +997,7 @@ internal static partial class Program
         {
             new() { Key = "layout", Type = "screen_layout", Placeholder = "正在读取显示器", Value = J(BuildLayoutValue()) }
         };
-        if (!panel)
+        // 提示常驻：打开显示器设置浮层时页面不变（只增删浮层，不重建页面）
         {
             arrangeItems.Add(new UiItem
             {
@@ -1027,7 +1028,8 @@ internal static partial class Program
                 monitorItems.Add(new UiItem { Key = "mon_inches", Type = "number", Label = "屏幕尺寸（英寸）", Min = 5, Max = 150, Step = 0.1 });
             }
             monitorItems.Add(new UiItem { Key = "btn_monitor_done", Type = "button", Label = "完成" });
-            sections.Add(new UiSection { Id = "monitor", Title = "显示器设置", Items = monitorItems });
+            // 主程序 2.0.6 起为页面中央的浮层，不推动屏幕排列；旧主程序照常显示在页面中
+            sections.Add(new UiSection { Id = "monitor", Title = "显示器设置", Items = monitorItems, Overlay = string.Empty });
         }
 
         return new UiPageSchema { Sections = sections };

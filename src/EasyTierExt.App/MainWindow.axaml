@@ -18,12 +18,14 @@
         <!-- Branding Header -->
         <StackPanel Grid.Row="0" VerticalAlignment="Center" Margin="18,10,14,6">
           <TextBlock Text="EasyTier" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6" />
-          <!-- 版本号是链接：点击在下方弹出“软件版本与更新”浮层（MainWindow.Update.cs） -->
+          <!-- 点版本号检查更新，有新版本时点“Update”更新（MainWindow.Update.cs） -->
           <StackPanel x:Name="AppVersionRow" Orientation="Horizontal" Margin="0,-2,0,0">
             <TextBlock x:Name="AppVersionSubText" Text="with Extension · " FontSize="11" Foreground="#8E929F" />
             <TextBlock x:Name="AppVersionLink" Text="v0.0.0" FontSize="11" Foreground="#A78BFA"
                        TextDecorations="Underline" Cursor="Hand" Background="Transparent"
-                       ToolTip.Tip="软件版本与更新" />
+                       ToolTip.Tip="点击检查更新" />
+            <TextBlock x:Name="AppUpdateLink" Text="Update" FontSize="11" FontWeight="SemiBold" Foreground="#C4B5FD"
+                       Margin="8,0,0,0" Cursor="Hand" Background="Transparent" IsVisible="False" />
           </StackPanel>
         </StackPanel>
 
@@ -79,12 +81,6 @@
               <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="#6B7280" VerticalAlignment="Center" />
               <TextBlock x:Name="StatusPillText" Text="在线网络: 0" FontSize="12" Foreground="#D1D5DB" />
             </StackPanel>
-          </Border>
-
-          <Border x:Name="UpdateBannerPill" Grid.Column="2" IsVisible="False" Cursor="Hand"
-                  Background="#2D2447" BorderBrush="#7C5CFF" BorderThickness="1"
-                  CornerRadius="10" Padding="10,4" Margin="8,0,0,0" VerticalAlignment="Center">
-            <TextBlock x:Name="UpdateBannerText" Text="发现新版本" FontSize="12" Foreground="#DDD6FE" />
           </Border>
 
           <Border x:Name="DragTitleRegion" Grid.Column="3" Background="Transparent" />

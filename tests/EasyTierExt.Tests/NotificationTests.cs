@@ -74,36 +74,35 @@ public sealed class NotificationTests : IDisposable
     // ---------------- 宿主组件 ----------------
 
     [AvaloniaFact]
-    public void VersionLink_OpensUpdatePopup_AndSettingsNoLongerHaveUpdateRow()
+    public void VersionLink_ChecksUpdate_UpdateLinkOnlyWhenNewVersion()
     {
         var window = CreateWindow();
         window.Show();
         try
         {
             Settle();
-            // 左上角：“with Extension · ” + 版本号链接
+            // 左上角：“with Extension · ” + 版本号（点击检查更新）；没有新版本时不显示“Update”
             Assert.Equal("with Extension · ", window.AppVersionSubText.Text);
             Assert.Equal($"v{EasyTierExt.HostCore.Update.ClientUpdateService.GetCurrentVersion()}", window.AppVersionLink.Text);
-            Assert.Null(window.UpdatePopup);
+            Assert.Equal("点击检查更新", ToolTip.GetTip(window.AppVersionLink));
+            window.SetLatestUpdateForTest(null);
+            Assert.False(window.AppUpdateLink.IsVisible);
 
-            // 点击版本号：在其下方弹出“软件版本与更新”浮层，不占页面位置
-            var p = window.AppVersionLink.TranslatePoint(new Point(window.AppVersionLink.Bounds.Width / 2, window.AppVersionLink.Bounds.Height / 2), window)!.Value;
-            window.MouseDown(p, MouseButton.Left);
-            window.MouseUp(p, MouseButton.Left);
+            // 有新版本：版本号右侧出现“Update”，提示里是操作与更新说明；不弹窗
+            window.SetLatestUpdateForTest(new EasyTierExt.HostCore.Update.ClientUpdateCheckResult
+            {
+                HasUpdate = true, LatestVersion = "9.9.9", ReleaseNotes = "修复若干问题", DownloadUrl = "https://example.invalid/a.zip"
+            });
             Settle();
-            var popup = Assert.IsType<Avalonia.Controls.Primitives.Popup>(window.UpdatePopup);
-            Assert.True(popup.IsOpen);
-            Assert.Same(window.AppVersionLink, popup.PlacementTarget);
-            var texts = popup.Child!.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
-            Assert.Contains("软件版本与更新", texts);
-            Assert.Contains(popup.Child!.GetLogicalDescendants().OfType<Button>(), b => b.Content as string == "检查更新");
+            Assert.True(window.AppUpdateLink.IsVisible);
+            Assert.Equal("Update", window.AppUpdateLink.Text);
+            Assert.Equal("更新至 v9.9.9 并重启\n\n修复若干问题", ToolTip.GetTip(window.AppUpdateLink));
+            Assert.Empty(window.AppVersionRow.Children.OfType<Avalonia.Controls.Primitives.Popup>());
 
-            // 再点一次关闭
-            popup.IsOpen = false;
-            Settle();
-            Assert.False(popup.IsOpen);
+            window.SetLatestUpdateForTest(new EasyTierExt.HostCore.Update.ClientUpdateCheckResult { HasUpdate = true, LatestVersion = "9.9.9" });
+            Assert.Equal("前往 Release v9.9.9", ToolTip.GetTip(window.AppUpdateLink));
 
-            // 快捷设置页里不再有“软件版本与更新”
+            // 快捷设置页里没有“软件版本与更新”
             window.NavigateTo("core:quick");
             Settle();
             Assert.DoesNotContain(window.ContentHost.GetLogicalDescendants().OfType<TextBlock>(), t => (t.Text ?? "").Contains("软件版本与更新"));

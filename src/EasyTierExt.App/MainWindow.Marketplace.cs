@@ -499,7 +499,8 @@ public sealed partial class MainWindow
         else if (inst is null || hasUpdate || installing)
         {
             var idleText = hasUpdate ? $"更新 v{entry.Version}" : "安装";
-            var installBtn = new Button { Content = idleText };
+            // 固定最小宽度：文字在“更新”“下载中 45%”“安装中...”之间变化时旁边的按钮不左右移动
+            var installBtn = new Button { Content = idleText, MinWidth = 108, HorizontalContentAlignment = HorizontalAlignment.Center };
             MarketApplyAccent(installBtn);
             if (PluginPlatforms.IsEmulatedFallback(usedRid, _marketplace.Rid))
             {
@@ -757,7 +758,7 @@ public sealed partial class MainWindow
             Foreground = MarketBrush(248, 113, 113),
             IsVisible = false
         };
-        var editorSaveBtn = new Button { Content = "保存并校验" };
+        var editorSaveBtn = new Button { Content = "保存并校验", MinWidth = 104, HorizontalContentAlignment = HorizontalAlignment.Center };
         MarketApplyAccent(editorSaveBtn);
         var editorCancelBtn = new Button { Content = "取消" };
         var editorBtnBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
@@ -786,6 +787,8 @@ public sealed partial class MainWindow
         // 编辑器弹出为覆盖在列表上方的浮层（锚在“+ 添加来源”或该来源的“编辑”按钮下方），不推动下面的来源列表
         var editorPopup = new Popup
         {
+            // 画在主窗口内（不是独立的置顶小窗口），不会盖住其他程序
+            ShouldUseOverlayLayer = true,
             Child = new Border { Padding = new Thickness(12, 4, 12, 20), Child = editorCard },
             IsLightDismissEnabled = true,
             OverlayDismissEventPassThrough = false,
@@ -889,11 +892,12 @@ public sealed partial class MainWindow
                     HorizontalAlignment = HorizontalAlignment.Right,
                     Margin = new Thickness(0, 4, 0, 0)
                 };
-                var refBtn = new Button { Content = "刷新" };
+                // 图标按钮：刷新中只禁用、不改文字，旁边的按钮不移动
+                var refBtn = UiIcons.IconButton(UiIconNames.Refresh, "刷新");
                 refBtn.Click += async (_, _) =>
                 {
                     refBtn.IsEnabled = false;
-                    refBtn.Content = "刷新中...";
+                    ToolTip.SetTip(refBtn, "刷新中...");
                     try
                     {
                         var url = MarketplaceService.ApplyGithubMirror(src.Url, _config.GithubMirrorPrefix);
@@ -904,8 +908,9 @@ public sealed partial class MainWindow
                     }
                     catch
                     {
-                        refBtn.Content = "刷新失败";
+                        ToolTip.SetTip(refBtn, "刷新失败，点击重试");
                         refBtn.IsEnabled = true;
+                        ShowNotification($"插件源刷新失败：{src.Name}", UiNotifySeverities.Error);
                     }
                 };
                 var editBtn = new Button { Content = "编辑" };

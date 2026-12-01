@@ -46,6 +46,140 @@ public static class ScreenShareUi
         return string.Join(" · ", parts);
     }
 
+    /// <summary>紧凑标签（宿主 <c>chips</c> 控件）：文字尽量短，完整说明放在悬停提示里。</summary>
+    public sealed record Chip(
+        [property: System.Text.Json.Serialization.JsonPropertyName("text")] string Text,
+        [property: System.Text.Json.Serialization.JsonPropertyName("tip")] string? Tip = null,
+        [property: System.Text.Json.Serialization.JsonPropertyName("icon")] string? Icon = null,
+        [property: System.Text.Json.Serialization.JsonPropertyName("severity")] string? Severity = null);
+
+    /// <summary>
+    /// 共享状态标签：共享中为“共享中 / 1920x1080@30 / 8 Mbps / 观众 2 / H.265 HW”，未开启为“未开启 / 就绪”；
+    /// <paramref name="overrideText"/>（如“已停止共享：原因”）显示为冒号前的短文字，全文在提示里。
+    /// </summary>
+    public static List<Chip> StatusChips(string? overrideText, bool sharing, bool available, string? unavailableHint,
+        int runningNetworks, VideoEncoderInfo? encoder, int fps, int bitrateMbps, int viewers, string? codecNote)
+    {
+        var chips = new List<Chip>();
+        if (!string.IsNullOrWhiteSpace(overrideText))
+        {
+            var text = overrideText.Trim();
+            int colon = text.IndexOf('：');
+            chips.Add(new Chip(colon > 0 ? text[..colon] : OneLine(text), text, UiIconNames.Warning, "warning"));
+            return chips;
+        }
+        if (sharing)
+        {
+            chips.Add(new Chip("共享中", null, null, "success"));
+            if (encoder is { } e)
+            {
+                chips.Add(new Chip($"{e.Width}x{e.Height}@{(e.Fps > 0 ? e.Fps : fps)}", "编码尺寸与帧率"));
+            }
+            else
+            {
+                chips.Add(new Chip($"{runningNetworks} 网络", $"{runningNetworks} 个虚拟网络在线"));
+            }
+            chips.Add(new Chip(VideoBitrates.Label(bitrateMbps), "码率"));
+            chips.Add(new Chip($"观众 {viewers}", $"{viewers} 人正在观看"));
+            if (encoder is { } info)
+            {
+                string tip = codecNote is { Length: > 0 } ? $"{info.Description}。{OneLine(codecNote)}" : info.Description;
+                chips.Add(new Chip(CodecTag(info.Codec, info.Software), tip, null, info.Software ? "warning" : null));
+            }
+            else if (codecNote is { Length: > 0 })
+            {
+                chips.Add(new Chip("H.264", OneLine(codecNote), null, "warning"));
+            }
+            return chips;
+        }
+        if (!available)
+        {
+            chips.Add(new Chip("不可用", OneLine(unavailableHint ?? "当前系统暂不支持屏幕共享"), UiIconNames.Warning, "error"));
+            return chips;
+        }
+        chips.Add(new Chip("未开启"));
+        chips.Add(runningNetworks > 0
+            ? new Chip("就绪", $"{runningNetworks} 个虚拟网络在线", null, "success")
+            : new Chip("无在线网络", "没有在线的虚拟网络，观众无法连接", null, "warning"));
+        return chips;
+    }
+
+    /// <summary>本机能力标签：共享（上传图标）与观看（下载图标）各一个，如“H.265 HW”“H.264 SW”“不可用”，原因在提示里。</summary>
+    public static List<Chip> CapabilityChips(ScreenShareCapabilities caps)
+    {
+        ArgumentNullException.ThrowIfNull(caps);
+        var chips = new List<Chip>();
+        if (!caps.CanShare)
+        {
+            chips.Add(new Chip("不可共享", "无法共享：" + OneLine(caps.ScreenShareHint ?? caps.WindowShareHint ?? VideoEncoderPolicy.NoAnyEncoderMessage), UiIconNames.Upload, "error"));
+        }
+        else if (caps.EncodeCodecs.Contains(VideoCodec.Hevc))
+        {
+            chips.Add(new Chip("H.265 HW", "共享：H.265 硬件编码", UiIconNames.Upload));
+        }
+        else
+        {
+            bool sw = caps.SoftwareEncodeCodecs.Contains(VideoCodec.H264);
+            chips.Add(new Chip(CodecTag(VideoCodec.H264, sw),
+                sw ? "共享：仅支持 H.264 软件编码（CPU 占用较高）" : "共享：仅支持 H.264 硬件编码（画质略低）",
+                UiIconNames.Upload, sw ? "warning" : null));
+        }
+        if (!caps.CanView)
+        {
+            chips.Add(new Chip("不可观看", "无法观看：" + OneLine(caps.ViewHint ?? ScreenShareProtocol.NoDecoderMessage), UiIconNames.Download, "error"));
+        }
+        else if (caps.DecodeCodecs.Contains(VideoCodec.Hevc))
+        {
+            chips.Add(new Chip("H.265 HW", "观看：H.265 硬件解码", UiIconNames.Download));
+        }
+        else
+        {
+            bool sw = caps.SoftwareDecodeCodecs.Contains(VideoCodec.H264);
+            chips.Add(new Chip(CodecTag(VideoCodec.H264, sw),
+                sw ? "观看：仅支持 H.264 软件解码" : "观看：仅支持 H.264 硬件解码",
+                UiIconNames.Download, sw ? "warning" : null));
+        }
+        return chips;
+    }
+
+    /// <summary>
+    /// 节点缩略图网格的一格：缩略图（还没取到时“正在获取画面”，对方版本过旧等取不到时“暂无预览”）、小标签“名称 / IP / 共享内容”（画面规格在提示里）、
+    /// 观看 + 远控（对方允许远控时）。本机不能观看时没有按钮。
+    /// </summary>
+    public static Dictionary<string, object?> PeerTile(string id, string hostname, string ip, string? title, string? spec,
+        bool allowsControl, bool canView, string? imageBase64, bool fetched = false)
+    {
+        var chips = new List<Chip> { new(string.IsNullOrWhiteSpace(hostname) ? ip : hostname, "节点名称", null, "info"), new(ip, "虚拟 IP") };
+        if (!string.IsNullOrWhiteSpace(title)) chips.Add(new Chip(title.Length > 24 ? title[..24] + "…" : title, $"正在共享：{title}"));
+        if (!string.IsNullOrWhiteSpace(spec)) chips[^1] = chips[^1] with { Tip = $"{chips[^1].Tip} · {spec}" };
+        var actions = new List<object>();
+        if (canView)
+        {
+            actions.Add(new { id = "watch", label = "观看", style = UiItemStyles.Accent });
+            if (allowsControl) actions.Add(new { id = "control_watch", label = "远控" });
+        }
+        return new Dictionary<string, object?>
+        {
+            ["id"] = id,
+            ["image_base64"] = imageBase64,
+            ["placeholder"] = fetched ? "暂无预览" : "正在获取画面",
+            ["chips"] = chips,
+            ["actions"] = actions
+        };
+    }
+
+    /// <summary>显示器缩略图尺寸：宽 384，高按屏幕比例（偶数，96～480），缩略图不留黑边。</summary>
+    public static (int Width, int Height) MonitorThumbnailSize(int screenWidth, int screenHeight)
+    {
+        const int w = 384;
+        if (screenWidth <= 0 || screenHeight <= 0) return (w, 216);
+        int h = (int)Math.Round(w * (double)screenHeight / screenWidth / 2) * 2;
+        return (w, Math.Clamp(h, 96, 480));
+    }
+
+    /// <summary>如“H.265 HW”“H.264 SW”。</summary>
+    public static string CodecTag(VideoCodec codec, bool software) => $"{VideoCodecs.DisplayName(codec)} {(software ? "SW" : "HW")}";
+
     /// <summary>“独立窗口”按钮文字：未弹出时“独立窗口”，弹出后“收回到页面”。</summary>
     public static string PopoutButtonLabel(bool poppedOut) => poppedOut ? "收回到页面" : "独立窗口";
 

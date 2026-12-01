@@ -57,7 +57,7 @@ public sealed partial class MainWindow
     /// <summary>“全部更新”按钮：没有可更新的插件时隐藏；更新中显示进度。</summary>
     private Button CreateMarketUpdateAllButton()
     {
-        var button = new Button();
+        var button = new Button { MinWidth = 120, HorizontalContentAlignment = Avalonia.Layout.HorizontalAlignment.Center };
         MarketApplyAccent(button);
         button.Click += async (_, _) => await MarketUpdateAllAsync();
         _marketUpdateAllButton = button;

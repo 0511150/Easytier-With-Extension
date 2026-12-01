@@ -180,7 +180,7 @@ public sealed partial class DeclarativePluginRenderer
     private bool _fillTableAllowed;
 
     /// <summary>填充分组里撑满剩余高度的列表类控件。</summary>
-    private static readonly HashSet<string> FillListTypes = new(StringComparer.Ordinal) { "table", "card_list", "file_list", "item_list" };
+    private static readonly HashSet<string> FillListTypes = new(StringComparer.Ordinal) { "table", "card_list", "file_list", "item_list", "tile_grid" };
 
     /// <summary>当前创建的表格是否位于填充分组的最后一项（改为虚拟化滚动、撑满剩余高度）。</summary>
     private bool InFillSlot => _fillDepth > 0 && _fillTableAllowed;

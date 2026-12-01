@@ -36,6 +36,12 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
 
     private static readonly byte[] Payload = RandomNumberGenerator.GetBytes(SpeedProtocol.BufferSize);
 
+    /// <summary>下载整段时间都没收到数据（对方发出的数据没有到达本机）。</summary>
+    public const string DownloadNoDataMessage = "下载无数据：对方的数据没到达本机，可能线路单向不通，可让对方向你发起测速确认";
+
+    /// <summary>下载连接刚开始就被对方结束、没有任何数据。</summary>
+    public const string DownloadClosedMessage = "下载无数据：对方刚开始发送就断开了，对方可能已中止或需要更新插件";
+
     private Connection? _control;
     private string? _token;
 
@@ -159,7 +165,16 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
             })).ToList();
 
             // 对方按自己的时钟发送，本机只统计前 durationMs 毫秒，之后的尾包不计
-            return await SampleAsync(Task.WhenAll(readers), () => Interlocked.Read(ref total), durationMs, SpeedProtocol.AverageWindowMs, onSample, ct);
+            var sw = Stopwatch.StartNew();
+            var result = await SampleAsync(Task.WhenAll(readers), () => Interlocked.Read(ref total), durationMs, SpeedProtocol.AverageWindowMs, onSample, ct);
+            if (result.TotalBytes == 0)
+            {
+                // 一个字节都没收到不是“0 Mbps”的测速结果，而是对方到本机的数据没有到达
+                throw new SpeedTestException(sw.Elapsed.TotalMilliseconds < durationMs / 2.0
+                    ? DownloadClosedMessage
+                    : DownloadNoDataMessage);
+            }
+            return result;
         }
         catch (Exception ex) when (ex is IOException or SocketException && !ct.IsCancellationRequested)
         {

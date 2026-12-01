@@ -200,14 +200,26 @@ public sealed partial class MainWindow
             return;
         }
 
+        // 同一页面只有浮层分组变化（打开 / 关闭面板）时原地更新浮层，不重建页面，避免闪烁
+        if (_activePluginRenderer is { } current &&
+            current.TryUpdateOverlaysOnly(pluginId, menuId, schema, _pluginManager.GetMenuValues(pluginId, menuId)))
+        {
+            return;
+        }
+
+        // 旧页面的浮层静默关闭（不回传 dismiss，插件仍认为面板开着时新页面会再次弹出）
+        _activePluginRenderer?.CloseOverlaysSilently();
+        ContentHost.Children.Clear();
         var renderer = new DeclarativePluginRenderer(
             (pid, _, action) => _pluginManager.SendUiActionAsync(pid, action),
-            _viewportController);
+            _viewportController)
+        {
+            OverlayHost = ContentHost
+        };
         _activePluginRenderer = renderer;
 
         var element = renderer.Render(pluginId, menuId, schema, _pluginManager.GetMenuValues(pluginId, menuId));
-        ContentHost.Children.Clear();
-        ContentHost.Children.Add(element);
+        ContentHost.Children.Insert(0, element);
     }
 
     #endregion

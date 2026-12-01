@@ -318,3 +318,41 @@ internal sealed class ResponsiveSplit : Panel
         return finalSize;
     }
 }
+
+/// <summary>
+/// 按宽高比占位的容器：宽度占满可用宽度，高度 = 宽度 ÷ <see cref="Aspect"/>（缩略图按原图比例显示，不留黑边）。
+/// 可用宽度无限时按 <see cref="FallbackWidth"/>。
+/// </summary>
+internal sealed class AspectBox : Decorator
+{
+    private double _aspect = 16.0 / 9.0;
+
+    /// <summary>宽 / 高，默认 16:9；图片加载后设为图片的比例。</summary>
+    public double Aspect
+    {
+        get => _aspect;
+        set
+        {
+            double v = double.IsFinite(value) && value > 0.2 && value < 8 ? value : 16.0 / 9.0;
+            if (Math.Abs(v - _aspect) < 0.001) return;
+            _aspect = v;
+            InvalidateMeasure();
+        }
+    }
+
+    public double FallbackWidth { get; set; } = 240;
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        double w = double.IsFinite(availableSize.Width) ? availableSize.Width : FallbackWidth;
+        var size = new Size(w, w / _aspect);
+        Child?.Measure(size);
+        return size;
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        Child?.Arrange(new Rect(finalSize));
+        return finalSize;
+    }
+}

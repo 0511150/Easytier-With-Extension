@@ -50,9 +50,12 @@ public sealed class CollapsiblePanel
     /// <summary>当前状态对应的按钮文字。</summary>
     public string ToggleLabel => _expanded ? _collapseLabel : _expandLabel;
 
-    /// <summary>放在顶部状态栏（compact section）里的切换按钮。</summary>
-    public UiItem ToggleButton() => new() { Key = ToggleKey, Type = "button", Label = ToggleLabel };
+    /// <summary>
+    /// 放在顶部状态栏（compact section）里的切换按钮。<paramref name="keepLabel"/> 为 true（面板是浮层，主程序支持 <c>overlay</c>）时
+    /// 文字始终是展开文字（如“管理设备”）：浮层点外面就关闭，不需要“收起”，按钮宽度也不会变化。
+    /// </summary>
+    public UiItem ToggleButton(bool keepLabel = false) => new() { Key = ToggleKey, Type = "button", Label = keepLabel ? _expandLabel : ToggleLabel };
 
     /// <summary>图标形式的切换按钮（主程序 <c>ui_features</c> 含 <c>section_header</c> 时可用）：悬停显示当前按钮文字。</summary>
-    public UiItem ToggleIconButton(string icon) => new() { Key = ToggleKey, Type = "icon_button", Icon = icon, Label = ToggleLabel };
+    public UiItem ToggleIconButton(string icon, bool keepLabel = false) => new() { Key = ToggleKey, Type = "icon_button", Icon = icon, Label = keepLabel ? _expandLabel : ToggleLabel };
 }

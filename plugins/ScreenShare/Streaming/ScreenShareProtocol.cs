@@ -104,7 +104,13 @@ public static class ScreenShareProtocol
         public const string BitrateState = "bitrate_state";
         public const string CursorShape = "cursor_shape";
         public const string Cursor = "cursor";
+
+        /// <summary>观看端列表的缩略图（2.0.5 起）：连上后第一行发 <c>{ type: "thumbnail" }</c>，共享端回一行 <c>{ type: "thumbnail", image? }</c> 后断开。</summary>
+        public const string Thumbnail = "thumbnail";
     }
+
+    /// <summary>缩略图回复的最大长度（base64 JPEG）。</summary>
+    public const int MaxThumbnailMessageBytes = 512 * 1024;
 }
 
 /// <summary>TCP 39600 上的一行控制消息：所有字段平铺，按 <see cref="Type"/> 取用；新增的可选字段为 null 时不序列化。</summary>
@@ -170,4 +176,8 @@ internal sealed class ControlMsg
     /// <summary>cursor：远端光标是否可见。</summary>
     [JsonPropertyName("visible"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Visible { get; set; }
+
+    /// <summary>thumbnail：共享画面的缩略图（JPEG / PNG base64），拿不到时为 null。</summary>
+    [JsonPropertyName("image"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Image { get; set; }
 }

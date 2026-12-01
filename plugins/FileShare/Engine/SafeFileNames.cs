@@ -116,8 +116,28 @@ public static class SafeFileNames
 
     // ---------------- 默认下载目录 ----------------
 
+    /// <summary>默认下载目录：系统“下载”文件夹下的 <see cref="DefaultFolderName"/>（不直接放进“下载”）。</summary>
+    public static string DefaultDownloadDirectory() => Path.Combine(SystemDownloadsDirectory(), DefaultFolderName);
+
+    /// <summary>默认下载目录在“下载”文件夹里的名字。</summary>
+    public const string DefaultFolderName = "Easytier_FileShare";
+
+    /// <summary>旧版本把文件直接下载到“下载”文件夹：设置里还是它时改为 <see cref="DefaultDownloadDirectory"/>。</summary>
+    public static bool IsBareSystemDownloads(string path)
+    {
+        try
+        {
+            var cmp = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            return string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(SystemDownloadsDirectory())), cmp);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>当前系统的“下载”文件夹（Windows 读注册表的已知文件夹，Linux 读 XDG user-dirs，macOS 为 ~/Downloads）。</summary>
-    public static string DefaultDownloadDirectory()
+    public static string SystemDownloadsDirectory()
     {
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         try
