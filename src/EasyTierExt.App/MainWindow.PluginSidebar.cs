@@ -139,6 +139,7 @@ public sealed partial class MainWindow
             AddSidebarNewFolderRow();
         }
         HighlightActiveNav();
+        SyncPluginWindows(titles);
     }
 
     private static bool SidebarLayoutEquals(PluginSidebarLayout a, PluginSidebarLayout b) =>
@@ -468,6 +469,11 @@ public sealed partial class MainWindow
     private ContextMenu BuildSidebarItemMenu(string key, string? currentFolderId)
     {
         var menu = new ContextMenu { Placement = PlacementMode.Pointer };
+        // 把插件页面分离到独立窗口 / 收回到主窗口
+        var detach = BuildDetachMenuItem(key);
+        menu.Opening += (_, _) => RefreshDetachMenuItem(detach, key);
+        menu.Items.Add(detach);
+        menu.Items.Add(new Separator());
         var moveTo = new MenuItem { Header = "移动到文件夹" };
         var folders = SidebarLayout.Entries.Where(e => e.IsFolder).ToList();
         foreach (var folder in folders)

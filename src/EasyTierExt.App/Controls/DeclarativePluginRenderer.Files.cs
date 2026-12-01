@@ -186,7 +186,10 @@ public sealed partial class DeclarativePluginRenderer
 
     // ---------------- 图标按钮 ----------------
 
-    /// <summary>只有图标的按钮（如“刷新”）：<c>label</c> 作为悬停提示；点击回传 <c>click</c>，刷新值为 <c>{ disabled }</c>。</summary>
+    /// <summary>
+    /// 只有图标的按钮（如“刷新”）：<c>label</c> 作为悬停提示，<c>severity</c>（success / warning / error / info）给图标着色；
+    /// 点击回传 <c>click</c>，刷新值为 <c>{ disabled, icon, label, severity }</c>（任选，原地更新，不重建页面）。
+    /// </summary>
     private Button CreateIconButton(string pluginId, string menuId, UiItem item, JsonElement? initial)
     {
         var btn = new Button
@@ -198,19 +201,33 @@ public sealed partial class DeclarativePluginRenderer
             CornerRadius = new CornerRadius(8),
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
-            Foreground = Brush(TextBody),
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
             IsEnabled = !item.Disabled
         };
-        btn.Content = UiIcons.CreateFollowingForeground(item.Icon, 18, btn)
-                      ?? new TextBlock { Text = string.IsNullOrEmpty(item.Label) ? "?" : item.Label[..1] };
-        if (!string.IsNullOrWhiteSpace(item.Label)) ToolTip.SetTip(btn, item.Label);
+        string? label = item.Label;
+        void SetIcon(string? icon) => btn.Content = UiIcons.CreateFollowingForeground(icon, 18, btn)
+                                                    ?? new TextBlock { Text = string.IsNullOrEmpty(label) ? "?" : label[..1] };
+        void SetSeverity(string? severity) => btn.Foreground = Brush(string.IsNullOrEmpty(severity) ? TextBody : SeverityColor(severity));
+        void SetLabel(string? text)
+        {
+            label = text;
+            ToolTip.SetTip(btn, string.IsNullOrWhiteSpace(text) ? null : text);
+            Avalonia.Automation.AutomationProperties.SetName(btn, text ?? string.Empty);
+        }
+        SetLabel(label);
+        SetIcon(item.Icon);
+        SetSeverity(item.Severity);
         btn.Click += async (_, _) => await RaiseAsync(pluginId, menuId, item.Key, "click", null);
+        RegisterAnchor(item.Key, btn); // 浮层（overlay）可锚定在图标按钮下方
         _updaters[item.Key] = v =>
         {
-            if (v.ValueKind == JsonValueKind.Object && v.TryGetProperty("disabled", out var dis))
-                btn.IsEnabled = dis.ValueKind != JsonValueKind.True;
+            if (v.ValueKind != JsonValueKind.Object) return;
+            if (v.TryGetProperty("disabled", out var dis)) btn.IsEnabled = dis.ValueKind != JsonValueKind.True;
+            if (v.TryGetProperty("label", out var l) && l.ValueKind == JsonValueKind.String) SetLabel(l.GetString());
+            if (v.TryGetProperty("icon", out var ic) && ic.ValueKind == JsonValueKind.String) SetIcon(ic.GetString());
+            if (v.TryGetProperty("severity", out var sv)) SetSeverity(sv.ValueKind == JsonValueKind.String ? sv.GetString() : null);
         };
         if (initial is { ValueKind: JsonValueKind.Object } o) _updaters[item.Key](o);
         return btn;

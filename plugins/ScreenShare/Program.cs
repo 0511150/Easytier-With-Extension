@@ -326,9 +326,6 @@ internal static partial class Program
                         await _client.SetBitrateAsync(mbps);
                     }
                     break;
-                case "btn_popout":
-                    await TogglePopoutAsync();
-                    break;
                 case "btn_disconnect":
                     await ExitViewerModeAsync();
                     break;
@@ -432,17 +429,6 @@ internal static partial class Program
         _statusOverride = text;
     }
 
-    /// <summary>
-    /// 切换独立窗口（工具栏按钮、未远控时双击画面）。宿主不支持 popout 时不做任何事。
-    /// 弹出状态以 event.viewportPopoutChanged 为准、请求期间没有通知时用响应校正（见 <see cref="ViewerPopoutState"/>）。
-    /// </summary>
-    private static async Task TogglePopoutAsync()
-    {
-        if (!_inViewerMode || !Popout.IsSupported) return;
-        await Popout.ToggleAsync($"屏幕共享 - {_viewerTargetName}");
-        await RefreshViewerToolbarAsync();
-    }
-
     /// <summary>发送 ui.setViewportPopout，返回宿主处理后的弹出状态（<see cref="Popout"/> 使用）。</summary>
     private static async Task<bool?> SendPopoutRequestAsync(bool poppedOut, string? title)
     {
@@ -495,6 +481,7 @@ internal static partial class Program
                 if (string.IsNullOrWhiteSpace(cardId)) return;
 
                 _statusOverride = null;
+                bool rebuildForResolution = false;
                 if (cardId.StartsWith("win:", StringComparison.OrdinalIgnoreCase) &&
                     long.TryParse(cardId[4..], out long windowId) &&
                     windowId > 0)
@@ -508,13 +495,19 @@ internal static partial class Program
                          long.TryParse(cardId[4..], out long monitorId) &&
                          monitorId > 0)
                 {
+                    var before = ResolutionPresets.For(SelectedMonitorSize().W, SelectedMonitorSize().H);
                     Settings.CaptureSource = "fullscreen";
                     Settings.TargetMonitorId = monitorId;
                     var matched = _capturableMonitors.FirstOrDefault(m => m.Id == monitorId);
                     if (matched is not null) Settings.TargetMonitorDevice = matched.DeviceName;
+                    var (mw, mh) = SelectedMonitorSize();
+                    Settings.Resolution = ResolutionPresets.FitTo(Settings.Resolution, mw, mh);
+                    // 换到比例 / 尺寸不同的屏幕：分辨率选项随之变化，重建页面
+                    rebuildForResolution = !before.SequenceEqual(ResolutionPresets.For(mw, mh));
                 }
 
                 SaveSettings();
+                if (rebuildForResolution) await RebuildMainSchemaAsync();
                 if (_sharingEnabled)
                 {
                     StartServerOnAllNetworks();
@@ -563,6 +556,7 @@ internal static partial class Program
         {
             _sharingEnabled = false;
             _server?.Stop();
+            Settings.AllowRemoteControl = false; // 下次共享默认不允许远控
         }
 
         await RefreshShareStatusUiAsync();
@@ -654,11 +648,7 @@ internal static partial class Program
             _client = new ScreenShareClient(viewer, _platform.CreateAudioPlayer()) { CodecNoticeInLabel = _notices?.Enabled != true };
             _client.StateChanged += () => _ = RefreshViewerToolbarAsync();
             _client.Disconnected += reason => _ = OnClientDisconnectedAsync(reason);
-            if (host.SupportsPopout)
-            {
-                // 呈现面只在未远控时触发（远控时双击照常发给对方）
-                viewer.DoubleClicked += () => _ = TogglePopoutAsync();
-            }
+            // 2.0.6 起不再弹出独立窗口：观看画面始终填满插件页面（双击不做任何事）
         }
         catch
         {
@@ -812,7 +802,15 @@ internal static partial class Program
             var chosenMon = byDevice ?? _capturableMonitors[0];
             Settings.TargetMonitorId = chosenMon.Id;
             Settings.TargetMonitorDevice = chosenMon.DeviceName;
+            Settings.Resolution = ResolutionPresets.FitTo(Settings.Resolution, chosenMon.Width, chosenMon.Height);
         }
+    }
+
+    /// <summary>所选屏幕的物理像素尺寸；没有屏幕时为 (0, 0)。</summary>
+    private static (int W, int H) SelectedMonitorSize()
+    {
+        var m = _capturableMonitors.FirstOrDefault(m => m.Id == Settings.TargetMonitorId) ?? _capturableMonitors.FirstOrDefault();
+        return m is null ? (0, 0) : (m.Width, m.Height);
     }
 
     private static async Task RefreshThumbnailsAndPushUiAsync(bool forceRefresh)
@@ -1182,10 +1180,6 @@ internal static partial class Program
                 disabled = !_client.RemoteAllowsControl
             })
         };
-        if (_viewerHost?.SupportsPopout == true)
-        {
-            values["btn_popout"] = JsonSerializer.SerializeToElement(ScreenShareUi.PopoutButtonLabel(Popout.PoppedOut));
-        }
 
         try
         {
@@ -1213,8 +1207,9 @@ internal static partial class Program
                 Column = "right",
                 Stacked = true,
                 Label = "分辨率",
-                Value = JsonSerializer.SerializeToElement(ResolutionPresets.Normalize(Settings.Resolution)),
-                Options = ResolutionPresets.All.Select(r => new UiSelectOption
+                Value = JsonSerializer.SerializeToElement(ResolutionPresets.FitTo(Settings.Resolution, SelectedMonitorSize().W, SelectedMonitorSize().H)),
+                // 只列与所选屏幕同比例、比屏幕小的分辨率
+                Options = ResolutionPresets.For(SelectedMonitorSize().W, SelectedMonitorSize().H).Select(r => new UiSelectOption
                 {
                     Label = r.Label,
                     Value = JsonSerializer.SerializeToElement(r.Key)
@@ -1458,7 +1453,7 @@ internal static partial class Program
     }
 
     private static UiPageSchema BuildViewerSchema() =>
-        ScreenShareUi.BuildViewerSchema(_viewerHost?.SupportsPopout == true, _client?.BitrateMbps ?? VideoBitrates.Default);
+        ScreenShareUi.BuildViewerSchema(supportsPopout: false, _client?.BitrateMbps ?? VideoBitrates.Default);
 
     private static void LoadSettings()
     {

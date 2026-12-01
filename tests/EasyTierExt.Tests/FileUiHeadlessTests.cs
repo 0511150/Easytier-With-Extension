@@ -234,7 +234,7 @@ public sealed class FileUiHeadlessTests
             // 按钮直接显示当前选择，菜单更新后跟着变
             Assert.Equal("新分享默认给：所有人", view.MenuButtonText);
             renderer.ApplyValues(new Dictionary<string, JsonElement> { ["drop"] = J(new { menu = FileShareUi.SettingsMenu(false) }) });
-            Assert.Equal("新分享默认给：指定设备", view.MenuButtonText);
+            Assert.Equal("新分享默认给：指定用户", view.MenuButtonText);
             // 没有勾选项的菜单退回 “⋯”
             Assert.Null(ScreenLayoutView.MenuSummary(J(new object[] { new { id = "a", label = "甲" } })));
 

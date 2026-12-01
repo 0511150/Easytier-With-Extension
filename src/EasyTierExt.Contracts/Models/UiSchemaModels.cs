@@ -256,6 +256,10 @@ public static class UiIconNames
     public const string Trash = "trash";
     public const string Edit = "edit";
     public const string Monitor = "monitor";
+    /// <summary>无线信号（如“共享已开启”，配合 <c>severity: success</c> 显示为绿色）。</summary>
+    public const string Wifi = "wifi";
+    /// <summary>带 X 的无线信号（如“共享已暂停”，配合 <c>severity: error</c> 显示为红色）。</summary>
+    public const string WifiOff = "wifi_off";
 }
 
 /// <summary>按文件名选择 <c>file_list</c> 行图标（<see cref="UiIconNames"/>），插件与宿主共用。</summary>

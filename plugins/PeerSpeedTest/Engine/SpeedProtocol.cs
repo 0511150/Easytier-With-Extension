@@ -40,7 +40,7 @@ public static class SpeedProtocol
     /// 并发线程（数据连接数）可选值。协议 v2 起每个线程是一条独立的数据连接，被测方最多同时服务 <see cref="SpeedTestServer.MaxConcurrentConnections"/> 条，
     /// 所以 v2 对端都支持 8 线程；发现元数据可带 <c>max_streams</c> 声明上限（缺省按 <see cref="MaxStreams"/>），发起方按上限降级。
     /// </summary>
-    public static readonly int[] StreamOptions = [1, 4, 8];
+    public static readonly int[] StreamOptions = [1, 8];
 
     public const int MaxStreams = 8;
 

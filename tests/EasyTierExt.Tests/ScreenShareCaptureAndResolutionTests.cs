@@ -11,15 +11,43 @@ namespace EasyTierExt.Tests;
 public class ScreenShareCaptureAndResolutionTests
 {
     [Fact]
+    public void ResolutionOptions_FollowMonitorAspect_AndOnlyDownscale()
+    {
+        // 16:10 屏幕（2560×1600）：只列 16:10，且比屏幕小
+        var r1610 = ResolutionPresets.For(2560, 1600);
+        Assert.Equal("原始分辨率（2560×1600）", r1610[0].Label);
+        Assert.Equal(["original", "2240x1400", "1920x1200", "1680x1050", "1440x900", "1280x800"], r1610.Select(r => r.Key));
+        Assert.Equal("1920×1200", r1610.Single(r => r.Key == "1920x1200").Label);
+
+        // 16:9 屏幕（3840×2160）：只列 16:9
+        var r169 = ResolutionPresets.For(3840, 2160);
+        Assert.Equal(["original", "2560x1440", "1920x1080", "1600x900", "1366x768", "1280x720"], r169.Select(r => r.Key));
+        Assert.Equal("2560×1440（2K）", r169[1].Label);
+        Assert.Equal(ResolutionPresets.Aspect169, ResolutionPresets.AspectOf(1366, 768));
+
+        // 其他比例（3:2）：两种比例都列出并标明
+        var r32 = ResolutionPresets.For(3000, 2000);
+        Assert.Contains(r32, r => r.Label == "16:9 · 1920×1080（1080p）");
+        Assert.Contains(r32, r => r.Label == "16:10 · 1920×1200");
+
+        // 换到另一种比例的屏幕：保存的分辨率不适用时回到原始分辨率
+        Assert.Equal("original", ResolutionPresets.FitTo("1920x1200", 3840, 2160));
+        Assert.Equal("1920x1080", ResolutionPresets.FitTo("1920x1080", 3840, 2160));
+        Assert.Equal("original", ResolutionPresets.FitTo("2560x1440", 1920, 1080));
+    }
+
+    [Fact]
     public void ResolutionPresets_Include16By9And16By10_And_NormalizeLegacyValues()
     {
         Assert.Contains(ResolutionPresets.All, r => r.Key == "original");
-        Assert.Contains(ResolutionPresets.All, r => r.Key == "3840x2160" && r.Label.Contains("[16:9]"));
-        Assert.Contains(ResolutionPresets.All, r => r.Key == "2560x1440" && r.Label.Contains("[16:9]"));
-        Assert.Contains(ResolutionPresets.All, r => r.Key == "1920x1080" && r.Label.Contains("[16:9]"));
-        Assert.Contains(ResolutionPresets.All, r => r.Key == "2880x1800" && r.Label.Contains("[16:10]"));
-        Assert.Contains(ResolutionPresets.All, r => r.Key == "2560x1600" && r.Label.Contains("[16:10]"));
-        Assert.Contains(ResolutionPresets.All, r => r.Key == "1920x1200" && r.Label.Contains("[16:10]"));
+        Assert.Contains(ResolutionPresets.All, r => r.Key == "3840x2160" && r.Label.StartsWith("16:9 · "));
+        Assert.Contains(ResolutionPresets.All, r => r.Key == "2560x1440" && r.Label.StartsWith("16:9 · "));
+        Assert.Contains(ResolutionPresets.All, r => r.Key == "1920x1080" && r.Label.StartsWith("16:9 · "));
+        Assert.Contains(ResolutionPresets.All, r => r.Key == "2880x1800" && r.Label.StartsWith("16:10 · "));
+        Assert.Contains(ResolutionPresets.All, r => r.Key == "2560x1600" && r.Label.StartsWith("16:10 · "));
+        Assert.Contains(ResolutionPresets.All, r => r.Key == "1920x1200" && r.Label.StartsWith("16:10 · "));
+        // 不写 WUXGA / WQXGA / FHD 之类的英文缩写
+        Assert.DoesNotContain(ResolutionPresets.All, r => System.Text.RegularExpressions.Regex.IsMatch(r.Label, "XGA|FHD|HD\\+|\\(HD"));
 
         Assert.Equal("1920x1080", ResolutionPresets.Normalize("1080p"));
         Assert.Equal("1280x720", ResolutionPresets.Normalize("720p"));

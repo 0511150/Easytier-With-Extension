@@ -202,14 +202,71 @@ public sealed partial class DeclarativePluginRenderer
         }
         else
         {
-            foreach (var item in section.Items)
+            for (int i = 0; i < section.Items.Count; i++)
             {
+                // 相邻的按钮排成一行（如浮层底部的“取消 | 分享”），不再一个按钮一行
+                int end = i;
+                while (end < section.Items.Count && IsPlainButton(section.Items[end], cachedValues)) end++;
+                if (end - i >= 2)
+                {
+                    stack.Children.Add(CreateButtonRow(pluginId, menuId, section.Items.GetRange(i, end - i), cachedValues));
+                    i = end - 1;
+                    continue;
+                }
+                var item = section.Items[i];
                 stack.Children.Add(CreateItem(pluginId, menuId, item, ResolveValue(item, cachedValues)));
             }
         }
 
         card.Child = stack;
         return card;
+    }
+
+    /// <summary>
+    /// 只有按钮本身的条目：按钮文字就是 label（没有另外的说明文字）。这样的按钮不再在左侧重复显示一遍同样的文字。
+    /// </summary>
+    private bool IsPlainButton(UiItem item, Dictionary<string, JsonElement>? cachedValues) =>
+        item.Type == "button" && !HasDistinctLabel(item, ResolveValue(item, cachedValues));
+
+    /// <summary>按钮文字由 value 给出且与 label 不同，或有副标题：label 是说明，按“说明 + 按钮”一行显示。</summary>
+    private static bool HasDistinctLabel(UiItem item, JsonElement? initial) =>
+        !string.IsNullOrWhiteSpace(item.Subtitle) ||
+        (!string.IsNullOrWhiteSpace(item.Label) && initial is { ValueKind: JsonValueKind.String } s && s.GetString() != item.Label);
+
+    /// <summary>
+    /// 一行按钮：含主按钮时等宽铺满（如“取消 | 分享”），否则靠右排列。
+    /// </summary>
+    private Control CreateButtonRow(string pluginId, string menuId, List<UiItem> items, Dictionary<string, JsonElement>? cachedValues)
+    {
+        if (items.Any(i => i.Primary))
+        {
+            var grid = new Grid { ColumnSpacing = 10 };
+            for (int c = 0; c < items.Count; c++)
+            {
+                grid.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(1, GridUnitType.Star)));
+                var el = CreateItem(pluginId, menuId, items[c], ResolveValue(items[c], cachedValues));
+                el.HorizontalAlignment = HorizontalAlignment.Stretch;
+                if (el is Button b && !items[c].Primary)
+                {
+                    // 与主按钮同高同形状
+                    b.Height = 40;
+                    b.CornerRadius = new CornerRadius(8);
+                    b.FontSize = 14;
+                    b.HorizontalContentAlignment = HorizontalAlignment.Center;
+                    b.VerticalContentAlignment = VerticalAlignment.Center;
+                }
+                Grid.SetColumn(el, c);
+                grid.Children.Add(el);
+            }
+            return grid;
+        }
+
+        var row = new FlowPanel { ColumnSpacing = 8, RowSpacing = 8, AlignRight = true };
+        foreach (var item in items)
+        {
+            row.Children.Add(CreateItem(pluginId, menuId, item, ResolveValue(item, cachedValues)));
+        }
+        return row;
     }
 
     private Control CreateViewportSection(string pluginId, string menuId, UiSection section)
@@ -290,8 +347,8 @@ public sealed partial class DeclarativePluginRenderer
             }
             else if (item.Type == "icon_button")
             {
-                // 图标按钮（设置、刷新等）与文字按钮排在同一行右侧
-                buttons.Children.Add(CreateItem(pluginId, menuId, item, initial));
+                // 图标按钮（设置、刷新等）与文字按钮排在同一行右侧；不带文字标签，文字只作悬停提示
+                buttons.Children.Add(CreateIconButton(pluginId, menuId, item, initial));
             }
             else
             {
@@ -448,11 +505,18 @@ public sealed partial class DeclarativePluginRenderer
             case "button":
                 control = CreateButton(pluginId, menuId, item, initial);
                 stretch = false;
+                if (!HasDistinctLabel(item, initial))
+                {
+                    // 按钮文字就是 label：只显示按钮，不在左侧再写一遍同样的文字
+                    control.HorizontalAlignment = item.Primary ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+                    return control;
+                }
                 break;
             case "icon_button":
-                control = CreateIconButton(pluginId, menuId, item, initial);
-                stretch = false;
-                break;
+                // 只有图标：label 是悬停提示，不再在左侧显示成一行文字标签
+                var iconBtn = CreateIconButton(pluginId, menuId, item, initial);
+                iconBtn.HorizontalAlignment = HorizontalAlignment.Left;
+                return iconBtn;
             case "link":
                 control = CreateLink(pluginId, menuId, item, initial);
                 stretch = false;
@@ -1359,7 +1423,8 @@ public sealed partial class DeclarativePluginRenderer
 
     private Control CreateScreenLayout(string pluginId, string menuId, UiItem item, JsonElement? initial)
     {
-        var view = new ScreenLayoutView(item, initial, (action, value) => RaiseAsync(pluginId, menuId, item.Key, action, value));
+        // 在填充分组（fill）里占满剩余高度，像设计工具的画布一样随窗口上下撑满
+        var view = new ScreenLayoutView(item, initial, (action, value) => RaiseAsync(pluginId, menuId, item.Key, action, value), fill: InFillSlot);
         _updaters[item.Key] = v => view.Update(v);
         return WithOptionalHeader(item, view.Root);
     }

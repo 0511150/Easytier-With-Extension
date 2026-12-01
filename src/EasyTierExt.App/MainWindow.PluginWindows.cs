@@ -1,0 +1,197 @@
+using System.Text.Json;
+using Avalonia.Controls;
+using Avalonia.Threading;
+using EasyTierExt.Contracts.Models;
+using EasyTierExt.HostCore.Plugins;
+
+namespace EasyTierExt.App;
+
+/// <summary>
+/// 插件页面分离到独立窗口（侧栏右键“在新窗口中打开”）：每个插件菜单最多一个窗口，键为路由 <c>plugin:{id}:{menu}</c>。
+/// 分离后点侧栏该项会切到它的窗口；插件的界面更新、值更新与通知都发到该窗口；关闭窗口即收回到主窗口。
+/// </summary>
+public sealed partial class MainWindow
+{
+    private readonly Dictionary<string, PluginPageWindow> _pluginWindows = new(StringComparer.Ordinal);
+
+    /// <summary>已分离的插件页面窗口（测试用）。</summary>
+    internal IReadOnlyDictionary<string, PluginPageWindow> PluginWindows => _pluginWindows;
+
+    private static string PluginRoute(string pluginId, string menuId) => $"plugin:{pluginId}:{menuId}";
+
+    private string PluginPageTitle(string pluginId, string menuId)
+    {
+        var plugin = _pluginManager.GetInstalledPlugins().FirstOrDefault(p => p.Manifest.Id == pluginId);
+        var menu = plugin?.Manifest.Menus.FirstOrDefault(m => m.Id == menuId);
+        return plugin is not null && menu is not null ? PluginMenuTitles.Display(plugin.Manifest, menu) : menuId;
+    }
+
+    /// <summary>
+    /// 在新窗口中打开插件页面；已分离时激活它的窗口。主窗口正在显示该页面时先切回“网络概览”，
+    /// 画面（viewport）随页面移到新窗口。
+    /// </summary>
+    internal PluginPageWindow OpenPluginWindow(string pluginId, string menuId)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        var route = PluginRoute(pluginId, menuId);
+        if (_pluginWindows.TryGetValue(route, out var existing))
+        {
+            ActivatePluginWindow(existing);
+            return existing;
+        }
+
+        _viewportController.SetPageDetached(pluginId, menuId, true);
+        if (_activeRoute == route)
+        {
+            _activePluginRenderer?.CloseOverlaysSilently();
+            NavigateTo("core:overview");
+        }
+
+        var window = new PluginPageWindow(pluginId, menuId, PluginPageTitle(pluginId, menuId),
+            (pid, action) => _pluginManager.SendUiActionAsync(pid, action), _viewportController);
+        _pluginWindows[route] = window;
+        window.Closed += (_, _) =>
+        {
+            if (_pluginWindows.TryGetValue(route, out var current) && ReferenceEquals(current, window))
+            {
+                _pluginWindows.Remove(route);
+            }
+        };
+        window.Show();
+        window.ShowSchema(_pluginManager.GetMenuSchema(pluginId, menuId), _pluginManager.GetMenuValues(pluginId, menuId));
+        // 与切换页面一样：插件推送最新列表
+        _ = _pluginManager.SendPageOpenedAsync(pluginId, menuId);
+        return window;
+    }
+
+    /// <summary>收回到主窗口：关闭独立窗口并在主窗口显示该页面。</summary>
+    internal void DockPluginWindow(string pluginId, string menuId)
+    {
+        var route = PluginRoute(pluginId, menuId);
+        if (_pluginWindows.Remove(route, out var window))
+        {
+            window.Close();
+        }
+        NavigateTo(route);
+        Activate();
+    }
+
+    private static void ActivatePluginWindow(Window window)
+    {
+        try
+        {
+            if (window.WindowState == WindowState.Minimized)
+            {
+                window.WindowState = WindowState.Normal;
+            }
+            window.Activate();
+        }
+        catch
+        {
+        }
+    }
+
+    /// <summary>侧栏点击已分离的页面：切到它的窗口。返回是否已处理。</summary>
+    private bool TryActivateDetached(string route)
+    {
+        if (!_pluginWindows.TryGetValue(route, out var window))
+        {
+            return false;
+        }
+        ActivatePluginWindow(window);
+        return true;
+    }
+
+    private void UpdateDetachedSchema(string pluginId, string menuId, UiPageSchema schema)
+    {
+        if (_pluginWindows.TryGetValue(PluginRoute(pluginId, menuId), out var window))
+        {
+            window.ShowSchema(schema, _pluginManager.GetMenuValues(pluginId, menuId));
+        }
+    }
+
+    private void ApplyDetachedValues(string pluginId, string menuId, Dictionary<string, JsonElement> values)
+    {
+        if (_pluginWindows.TryGetValue(PluginRoute(pluginId, menuId), out var window))
+        {
+            window.ApplyValues(values);
+        }
+    }
+
+    /// <summary>插件的通知：页面已分离时显示在它的窗口顶栏，返回是否已显示。</summary>
+    private bool TryShowDetachedNotification(string pluginId, string pluginName, string text, string severity, int durationMs)
+    {
+        var window = _pluginWindows.Values.FirstOrDefault(w => w.PluginId == pluginId);
+        if (window is null)
+        {
+            return false;
+        }
+        window.Notification.Show("plugin:" + pluginId, pluginName, text, severity, TimeSpan.FromMilliseconds(durationMs));
+        return true;
+    }
+
+    /// <summary>侧栏重建后：已不存在的菜单（插件停用 / 卸载）关闭其窗口，其余更新标题。</summary>
+    private void SyncPluginWindows(IReadOnlyDictionary<string, string> titlesByKey)
+    {
+        foreach (var (route, window) in _pluginWindows.ToList())
+        {
+            var key = route["plugin:".Length..];
+            if (titlesByKey.TryGetValue(key, out var title))
+            {
+                window.UpdateTitle(title);
+            }
+            else
+            {
+                window.Close();
+            }
+        }
+    }
+
+    /// <summary>退出时关闭全部插件窗口（画面槽位先挂回主窗口）。</summary>
+    private void CloseAllPluginWindows()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(CloseAllPluginWindows);
+            return;
+        }
+        foreach (var window in _pluginWindows.Values.ToList())
+        {
+            try
+            {
+                window.Close();
+            }
+            catch
+            {
+            }
+        }
+        _pluginWindows.Clear();
+    }
+
+    /// <summary>侧栏插件项右键菜单的第一项：在新窗口中打开 / 收回到主窗口（打开菜单时按当前状态更新）。</summary>
+    private MenuItem BuildDetachMenuItem(string key)
+    {
+        var parts = key.Split(':', 2);
+        var item = new MenuItem { Header = "在新窗口中打开" };
+        if (parts.Length != 2)
+        {
+            item.IsEnabled = false;
+            return item;
+        }
+        item.Click += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            if (_pluginWindows.ContainsKey("plugin:" + key))
+            {
+                DockPluginWindow(parts[0], parts[1]);
+            }
+            else
+            {
+                OpenPluginWindow(parts[0], parts[1]);
+            }
+        });
+        return item;
+    }
+
+    private void RefreshDetachMenuItem(MenuItem item, string key) =>
+        item.Header = _pluginWindows.ContainsKey("plugin:" + key) ? "收回到主窗口" : "在新窗口中打开";
+}

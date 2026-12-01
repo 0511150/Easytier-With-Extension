@@ -136,14 +136,14 @@ public sealed class SpeedTestStateMachine
     }
 
     /// <summary>
-    /// 开始测速：只允许从配置状态进入；线程数取 1 / 4 / 8 中不超过请求值的最大一项，再按对端上限降级。
+    /// 开始测速：只允许从配置状态进入；单线程为 1 条、多线程为 8 条连接，多线程按对端上限降级。
     /// 返回本次的 runId；非法转换返回 null。
     /// </summary>
     public int? Start(int streams, DateTime now)
     {
         if (Phase != SpeedTestPhase.Configuring || Target is null) return null;
         RequestedStreams = NormalizeStreams(streams);
-        Streams = NormalizeStreams(Math.Min(RequestedStreams, Math.Max(1, Target.MaxStreams)));
+        Streams = Math.Min(RequestedStreams, Math.Max(1, Target.MaxStreams)); // 多线程按对端上限降级（如对方最多 4 条）
         RunId++;
         Phase = SpeedTestPhase.Pending;
         PendingSince = now;
@@ -258,15 +258,8 @@ public sealed class SpeedTestStateMachine
         return true;
     }
 
-    public static int NormalizeStreams(int streams)
-    {
-        int best = SpeedProtocol.StreamOptions[0];
-        foreach (int option in SpeedProtocol.StreamOptions)
-        {
-            if (option <= streams) best = option;
-        }
-        return best;
-    }
+    /// <summary>只有单线程（1）与多线程（<see cref="SpeedProtocol.MaxStreams"/>）两档：1 及以下为单线程，其余为多线程。</summary>
+    public static int NormalizeStreams(int streams) => streams <= 1 ? 1 : SpeedProtocol.MaxStreams;
 
     private bool IsCurrent(int runId, SpeedTestPhase phase) => runId == RunId && Phase == phase;
 

@@ -92,6 +92,11 @@ public sealed partial class MainWindow
 
     internal void NavigateTo(string route)
     {
+        // 页面已分离到独立窗口：切到那个窗口，主窗口不变
+        if (TryActivateDetached(route))
+        {
+            return;
+        }
         _activeRoute = route;
         HighlightActiveNav();
         RenderActiveRoute();

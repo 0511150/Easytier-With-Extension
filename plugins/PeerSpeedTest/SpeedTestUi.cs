@@ -315,7 +315,7 @@ public static class SpeedTestUi
                     new UiItem
                     {
                         Key = KeyStreams, Type = "segmented", Label = "并发线程",
-                        Options = SpeedProtocol.StreamOptions.Select(n => UiValues.Option($"{n} 线程", n)).ToList()
+                        Options = SpeedProtocol.StreamOptions.Select(n => UiValues.Option(StreamsText(n), n)).ToList()
                     },
                     new UiItem { Key = KeyStart, Type = "button", Label = "开始测速", Style = UiItemStyles.Accent },
                     new UiItem { Key = KeyCancel, Type = "button", Label = "取消" }
@@ -426,7 +426,10 @@ public static class SpeedTestUi
     private static string NoticeText(SpeedPageModel m) =>
         m.ServiceNotice ?? (PeerRowsSource(m).Count == 0 ? "暂无可测速节点 · 组网内其他节点安装并启用“对端测速”后会显示在这里" : string.Empty);
 
-    /// <summary>线程选择菜单：标题行 + 1 / 4 / 8 线程（勾选上次的选择，超过对端上限的不可选）。</summary>
+    /// <summary>线程数的显示文字：1 为“单线程”，多条为“多线程”，未知为“-”。</summary>
+    public static string StreamsText(int streams) => streams <= 0 ? "-" : streams == 1 ? "单线程" : "多线程";
+
+    /// <summary>线程选择菜单：标题行 + 单线程 / 多线程（勾选上次的选择；对方只支持单线程时多线程不可选）。</summary>
     public static object[] StreamsMenu(int selected, int maxStreams) =>
     [
         new { label = "并发线程", disabled = true },
@@ -436,12 +439,11 @@ public static class SpeedTestUi
             id = n.ToString(),
             label = n switch
             {
-                1 => "1 线程 · 接近单个应用",
-                8 => "8 线程 · 更易跑满带宽",
-                _ => $"{n} 线程"
-            } + (n > maxStreams ? "（对方不支持）" : string.Empty),
+                1 => "单线程 · 接近单个应用",
+                _ => "多线程 · 更易跑满带宽"
+            } + (n > 1 && maxStreams <= 1 ? "（对方不支持）" : string.Empty),
             @checked = n == selected,
-            disabled = n > maxStreams
+            disabled = n > 1 && maxStreams <= 1
         })
     ];
 
@@ -524,7 +526,7 @@ public static class SpeedTestUi
     private static string TargetLine(SpeedTestSnapshot t)
     {
         if (t.Target is not { } target) return string.Empty;
-        var parts = new List<string> { target.Hostname, SpeedFormat.Route(target.RouteType), $"{t.Streams} 线程" };
+        var parts = new List<string> { target.Hostname, SpeedFormat.Route(target.RouteType), StreamsText(t.Streams) };
         if (t.StreamsNote is { } note) parts.Add(note);
         return string.Join(" · ", parts);
     }
@@ -547,9 +549,9 @@ public static class SpeedTestUi
                         .Select(n => (object)new
                         {
                             id = TaskStreamsPrefix + n,
-                            label = $"{n} 线程",
+                            label = StreamsText(n),
                             style = n == m.DefaultStreams ? UiItemStyles.Accent : null,
-                            disabled = n > target.MaxStreams
+                            disabled = n > 1 && target.MaxStreams <= 1
                         })
                         .Append(new { id = TaskCancel, label = "取消" })
                         .ToArray()
@@ -741,7 +743,7 @@ public static class SpeedTestUi
             new { label = "时间", value = h.Time.ToString("yyyy-MM-dd HH:mm:ss") },
             new { label = "节点", value = $"{h.Hostname}（{h.Ipv4}）" },
             new { label = "网络 / 链路", value = $"{(string.IsNullOrEmpty(h.NetworkName) ? "-" : h.NetworkName)} · {SpeedFormat.Route(h.RouteType)}" },
-            new { label = "并发线程", value = h.Streams > 0 ? $"{h.Streams} 线程" : "-" },
+            new { label = "并发线程", value = StreamsText(h.Streams) },
             new { label = "延迟 / 抖动", value = h.PingMs is { } p ? $"{SpeedFormat.Number(p)} / {SpeedFormat.Number(h.JitterMs ?? 0)} ms" : "-" },
             new { label = "上传（后 5 秒）", value = h.UpMbps is { } u ? SpeedFormat.Rate(u) : "-" },
             new { label = "下载（后 5 秒）", value = h.DownMbps is { } d ? SpeedFormat.Rate(d) : "-" },
@@ -771,7 +773,7 @@ public static class SpeedTestUi
             ["ping"] = h.PingMs is { } ping ? $"{SpeedFormat.Number(ping)} / {SpeedFormat.Number(h.JitterMs ?? 0)} ms" : "-",
             ["up"] = h.UpMbps is { } u ? SpeedFormat.Rate(u) : "-",
             ["down"] = h.DownMbps is { } d ? SpeedFormat.Rate(d) : "-",
-            ["note"] = h.Error ?? $"{h.Streams} 线程"
+            ["note"] = h.Error ?? StreamsText(h.Streams)
         }).ToList();
 
     // ---------------- 旧布局 ----------------
@@ -810,9 +812,9 @@ public static class SpeedTestUi
         string own = t.Phase switch
         {
             SpeedTestPhase.Configuring => $"选择并发线程后开始测速 {target}",
-            SpeedTestPhase.Pending => $"等待 {target} 同意（{PendingSecondsLeft(m)} 秒后失效）· {t.Streams} 线程",
-            SpeedTestPhase.Running => $"正在测速 {target} · {StageProgress(t).Text} · {t.Streams} 线程" + (t.StreamsNote is { } n ? $" · {n}" : string.Empty),
-            SpeedTestPhase.Completed => $"测速完成 {target} · {t.Streams} 线程",
+            SpeedTestPhase.Pending => $"等待 {target} 同意（{PendingSecondsLeft(m)} 秒后失效）· {StreamsText(t.Streams)}",
+            SpeedTestPhase.Running => $"正在测速 {target} · {StageProgress(t).Text} · {StreamsText(t.Streams)}" + (t.StreamsNote is { } n ? $" · {n}" : string.Empty),
+            SpeedTestPhase.Completed => $"测速完成 {target} · {StreamsText(t.Streams)}",
             SpeedTestPhase.Cancelled => $"已取消 {target}",
             SpeedTestPhase.Failed => $"{(t.TimedOut ? "等待超时" : "测速失败")}：{t.Message}",
             _ => string.Empty
