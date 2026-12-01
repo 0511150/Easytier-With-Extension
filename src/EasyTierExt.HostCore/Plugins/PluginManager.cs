@@ -22,6 +22,7 @@ public sealed class PluginManager : IAsyncDisposable
     private readonly ConcurrentDictionary<string, InstalledPluginInfo> _installed = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ActivePluginRuntime> _running = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _expectedTokens = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, string> _lastFailure = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _cts = new();
 
     private Task? _pipeAcceptLoop;
@@ -129,7 +130,32 @@ public sealed class PluginManager : IAsyncDisposable
         return null;
     }
 
+    /// <summary>插件最近一次意外退出或启动失败的原因（再次启动成功或手动停止后清除）；插件页面在插件未运行时显示。</summary>
+    public string? GetLastFailure(string pluginId) => _lastFailure.TryGetValue(pluginId, out var reason) ? reason : null;
+
+    /// <summary>插件本次运行了多久；未运行时为 null（页面据此判断插件是否迟迟没有发来界面）。</summary>
+    public TimeSpan? GetRunningDuration(string pluginId) =>
+        _running.TryGetValue(pluginId, out var rt) ? DateTime.UtcNow - rt.StartedAtUtc : null;
+
     public async Task StartPluginAsync(string pluginId)
+    {
+        try
+        {
+            await StartPluginCoreAsync(pluginId).ConfigureAwait(false);
+            _lastFailure.TryRemove(pluginId, out _);
+        }
+        catch (Exception ex)
+        {
+            _lastFailure[pluginId] = $"启动失败：{ex.Message}";
+            throw;
+        }
+    }
+
+    /// <summary>退出代码的说明：.NET 未处理异常（0xE0434352）等以十六进制显示。</summary>
+    internal static string DescribeExit(int exitCode) =>
+        exitCode == 0 ? "插件已退出" : $"插件已退出（退出代码 0x{exitCode:X8}）";
+
+    private async Task StartPluginCoreAsync(string pluginId)
     {
         if (!_installed.TryGetValue(pluginId, out var info))
         {
@@ -213,6 +239,9 @@ public sealed class PluginManager : IAsyncDisposable
             {
                 return;
             }
+            int exitCode = 0;
+            try { exitCode = proc.ExitCode; } catch { }
+            _lastFailure[pluginId] = DescribeExit(exitCode);
             _discovery.UnregisterPlugin(pluginId);
             if (_installed.TryGetValue(pluginId, out var p))
             {
@@ -227,6 +256,7 @@ public sealed class PluginManager : IAsyncDisposable
 
     public async Task StopPluginAsync(string pluginId)
     {
+        _lastFailure.TryRemove(pluginId, out _);
         _expectedTokens.TryRemove(pluginId, out _);
         _discovery.UnregisterPlugin(pluginId);
 
@@ -873,6 +903,7 @@ public sealed class PluginManager : IAsyncDisposable
     {
         public string PluginId { get; } = pluginId;
         public Process? Process { get; } = process;
+        public DateTime StartedAtUtc { get; } = DateTime.UtcNow;
         public JsonRpcPipeConnection? Connection { get; set; }
         public ConcurrentDictionary<string, UiPageSchema> Schemas { get; } = new();
         public ConcurrentDictionary<string, Dictionary<string, JsonElement>> Values { get; } = new();

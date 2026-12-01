@@ -102,10 +102,10 @@ public sealed class PluginWindowTests : IDisposable
             window.Close();
             Settle();
             Assert.Empty(main.PluginWindows);
-            // （主窗口的页面内容取自插件管理器，测试里没有真实插件：显示等待文字即说明主窗口在显示该插件页面）
+            // （主窗口的页面内容取自插件管理器，测试里没有真实插件：显示“插件未运行”即说明主窗口在显示该插件页面）
             main.NavigateTo("plugin:demo:main");
             Settle();
-            Assert.True(HasText(main, "正在等待插件初始化界面..."));
+            Assert.True(HasText(main, "插件未运行"));
         }
         finally
         {
@@ -143,6 +143,55 @@ public sealed class PluginWindowTests : IDisposable
         {
             main.Close();
         }
+    }
+
+    [AvaloniaFact]
+    public void ViewportSlot_MovedToAnotherWindow_LeavesNoStaleLayoutEntry()
+    {
+        // 观看中右键“在新窗口中打开”：画面槽位控件还在主窗口的布局队列里，就被放进了新窗口。
+        // Windows 上主窗口下一次布局处理它时抛出“Attempt to call InvalidateArrange on wrong LayoutManager”，主程序闪退。
+        // 修复后：槽位换到新布局前，原窗口先完成布局，它的队列里不再留有这个槽位
+        var mainWindow = new Window { Width = 800, Height = 600 };
+        using var controller = new ViewportHostController(mainWindow, (_, _) => Task.CompletedTask, null, ViewportHostMode.SharedMemory);
+        var page = new Border { Child = controller.CreateViewportElement("screen", "main") };
+        var contentHost = new Grid();
+        contentHost.Children.Add(page);
+        mainWindow.Content = contentHost;
+        mainWindow.Show();
+        var detachedWindow = new Window { Width = 900, Height = 600 };
+        detachedWindow.Show();
+        Settle();
+
+        // 槽位刚好排在主窗口的排列队列里（如画面尺寸刚变）
+        var host = (Control)page.Child!;
+        host.InvalidateArrange();
+        Assert.Contains(host, LayoutQueue(mainWindow, "_toArrange"));
+
+        // 与 OpenPluginWindow 相同：主窗口切走页面，新窗口渲染同一个槽位
+        controller.SetPageDetached("screen", "main", true);
+        contentHost.Children.Clear();
+        var moved = controller.CreateViewportElement("screen", "main");
+        Assert.Same(host, moved);
+        if (moved.Parent is Border old) old.Child = null; // 渲染器放进新布局前同样先从旧父元素取下
+        detachedWindow.Content = new Border { Child = moved };
+
+        Assert.DoesNotContain(moved, LayoutQueue(mainWindow, "_toArrange"));
+        Assert.DoesNotContain(moved, LayoutQueue(mainWindow, "_toMeasure"));
+        mainWindow.UpdateLayout();
+        Settle();
+        Assert.Same(detachedWindow, TopLevel.GetTopLevel(moved));
+
+        detachedWindow.Close();
+        mainWindow.Close();
+    }
+
+    /// <summary>窗口布局管理器的待测量 / 待排列队列（Avalonia 内部字段，改名时此测试需要随之更新）。</summary>
+    private static List<object> LayoutQueue(TopLevel top, string field)
+    {
+        const System.Reflection.BindingFlags Flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+        var manager = typeof(TopLevel).GetProperty("LayoutManager", Flags)!.GetValue(top)!;
+        var queue = (System.Collections.IEnumerable)manager.GetType().GetField(field, Flags)!.GetValue(manager)!;
+        return queue.Cast<object>().ToList();
     }
 
     [AvaloniaFact]

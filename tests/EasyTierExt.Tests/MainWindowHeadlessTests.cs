@@ -52,10 +52,12 @@ public sealed class MainWindowHeadlessTests : IDisposable
             Assert.Contains(Texts(window.ContentHost), t => t == "普通设置");
             Assert.Contains(Texts(window.ContentHost), t => t == "客户端全局设置");
 
-            // 插件未运行时显示等待提示，而不是抛出异常
+            // 插件未运行时说明原因并给出“重新启动”，而不是一直停在“正在等待”或抛出异常
             window.NavigateTo("plugin:missing.plugin:main");
             AssertPageRendered(window, "main");
-            Assert.Contains(Texts(window.ContentHost), t => t == "正在等待插件初始化界面...");
+            Assert.Contains(Texts(window.ContentHost), t => t == "插件未运行");
+            Assert.DoesNotContain(Texts(window.ContentHost), t => t == "正在等待插件初始化界面...");
+            Assert.Contains(window.ContentHost.GetLogicalDescendants().OfType<Button>(), b => Equals(b.Tag, MainWindow.PluginRestartButtonTag));
 
             window.NavigateTo("core:overview");
             AssertPageRendered(window, "网络概览");
