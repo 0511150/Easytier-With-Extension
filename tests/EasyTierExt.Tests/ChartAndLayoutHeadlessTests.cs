@@ -724,6 +724,70 @@ public sealed class ChartAndLayoutHeadlessTests
         }
     }
 
+    [Fact]
+    public void LayoutMath_SharedEdges_AreTheTouchingParts()
+    {
+        var mine = new[] { B(0, 0, 100, 100) };
+        // 右侧相接：竖边，长度为重叠的 30..100
+        Assert.Equal([new ScreenLayoutEdge(100, 30, 100, 100)], ScreenLayoutMath.SharedEdges(mine, [B(100, 30, 50, 200)], 0, 0));
+        // 位移后在上方相接：横边
+        Assert.Equal([new ScreenLayoutEdge(20, -10, 100, -10)], ScreenLayoutMath.SharedEdges(mine, [B(20, -60, 200, 50)], 0, -10));
+        // 只碰到角、或隔开一段：没有连接
+        Assert.Empty(ScreenLayoutMath.SharedEdges(mine, [B(100, 100, 50, 50)], 0, 0));
+        Assert.Empty(ScreenLayoutMath.SharedEdges(mine, [B(110, 0, 50, 50)], 0, 0));
+    }
+
+    [AvaloniaFact]
+    public void ScreenLayout_Drag_ShowsGreenBarOnTouchingEdge_ThenFadesAfterRelease()
+    {
+        var h = ShowLayout(ScreenValue("pc|D1"));
+        try
+        {
+            // 笔记本（-1920, 360）的右边贴着台式机（0, 0, 2560x1440）的左边：拖动中连接处显示绿色竖条
+            var p = h.Center("nb|D1");
+            h.Window.MouseDown(p, MouseButton.Left);
+            h.Window.MouseMove(p + new Point(0, 20));
+            Layout(h.Window);
+            var bar = Assert.Single(h.View.EdgeBars);
+            var t = h.View.Transform;
+            Assert.Equal(t.ToCanvas(0, 0).X, Canvas.GetLeft(bar) + bar.Width / 2, 1);
+            Assert.True(bar.Height > bar.Width * 10);
+            if (AvaloniaTestApp.ShotDirectory is { } shots)
+            {
+                for (int i = 0; i < 15; i++)
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Avalonia.Headless.AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+                    Thread.Sleep(20);
+                }
+                Directory.CreateDirectory(shots);
+                h.Window.CaptureRenderedFrame()?.Save(System.IO.Path.Combine(shots, "screen-layout-snap-edge.png"));
+            }
+
+            // 拖离到不相接：连接条消失
+            h.Window.MouseMove(p + new Point(-200, 20));
+            Layout(h.Window);
+            Assert.Empty(h.View.EdgeBars);
+
+            // 拖回贴住并松手：连接条仍在，片刻后淡出移除
+            h.Window.MouseMove(p + new Point(0, 20));
+            h.Window.MouseUp(p + new Point(0, 20), MouseButton.Left);
+            Layout(h.Window);
+            Assert.Single(h.View.EdgeBars);
+            var until = DateTime.UtcNow.AddSeconds(5);
+            while (h.View.EdgeBars.Count > 0 && DateTime.UtcNow < until)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(20);
+            }
+            Assert.Empty(h.View.EdgeBars);
+        }
+        finally
+        {
+            h.Window.Close();
+        }
+    }
+
     [AvaloniaFact]
     public void ScreenLayout_DragIntoOtherGroup_IsPushedBackWithoutOverlap()
     {
