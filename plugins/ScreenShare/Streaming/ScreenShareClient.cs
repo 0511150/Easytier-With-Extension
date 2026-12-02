@@ -153,7 +153,40 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
     public bool IsConnected => _tcp is not null && _tcp.Connected;
     public bool IsMuted { get; private set; }
-    public bool IsControlling { get; private set; }
+    public bool IsControlling
+    {
+        get => _isControlling;
+        private set
+        {
+            _isControlling = value;
+            ApplyBufferDelay();
+        }
+    }
+    private bool _isControlling;
+
+    /// <summary>
+    /// 直播缓存时长（秒，1/2/3/5，其他正数按默认；0 为不缓存）：收到的画面和声音推迟这么久按发送端节奏播放，抹平网络抖动。
+    /// 远控时不缓存（操作要即时看到）。
+    /// </summary>
+    public int BufferSeconds
+    {
+        get => _bufferSeconds;
+        set
+        {
+            _bufferSeconds = value <= 0 ? 0 : PlayoutBufferSeconds.Normalize(value);
+            ApplyBufferDelay();
+        }
+    }
+    private int _bufferSeconds = PlayoutBufferSeconds.Default;
+
+    /// <summary>当前生效的缓存时长（远控时为 0）。</summary>
+    public TimeSpan EffectiveBufferDelay => _isControlling ? TimeSpan.Zero : TimeSpan.FromSeconds(_bufferSeconds);
+
+    private readonly PlayoutBuffer<BufferedFrame> _videoBuffer;
+    private readonly PlayoutBuffer<byte[]> _audioBuffer;
+    private long _keyFrameQueuedTicks;
+
+    private readonly record struct BufferedFrame(byte[] AnnexB, long PtsHns, int Session, VideoCodec Codec);
     public bool RemoteAllowsControl { get; private set; }
 
     /// <summary>共享端当前码率（welcome / bitrate_state），工具栏据此显示。</summary>
@@ -184,6 +217,12 @@ public sealed class ScreenShareClient : IAsyncDisposable
     {
         _viewer = viewer;
         _audioPlayer = audioPlayer;
+        _videoBuffer = new PlayoutBuffer<BufferedFrame>(f =>
+        {
+            if (f.Session == Volatile.Read(ref _session)) DecodeAndPresent(f.AnnexB, f.PtsHns, f.Session, f.Codec);
+        }, "ScreenShare video buffer");
+        _audioBuffer = new PlayoutBuffer<byte[]>(opus => _audioPlayer.PlayOpusPacket(opus), "ScreenShare audio buffer");
+        ApplyBufferDelay();
         _viewer.MouseEvent += (x, y, flags, data) => _ = SendControlMsgAsync(new ControlMsg
         {
             Type = ScreenShareProtocol.Types.Mouse,
@@ -318,6 +357,9 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
         Volatile.Write(ref _sessionStartTicks, Stopwatch.GetTimestamp());
         Volatile.Write(ref _lastVideoPacketTicks, 0);
+        Volatile.Write(ref _keyFrameQueuedTicks, 0);
+        _videoBuffer.Clear();
+        _audioBuffer.Clear();
         _foreignSource = null;
         _noVideoHint = false;
         _ = Task.Run(() => TcpReadLoopAsync(reader, session, ct));
@@ -534,6 +576,15 @@ public sealed class ScreenShareClient : IAsyncDisposable
         }
     }
 
+    private void ApplyBufferDelay()
+    {
+        // 构造函数初始化缓存之前不处理
+        if (_videoBuffer is null || _audioBuffer is null) return;
+        var delay = EffectiveBufferDelay;
+        _videoBuffer.Delay = delay;
+        _audioBuffer.Delay = delay;
+    }
+
     private static IPAddress NormalizeAddress(IPAddress ip) => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
 
     /// <summary>
@@ -593,7 +644,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
                 {
                     var opus = new byte[buf.Length - 15];
                     Buffer.BlockCopy(buf, 15, opus, 0, opus.Length);
-                    _audioPlayer.PlayOpusPacket(opus);
+                    _audioBuffer.Enqueue(opus, BinaryPrimitives.ReadInt64LittleEndian(buf.AsSpan(7, 8)));
                     continue;
                 }
 
@@ -650,7 +701,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
                         pos += slices[i]!.Length;
                     }
                     slices = null;
-                    DecodeAndPresent(frameData, ptsUs * 10, session, frameCodec);
+                    if (VideoCodecs.ContainsKeyFrame(frameCodec, frameData)) Volatile.Write(ref _keyFrameQueuedTicks, Stopwatch.GetTimestamp());
+                    _videoBuffer.Enqueue(new BufferedFrame(frameData, ptsUs * 10, session, frameCodec), ptsUs);
                 }
             }
             catch (OperationCanceledException)
@@ -867,7 +919,10 @@ public sealed class ScreenShareClient : IAsyncDisposable
                     continue;
                 }
 
-                await SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.Pli });
+                // 关键帧已收全、正在直播缓存里排队：不再请求（否则缓存期间每秒多一个关键帧）
+                long queued = Volatile.Read(ref _keyFrameQueuedTicks);
+                bool keyFrameBuffered = queued != 0 && Stopwatch.GetElapsedTime(queued) < EffectiveBufferDelay + FirstFrameKeyFrameInterval;
+                if (!keyFrameBuffered) await SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.Pli });
                 var elapsed = Stopwatch.GetElapsedTime(Volatile.Read(ref _sessionStartTicks));
                 bool hint = Volatile.Read(ref _lastVideoPacketTicks) == 0 && elapsed >= NoVideoHintAfter;
                 if (hint != _noVideoHint)
@@ -1009,6 +1064,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
         _udp = null;
         _tcp = null;
         _writer = null;
+        _videoBuffer.Clear();
+        _audioBuffer.Clear();
         lock (_decoderLock)
         {
             _decoder?.Dispose();
@@ -1033,6 +1090,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         await DisconnectAsync();
+        _videoBuffer.Dispose();
+        _audioBuffer.Dispose();
         _audioPlayer.Dispose();
         _tcpWriteLock.Dispose();
     }

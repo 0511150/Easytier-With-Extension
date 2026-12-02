@@ -1,0 +1,162 @@
+using ScreenShare.Streaming;
+using Xunit;
+
+namespace EasyTierExt.Tests;
+
+/// <summary>屏幕共享观看端的直播缓存：按发送端时间戳推迟固定时长、抹平到达抖动、按到达顺序交出。</summary>
+public sealed class PlayoutBufferTests
+{
+    private sealed class Clock
+    {
+        public long NowUs = 50_000_000;
+        public void Advance(long us) => NowUs += us;
+    }
+
+    private static (PlayoutBuffer<int> Buffer, List<int> Out, Clock Clock) Create(int delayMs)
+    {
+        var clock = new Clock();
+        var output = new List<int>();
+        var buffer = new PlayoutBuffer<int>(output.Add, "test", () => clock.NowUs, startThread: false)
+        {
+            Delay = TimeSpan.FromMilliseconds(delayMs)
+        };
+        return (buffer, output, clock);
+    }
+
+    [Fact]
+    public void ZeroDelay_OutputsImmediatelyOnCallingThread()
+    {
+        var (buffer, output, _) = Create(0);
+        buffer.Enqueue(1, 0);
+        buffer.Enqueue(2, 33_000);
+        Assert.Equal([1, 2], output);
+        Assert.Equal(0, buffer.Count);
+    }
+
+    [Fact]
+    public void Delay_HoldsItemsUntilDue()
+    {
+        var (buffer, output, clock) = Create(2000);
+        buffer.Enqueue(1, 1_000_000);
+        Assert.Equal(2_000_000, buffer.Pump());
+        clock.Advance(1_999_000);
+        buffer.Pump();
+        Assert.Empty(output);
+        clock.Advance(1_000);
+        Assert.Equal(-1, buffer.Pump());
+        Assert.Equal([1], output);
+    }
+
+    [Fact]
+    public void Jitter_IsSmoothedToSenderTiming()
+    {
+        // 发送端每 100 ms 一帧；第 2、3 帧在网络上被耽搁，与第 4 帧一起到达
+        var (buffer, output, clock) = Create(1000);
+        buffer.Enqueue(0, 0);
+        clock.Advance(300_000);
+        buffer.Enqueue(1, 100_000);
+        buffer.Enqueue(2, 200_000);
+        buffer.Enqueue(3, 300_000);
+
+        // 交出时刻按时间戳间隔：第一帧到达后 1.0 / 1.1 / 1.2 / 1.3 秒
+        var times = new List<(int Item, long At)>();
+        long start = clock.NowUs - 300_000;
+        while (output.Count < 4)
+        {
+            int before = output.Count;
+            long wait = buffer.Pump();
+            for (int i = before; i < output.Count; i++) times.Add((output[i], clock.NowUs - start));
+            if (wait > 0) clock.Advance(wait);
+        }
+        Assert.Equal([(0, 1_000_000L), (1, 1_100_000L), (2, 1_200_000L), (3, 1_300_000L)], times);
+    }
+
+    [Fact]
+    public void EarlierArrival_PullsTheBaseForward_OrderIsPreserved()
+    {
+        var (buffer, output, clock) = Create(500);
+        buffer.Enqueue(1, 0); // 这一帧在路上耽搁了 200 ms
+        clock.Advance(100_000);
+        buffer.Enqueue(2, 300_000); // 后面的帧反而“提前”：基准随之提前，但仍按到达顺序交出
+        clock.Advance(400_000);
+        buffer.Pump();
+        Assert.Equal([1], output);
+        clock.Advance(1_000_000);
+        buffer.Pump();
+        Assert.Equal([1, 2], output);
+    }
+
+    [Fact]
+    public void TimestampJump_Resyncs_InsteadOfWaitingForever()
+    {
+        // 共享端重启编码器，时间戳回到 0：按新时间戳重新对齐，不会把帧压到很久以后
+        var (buffer, output, clock) = Create(1000);
+        buffer.Enqueue(1, 600_000_000);
+        clock.Advance(1_000_000);
+        buffer.Pump();
+        buffer.Enqueue(2, 0);
+        clock.Advance(1_000_000);
+        buffer.Pump();
+        Assert.Equal([1, 2], output);
+    }
+
+    [Fact]
+    public void ShorteningTheDelay_ReleasesQueuedItems()
+    {
+        var (buffer, output, clock) = Create(5000);
+        buffer.Enqueue(1, 0);
+        buffer.Enqueue(2, 10_000);
+        clock.Advance(100_000);
+        buffer.Pump();
+        Assert.Empty(output);
+        buffer.Delay = TimeSpan.Zero;
+        buffer.Pump();
+        Assert.Equal([1, 2], output);
+
+        // 关闭缓存后队列已空：直接交出
+        buffer.Enqueue(3, 20_000);
+        Assert.Equal([1, 2, 3], output);
+    }
+
+    [Fact]
+    public void Clear_DropsQueuedItems_AndResyncs()
+    {
+        var (buffer, output, clock) = Create(1000);
+        buffer.Enqueue(1, 0);
+        buffer.Clear();
+        Assert.Equal(0, buffer.Count);
+        buffer.Enqueue(2, 999_000_000);
+        clock.Advance(1_000_000);
+        buffer.Pump();
+        Assert.Equal([2], output);
+    }
+
+    [Fact]
+    public void Overflow_ReleasesOldestItems()
+    {
+        var (buffer, output, _) = Create(5000);
+        for (int i = 0; i < PlayoutBuffer<int>.MaxQueued + 5; i++) buffer.Enqueue(i, i);
+        buffer.Pump();
+        Assert.Equal([0, 1, 2, 3, 4], output);
+    }
+
+    [Fact]
+    public async Task Thread_OutputsAfterDelay()
+    {
+        var done = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        using var buffer = new PlayoutBuffer<int>(_ => done.TrySetResult(sw.ElapsedMilliseconds), "test") { Delay = TimeSpan.FromMilliseconds(300) };
+        buffer.Enqueue(1, 0);
+        long at = await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.InRange(at, 250, 2000);
+    }
+
+    [Fact]
+    public void Options_AreOneTwoThreeFiveSeconds_DefaultTwo()
+    {
+        Assert.Equal([1, 2, 3, 5], PlayoutBufferSeconds.Options);
+        Assert.Equal(2, PlayoutBufferSeconds.Default);
+        Assert.Equal(2, PlayoutBufferSeconds.Normalize(4));
+        Assert.Equal("缓存 2s", PlayoutBufferSeconds.Label(2));
+    }
+}

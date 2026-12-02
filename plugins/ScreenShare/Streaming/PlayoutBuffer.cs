@@ -1,0 +1,192 @@
+using System.Diagnostics;
+
+namespace ScreenShare.Streaming;
+
+/// <summary>观看端直播缓存的可选时长（秒）。</summary>
+public static class PlayoutBufferSeconds
+{
+    public const int Default = 2;
+
+    public static IReadOnlyList<int> Options { get; } = [1, 2, 3, 5];
+
+    public static bool IsValid(int seconds) => seconds is 1 or 2 or 3 or 5;
+
+    public static int Normalize(int seconds) => IsValid(seconds) ? seconds : Default;
+
+    /// <summary>工具栏下拉里的写法，如“缓存 2s”。</summary>
+    public static string Label(int seconds) => $"缓存 {seconds}s";
+}
+
+/// <summary>
+/// 直播缓存：按发送端时间戳把收到的帧 / 音频包推迟固定时长再交出，抹平网络抖动（帧忽快忽慢到达时画面卡顿、撕裂）。
+/// 发送端时钟与本机无关，按“到达时刻 − 时间戳”的最小值（最近 <see cref="BaseWindowUs"/> 内）对齐到本机时钟：
+/// 最早到达的那批帧视为没有排队，其余帧按时间戳间隔依次交出。按到达顺序交出（视频帧不能乱序送进解码器）。
+/// <see cref="Delay"/> 为 0 时直接在调用线程交出（远控时不缓存）。
+/// </summary>
+public sealed class PlayoutBuffer<T> : IDisposable
+{
+    /// <summary>时钟对齐基准的统计窗口：窗口结束时改用窗口内的最小值（容忍两端时钟的微小漂移）。</summary>
+    public const long BaseWindowUs = 10_000_000;
+
+    /// <summary>某帧比基准晚到这么多（超出缓存时长之外）时视为发送端时间戳跳变（重启编码器等），重新对齐。</summary>
+    public const long ResyncSlackUs = 3_000_000;
+
+    /// <summary>队列上限：超出时最早的项立即交出（不丢弃，视频帧丢了要等下一个关键帧）。</summary>
+    public const int MaxQueued = 1000;
+
+    private readonly Action<T> _output;
+    private readonly Func<long> _nowUs;
+    private readonly object _lock = new();
+    private readonly Queue<(T Item, long DueLocalUs)> _queue = new();
+    private readonly Thread? _thread;
+    private long _delayUs;
+    private bool _hasBase;
+    private long _base;
+    private long _windowStartUs;
+    private long _windowMin;
+    private bool _disposed;
+
+    /// <param name="output">交出一项（在缓存线程上调用；缓存时长为 0 时在 <see cref="Enqueue"/> 的调用线程上）。异常被忽略。</param>
+    /// <param name="name">缓存线程名（诊断用）。</param>
+    /// <param name="nowUs">本机单调时钟（微秒），测试用；默认 <see cref="Stopwatch"/>。</param>
+    /// <param name="startThread">false 时不启动缓存线程，由测试调用 <see cref="Pump"/>。</param>
+    public PlayoutBuffer(Action<T> output, string name, Func<long>? nowUs = null, bool startThread = true)
+    {
+        _output = output;
+        _nowUs = nowUs ?? (() => Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency);
+        if (startThread)
+        {
+            _thread = new Thread(Run) { IsBackground = true, Name = name };
+            _thread.Start();
+        }
+    }
+
+    /// <summary>缓存时长。改动立即对已排队的项生效（改短时到期的项马上交出）。</summary>
+    public TimeSpan Delay
+    {
+        get => TimeSpan.FromTicks(Interlocked.Read(ref _delayUs) * 10);
+        set
+        {
+            Interlocked.Exchange(ref _delayUs, Math.Max(0, value.Ticks / 10));
+            lock (_lock) Monitor.PulseAll(_lock);
+        }
+    }
+
+    /// <summary>当前排队的项数。</summary>
+    public int Count
+    {
+        get
+        {
+            lock (_lock) return _queue.Count;
+        }
+    }
+
+    /// <summary>放入一项。<paramref name="ptsUs"/> 为发送端时间戳（微秒，单调递增）。</summary>
+    public void Enqueue(T item, long ptsUs)
+    {
+        long now = _nowUs();
+        bool direct;
+        lock (_lock)
+        {
+            if (_disposed) return;
+            long offset = now - ptsUs;
+            if (!_hasBase)
+            {
+                ResetBase(offset, now);
+            }
+            else
+            {
+                if (offset < _base) _base = offset; // 比基准还早到：之前的帧都在排队，基准随之提前
+                else if (offset - _base > Interlocked.Read(ref _delayUs) + ResyncSlackUs) ResetBase(offset, now); // 时间戳跳变
+                if (offset < _windowMin) _windowMin = offset;
+                if (now - _windowStartUs >= BaseWindowUs)
+                {
+                    _base = _windowMin;
+                    _windowStartUs = now;
+                    _windowMin = offset;
+                }
+            }
+
+            direct = Interlocked.Read(ref _delayUs) == 0 && _queue.Count == 0;
+            if (!direct)
+            {
+                _queue.Enqueue((item, ptsUs + _base));
+                Monitor.Pulse(_lock);
+            }
+        }
+        if (direct) Output(item);
+    }
+
+    /// <summary>丢弃排队的项并重新对齐时钟（换会话、断开时）。</summary>
+    public void Clear()
+    {
+        lock (_lock)
+        {
+            _queue.Clear();
+            _hasBase = false;
+        }
+    }
+
+    /// <summary>交出所有到期的项；返回距离下一项到期的时长（微秒），队列空时为 -1。</summary>
+    public long Pump()
+    {
+        while (true)
+        {
+            T item;
+            lock (_lock)
+            {
+                if (_queue.Count == 0) return -1;
+                var head = _queue.Peek();
+                long wait = head.DueLocalUs + Interlocked.Read(ref _delayUs) - _nowUs();
+                if (wait > 0 && _queue.Count <= MaxQueued) return wait;
+                item = _queue.Dequeue().Item;
+            }
+            Output(item);
+        }
+    }
+
+    private void ResetBase(long offset, long now)
+    {
+        _hasBase = true;
+        _base = offset;
+        _windowStartUs = now;
+        _windowMin = offset;
+    }
+
+    private void Output(T item)
+    {
+        try
+        {
+            _output(item);
+        }
+        catch
+        {
+        }
+    }
+
+    private void Run()
+    {
+        while (true)
+        {
+            long wait = Pump();
+            lock (_lock)
+            {
+                if (_disposed) return;
+                // 等待期间有新项、改了时长或释放时被唤醒
+                if (_queue.Count == 0) Monitor.Wait(_lock);
+                else if (wait > 0) Monitor.Wait(_lock, TimeSpan.FromTicks(Math.Clamp(wait, 1000, 100_000) * 10));
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _queue.Clear();
+            Monitor.PulseAll(_lock);
+        }
+    }
+}

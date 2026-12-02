@@ -122,7 +122,7 @@ public static class ResolutionPresets
 }
 
 /// <summary>
-/// 共享端设置（插件数据目录下的 settings.json）。码率不在这里：每次开始共享从 8 Mbps 起，由观看端在工具栏选择；
+/// 插件设置（插件数据目录下的 settings.json；除直播缓存外都是共享端设置）。码率不在这里：每次开始共享从 8 Mbps 起，由观看端在工具栏选择；
 /// 旧版配置里的 bitrate_mbps 在读取时被忽略。
 /// </summary>
 public sealed class ShareSettings
@@ -162,6 +162,15 @@ public sealed class ShareSettings
 
     [JsonPropertyName("target_network")]
     public string TargetNetworkId { get; set; } = "__all__";
+
+    /// <summary>观看端直播缓存（秒，1/2/3/5）：画面和声音推迟这么久按共享端节奏播放，抹平网络抖动。</summary>
+    [JsonPropertyName("playout_buffer_seconds")]
+    public int PlayoutBufferSeconds
+    {
+        get => _playoutBufferSeconds;
+        set => _playoutBufferSeconds = global::ScreenShare.Streaming.PlayoutBufferSeconds.Normalize(value);
+    }
+    private int _playoutBufferSeconds = global::ScreenShare.Streaming.PlayoutBufferSeconds.Default;
 
     public static int NormalizeFps(int fps) => fps is 15 or 30 or 60 ? fps : 30;
 

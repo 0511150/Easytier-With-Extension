@@ -355,6 +355,16 @@ internal static partial class Program
                         await _client.SetBitrateAsync(mbps);
                     }
                     break;
+                case "buffer":
+                    // 观看端本地设置，不发给共享端；下次观看沿用
+                    if (TryGetInt(ev.Value, out int seconds) && PlayoutBufferSeconds.IsValid(seconds))
+                    {
+                        Settings.PlayoutBufferSeconds = seconds;
+                        SaveSettings();
+                        if (_client is not null) _client.BufferSeconds = seconds;
+                    }
+                    await RefreshViewerToolbarAsync();
+                    break;
                 case "btn_disconnect":
                     await ExitViewerModeAsync();
                     break;
@@ -688,7 +698,7 @@ internal static partial class Program
 
             _viewer = viewer;
             // 主程序支持顶栏通知时，格式变化（改用 H.264 / 恢复 H.265）弹出通知，不再作为第二行接在观看状态后面
-            _client = new ScreenShareClient(viewer, _platform.CreateAudioPlayer()) { CodecNoticeInLabel = _notices?.Enabled != true, HintsInViewport = UseViewportMessage };
+            _client = new ScreenShareClient(viewer, _platform.CreateAudioPlayer()) { CodecNoticeInLabel = _notices?.Enabled != true, HintsInViewport = UseViewportMessage, BufferSeconds = Settings.PlayoutBufferSeconds };
             _client.StateChanged += () => _ = RefreshViewerToolbarAsync();
             _client.Disconnected += reason => _ = OnClientDisconnectedAsync(reason);
             // 2.0.6 起不再弹出独立窗口：观看画面始终填满插件页面（双击不做任何事）
@@ -1268,6 +1278,7 @@ internal static partial class Program
         {
             ["viewer_status"] = JsonSerializer.SerializeToElement(_client.RemoteLabel),
             ["bitrate"] = JsonSerializer.SerializeToElement(_client.BitrateMbps),
+            ["buffer"] = JsonSerializer.SerializeToElement(Settings.PlayoutBufferSeconds),
             ["btn_mute"] = JsonSerializer.SerializeToElement(_client.IsMuted ? "取消静音" : "静音"),
             ["btn_control"] = JsonSerializer.SerializeToElement(new
             {
@@ -1573,7 +1584,7 @@ internal static partial class Program
     }
 
     private static UiPageSchema BuildViewerSchema() =>
-        ScreenShareUi.BuildViewerSchema(supportsPopout: false, _client?.BitrateMbps ?? VideoBitrates.Default, UseViewportMessage);
+        ScreenShareUi.BuildViewerSchema(supportsPopout: false, _client?.BitrateMbps ?? VideoBitrates.Default, UseViewportMessage, Settings.PlayoutBufferSeconds);
 
     /// <summary>宿主支持画面区域居中提示（主程序 2.0.12 起）：提示放到画面中间，工具栏精简为一行。</summary>
     private static bool UseViewportMessage => _host?.HasUiFeature(UiFeatures.ViewportMessage) == true;

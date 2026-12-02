@@ -243,7 +243,7 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
     {
         await using var sharer = new UdpFakeSharer();
         var viewer = new KeyFrameAwareViewer();
-        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer());
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { BufferSeconds = 0 };
         string? reason = null;
         client.Disconnected += r => reason = r;
         var accept = sharer.AcceptAsync();
@@ -281,6 +281,7 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
         await using var client = new ScreenShareClient(viewer, new NullAudioPlayer())
         {
             FirstFrameKeyFrameInterval = TimeSpan.FromMilliseconds(100),
+            BufferSeconds = 0,
             NoVideoHintAfter = TimeSpan.FromMilliseconds(400)
         };
         var accept = sharer.AcceptAsync();
@@ -304,6 +305,42 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task Client_PlayoutBuffer_DelaysFrames_NoExtraKeyFrameRequests_AndBypassedWhileControlling()
+    {
+        await using var sharer = new UdpFakeSharer();
+        var viewer = new KeyFrameAwareViewer();
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer())
+        {
+            FirstFrameKeyFrameInterval = TimeSpan.FromMilliseconds(100),
+            BufferSeconds = 1
+        };
+        Assert.Equal(TimeSpan.FromSeconds(1), client.EffectiveBufferDelay);
+        var accept = sharer.AcceptAsync();
+        await client.ConnectAsync("127.0.0.1", sharer.Port, "127.0.0.1", "buffered");
+        await accept;
+
+        // 关键帧收全后先在缓存里等 1 秒：期间不显示、也不再请求关键帧
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        sharer.SendFrame(IdrFrame);
+        await Task.Delay(200);
+        int plis = sharer.PliCount;
+        Assert.True(await TestWait.UntilAsync(() => viewer.Presented >= 1, TimeSpan.FromSeconds(5)), "缓存到期后应显示");
+        Assert.True(sw.Elapsed >= TimeSpan.FromMilliseconds(900), $"{sw.ElapsedMilliseconds} ms 就显示了");
+        // 不缓存时每 100 ms 请求一次（约 8 次）；最多容许一次与收帧同时发出的请求
+        Assert.True(sharer.PliCount - plis <= 1, $"缓存期间又请求了 {sharer.PliCount - plis} 次关键帧");
+
+        // 远控时不缓存
+        Assert.Equal(TimeSpan.Zero, TimeSpanWhileControlling(client));
+    }
+
+    /// <summary>远控中的生效缓存时长（通过与 ControlResult 相同的路径设置 IsControlling）。</summary>
+    private static TimeSpan TimeSpanWhileControlling(ScreenShareClient client)
+    {
+        typeof(ScreenShareClient).GetProperty(nameof(ScreenShareClient.IsControlling))!.SetValue(client, true);
+        return client.EffectiveBufferDelay;
+    }
+
+    [Fact]
     public async Task Client_HintsInViewport_ShowsCenterMessage_KeepsLabelShort()
     {
         await using var sharer = new UdpFakeSharer();
@@ -311,6 +348,7 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
         await using var client = new ScreenShareClient(viewer, new NullAudioPlayer())
         {
             FirstFrameKeyFrameInterval = TimeSpan.FromMilliseconds(100),
+            BufferSeconds = 0,
             NoVideoHintAfter = TimeSpan.FromMilliseconds(400),
             HintsInViewport = true
         };
@@ -339,6 +377,7 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
         await using var client = new ScreenShareClient(viewer, new NullAudioPlayer())
         {
             FirstFrameKeyFrameInterval = TimeSpan.FromMilliseconds(100),
+            BufferSeconds = 0,
             NoVideoHintAfter = TimeSpan.FromMilliseconds(300),
             HintsInViewport = true
         };
@@ -402,7 +441,7 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
     {
         await using var sharer = new UdpFakeSharer();
         var viewer = new KeyFrameAwareViewer { NeverOutputs = true };
-        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer());
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { BufferSeconds = 0 };
         var disconnected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         client.Disconnected += r => disconnected.TrySetResult(r);
         var accept = sharer.AcceptAsync();
@@ -425,7 +464,7 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
         await using var sharer = new UdpFakeSharer();
         const string why = "显卡的 H.265 硬件解码不支持 3840x2400 的画面，已断开。";
         var viewer = new KeyFrameAwareViewer { UnsupportedMessage = why };
-        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer());
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { BufferSeconds = 0 };
         var disconnected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         client.Disconnected += r => disconnected.TrySetResult(r);
         var accept = sharer.AcceptAsync(3840, 2400);

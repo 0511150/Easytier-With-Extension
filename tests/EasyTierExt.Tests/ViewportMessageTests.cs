@@ -65,13 +65,16 @@ public class ViewportMessageTests
         {
             var texts = root.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible).Select(t => t.Text).ToList();
             Assert.DoesNotContain("码率", texts);
+            Assert.DoesNotContain("缓存", texts);
             Assert.DoesNotContain(ScreenShareUi.ControlModeHint, texts);
 
-            // 码率下拉与按钮在同一行
-            var combo = root.GetVisualDescendants().OfType<ComboBox>().Single();
+            // 码率、直播缓存下拉与按钮在同一行
+            var combos = root.GetVisualDescendants().OfType<ComboBox>().ToList();
+            Assert.Equal(2, combos.Count);
             var disconnect = root.GetVisualDescendants().OfType<Button>().Single(b => b.Content is string s && s == "离开"
                 || b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "离开"));
-            Assert.Same(combo.Parent, disconnect.Parent);
+            Assert.All(combos, c => Assert.Same(c.Parent, disconnect.Parent));
+            Assert.Contains("缓存 2s", combos[1].GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text));
         }
         finally
         {
