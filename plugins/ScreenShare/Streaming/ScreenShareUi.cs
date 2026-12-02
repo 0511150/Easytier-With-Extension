@@ -271,14 +271,14 @@ public static class ScreenShareUi
     }
 
     /// <summary>
-    /// 观看页：紧凑工具栏（状态、码率、远控方式说明、静音、远控、独立窗口、断开）+ viewport。
+    /// 观看页：紧凑工具栏（状态、码率、直播缓存、远控方式说明、静音、远控、独立窗口、断开）+ viewport。
     /// 宿主不支持 popout 时不放“独立窗口”按钮。码率下拉的值随 welcome / bitrate_state 更新，用户选择后发 set_bitrate。
     /// </summary>
     /// <param name="viewportMessage">
     /// 宿主支持画面区域居中提示（viewport_message）：工具栏只有一行（简短状态 + 不带标签的码率下拉 + 按钮），
     /// 出画面之前的提示显示在画面中间的深色底上。
     /// </param>
-    public static UiPageSchema BuildViewerSchema(bool supportsPopout, int bitrateMbps, bool viewportMessage = false)
+    public static UiPageSchema BuildViewerSchema(bool supportsPopout, int bitrateMbps, bool viewportMessage = false, int bufferSeconds = PlayoutBufferSeconds.Default)
     {
         var toolbar = new List<UiItem>
         {
@@ -296,12 +296,25 @@ public static class ScreenShareUi
                     Value = JsonSerializer.SerializeToElement(mbps)
                 }).ToList()
             },
+            new()
+            {
+                Key = "buffer",
+                Type = "select",
+                Label = viewportMessage ? string.Empty : "缓存",
+                Placeholder = viewportMessage ? "缓存" : null,
+                Value = JsonSerializer.SerializeToElement(PlayoutBufferSeconds.Normalize(bufferSeconds)),
+                Options = PlayoutBufferSeconds.Options.Select(s => new UiSelectOption
+                {
+                    Label = PlayoutBufferSeconds.Label(s),
+                    Value = JsonSerializer.SerializeToElement(s)
+                }).ToList()
+            },
             new() { Key = "btn_mute", Type = "button", Label = "静音" },
             new() { Key = "btn_control", Type = "button", Label = "远控" }
         };
         if (!viewportMessage)
         {
-            toolbar.Insert(2, new UiItem { Key = "control_hint", Type = "status", Label = "远控方式", Value = JsonSerializer.SerializeToElement(ControlModeHint) });
+            toolbar.Insert(toolbar.FindIndex(i => i.Key == "btn_mute"), new UiItem { Key = "control_hint", Type = "status", Label = "远控方式", Value = JsonSerializer.SerializeToElement(ControlModeHint) });
         }
         if (supportsPopout)
         {

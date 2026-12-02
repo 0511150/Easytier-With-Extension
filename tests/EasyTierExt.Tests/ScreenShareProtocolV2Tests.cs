@@ -197,7 +197,7 @@ public class ScreenShareProtocolV2Tests
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         var viewer = new FakeViewer { HardwareDecoding = false };
-        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer());
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { BufferSeconds = 0 };
 
         var ex = await Assert.ThrowsAsync<ScreenShareConnectException>(() => client.ConnectAsync("127.0.0.1", port, "127.0.0.1", "test"));
         Assert.Equal(ScreenShareProtocol.NoDecoderMessage, ex.Message);
@@ -215,7 +215,7 @@ public class ScreenShareProtocolV2Tests
             Assert.False(hello.RootElement.TryGetProperty("codecs", out _));
             return JsonSerializer.Serialize(new { type = "welcome", session_id = "x", width = 1920, height = 1080, fps = 30, codec = "hevc" });
         });
-        await using (var client = new ScreenShareClient(new FakeViewer(), new NullAudioPlayer()))
+        await using (var client = new ScreenShareClient(new FakeViewer(), new NullAudioPlayer()) { BufferSeconds = 0 })
         {
             var ex = await Assert.ThrowsAsync<ScreenShareConnectException>(() => client.ConnectAsync("127.0.0.1", oldPort, null, "old"));
             Assert.Equal(ScreenShareProtocol.SharerTooOldMessage, ex.Message);
@@ -225,7 +225,7 @@ public class ScreenShareProtocolV2Tests
 
         // 共享端拒绝：显示它给的说明
         var (errPort, errServer) = FakeSharer(_ => JsonSerializer.Serialize(new { type = "error", message = "共享端已满" }));
-        await using (var client = new ScreenShareClient(new FakeViewer(), new NullAudioPlayer()))
+        await using (var client = new ScreenShareClient(new FakeViewer(), new NullAudioPlayer()) { BufferSeconds = 0 })
         {
             var ex = await Assert.ThrowsAsync<ScreenShareConnectException>(() => client.ConnectAsync("127.0.0.1", errPort, null, "x"));
             Assert.Equal("共享端已满", ex.Message);
@@ -239,7 +239,7 @@ public class ScreenShareProtocolV2Tests
             probe.Start();
             closedPort = ((IPEndPoint)probe.LocalEndpoint).Port;
         }
-        await using (var client = new ScreenShareClient(new FakeViewer(), new NullAudioPlayer()))
+        await using (var client = new ScreenShareClient(new FakeViewer(), new NullAudioPlayer()) { BufferSeconds = 0 })
         {
             var ex = await Assert.ThrowsAsync<ScreenShareConnectException>(() => client.ConnectAsync("127.0.0.1", closedPort, null, "x"));
             Assert.Equal(ScreenShareProtocol.ConnectFailedMessage, ex.Message);
@@ -257,7 +257,7 @@ public class ScreenShareProtocolV2Tests
         Assert.NotNull(server.BoundControlPort);
 
         var viewer = new FakeViewer();
-        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer());
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { BufferSeconds = 0 };
         await client.ConnectAsync("127.0.0.1", server.BoundControlPort!.Value, "127.0.0.1", "peer (127.0.0.1)");
         Assert.True(client.IsConnected);
         Assert.Equal(VideoBitrates.Default, client.BitrateMbps);
@@ -307,7 +307,7 @@ public class ScreenShareProtocolV2Tests
         server.Start(["127.0.0.1"]);
 
         var viewer = new FakeViewer { DecoderAlwaysFaulted = true };
-        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer());
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { BufferSeconds = 0 };
         var disconnected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         client.Disconnected += r => disconnected.TrySetResult(r);
         await client.ConnectAsync("127.0.0.1", server.BoundControlPort!.Value, "127.0.0.1", "peer");
@@ -326,7 +326,7 @@ public class ScreenShareProtocolV2Tests
         var (port, sharer) = FakeSharer(
             _ => JsonSerializer.Serialize(new { type = "welcome", session_id = "x", width = 1280, height = 720, fps = 30, codec = "hevc", proto = 2, bitrate_mbps = 12 }),
             afterWelcome: JsonSerializer.Serialize(new { type = "error", message = "共享端出错了" }));
-        await using var client = new ScreenShareClient(new FakeViewer(), new NullAudioPlayer());
+        await using var client = new ScreenShareClient(new FakeViewer(), new NullAudioPlayer()) { BufferSeconds = 0 };
         var disconnected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         client.Disconnected += r => disconnected.TrySetResult(r);
         await client.ConnectAsync("127.0.0.1", port, null, "x");
@@ -336,7 +336,7 @@ public class ScreenShareProtocolV2Tests
 
         // 对方直接关闭连接
         var (port2, sharer2) = FakeSharer(_ => JsonSerializer.Serialize(new { type = "welcome", width = 1280, height = 720, fps = 30, codec = "hevc", proto = 2 }), afterWelcome: null);
-        await using var client2 = new ScreenShareClient(new FakeViewer(), new NullAudioPlayer());
+        await using var client2 = new ScreenShareClient(new FakeViewer(), new NullAudioPlayer()) { BufferSeconds = 0 };
         var closed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         client2.Disconnected += r => closed.TrySetResult(r);
         await client2.ConnectAsync("127.0.0.1", port2, null, "x");
@@ -357,6 +357,14 @@ public class ScreenShareProtocolV2Tests
         Assert.Equal(12, bitrate.Value!.Value.GetInt32());
         Assert.Equal(["2 Mbps", "4 Mbps", "8 Mbps", "12 Mbps", "16 Mbps", "20 Mbps"], bitrate.Options!.Select(o => o.Label));
         Assert.Equal([2, 4, 8, 12, 16, 20], bitrate.Options!.Select(o => o.Value.GetInt32()));
+        // 直播缓存：紧跟码率，默认 2 秒
+        var buffer = Assert.Single(toolbar.Items, i => i.Key == "buffer");
+        Assert.Equal(("select", "缓存"), (buffer.Type, buffer.Label));
+        Assert.Equal(2, buffer.Value!.Value.GetInt32());
+        Assert.Equal(["缓存 1s", "缓存 2s", "缓存 3s", "缓存 5s"], buffer.Options!.Select(o => o.Label));
+        Assert.Equal([1, 2, 3, 5], buffer.Options!.Select(o => o.Value.GetInt32()));
+        Assert.Equal(toolbar.Items.IndexOf(bitrate) + 1, toolbar.Items.IndexOf(buffer));
+        Assert.Equal(5, ScreenShareUi.BuildViewerSchema(false, 8, bufferSeconds: 5).Sections[0].Items.Single(i => i.Key == "buffer").Value!.Value.GetInt32());
         Assert.Equal("使用主控端鼠标：跟手性更好，部分软件或游戏不兼容。", Assert.Single(toolbar.Items, i => i.Key == "control_hint").Value!.Value.GetString());
         Assert.Equal("独立窗口", Assert.Single(toolbar.Items, i => i.Key == "btn_popout").Label);
         // 远控说明紧挨在远控按钮之前（紧凑工具栏里说明在左、按钮在右）

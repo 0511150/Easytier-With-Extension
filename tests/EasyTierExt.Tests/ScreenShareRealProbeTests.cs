@@ -29,7 +29,7 @@ public class ScreenShareRealProbeTests(ITestOutputHelper output)
         server.Start(["127.0.0.1"]);
 
         var viewer = new CountingViewer();
-        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer());
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { BufferSeconds = 0 };
         await client.ConnectAsync("127.0.0.1", server.BoundControlPort!.Value, "127.0.0.1", "probe");
         output.WriteLine($"握手完成：{client.StreamCodec}");
 
@@ -50,7 +50,7 @@ public class ScreenShareRealProbeTests(ITestOutputHelper output)
         if (Environment.GetEnvironmentVariable("EASYTIER_REMOTE_LOG") is { Length: > 0 } logDir) ShareLog.Init(logDir);
 
         var viewer = new CountingViewer { AllCodecs = true };
-        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { HintsInViewport = true };
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { HintsInViewport = true, BufferSeconds = 0 };
         await client.ConnectAsync(target, ScreenShareServer.ControlPort, bind, "probe");
         output.WriteLine($"握手完成：{client.StreamCodec}，{client.RemoteLabel}");
         for (int i = 1; i <= 12; i++)
@@ -74,7 +74,7 @@ public class ScreenShareRealProbeTests(ITestOutputHelper output)
         using var viewer = new WindowsVideoViewer(renderer);
         output.WriteLine($"D3D11 设备 {renderer.HasDevice}；硬解 H.265 {viewer.SupportsHardwareDecoding(VideoCodec.Hevc)} / H.264 {viewer.SupportsHardwareDecoding(VideoCodec.H264)}；可解码 H.265 {viewer.SupportsDecoding(VideoCodec.Hevc)} / H.264 {viewer.SupportsDecoding(VideoCodec.H264)}");
 
-        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { HintsInViewport = true };
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { HintsInViewport = true, BufferSeconds = 0 };
         await client.ConnectAsync(target, ScreenShareServer.ControlPort, bind, "probe-real");
         output.WriteLine($"握手完成：{client.StreamCodec}");
         for (int i = 1; i <= 8; i++)

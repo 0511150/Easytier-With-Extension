@@ -145,7 +145,7 @@ public class ScreenShareCodecNegotiationTests
         // 本机不能硬解任何格式，但能软件解码 H.264：仍声明 h264，共享端整场改用 H.264
         var viewer = new CodecViewer(H264Only, softwareH264: true);
         Assert.Equal(H264Only, ScreenShareClient.ProbeDecodable(viewer));
-        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer());
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { BufferSeconds = 0 };
         await client.ConnectAsync("127.0.0.1", server.BoundControlPort!.Value, "127.0.0.1", "peer");
 
         Assert.Equal(VideoCodec.H264, client.StreamCodec);
@@ -273,7 +273,7 @@ public class ScreenShareCodecNegotiationTests
         server.Start(["127.0.0.1"]);
 
         var viewer = new CodecViewer(H264Only);
-        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer());
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { BufferSeconds = 0 };
         await client.ConnectAsync("127.0.0.1", server.BoundControlPort!.Value, "127.0.0.1", "peer");
 
         Assert.Equal(VideoCodec.H264, client.StreamCodec);
@@ -292,7 +292,7 @@ public class ScreenShareCodecNegotiationTests
         server.Start(["127.0.0.1"]);
 
         var viewer = new CodecViewer(Both);
-        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer());
+        await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { BufferSeconds = 0 };
         await client.ConnectAsync("127.0.0.1", server.BoundControlPort!.Value, "127.0.0.1", "peer");
         Assert.Null(client.CodecNotice);
         Assert.True(await TestWait.UntilAsync(() => viewer.Decoded(VideoCodec.Hevc) >= 3, TimeSpan.FromSeconds(10)));
@@ -316,7 +316,7 @@ public class ScreenShareCodecNegotiationTests
     public async Task Client_H264OnlyViewer_RefusesOldHevcSharer_WithExplanation()
     {
         var (port, _) = FakeWelcomeSharer(new { type = "welcome", session_id = "s", width = 1920, height = 1080, fps = 30, codec = "hevc", proto = 2 });
-        await using var client = new ScreenShareClient(new CodecViewer(H264Only), new NullAudioPlayer());
+        await using var client = new ScreenShareClient(new CodecViewer(H264Only), new NullAudioPlayer()) { BufferSeconds = 0 };
         var ex = await Assert.ThrowsAsync<ScreenShareConnectException>(() => client.ConnectAsync("127.0.0.1", port, null, "old"));
         Assert.Equal(ScreenShareProtocol.SharerCodecUnsupportedMessage(VideoCodec.Hevc), ex.Message);
         Assert.Contains("2.0.1", ex.Message);
@@ -325,7 +325,7 @@ public class ScreenShareCodecNegotiationTests
     [Fact]
     public async Task Client_SendsDecodersInHello_AndRefusesWithoutAnyDecoder()
     {
-        await using (var none = new ScreenShareClient(new CodecViewer([]), new NullAudioPlayer()))
+        await using (var none = new ScreenShareClient(new CodecViewer([]), new NullAudioPlayer()) { BufferSeconds = 0 })
         {
             var ex = await Assert.ThrowsAsync<ScreenShareConnectException>(() => none.ConnectAsync("127.0.0.1", 1, null, "x"));
             Assert.Equal(ScreenShareProtocol.NoDecoderMessage, ex.Message);
@@ -333,7 +333,7 @@ public class ScreenShareCodecNegotiationTests
 
         string? hello = null;
         var (port, _) = FakeWelcomeSharer(new { type = "error", message = "bye" }, line => hello = line);
-        await using var client = new ScreenShareClient(new CodecViewer(Both), new NullAudioPlayer());
+        await using var client = new ScreenShareClient(new CodecViewer(Both), new NullAudioPlayer()) { BufferSeconds = 0 };
         await Assert.ThrowsAsync<ScreenShareConnectException>(() => client.ConnectAsync("127.0.0.1", port, null, "x"));
         using var doc = JsonDocument.Parse(hello!);
         Assert.Equal(["hevc", "h264"], doc.RootElement.GetProperty("decoders").EnumerateArray().Select(e => e.GetString()));
