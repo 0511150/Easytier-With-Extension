@@ -79,9 +79,10 @@ public class NetworkAdvancedUiTests
         var main = OpenConfigPage(dir, SampleToml);
         try
         {
-            // 五个标签横排在卡片顶部；老的 TOML 文本框不在页面上了，改为“文件编辑”按钮
+            // 三个标签横排在卡片顶部（访问控制、端口转发在高级设置里）；老的 TOML 文本框不在页面上了，改为“文件编辑”按钮
             var tabs = main.GetVisualDescendants().OfType<Border>().Where(b => b.Tag is string s && s.StartsWith("tab:", StringComparison.Ordinal)).ToList();
-            Assert.Equal(["tab:普通设置", "tab:高级设置", "tab:端口转发", "tab:访问控制", "tab:运行日志"], tabs.Select(b => (string)b.Tag!));
+            Assert.Equal(["tab:普通设置", "tab:高级设置", "tab:运行日志"], tabs.Select(b => (string)b.Tag!));
+            Assert.Contains(main.GetVisualDescendants().OfType<CheckBox>(), c => c.Content as string == "软件启动后自动开启该网络");
             Assert.Single(tabs.Select(b => b.Bounds.Y).Distinct());
             Assert.DoesNotContain(main.GetVisualDescendants().OfType<TextBox>(), t => t.AcceptsReturn && t.Text?.Contains("[network_identity]") == true);
             Assert.Single(main.GetVisualDescendants().OfType<Button>(), b => Equals(b.Tag, MainWindow.FileEditButtonTag));
@@ -94,12 +95,12 @@ public class NetworkAdvancedUiTests
             latency.IsChecked = false;
             main.GetVisualDescendants().OfType<CheckBox>().Single(c => Equals(c.Tag, "no_tun")).IsChecked = true;
 
-            main.SelectNetworkConfigTab(MainWindow.NetworkTabPortForward);
-            Pump(main);
+            // 访问控制、端口转发在高级设置下面，端口转发在最下面
+            var texts = main.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains("只允许 Minecraft", texts);
+            Assert.True(texts.IndexOf(MainWindow.AclSectionTitle) > texts.IndexOf("功能开关"));
+            Assert.True(texts.IndexOf(MainWindow.PortForwardSectionTitle) > texts.IndexOf(MainWindow.AclSectionTitle));
             Assert.Contains(main.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "10.10.10.10:25565");
-            main.SelectNetworkConfigTab(MainWindow.NetworkTabAcl);
-            Pump(main);
-            Assert.Contains("只允许 Minecraft", main.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text));
 
             // 切换标签不丢修改；保存栏在卡片底部
             var save = main.GetVisualDescendants().OfType<Button>().First(b => b.Content as string == "保存配置");

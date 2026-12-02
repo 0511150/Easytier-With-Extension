@@ -12,8 +12,8 @@ using EasyTierExt.HostCore.Configuration;
 namespace EasyTierExt.App;
 
 /// <summary>
-/// 网络配置页的“高级设置 / 端口转发 / 访问控制”三个折叠分组（参照官方配置生成器的表单）：每个控件直接改写当前网络的 TOML，
-/// 未识别的内容与注释原样保留；保存仍由页面上的“保存配置”完成。
+/// 网络配置页的“高级设置”标签（参照官方配置生成器的表单）：功能开关与各项设置，下面依次是访问控制、端口转发。
+/// 每个控件直接改写当前网络的 TOML，未识别的内容与注释原样保留；保存仍由页面上的“保存配置”完成。
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -22,25 +22,29 @@ public sealed partial class MainWindow
     /// <summary>当前在网络配置页编辑的网络（测试用）。</summary>
     internal NetworkProfile SelectedProfileForTest => GetSelectedProfile();
 
-    /// <summary>高级设置 / 端口转发 / 访问控制三个标签的内容。<paramref name="get"/> / <paramref name="set"/> 读写页面当前的 TOML。</summary>
-    private List<(string Title, Control Content)> BuildAdvancedSections(Func<string> get, Action<string> set)
+    /// <summary>“高级设置”标签的内容。<paramref name="get"/> / <paramref name="set"/> 读写页面当前的 TOML。</summary>
+    private Control BuildAdvancedTab(Func<string> get, Action<string> set)
     {
         try
         {
-            return
-            [
-                (NetworkTabAdvanced, BuildAdvancedSettings(get, set)),
-                (NetworkTabPortForward, BuildPortForwards(get, set)),
-                (NetworkTabAcl, BuildAccessControl(get, set))
-            ];
+            var stack = (StackPanel)BuildAdvancedSettings(get, set);
+            stack.Children.Add(Divider());
+            stack.Children.Add(SubTitle(AclSectionTitle));
+            stack.Children.Add(BuildAccessControl(get, set));
+            stack.Children.Add(Divider());
+            stack.Children.Add(SubTitle(PortForwardSectionTitle));
+            stack.Children.Add(BuildPortForwards(get, set));
+            return stack;
         }
         catch (FormatException ex)
         {
             // 配置文件本身有误：表单无法读取，提示到文件编辑里修正
-            var message = $"配置文件有误，请先在“文件编辑”中修正：{ex.Message}";
-            return [(NetworkTabAdvanced, MutedText(message)), (NetworkTabPortForward, MutedText(message)), (NetworkTabAcl, MutedText(message))];
+            return MutedText($"配置文件有误，请先在“文件编辑”中修正：{ex.Message}");
         }
     }
+
+    internal const string AclSectionTitle = "访问控制";
+    internal const string PortForwardSectionTitle = "端口转发";
     // ================= 高级设置 =================
 
     private Control BuildAdvancedSettings(Func<string> get, Action<string> set)

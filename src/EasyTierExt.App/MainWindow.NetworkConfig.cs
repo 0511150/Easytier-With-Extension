@@ -175,7 +175,7 @@ public sealed partial class MainWindow
         peerProtocolCombo.SelectionChanged += (_, _) => OnFormChanged();
         compatSwitch.IsCheckedChanged += (_, _) => OnFormChanged();
 
-        var autoCheck = new CheckBox { Content = "随软件自动启动", IsChecked = profile.AutoStart, MinWidth = 0 };
+        var autoCheck = new CheckBox { Content = "软件启动后自动开启该网络", IsChecked = profile.AutoStart, MinWidth = 0 };
 
         // 校验并保存一份配置文件；成功返回 null，否则返回原因
         async Task<string?> SaveTomlAsync(string toml)
@@ -311,13 +311,13 @@ public sealed partial class MainWindow
         logPanel.Children.Add(clearLogBtn);
         logPanel.Children.Add(_logTextBox);
 
-        // 横向标签：普通设置 / 高级设置 / 端口转发 / 访问控制（表单直接改写配置文件，改完点“保存配置”）/ 运行日志
-        var tabs = new List<(string Title, Control Content, bool Saves)> { (NetworkTabGeneral, cardStack, true) };
-        foreach (var (title, content) in BuildAdvancedSections(GetToml, t => currentToml = t))
+        // 横向标签：普通设置 / 高级设置（含访问控制、端口转发；表单直接改写配置文件，改完点“保存配置”）/ 运行日志
+        var tabs = new List<(string Title, Control Content, bool Saves)>
         {
-            tabs.Add((title, content, true));
-        }
-        tabs.Add((NetworkTabLogs, logPanel, false));
+            (NetworkTabGeneral, cardStack, true),
+            (NetworkTabAdvanced, BuildAdvancedTab(GetToml, t => currentToml = t), true),
+            (NetworkTabLogs, logPanel, false)
+        };
 
         var page = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 14 };
         var tabCard = CreateTabbedCard(tabs, saveRow);
@@ -330,8 +330,6 @@ public sealed partial class MainWindow
 
     internal const string NetworkTabGeneral = "普通设置";
     internal const string NetworkTabAdvanced = "高级设置";
-    internal const string NetworkTabPortForward = "端口转发";
-    internal const string NetworkTabAcl = "访问控制";
     internal const string NetworkTabLogs = "运行日志";
 
     /// <summary>网络配置页当前的标签（重新渲染页面时保持）。</summary>
