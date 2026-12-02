@@ -139,10 +139,11 @@ public sealed class PluginManager : IAsyncDisposable
 
     public async Task StartPluginAsync(string pluginId)
     {
+        // 启动前清除上次的原因：插件启动即崩溃时，退出事件可能先于本方法返回记下原因，不能在启动成功后再清除
+        if (!_running.ContainsKey(pluginId)) _lastFailure.TryRemove(pluginId, out _);
         try
         {
             await StartPluginCoreAsync(pluginId).ConfigureAwait(false);
-            _lastFailure.TryRemove(pluginId, out _);
         }
         catch (Exception ex)
         {
