@@ -1,11 +1,13 @@
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Animation;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using EasyTierExt.Contracts.Models;
 using Path = Avalonia.Controls.Shapes.Path;
 
@@ -14,6 +16,7 @@ namespace EasyTierExt.App.Controls;
 /// <summary>
 /// 声明式 UI 的 <c>screen_layout</c> 组件：多台设备的显示器排列画布（主程序 ≥ 1.4.0），格式见《插件开发规范》4.5 节。
 /// 同一 group 的显示器整体拖动；拖动时边缘轻微吸附且不允许重叠，松手时若不与其他组相邻则自动贴到最近的边。
+/// 拖动中与其他组相接的边显示绿色连接条（淡入），松手后停留片刻淡出。
 /// 点击回传 <c>select</c>（value 为显示器 id），拖动结束回传 <c>move</c>（value 为 <c>{ group, dx, dy }</c>，单位与 x/y 相同），
 /// 右键回传 <c>context</c>（value 为显示器 id，<see cref="UiFeatures.ScreenLayoutContext"/>）。
 /// value 带 <c>pointer: { id, x, y }</c> 时在该显示器内的相对位置（0~1）画鼠标指针（<see cref="UiFeatures.ScreenLayoutPointer"/>），
@@ -32,6 +35,14 @@ internal sealed class ScreenLayoutView
     private static readonly Color DotColor = Color.FromArgb(255, 58, 58, 66);
     private static readonly Color TextPrimary = Color.FromArgb(255, 243, 244, 246);
     private static readonly Color TextSecondary = Color.FromArgb(255, 156, 163, 175);
+
+    // 磁吸连接处：拖动中相接的边显示绿色条（淡入），松手后停留片刻淡出
+    private static readonly Color EdgeColor = Color.FromArgb(255, 34, 197, 94);
+    private const double EdgeThickness = 5;
+    private static readonly TimeSpan EdgeFade = TimeSpan.FromMilliseconds(160);
+    private static readonly TimeSpan EdgeLinger = TimeSpan.FromMilliseconds(700);
+    private readonly List<Border> _edgeBars = [];
+    private int _edgeGeneration;
 
     private readonly Func<string, JsonElement, Task> _raise;
     private readonly Grid _host;
@@ -282,6 +293,9 @@ internal sealed class ScreenLayoutView
             PlaceTile(tile, s.X, s.Y);
         }
 
+        // 连接处的绿色条画在矩形之上（松手后重绘时保留，由 ShowEdges 重新定位）
+        foreach (var bar in _edgeBars) _canvas.Children.Add(bar);
+
         // 精确指针画在所有矩形之上
         _pointerGlyph = null;
         PlacePointer();
@@ -317,6 +331,68 @@ internal sealed class ScreenLayoutView
         Canvas.SetLeft(_pointerGlyph, at.X);
         Canvas.SetTop(_pointerGlyph, at.Y);
         _pointerGlyph.IsVisible = true;
+    }
+
+    /// <summary>当前显示的连接处绿色条（测试用）。</summary>
+    internal IReadOnlyList<Border> EdgeBars => _edgeBars;
+
+    /// <summary>
+    /// 在相接的边上显示绿色条：新出现的条淡入，不再相接的条立即移除。
+    /// <paramref name="lingerThenFade"/> 时（松手后）停留片刻再淡出移除。
+    /// </summary>
+    private void ShowEdges(IReadOnlyList<ScreenLayoutEdge> edges, bool lingerThenFade = false)
+    {
+        int generation = ++_edgeGeneration;
+        while (_edgeBars.Count > edges.Count)
+        {
+            _canvas.Children.Remove(_edgeBars[^1]);
+            _edgeBars.RemoveAt(_edgeBars.Count - 1);
+        }
+        for (int i = 0; i < edges.Count; i++)
+        {
+            if (i >= _edgeBars.Count)
+            {
+                var created = new Border
+                {
+                    Background = new SolidColorBrush(EdgeColor),
+                    CornerRadius = new CornerRadius(EdgeThickness / 2),
+                    IsHitTestVisible = false,
+                    Opacity = 0,
+                    Transitions = [new DoubleTransition { Property = Visual.OpacityProperty, Duration = EdgeFade }]
+                };
+                _edgeBars.Add(created);
+                _canvas.Children.Add(created);
+                // 加入画布后再改不透明度，才会播放淡入
+                Dispatcher.UIThread.Post(() => { if (_edgeBars.Contains(created)) created.Opacity = 1; }, DispatcherPriority.Background);
+            }
+            var bar = _edgeBars[i];
+            var e = edges[i];
+            var p1 = _transform.ToCanvas(e.X1, e.Y1);
+            var p2 = _transform.ToCanvas(e.X2, e.Y2);
+            bool vertical = Math.Abs(e.X1 - e.X2) < 1e-9;
+            bar.Width = vertical ? EdgeThickness : Math.Abs(p2.X - p1.X);
+            bar.Height = vertical ? Math.Abs(p2.Y - p1.Y) : EdgeThickness;
+            Canvas.SetLeft(bar, vertical ? p1.X - EdgeThickness / 2 : Math.Min(p1.X, p2.X));
+            Canvas.SetTop(bar, vertical ? Math.Min(p1.Y, p2.Y) : p1.Y - EdgeThickness / 2);
+        }
+
+        if (lingerThenFade && _edgeBars.Count > 0)
+        {
+            After(EdgeLinger, () =>
+            {
+                if (generation != _edgeGeneration) return;
+                foreach (var bar in _edgeBars) bar.Opacity = 0;
+                After(EdgeFade, () =>
+                {
+                    if (generation != _edgeGeneration) return;
+                    foreach (var bar in _edgeBars) _canvas.Children.Remove(bar);
+                    _edgeBars.Clear();
+                });
+            });
+        }
+
+        static void After(TimeSpan delay, Action action) =>
+            _ = Task.Delay(delay).ContinueWith(_ => Dispatcher.UIThread.Post(action), TaskScheduler.Default);
     }
 
     private void PlaceTile(Control tile, double x, double y)
@@ -592,6 +668,7 @@ internal sealed class ScreenLayoutView
         {
             if (_tiles.TryGetValue(s.Id, out var tile)) PlaceTile(tile, s.X + dx, s.Y + dy);
         }
+        ShowEdges(ScreenLayoutMath.SharedEdges(mine, others, dx, dy));
         PlacePointer();
         e.Handled = true;
     }
@@ -629,6 +706,9 @@ internal sealed class ScreenLayoutView
         _lastRaw = null;
         Fit();
         Redraw();
+        // 松手后的连接处（含自动贴边后的新位置）：停留片刻再淡出
+        var (placed, rest) = Split(drag.Group);
+        ShowEdges(ScreenLayoutMath.SharedEdges(placed, rest, 0, 0), lingerThenFade: true);
 
         if (Math.Abs(dx) > 0.01 || Math.Abs(dy) > 0.01)
         {
@@ -679,6 +759,9 @@ internal sealed class ScreenLayoutView
 
 /// <summary>屏幕排列上的精确鼠标位置：显示器 id 与在该显示器内的相对位置（0~1）。</summary>
 internal readonly record struct ScreenLayoutPointer(string Id, double X, double Y);
+
+/// <summary>两块显示器相接的一段边（布局坐标，竖边 X1 == X2，横边 Y1 == Y2）。</summary>
+internal readonly record struct ScreenLayoutEdge(double X1, double Y1, double X2, double Y2);
 
 /// <summary>屏幕排列中的一个矩形（布局单位）。</summary>
 internal readonly record struct ScreenLayoutBox(double X, double Y, double W, double H);
@@ -863,6 +946,33 @@ internal static class ScreenLayoutMath
             }
         }
         return false;
+    }
+
+    /// <summary>移动后的组与其他矩形相接的边（布局坐标的线段，长度为相接部分），用于标出磁吸连接处。</summary>
+    public static List<ScreenLayoutEdge> SharedEdges(IReadOnlyList<ScreenLayoutBox> mine, IReadOnlyList<ScreenLayoutBox> others, double dx, double dy)
+    {
+        var edges = new List<ScreenLayoutEdge>();
+        foreach (var a in mine)
+        {
+            double ax = a.X + dx, ay = a.Y + dy, ar = ax + a.W, ab = ay + a.H;
+            foreach (var b in others)
+            {
+                double br = b.X + b.W, bb = b.Y + b.H;
+                double y1 = Math.Max(ay, b.Y), y2 = Math.Min(ab, bb);
+                if (y2 - y1 > Touch)
+                {
+                    if (Math.Abs(ar - b.X) <= Touch * 2) edges.Add(new(b.X, y1, b.X, y2));
+                    else if (Math.Abs(ax - br) <= Touch * 2) edges.Add(new(br, y1, br, y2));
+                }
+                double x1 = Math.Max(ax, b.X), x2 = Math.Min(ar, br);
+                if (x2 - x1 > Touch)
+                {
+                    if (Math.Abs(ab - b.Y) <= Touch * 2) edges.Add(new(x1, b.Y, x2, b.Y));
+                    else if (Math.Abs(ay - bb) <= Touch * 2) edges.Add(new(x1, bb, x2, bb));
+                }
+            }
+        }
+        return edges;
     }
 
     /// <summary>移动后的组是否与任一其他矩形重叠（只相接不算重叠）。</summary>
