@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
@@ -375,6 +376,9 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>插件卡片上作者与版本那一行（测试用）。</summary>
+    internal const string MarketVersionTag = "market-version";
+
     private Border MarketCreatePluginCard(SourcedRegistryPlugin item, InstalledPluginInfo? inst, bool isLocalOnly = false)
     {
         var entry = item.Entry;
@@ -409,15 +413,15 @@ public sealed partial class MainWindow
         });
 
         var authorPart = string.IsNullOrWhiteSpace(entry.Author) ? "Unknown" : entry.Author;
-        var metaText = item.IsOfficial || isLocalOnly
-            ? $"{authorPart} · v{entry.Version}"
-            : $"{item.SourceName} · {authorPart} · v{entry.Version}";
-        info.Children.Add(new TextBlock
+        var metaPrefix = item.IsOfficial || isLocalOnly ? $"{authorPart} · " : $"{item.SourceName} · {authorPart} · ";
+        // 版本：已安装时为本机的版本，未安装时为插件源的版本；有更新时显示“旧版本（删除线）-> 新版本（主题色）”，见下方 hasUpdate
+        var metaBlock = new TextBlock
         {
-            Text = metaText,
             FontSize = 12,
-            Foreground = MarketBrush(156, 163, 175)
-        });
+            Foreground = MarketBrush(156, 163, 175),
+            Tag = MarketVersionTag
+        };
+        info.Children.Add(metaBlock);
 
         info.Children.Add(new TextBlock
         {
@@ -477,6 +481,18 @@ public sealed partial class MainWindow
         bool entrySupported = resolvedPackage is not null;
         bool hasUpdate = inst is not null && !isLocalOnly && entrySupported &&
                          MarketplaceService.IsUpdateAvailable(inst.Manifest.Version, entry.Version);
+        var shownVersion = inst?.Manifest.Version is { Length: > 0 } installedVersion ? installedVersion : entry.Version;
+        metaBlock.Inlines!.Add(new Run(metaPrefix));
+        if (hasUpdate)
+        {
+            metaBlock.Inlines.Add(new Run($"v{shownVersion}") { TextDecorations = TextDecorations.Strikethrough });
+            metaBlock.Inlines.Add(new Run(" -> "));
+            metaBlock.Inlines.Add(new Run($"v{entry.Version}") { Foreground = MarketBrush(124, 92, 255), FontWeight = FontWeight.SemiBold });
+        }
+        else
+        {
+            metaBlock.Inlines.Add(new Run($"v{shownVersion}"));
+        }
         // 正在安装 / 更新（包括切到别的页面再回来）：按钮显示进度，描述下方显示进度条
         bool installing = !isLocalOnly && _marketJobs.ContainsKey(entry.Id);
         var progressBar = new ProgressBar

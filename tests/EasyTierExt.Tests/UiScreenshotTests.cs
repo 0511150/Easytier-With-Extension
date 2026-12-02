@@ -324,11 +324,18 @@ public class UiScreenshotTests
         Directory.CreateDirectory(dir);
         var data = Path.Combine(Path.GetTempPath(), $"et_shot_{Guid.NewGuid():N}");
         var main = NetworkAdvancedUiTests.OpenConfigPage(data, NetworkAdvancedUiTests.SampleToml, height: 740);
-        foreach (var tab in new[] { "普通设置", "高级设置", "端口转发", "访问控制", "运行日志" })
+        foreach (var tab in new[] { "普通设置", "高级设置", "运行日志" })
         {
             main.SelectNetworkConfigTab(tab);
             NetworkAdvancedUiTests.Pump(main);
             main.CaptureRenderedFrame()?.Save(Path.Combine(dir, $"main-config-tab-{tab}.png"));
+            if (tab == "高级设置")
+            {
+                // 高级设置底部：访问控制、端口转发
+                foreach (var sv in main.GetVisualDescendants().OfType<ScrollViewer>()) sv.ScrollToEnd();
+                NetworkAdvancedUiTests.Pump(main);
+                main.CaptureRenderedFrame()?.Save(Path.Combine(dir, "main-config-tab-高级设置-底部.png"));
+            }
         }
         main.SelectNetworkConfigTab("普通设置");
         NetworkAdvancedUiTests.Pump(main);

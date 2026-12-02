@@ -367,6 +367,17 @@ public sealed class MarketplaceUiTests : IDisposable
         try
         {
             await OpenMarketplaceAsync(window);
+            // 有更新：版本显示“v1.0.0（删除线）-> v2.0.0（主题色）”
+            var version = window.ContentHost.GetLogicalDescendants().OfType<TextBlock>().Single(t => Equals(t.Tag, MainWindow.MarketVersionTag));
+            var runs = version.Inlines!.OfType<Avalonia.Controls.Documents.Run>().ToList();
+            Assert.Equal(["v1.0.0", " -> ", "v2.0.0"], runs.Skip(1).Select(r => r.Text));
+            Assert.Equal(Avalonia.Media.TextDecorations.Strikethrough, runs[1].TextDecorations);
+            Assert.Equal(Avalonia.Media.Color.FromRgb(124, 92, 255), ((Avalonia.Media.ISolidColorBrush)runs[3].Foreground!).Color);
+            if (AvaloniaTestApp.ShotDirectory is { } shots)
+            {
+                Directory.CreateDirectory(shots);
+                window.CaptureRenderedFrame()?.Save(Path.Combine(shots, "market-update-version.png"));
+            }
             Buttons(window.ContentHost).Single(b => b.Content as string == "更新 v2.0.0").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await WaitUntilAsync(() => Buttons(window.ContentHost).Any(b => b.Content as string == "下载中 40%"), "显示下载进度");
 
@@ -387,6 +398,10 @@ public sealed class MarketplaceUiTests : IDisposable
             await WaitUntilAsync(() => Buttons(window.ContentHost).Any(b => b.Content as string == "已安装"), "更新完成");
             Assert.Empty(window.MarketJobs);
             Assert.DoesNotContain(window.ContentHost.GetLogicalDescendants().OfType<ProgressBar>(), p => p.IsVisible);
+            // 更新后只显示当前版本
+            var updated = window.ContentHost.GetLogicalDescendants().OfType<TextBlock>().Single(t => Equals(t.Tag, MainWindow.MarketVersionTag));
+            Assert.Equal("v2.0.0", updated.Inlines!.OfType<Avalonia.Controls.Documents.Run>().Last().Text);
+            Assert.Equal(2, updated.Inlines!.Count);
         }
         finally
         {
