@@ -72,6 +72,72 @@ public sealed class UiSection
     /// </summary>
     [JsonPropertyName("global")]
     public bool Global { get; set; }
+
+    /// <summary>
+    /// 分组内页签（<see cref="UiFeatures.SectionTabs"/>）：标题下显示一行页签，控件按 <see cref="UiItem.Tab"/> 归属页签，只显示当前页签的控件
+    /// （不带 <c>tab</c> 的控件始终显示）。点击页签由宿主立即切换并回传 <c>{ key: 分组 id, action: "tab", value: 页签 id }</c>；
+    /// 插件可用 <c>ui.updateValues</c> 的 <c>"tab:&lt;分组 id&gt;": 页签 id</c>（<see cref="UiTabsKey"/>）切换。旧主程序忽略，显示全部控件。
+    /// </summary>
+    [JsonPropertyName("tabs")]
+    public List<UiTab>? Tabs { get; set; }
+
+    /// <summary>初始页签 id（<see cref="Tabs"/>）；缺省为第一个。</summary>
+    [JsonPropertyName("active_tab")]
+    public string? ActiveTab { get; set; }
+}
+
+/// <summary>分组页签（<see cref="UiSection.Tabs"/>）。</summary>
+public sealed class UiTab
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("label")]
+    public string Label { get; set; } = string.Empty;
+
+    /// <summary>页签文字前的图标（<see cref="UiIconNames"/>），可缺省。</summary>
+    [JsonPropertyName("icon")]
+    public string? Icon { get; set; }
+
+    /// <summary>页签文字后的计数小标签（如未读数），可缺省；可用 <c>"tab_badge:&lt;分组 id&gt;:&lt;页签 id&gt;"</c> 更新。</summary>
+    [JsonPropertyName("badge")]
+    public string? Badge { get; set; }
+}
+
+/// <summary><see cref="UiSection.Tabs"/> 的值键。</summary>
+public static class UiTabsKey
+{
+    public const string Prefix = "tab:";
+
+    /// <summary>切换分组页签的值键，例如 <c>tab:share_panel</c>。</summary>
+    public static string Key(string sectionId) => Prefix + sectionId;
+
+    /// <summary>页签计数小标签的值键，例如 <c>tab_badge:history:images</c>（值为字符串，空串隐藏）。</summary>
+    public static string BadgeKey(string sectionId, string tabId) => $"tab_badge:{sectionId}:{tabId}";
+}
+
+/// <summary>
+/// 图片资源引用（<see cref="HostFeatures.Assets"/>）：插件用 <c>ui.putAssets</c> 上传一次图片，之后在任何图片字段
+/// （<c>image</c> 的 value、<c>tile_grid</c> / <c>card_list</c> 的 <c>image</c>、<c>source_picker</c> 的 <c>thumbnail_base64</c>、<c>canvas</c> 的图片形状）写 <c>"asset:&lt;id&gt;"</c> 引用，
+/// 同一张图不必随每次刷新重发；重新上传同 id 的资源时，所有引用处自动刷新。
+/// </summary>
+public static class UiAssetRef
+{
+    public const string Prefix = "asset:";
+
+    public static string Of(string assetId) => Prefix + assetId;
+
+    /// <summary>值是否为资源引用；是时给出资源 id。</summary>
+    public static bool TryParse(string? value, out string assetId)
+    {
+        if (value is not null && value.StartsWith(Prefix, StringComparison.Ordinal) && value.Length > Prefix.Length)
+        {
+            assetId = value[Prefix.Length..];
+            return true;
+        }
+        assetId = string.Empty;
+        return false;
+    }
 }
 
 public sealed class UiItem
@@ -192,6 +258,17 @@ public sealed class UiItem
     /// </summary>
     [JsonPropertyName("expandable")]
     public bool Expandable { get; set; }
+
+    /// <summary>所属页签 id（分组带 <see cref="UiSection.Tabs"/> 时，<see cref="UiFeatures.SectionTabs"/>）；缺省为始终显示。</summary>
+    [JsonPropertyName("tab")]
+    public string? Tab { get; set; }
+
+    /// <summary>
+    /// <c>tile_grid</c> 可选中（<see cref="UiFeatures.TileSelect"/>）：点击格子由宿主立即高亮并回传 <c>action: "select"</c> + <c>row_id</c>；
+    /// 格子带 <c>selected: true</c> 时为选中项。用于选源、选主题等“从一组缩略图里选一个”。
+    /// </summary>
+    [JsonPropertyName("selectable")]
+    public bool Selectable { get; set; }
 }
 
 /// <summary><see cref="UiFeatures.Overlay"/> 浮层分组的约定。</summary>
@@ -260,6 +337,22 @@ public static class UiIconNames
     public const string Wifi = "wifi";
     /// <summary>带 X 的无线信号（如“共享已暂停”，配合 <c>severity: error</c> 显示为红色）。</summary>
     public const string WifiOff = "wifi_off";
+    /// <summary>向右箭头（主程序 2.1.0 起；<c>tree</c> 的收起状态）。</summary>
+    public const string ChevronRight = "chevron_right";
+    /// <summary>向下箭头（主程序 2.1.0 起；<c>tree</c> 的展开状态）。</summary>
+    public const string ChevronDown = "chevron_down";
+    /// <summary>链接 / 连接（主程序 2.1.0 起）。</summary>
+    public const string Link = "link";
+    /// <summary>用户 / 设备（主程序 2.1.0 起）。</summary>
+    public const string User = "user";
+    /// <summary>播放（主程序 2.1.0 起）。</summary>
+    public const string Play = "play";
+    /// <summary>停止（主程序 2.1.0 起）。</summary>
+    public const string Stop = "stop";
+    /// <summary>鼠标（主程序 2.1.0 起；如“允许远控”）。</summary>
+    public const string Mouse = "mouse";
+    /// <summary>扬声器（主程序 2.1.0 起；如“共享声音”）。</summary>
+    public const string Volume = "volume";
 }
 
 /// <summary>按文件名选择 <c>file_list</c> 行图标（<see cref="UiIconNames"/>），插件与宿主共用。</summary>
@@ -395,9 +488,49 @@ public static class UiFeatures
     /// </summary>
     public const string ViewportMessage = "viewport_message";
 
+    /// <summary>分组 <c>tabs</c> 页签与控件 <c>tab</c> 归属（主程序 2.1.0 起，见 <see cref="UiSection.Tabs"/>）。</summary>
+    public const string SectionTabs = "section_tabs";
+
+    /// <summary>
+    /// <c>tile_grid</c> 扩展（主程序 2.1.0 起）：<c>selectable</c> 选中高亮（<see cref="UiItem.Selectable"/>），格子的 <c>title</c> / <c>subtitle</c> 文字、
+    /// <c>image</c>（base64 或 <c>asset:id</c>），以及 <c>min</c> 指定最小格宽（自动列数，缺省为固定两栏）。
+    /// </summary>
+    public const string TileSelect = "tile_select";
+
+    /// <summary>
+    /// <c>chart</c> 扩展（主程序 2.1.0 起）：序列可带 <c>kind</c>（<c>line</c> 缺省 / <c>area</c> 面积 / <c>bar</c> 柱状）；
+    /// 顶层 <c>x_labels</c>（柱状图的分类名，按 x 取整索引）与 <c>y_max</c>（固定纵轴上限）。
+    /// </summary>
+    public const string ChartKinds = "chart_kinds";
+
+    /// <summary>
+    /// <c>tree</c> 树形列表（主程序 2.1.0 起）：value 为节点数组 <c>[{ id, title, subtitle?, icon?, status?, tone?, expanded?, children?: [...], actions?: [{ id, label?, icon?, style? }], menu? }]</c>。
+    /// 展开 / 收起由宿主处理并回传 <c>toggle</c>（row_id，value 为是否展开）；点击行回传 <c>select</c>；行按钮回传其 id；菜单回传 <c>menu</c>（value 为菜单项 id）。
+    /// </summary>
+    public const string Tree = "tree";
+
+    /// <summary>
+    /// <c>canvas</c> 自绘画布（主程序 2.1.0 起）：插件给出矢量形状，宿主绘制并把点击 / 拖动 / 右键回传给插件，
+    /// 用于拓扑图、平面图、自定义示意图等现有控件做不到的界面。格式见《插件开发规范》4.11 节。
+    /// </summary>
+    public const string Canvas = "canvas";
+
+    /// <summary>
+    /// 顶栏小标签（主程序 2.1.0 起）：<c>layout: "title"</c> 的分组不进页面，其中的 <c>chips</c> 显示在主窗口顶栏页面标题右侧
+    /// （只允许 <c>chips</c>，多个 <c>chips</c> 之间用细竖线分隔），用于页面级状态与本机能力。独立窗口 / 旧主程序里按普通小标签行显示在页面顶部。
+    /// </summary>
+    public const string TitleChips = "title_chips";
+
+    /// <summary>
+    /// 图标开关（主程序 2.1.0 起）：带 <c>icon</c> 的 <c>switch</c> / <c>checkbox</c> 显示为图标按钮，关闭时图标右下角带叉号，
+    /// 悬停提示为“开启 / 关闭 + label”（禁用时为 <c>subtitle</c>）；相邻的图标开关排成一行，紧挨在前面的 <c>segmented</c> 与它们同一行（在左侧）。
+    /// </summary>
+    public const string IconToggle = "icon_toggle";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
-        Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage];
+        Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage,
+        SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle];
 }
 
 public sealed class UiSelectOption

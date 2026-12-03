@@ -156,6 +156,8 @@ public sealed partial class MainWindow
             _viewportController.HideAll();
         }
 
+        // 顶栏小标签只属于当前插件页面；插件页面渲染时再放上
+        PluginTitleSlot.Child = null;
         try
         {
             if (_activeRoute == "core:overview")
@@ -209,6 +211,7 @@ public sealed partial class MainWindow
             _activePluginRenderer?.CloseOverlaysSilently();
             _activePluginRenderer = null;
             _viewportController.HideAll();
+            PluginTitleSlot.Child = null;
             ContentHost.Children.Clear();
             ContentHost.Children.Add(CreatePluginPendingView(pluginId, menuId));
             return;
@@ -218,6 +221,7 @@ public sealed partial class MainWindow
         if (_activePluginRenderer is { } current &&
             current.TryUpdateOverlaysOnly(pluginId, menuId, schema, _pluginManager.GetMenuValues(pluginId, menuId)))
         {
+            PluginTitleSlot.Child = current.TitleBarContent;
             return;
         }
 
@@ -228,12 +232,14 @@ public sealed partial class MainWindow
             (pid, _, action) => _pluginManager.SendUiActionAsync(pid, action),
             _viewportController)
         {
-            OverlayHost = ContentHost
+            OverlayHost = ContentHost,
+            TitleBarSupported = true
         };
         _activePluginRenderer = renderer;
 
         var element = renderer.Render(pluginId, menuId, schema, _pluginManager.GetMenuValues(pluginId, menuId));
         ContentHost.Children.Insert(0, element);
+        PluginTitleSlot.Child = renderer.TitleBarContent;
     }
 
     /// <summary>插件运行后这么久还没发来界面，视为没有响应（页面给出“重新启动”）。</summary>

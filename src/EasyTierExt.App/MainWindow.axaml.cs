@@ -673,6 +673,8 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         {
             _viewportController.OnPluginStopped(pluginId);
             RemoveGlobalSections(pluginId);
+            ScreenLabelOverlay.Clear(pluginId);
+            PluginAssetStore.Shared.Remove(pluginId, null);
             // 正在看这个插件的页面且插件已退出：换成“插件已退出 · 重新启动”
             if (_activeRoute.StartsWith($"plugin:{pluginId}:", StringComparison.Ordinal) &&
                 _pluginManager.GetRunningDuration(pluginId) is null &&
@@ -683,7 +685,8 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         });
     }
 
-    private static readonly string[] ShellFeatures = [HostFeatures.PickFiles, HostFeatures.PickFolder, HostFeatures.OpenPath, HostFeatures.Notify];
+    private static readonly string[] ShellFeatures = [HostFeatures.PickFiles, HostFeatures.PickFolder, HostFeatures.OpenPath, HostFeatures.Notify,
+        HostFeatures.NotifyActions, HostFeatures.Assets, HostFeatures.ScreenLabels];
 
     /// <summary>顶栏的一行临时通知（测试检查用）。</summary>
     internal TopBarNotification Notification => TopNotification;
@@ -703,6 +706,27 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             if (TryShowDetachedNotification(pluginId, pluginName, text, severity, durationMs)) return;
             TopNotification.Show("plugin:" + pluginId, pluginName, text, severity, TimeSpan.FromMilliseconds(durationMs));
         });
+
+    /// <summary>带按钮的插件通知（<see cref="HostFeatures.NotifyActions"/>）：点击按钮后通知插件。</summary>
+    public void ShowPluginNotification(string pluginId, string pluginName, string text, string severity, int durationMs,
+        IReadOnlyList<UiNotifyAction> actions, Action<string> onAction) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            var duration = TimeSpan.FromMilliseconds(durationMs);
+            var target = _pluginWindows.Values.FirstOrDefault(w => w.PluginId == pluginId)?.Notification ?? TopNotification;
+            target.Show("plugin:" + pluginId, pluginName, text, severity, duration, actions, onAction);
+        });
+
+    /// <summary>ui.putAssets：保存插件的图片资源，引用它们的控件随之刷新。</summary>
+    public void PutAssets(string pluginId, IReadOnlyList<(string Id, byte[] Data)> assets) =>
+        PluginAssetStore.Shared.Put(pluginId, assets);
+
+    public void RemoveAssets(string pluginId, IReadOnlyList<string>? ids) =>
+        PluginAssetStore.Shared.Remove(pluginId, ids);
+
+    /// <summary>ui.showScreenLabels：在本机显示器上显示插件的标签。</summary>
+    public void ShowScreenLabels(string pluginId, IReadOnlyList<UiScreenLabel> labels, int durationMs) =>
+        Dispatcher.UIThread.Post(() => ScreenLabelOverlay.Show(this, pluginId, labels, durationMs));
 
     /// <summary>同一时间只允许一个插件请求的文件选择框（只在界面线程读写）。</summary>
     private bool _pluginPickerOpen;

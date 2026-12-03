@@ -69,4 +69,22 @@ public interface IHostUiBridge
     void OnPluginStopped(string pluginId)
     {
     }
+
+    /// <summary>带按钮的通知（<see cref="HostFeatures.NotifyActions"/>）：点击按钮后调用 <paramref name="onAction"/>（按钮 id）。缺省忽略按钮。</summary>
+    void ShowPluginNotification(string pluginId, string pluginName, string text, string severity, int durationMs,
+        IReadOnlyList<UiNotifyAction> actions, Action<string> onAction) =>
+        ShowPluginNotification(pluginId, pluginName, text, severity, durationMs);
+
+    /// <summary>上传 / 替换插件的图片资源（<see cref="HostFeatures.Assets"/>，参数已校验）。</summary>
+    void PutAssets(string pluginId, IReadOnlyList<(string Id, byte[] Data)> assets) =>
+        throw new NotSupportedException("当前宿主不支持图片资源。");
+
+    /// <summary>删除插件的图片资源；<paramref name="ids"/> 为 null 时删除全部。</summary>
+    void RemoveAssets(string pluginId, IReadOnlyList<string>? ids)
+    {
+    }
+
+    /// <summary>在显示器上显示插件的标签（<see cref="HostFeatures.ScreenLabels"/>，参数已校验），替换该插件之前的标签；列表为空时清除。</summary>
+    void ShowScreenLabels(string pluginId, IReadOnlyList<UiScreenLabel> labels, int durationMs) =>
+        throw new NotSupportedException("当前宿主不支持屏幕标签。");
 }

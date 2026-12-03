@@ -28,7 +28,7 @@ public class UiScreenshotTests
         window.Content = new Border { Padding = new Avalonia.Thickness(20), Child = renderer.Render("shot-" + name, "m", schema, null) };
         window.Show();
         // 缩略图在后台解码：多跑几轮等它回到界面线程
-        for (int i = 0; i < 10; i++) { Dispatcher.UIThread.RunJobs(); window.UpdateLayout(); System.Threading.Thread.Sleep(30); }
+        for (int i = 0; i < 20; i++) { Dispatcher.UIThread.RunJobs(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(); window.UpdateLayout(); System.Threading.Thread.Sleep(30); }
         window.CaptureRenderedFrame()?.Save(Path.Combine(dir, name + ".png"));
         window.Close();
     }
@@ -408,5 +408,193 @@ public class UiScreenshotTests
                 }
             ]
         }, 1200, 300);
+    }
+
+    [AvaloniaFact]
+    public void GenericComponents()
+    {
+        static JsonElement J(object v) => JsonSerializer.SerializeToElement(v);
+        string img = Convert.ToBase64String(GenericComponentsTests.Png(160, 90, Color.Parse("#334155")));
+        Shot("generic-components", new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "picker", Title = "共享屏幕", Layout = "split",
+                    Tabs = [new UiTab { Id = "window", Label = "程序" }, new UiTab { Id = "fullscreen", Label = "屏幕", Badge = "2" }],
+                    Items =
+                    [
+                        new UiItem { Key = "refresh", Type = "icon_button", Icon = UiIconNames.Refresh, Label = "刷新", Column = "left" },
+                        new UiItem
+                        {
+                            Key = "win", Type = "tile_grid", Tab = "window", Column = "left", Selectable = true, Min = 150,
+                            Value = J(new object[]
+                            {
+                                new { id = "1", title = "记事本", subtitle = "进程: notepad", image = img, selected = true },
+                                new { id = "2", title = "浏览器", subtitle = "进程: msedge", image = img },
+                                new { id = "3", title = "终端", placeholder = "终端" }
+                            })
+                        },
+                        new UiItem { Key = "fps", Type = "select", Label = "帧率", Column = "right", Options = [new UiSelectOption { Label = "60 FPS", Value = J(60) }], Value = J(60) },
+                        new UiItem { Key = "go", Type = "button", Label = "开始共享", Primary = true }
+                    ]
+                },
+                new UiSection
+                {
+                    Id = "tree", Title = "网络拓扑",
+                    Items =
+                    [
+                        new UiItem
+                        {
+                            Key = "t", Type = "tree",
+                            Value = J(new object[]
+                            {
+                                new
+                                {
+                                    id = "net", title = "家庭网络", subtitle = "3 个节点", icon = UiIconNames.Wifi, expanded = true,
+                                    children = new object[]
+                                    {
+                                        new { id = "pc", title = "台式机", subtitle = "10.10.10.2", icon = UiIconNames.Monitor, status = "在线", tone = "success", selected = true,
+                                              actions = new object[] { new { id = "ping", label = "测速" } }, menu = new object[] { new { id = "rm", label = "移除" } } },
+                                        new { id = "nas", title = "NAS", subtitle = "10.10.10.5", icon = UiIconNames.Folder, status = "离线", tone = "error" }
+                                    }
+                                },
+                                new { id = "work", title = "公司网络", icon = UiIconNames.Link, children = new object[] { new { id = "x", title = "x" } } }
+                            })
+                        }
+                    ]
+                },
+                new UiSection
+                {
+                    Id = "canvas", Title = "自绘画布 / 柱状图",
+                    Items =
+                    [
+                        new UiItem
+                        {
+                            Key = "cv", Type = "canvas",
+                            Value = J(new
+                            {
+                                width = 600, height = 160, max_height = 200,
+                                shapes = new object[]
+                                {
+                                    new { type = "line", points = new[] { new[] { 140, 80 }, new[] { 300, 80 } }, stroke = "#22C55E", stroke_width = 3, arrow = true },
+                                    new { type = "line", points = new[] { new[] { 360, 80 }, new[] { 460, 80 } }, stroke = "#9CA3AF", dash = new[] { 6, 4 } },
+                                    new { type = "rect", id = "a", x = 20, y = 50, w = 120, h = 60, radius = 10, fill = "#1E293B", stroke = "#7C5CFF", stroke_width = 2 },
+                                    new { type = "text", x = 80, y = 80, text = "本机", align = "center", bold = true },
+                                    new { type = "circle", id = "b", x = 330, y = 80, r = 30, fill = "#0F766E" },
+                                    new { type = "text", x = 330, y = 80, text = "中继", align = "center", size = 12 },
+                                    new { type = "image", id = "c", x = 460, y = 45, w = 120, h = 70, radius = 8, src = img }
+                                }
+                            })
+                        },
+                        new UiItem
+                        {
+                            Key = "c", Type = "chart", Label = "每日流量",
+                            Value = J(new
+                            {
+                                x_labels = new[] { "周一", "周二", "周三", "周四", "周五" },
+                                y_format = "Bps",
+                                series = new object[]
+                                {
+                                    new { name = "上传", kind = "bar", color = "#7C5CFF", points = new[] { new[] { 0.0, 3e6 }, new[] { 1.0, 5e6 }, new[] { 2.0, 2e6 }, new[] { 3.0, 8e6 }, new[] { 4.0, 4e6 } } },
+                                    new { name = "下载", kind = "bar", color = "#22C55E", points = new[] { new[] { 0.0, 6e6 }, new[] { 1.0, 2e6 }, new[] { 2.0, 7e6 }, new[] { 3.0, 3e6 }, new[] { 4.0, 5e6 } } }
+                                }
+                            })
+                        }
+                    ]
+                }
+            ]
+        }, 1100, 1250);
+    }
+
+    [AvaloniaFact]
+    public void ScreenShareTitleBarAndCompactSettings()
+    {
+        if (AvaloniaTestApp.ShotDirectory is not { } dir) return;
+        static JsonElement J(object v) => JsonSerializer.SerializeToElement(v);
+        Directory.CreateDirectory(dir);
+        var window = new Window { Width = 1000, Height = 620, Background = new SolidColorBrush(Color.Parse("#141416")) };
+        using var viewport = new ViewportHostController(window, (_, _) => Task.CompletedTask);
+        var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, viewport) { TitleBarSupported = true };
+        var page = renderer.Render("shot-ss", "m", new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "title", Layout = "title",
+                    Items =
+                    [
+                        new UiItem { Key = "share_status", Type = "chips", Value = J(new object[] { new { text = "未开启" }, new { text = "就绪", severity = "success" } }) },
+                        new UiItem
+                        {
+                            Key = "share_caps", Type = "chips",
+                            Value = J(new object[] { new { text = "H.264 SW", tip = "共享：H.264 软件编码", icon = UiIconNames.Upload, severity = "warning" }, new { text = "H.264 SW", tip = "观看：H.264 软件解码", icon = UiIconNames.Download, severity = "warning" } })
+                        }
+                    ]
+                },
+                new UiSection
+                {
+                    Id = "panel", Title = "共享屏幕", Layout = "split",
+                    Tabs = [new UiTab { Id = "window", Label = "程序" }, new UiTab { Id = "fullscreen", Label = "屏幕" }],
+                    Items =
+                    [
+                        new UiItem { Key = "refresh", Type = "icon_button", Icon = UiIconNames.Refresh, Label = "刷新", Column = "left" },
+                        new UiItem { Key = "win", Type = "tile_grid", Tab = "window", Column = "left", Selectable = true, Min = 150, Value = J(new object[] { new { id = "1", title = "记事本", placeholder = "记事本", selected = true }, new { id = "2", title = "浏览器", placeholder = "浏览器" } }) },
+                        new UiItem { Key = "fps", Type = "segmented", Label = "FPS", Column = "right", Value = J(15), Options = [new() { Label = "15", Value = J(15) }, new() { Label = "30", Value = J(30) }, new() { Label = "60", Value = J(60) }] },
+                        new UiItem { Key = "share_audio", Type = "switch", Icon = UiIconNames.Volume, Label = "共享声音", Column = "right", Value = J(false) },
+                        new UiItem { Key = "allow_control", Type = "switch", Icon = UiIconNames.Mouse, Label = "远控", Column = "right", Value = J(true) },
+                        new UiItem { Key = "go", Type = "button", Label = "开始共享", Primary = true, Column = "right" }
+                    ]
+                },
+                new UiSection
+                {
+                    Id = "peers", Title = "正在共享的节点", Fill = true,
+                    HeaderItems = [new UiItem { Key = "btn_share_panel", Type = "button", Label = "共享屏幕", Icon = UiIconNames.Monitor, Style = UiItemStyles.Accent }],
+                    Items = [new UiItem { Key = "peers_grid", Type = "tile_grid", Placeholder = "暂无节点在共享屏幕", Value = J(Array.Empty<object>()) }]
+                }
+            ]
+        }, null);
+
+        // 模拟主窗口顶栏：页面标题 + 状态胶囊 + 插件小标签
+        var pill = new Border
+        {
+            Background = new SolidColorBrush(Color.Parse("#232329")), CornerRadius = new Avalonia.CornerRadius(10), Padding = new Avalonia.Thickness(10, 4),
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
+            Child = new StackPanel
+            {
+                Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 6,
+                Children =
+                {
+                    new Avalonia.Controls.Shapes.Ellipse { Width = 8, Height = 8, Fill = new SolidColorBrush(Color.Parse("#22C55E")), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center },
+                    new TextBlock { Text = "在线网络: 1", FontSize = 12, Foreground = new SolidColorBrush(Color.Parse("#D1D5DB")) }
+                }
+            }
+        };
+        var bar = new Border
+        {
+            Height = 46, Background = new SolidColorBrush(Color.Parse("#161619")), BorderBrush = new SolidColorBrush(Color.Parse("#28282E")), BorderThickness = new Avalonia.Thickness(0, 0, 0, 1),
+            Child = new StackPanel
+            {
+                Orientation = Avalonia.Layout.Orientation.Horizontal,
+                Children =
+                {
+                    new TextBlock { Text = "屏幕共享", FontSize = 14.5, FontWeight = FontWeight.SemiBold, Foreground = new SolidColorBrush(Color.Parse("#F3F4F6")), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Margin = new Avalonia.Thickness(20, 0, 12, 0) },
+                    pill,
+                    renderer.TitleBarContent!
+                }
+            }
+        };
+        var grid = new Grid { RowDefinitions = new RowDefinitions("46,*") };
+        var body = new Border { Padding = new Avalonia.Thickness(20), Child = page };
+        Grid.SetRow(body, 1);
+        grid.Children.Add(bar);
+        grid.Children.Add(body);
+        window.Content = grid;
+        window.Show();
+        for (int i = 0; i < 20; i++) { Dispatcher.UIThread.RunJobs(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(); window.UpdateLayout(); System.Threading.Thread.Sleep(30); }
+        window.CaptureRenderedFrame()?.Save(Path.Combine(dir, "screenshare-titlebar.png"));
+        window.Close();
     }
 }

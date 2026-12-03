@@ -84,6 +84,9 @@
             </StackPanel>
           </Border>
 
+          <!-- 插件页面的顶栏小标签（layout: "title" 分组的 chips，DeclarativePluginRenderer.TitleBar.cs）：状态胶囊右侧，细竖线分隔 -->
+          <Border x:Name="PluginTitleSlot" Grid.Column="2" VerticalAlignment="Center" ClipToBounds="True" />
+
           <Border x:Name="DragTitleRegion" Grid.Column="3" Background="Transparent" />
 
           <!-- 一行临时通知：浮在状态胶囊右侧的空白区域（* 列）上，宽度由该列决定，出现 / 消失都不改变顶栏与页面布局 -->

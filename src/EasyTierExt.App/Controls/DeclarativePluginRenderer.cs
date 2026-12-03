@@ -63,6 +63,7 @@ public sealed partial class DeclarativePluginRenderer
     {
         _updaters.Clear();
         DropZones.Clear();
+        TitleBarContent = null;
         BeginRender(cachedValues);
         BeginOverlays();
 
@@ -73,8 +74,18 @@ public sealed partial class DeclarativePluginRenderer
         Control? viewportSectionElement = null;
         var overlaySections = new List<(UiSection Section, Border Card)>();
 
+        // 顶栏小标签（title_chips）：主窗口放进顶栏，其他窗口显示在页面顶部
+        var titleSections = schema.Sections.Where(IsTitleSection).ToList();
+        if (titleSections.Count > 0)
+        {
+            var chips = CreateTitleChips(pluginId, menuId, titleSections, cachedValues, leadingSeparator: TitleBarSupported);
+            if (TitleBarSupported) TitleBarContent = chips;
+            else normalStack.Children.Add(chips);
+        }
+
         foreach (var section in schema.Sections)
         {
+            if (IsTitleSection(section)) continue;
             if (section.Overlay is not null && section.Items.All(i => i.Type != "viewport"))
             {
                 // 浮层分组（DeclarativePluginRenderer.Overlay.cs）：不占页面位置，页面建好后弹出
@@ -192,7 +203,12 @@ public sealed partial class DeclarativePluginRenderer
             });
         }
 
-        if (section.Compact)
+        if (HasTabs(section) && !string.Equals(section.Layout, "split", StringComparison.OrdinalIgnoreCase))
+        {
+            // 分组页签（DeclarativePluginRenderer.Tabs.cs；分栏时由 CreateSplitLayout 放在左栏）
+            stack.Children.Add(CreateTabbedBody(pluginId, menuId, section, cachedValues, fill: false));
+        }
+        else if (section.Compact)
         {
             stack.Children.Add(CreateCompactToolbar(pluginId, menuId, section, cachedValues));
         }
@@ -204,6 +220,13 @@ public sealed partial class DeclarativePluginRenderer
         {
             for (int i = 0; i < section.Items.Count; i++)
             {
+                // 图标开关（与前面的 segmented）排成一行
+                if (TryCreateToggleRow(pluginId, menuId, section.Items, i, cachedValues, out var toggleRow, out int used))
+                {
+                    stack.Children.Add(toggleRow);
+                    i += used - 1;
+                    continue;
+                }
                 // 相邻的按钮排成一行（如浮层底部的“取消 | 分享”），不再一个按钮一行
                 int end = i;
                 while (end < section.Items.Count && IsPlainButton(section.Items[end], cachedValues)) end++;
@@ -427,13 +450,31 @@ public sealed partial class DeclarativePluginRenderer
         Panel leftStack = fill ? new Grid { RowSpacing = 12 } : new StackPanel { Spacing = 12 };
         var rightTopStack = new StackPanel { Spacing = 14 };
         var rightBottomStack = new StackPanel { Spacing = 8, Margin = new Thickness(0, 16, 0, 0) };
-        int lastLeft = section.Items.FindLastIndex(i => string.Equals(i.Column, "left", StringComparison.OrdinalIgnoreCase));
-
-        for (int index = 0; index < section.Items.Count; index++)
+        static bool IsLeft(UiItem i) => string.Equals(i.Column, "left", StringComparison.OrdinalIgnoreCase);
+        var items = section.Items;
+        if (HasTabs(section))
         {
-            var item = section.Items[index];
+            // 分栏 + 页签：页签只作用于左栏（如选源：程序 / 屏幕两组缩略图），右栏常显
+            var tabbedLeft = CreateTabbedBody(pluginId, menuId,
+                new UiSection { Id = section.Id, Tabs = section.Tabs, ActiveTab = section.ActiveTab, Items = items.Where(IsLeft).ToList() },
+                cachedValues, fill);
+            if (leftStack is Grid lg) lg.RowDefinitions.Add(new RowDefinition(new GridLength(1, GridUnitType.Star)));
+            leftStack.Children.Add(tabbedLeft);
+            items = items.Where(i => !IsLeft(i)).ToList();
+        }
+        int lastLeft = items.FindLastIndex(IsLeft);
+
+        for (int index = 0; index < items.Count; index++)
+        {
+            var item = items[index];
+            if (!IsLeft(item) && !item.Primary && TryCreateToggleRow(pluginId, menuId, items, index, cachedValues, out var toggleRow, out int used))
+            {
+                rightTopStack.Children.Add(toggleRow);
+                index += used - 1;
+                continue;
+            }
             var el = CreateItem(pluginId, menuId, item, ResolveValue(item, cachedValues));
-            if (string.Equals(item.Column, "left", StringComparison.OrdinalIgnoreCase))
+            if (IsLeft(item))
             {
                 if (leftStack is Grid g)
                 {
@@ -499,11 +540,14 @@ public sealed partial class DeclarativePluginRenderer
         "text" => CreateText(item, initial),
         "alert" => CreateAlert(item, initial),
         "divider" => new Border { Height = 1, Background = Brush(CardBorder), Margin = new Thickness(0, 2, 0, 2) },
-        "image" => CreateImage(item, initial),
+        "image" => CreateImage(pluginId, item, initial),
+        "tree" => CreateTree(pluginId, menuId, item, initial),
+        "canvas" => CreateCanvas(pluginId, menuId, item, initial),
         "key_value" => CreateKeyValue(item, initial),
         "stats" => CreateStats(item, initial),
         "chips" => CreateChips(item, initial),
         "tile_grid" => CreateTileGrid(pluginId, menuId, item, initial),
+        "switch" or "checkbox" when IsIconToggle(item) => CreateIconToggle(pluginId, menuId, item, initial),
         "checkbox" => CreateCheckBox(pluginId, menuId, item, initial),
         "card_list" => CreateCardList(pluginId, menuId, item, initial),
         "file_list" => CreateFileList(pluginId, menuId, item, initial),
@@ -951,11 +995,13 @@ public sealed partial class DeclarativePluginRenderer
         return panel;
     }
 
-    private Control CreateSegmented(string pluginId, string menuId, UiItem item, JsonElement? initial)
+    private Control CreateSegmented(string pluginId, string menuId, UiItem item, JsonElement? initial, bool compact = false)
     {
         var options = item.Options ?? [];
-        // 每项至少 76px，放不下时自动折成多行，而不是被裁切
-        var panel = new UniformWrapPanel { MinItemWidth = 76, ColumnSpacing = 8, RowSpacing = 8 };
+        // 每项至少 76px，放不下时自动折成多行，而不是被裁切；与图标开关同一行时紧凑排列（每项 44px、一行）
+        var panel = compact
+            ? new UniformWrapPanel { MinItemWidth = 44, ColumnSpacing = 4, RowSpacing = 4, FixedColumns = Math.Max(1, options.Count), VerticalAlignment = VerticalAlignment.Center }
+            : new UniformWrapPanel { MinItemWidth = 76, ColumnSpacing = 8, RowSpacing = 8 };
         var buttons = new List<Button>(options.Count);
 
         void ApplyVisuals(JsonElement? selectedVal)
@@ -982,7 +1028,7 @@ public sealed partial class DeclarativePluginRenderer
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalContentAlignment = VerticalAlignment.Center,
                 Height = 34,
-                MinWidth = 0,
+                MinWidth = compact ? 44 : 0,
                 Padding = new Thickness(8, 0, 8, 0),
                 CornerRadius = new CornerRadius(6),
                 FontSize = 13,
@@ -1366,7 +1412,7 @@ public sealed partial class DeclarativePluginRenderer
         return grid;
     }
 
-    private Control CreateImage(UiItem item, JsonElement? initial)
+    private Control CreateImage(string pluginId, UiItem item, JsonElement? initial)
     {
         var image = new Image
         {
@@ -1374,24 +1420,11 @@ public sealed partial class DeclarativePluginRenderer
             MaxHeight = item.Max ?? 240,
             HorizontalAlignment = HorizontalAlignment.Left
         };
-        int loadSeq = 0;
-        async void Load(JsonElement? v)
+        void Load(JsonElement? v)
         {
+            // base64 或 asset:id；连续刷新时只显示最后一次下发的图片
             if (v is not { ValueKind: JsonValueKind.String } s || string.IsNullOrWhiteSpace(s.GetString())) return;
-            string base64 = s.GetString()!;
-            int seq = ++loadSeq;
-            try
-            {
-                var bmp = await Task.Run(() => DecodeBitmap(base64, null)).ConfigureAwait(false);
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    // 连续刷新时只显示最后一次下发的图片
-                    if (seq == loadSeq) image.Source = bmp;
-                });
-            }
-            catch
-            {
-            }
+            LoadImageInto(pluginId, s.GetString()!, 0, image);
         }
         Load(initial);
         _updaters[item.Key] = v => Load(v);
@@ -1635,7 +1668,7 @@ public sealed partial class DeclarativePluginRenderer
 
                 if (!string.IsNullOrWhiteSpace(card.ThumbnailBase64))
                 {
-                    _ = LoadThumbnailAsync(img, fallbackLabel, card.ThumbnailBase64!, thumbBox);
+                    LoadThumbnail(pluginId, img, fallbackLabel, card.ThumbnailBase64!, thumbBox);
                 }
 
                 var titleTb = new TextBlock
@@ -1691,23 +1724,13 @@ public sealed partial class DeclarativePluginRenderer
         return root;
     }
 
-    /// <summary>在后台线程解码缩略图（宽 288 像素），完成后回到界面线程显示并隐藏占位文字。</summary>
-    private static async Task LoadThumbnailAsync(Image image, TextBlock? fallbackLabel, string base64, AspectBox? box = null)
-    {
-        try
+    /// <summary>在后台线程解码缩略图（宽 480 像素，base64 或 asset:id），完成后回到界面线程显示并隐藏占位文字。</summary>
+    private static void LoadThumbnail(string pluginId, Image image, TextBlock? fallbackLabel, string source, AspectBox? box = null) =>
+        LoadImageInto(pluginId, source, 480, image, bmp =>
         {
-            var bmp = await Task.Run(() => DecodeBitmap(base64, 480)).ConfigureAwait(false);
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                image.Source = bmp;
-                if (box is not null && bmp.Size.Height > 0) box.Aspect = bmp.Size.Width / bmp.Size.Height;
-                if (fallbackLabel is not null) fallbackLabel.IsVisible = false;
-            });
-        }
-        catch
-        {
-        }
-    }
+            if (box is not null && bmp.Size.Height > 0) box.Aspect = bmp.Size.Width / bmp.Size.Height;
+            if (fallbackLabel is not null) fallbackLabel.IsVisible = false;
+        });
 
     private static Bitmap DecodeBitmap(string base64, int? decodeWidth)
     {
@@ -1800,10 +1823,10 @@ public sealed partial class DeclarativePluginRenderer
                     Margin = new Thickness(0, content.Children.Count > 0 ? 2 : 0, 0, 0)
                 });
             }
-            if (GetJsonString(card, "image_base64") is { Length: > 0 } imageBase64)
+            if ((GetJsonString(card, "image") ?? GetJsonString(card, "image_base64")) is { Length: > 0 } imageSource)
             {
                 var img = new Image { Stretch = Stretch.Uniform, MaxHeight = 120, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, content.Children.Count > 0 ? 4 : 0, 0, 0) };
-                _ = LoadThumbnailAsync(img, null, imageBase64);
+                LoadThumbnail(pluginId, img, null, imageSource);
                 content.Children.Add(img);
             }
 

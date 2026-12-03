@@ -31,6 +31,12 @@ public static class IpcMethods
     /// 浮在顶栏上、不改变布局，不论当前显示哪个页面都会显示，几秒后自动消失。
     /// </summary>
     public const string UiNotify = "ui.notify";
+    /// <summary>上传 / 替换图片资源（features 含 <c>assets</c>，主程序 2.1.0 起），界面里用 <c>asset:&lt;id&gt;</c> 引用。</summary>
+    public const string UiPutAssets = "ui.putAssets";
+    /// <summary>删除图片资源（features 含 <c>assets</c>）。</summary>
+    public const string UiRemoveAssets = "ui.removeAssets";
+    /// <summary>在本机显示器上显示大号标签（features 含 <c>screen_labels</c>，主程序 2.1.0 起）。</summary>
+    public const string UiShowScreenLabels = "ui.showScreenLabels";
 
     // Plugin -> Host Notifications
     /// <summary>shared_memory 模式：一帧已写入共享内存（主程序 2.0.0 起；通知，无需响应）。</summary>
@@ -51,4 +57,6 @@ public static class IpcMethods
     /// <summary>用户每次从侧栏进入插件页面时发送（1.4.1 起）。</summary>
     public const string EventPageOpened = "event.pageOpened";
     public const string EventShutdown = "event.shutdown";
+    /// <summary>用户点击了 <c>ui.notify</c> 通知上的按钮（主程序 2.1.0 起）。</summary>
+    public const string EventNotifyAction = "event.notifyAction";
 }

@@ -197,10 +197,22 @@ internal sealed class TrafficChartView
     {
         double w = _plot.Bounds.Width;
         double xMax = _data.XMax ?? Math.Max(1, _data.Series.SelectMany(s => s.Points).Select(p => p.X).DefaultIfEmpty(1).Max());
-        double yMax = _data.Series.SelectMany(s => s.Points.Select(p => p.Y).Append(s.Mark ?? 0)).DefaultIfEmpty(0).Max();
-        yMax = yMax <= 0 ? 1 : yMax * 1.15;
+        if (_data.IsCategory) xMax = _data.CategoryCount;
+        double yMax;
+        if (_data.YMax is { } fixedMax) yMax = fixedMax;
+        else
+        {
+            yMax = _data.Series.SelectMany(s => s.Points.Select(p => p.Y).Append(s.Mark ?? 0)).DefaultIfEmpty(0).Max();
+            yMax = yMax <= 0 ? 1 : yMax * 1.15;
+        }
         return (w, PlotHeight - 6, xMax, yMax);
     }
+
+    /// <summary>数据 x 对应的横坐标：分类图（柱状 / x_labels）取分类中心，否则按 0 ~ x_max 线性映射。</summary>
+    private double PlotX(double x, double w, double xMax) =>
+        _data.IsCategory ? (Math.Round(x) + 0.5) / _data.CategoryCount * w : x / xMax * w;
+
+    private double PlotY(double y, double h, double yMax) => 3 + h - Math.Min(y, yMax) / yMax * h;
 
     private void Redraw()
     {
@@ -241,8 +253,13 @@ internal sealed class TrafficChartView
             }
 
             if (s.Points.Count == 0) continue;
-            var pts = s.Points.Select(p => new Point(p.X / xMax * w, 3 + h - p.Y / yMax * h)).ToList();
             double baseline = 3 + h;
+            if (s.Kind == "bar")
+            {
+                DrawBars(s, w, h, yMax, baseline);
+                continue;
+            }
+            var pts = s.Points.Select(p => new Point(PlotX(p.X, w, xMax), PlotY(p.Y, h, yMax))).ToList();
 
             var fillGeo = new StreamGeometry();
             using (var ctx = fillGeo.Open())
@@ -259,7 +276,7 @@ internal sealed class TrafficChartView
                 StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
                 EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative)
             };
-            gradient.GradientStops.Add(new GradientStop(WithAlpha(s.Color, 70), 0));
+            gradient.GradientStops.Add(new GradientStop(WithAlpha(s.Color, s.Kind == "area" ? (byte)130 : (byte)70), 0));
             gradient.GradientStops.Add(new GradientStop(WithAlpha(s.Color, 0), 1));
             _plot.Children.Add(new Path { Data = fillGeo, Fill = gradient });
 
@@ -271,6 +288,13 @@ internal sealed class TrafficChartView
                 ctx.EndFigure(isClosed: false);
             }
             _plot.Children.Add(new Path { Data = lineGeo, Stroke = Brush(s.Color), StrokeThickness = 2, StrokeJoin = PenLineJoin.Round });
+        }
+
+        if (_data.IsCategory)
+        {
+            DrawCategoryAxis(w);
+            if (_hoverX is { } chx) ShowHover(chx);
+            return;
         }
 
         // 横轴刻度：按相对时间 0 ~ x_max
@@ -291,6 +315,49 @@ internal sealed class TrafficChartView
 
         // 数据实时刷新时保持悬停提示
         if (_hoverX is { } hx) ShowHover(hx);
+    }
+
+    /// <summary>柱状序列：每个分类内各柱状序列并排，顶部小圆角。</summary>
+    private void DrawBars(ChartSeries s, double w, double h, double yMax, double baseline)
+    {
+        var bars = _data.Series.Where(x => x.Kind == "bar").ToList();
+        int index = bars.IndexOf(s);
+        double slot = w / _data.CategoryCount;
+        double group = slot * 0.7;
+        double barW = group / bars.Count;
+        foreach (var p in s.Points)
+        {
+            double top = PlotY(p.Y, h, yMax);
+            double height = Math.Max(0, baseline - top);
+            if (height <= 0) continue;
+            double left = (Math.Round(p.X) + 0.5) * slot - group / 2 + index * barW;
+            var rect = new Rectangle
+            {
+                Width = Math.Max(1, barW - (bars.Count > 1 ? 2 : 0)),
+                Height = height,
+                RadiusX = 3,
+                RadiusY = 3,
+                Fill = Brush(s.Color)
+            };
+            Canvas.SetLeft(rect, left);
+            Canvas.SetTop(rect, top);
+            _plot.Children.Add(rect);
+        }
+    }
+
+    /// <summary>分类横轴：每个分类一个标签，放不下时隔几个显示一个。</summary>
+    private void DrawCategoryAxis(double w)
+    {
+        int n = _data.CategoryCount;
+        int every = Math.Max(1, (int)Math.Ceiling(n / Math.Max(1, w / 56)));
+        for (int i = 0; i < n; i += every)
+        {
+            var label = new TextBlock { Text = _data.CategoryLabel(i), FontSize = 11, Foreground = Brush(TextSecondary) };
+            _axis.Children.Add(label);
+            label.Measure(Size.Infinity);
+            double left = (i + 0.5) / n * w - label.DesiredSize.Width / 2;
+            Canvas.SetLeft(label, Math.Clamp(left, 0, Math.Max(0, w - label.DesiredSize.Width)));
+        }
     }
 
     /// <summary>Catmull-Rom 转三次贝塞尔，控制点限制在绘图区内，避免曲线越过基线。</summary>
@@ -318,7 +385,9 @@ internal sealed class TrafficChartView
             return;
         }
 
-        double x = Math.Clamp(px / w * xMax, 0, xMax);
+        double x = _data.IsCategory
+            ? Math.Clamp(Math.Floor(px / w * _data.CategoryCount), 0, _data.CategoryCount - 1)
+            : Math.Clamp(px / w * xMax, 0, xMax);
         _overlay.Children.Clear();
         _tooltipStack.Children.Clear();
 
@@ -329,20 +398,24 @@ internal sealed class TrafficChartView
             var nearest = s.Points.MinBy(p => Math.Abs(p.X - x))!;
             if (first)
             {
-                lineX = nearest.X / xMax * w;
+                lineX = PlotX(_data.IsCategory ? x : nearest.X, w, xMax);
                 _tooltipStack.Children.Add(new TextBlock
                 {
-                    Text = $"{nearest.X.ToString("0.0", CultureInfo.InvariantCulture)}{_data.XUnit}",
+                    Text = _data.IsCategory ? _data.CategoryLabel((int)x) : $"{nearest.X.ToString("0.0", CultureInfo.InvariantCulture)}{_data.XUnit}",
                     FontSize = 12.5,
                     Foreground = Brush(TextSecondary)
                 });
                 first = false;
             }
-            double cy = 3 + h - nearest.Y / yMax * h;
-            var dot = new Ellipse { Width = 8, Height = 8, Fill = Brush(s.Color), Stroke = Brush(Color.FromArgb(255, 34, 34, 38)), StrokeThickness = 1.5 };
-            Canvas.SetLeft(dot, nearest.X / xMax * w - 4);
-            Canvas.SetTop(dot, cy - 4);
-            _overlay.Children.Add(dot);
+            if (_data.IsCategory && Math.Round(nearest.X) != x) continue;
+            if (s.Kind != "bar")
+            {
+                double cy = PlotY(nearest.Y, h, yMax);
+                var dot = new Ellipse { Width = 8, Height = 8, Fill = Brush(s.Color), Stroke = Brush(Color.FromArgb(255, 34, 34, 38)), StrokeThickness = 1.5 };
+                Canvas.SetLeft(dot, PlotX(nearest.X, w, xMax) - 4);
+                Canvas.SetTop(dot, cy - 4);
+                _overlay.Children.Add(dot);
+            }
 
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             row.Children.Add(new Ellipse { Width = 8, Height = 8, Fill = Brush(s.Color), VerticalAlignment = VerticalAlignment.Center });
@@ -395,6 +468,8 @@ internal sealed class TrafficChartView
         public Color Color { get; init; }
         public double? Mark { get; init; }
         public string? Legend { get; init; }
+        /// <summary>line（缺省）/ area / bar。</summary>
+        public string Kind { get; init; } = "line";
         public List<ChartPoint> Points { get; init; } = [];
     }
 
@@ -415,6 +490,17 @@ internal sealed class TrafficChartView
         public string YUnit { get; private init; } = string.Empty;
         public List<ChartSeries> Series { get; private init; } = [];
         public List<(string Label, string Value, double Weight)> Stats { get; private init; } = [];
+        public List<string>? XLabels { get; private init; }
+        public double? YMax { get; private init; }
+
+        /// <summary>分类横轴：有柱状序列或给了 x_labels。</summary>
+        public bool IsCategory => XLabels is { Count: > 0 } || Series.Any(s => s.Kind == "bar");
+
+        public int CategoryCount => Math.Clamp(XLabels is { Count: > 0 } labels
+            ? labels.Count
+            : (int)Math.Round(Series.SelectMany(s => s.Points).Select(p => p.X).DefaultIfEmpty(0).Max()) + 1, 1, 500);
+
+        public string CategoryLabel(int i) => XLabels is { } l && i >= 0 && i < l.Count ? l[i] : i.ToString(CultureInfo.InvariantCulture);
 
         public static ChartData Parse(JsonElement v)
         {
@@ -445,6 +531,7 @@ internal sealed class TrafficChartView
                         Color = ParseColor(Str(s, "color")) ?? Palette[idx % Palette.Length],
                         Mark = Num(s, "mark"),
                         Legend = Str(s, "legend"),
+                        Kind = Str(s, "kind") is "area" or "bar" ? Str(s, "kind")! : "line",
                         Points = points
                     });
                     idx++;
@@ -466,7 +553,11 @@ internal sealed class TrafficChartView
                 YFormat = Str(v, "y_format") ?? "number",
                 YUnit = Str(v, "y_unit") ?? string.Empty,
                 Series = series,
-                Stats = stats
+                Stats = stats,
+                XLabels = v.TryGetProperty("x_labels", out var xl) && xl.ValueKind == JsonValueKind.Array
+                    ? xl.EnumerateArray().Take(500).Select(e => e.ValueKind == JsonValueKind.String ? e.GetString() ?? "" : e.ToString()).ToList()
+                    : null,
+                YMax = Num(v, "y_max") is double ym && ym > 0 ? ym : null
             };
         }
 

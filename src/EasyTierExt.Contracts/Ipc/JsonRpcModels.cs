@@ -93,6 +93,120 @@ public static class HostFeatures
 
     /// <summary>支持 <c>ui.notify</c>（主窗口顶栏的一行临时通知）。</summary>
     public const string Notify = "notify";
+
+    /// <summary>
+    /// <c>ui.notify</c> 可带 <c>actions</c> 按钮（主程序 2.1.0 起）：点击后通知关闭，宿主发送 <c>event.notifyAction</c>
+    /// （<see cref="EventNotifyActionParams"/>）；旧宿主忽略按钮，只显示文字。
+    /// </summary>
+    public const string NotifyActions = "notify_actions";
+
+    /// <summary>支持 <c>ui.putAssets</c> / <c>ui.removeAssets</c> 图片资源（主程序 2.1.0 起，引用写法见 <see cref="EasyTierExt.Contracts.Models.UiAssetRef"/>）。</summary>
+    public const string Assets = "assets";
+
+    /// <summary>
+    /// 支持 <c>ui.showScreenLabels</c>（主程序 2.1.0 起）：在本机各显示器上显示大号标签（如“识别显示器”的编号），
+    /// 插件不必为每个平台各写一份置顶窗口。
+    /// </summary>
+    public const string ScreenLabels = "screen_labels";
+}
+
+/// <summary>插件 → 宿主请求 <c>ui.putAssets</c>：上传（或替换）图片资源。返回 <c>{ ok: true }</c>。</summary>
+public sealed class UiPutAssetsParams
+{
+    /// <summary>单个资源的大小上限（解码后的字节数）。</summary>
+    public const int MaxAssetBytes = 4 * 1024 * 1024;
+
+    /// <summary>每个插件最多保留的资源数；超出时最早上传的资源被丢弃。</summary>
+    public const int MaxAssetsPerPlugin = 512;
+
+    [JsonPropertyName("assets")]
+    public List<UiAsset> Assets { get; set; } = [];
+}
+
+/// <summary>一张图片资源：<c>id</c> 为插件内唯一的名字（字母、数字、<c>-_.:</c>，最长 128），<c>data_base64</c> 为 PNG / JPEG / BMP / GIF / WebP 字节。</summary>
+public sealed class UiAsset
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("data_base64")]
+    public string DataBase64 { get; set; } = string.Empty;
+
+    /// <summary>资源 id 是否合法。</summary>
+    public static bool IsValidId(string? id) =>
+        !string.IsNullOrEmpty(id) && id.Length <= 128 && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':');
+}
+
+/// <summary>插件 → 宿主请求 <c>ui.removeAssets</c>：删除资源（<c>ids</c> 为空时删除本插件的全部资源）。返回 <c>{ ok: true }</c>。</summary>
+public sealed class UiRemoveAssetsParams
+{
+    [JsonPropertyName("ids")]
+    public List<string>? Ids { get; set; }
+}
+
+/// <summary><c>ui.notify</c> 的按钮（<see cref="HostFeatures.NotifyActions"/>，最多 2 个）。</summary>
+public sealed class UiNotifyAction
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("label")]
+    public string Label { get; set; } = string.Empty;
+}
+
+/// <summary>宿主 → 插件通知 <c>event.notifyAction</c>：用户点击了通知上的按钮。</summary>
+public sealed class EventNotifyActionParams
+{
+    /// <summary>通知的 id（<see cref="UiNotifyParams.Id"/>），插件没给时为空。</summary>
+    [JsonPropertyName("notify_id")]
+    public string? NotifyId { get; set; }
+
+    [JsonPropertyName("action")]
+    public string Action { get; set; } = string.Empty;
+}
+
+/// <summary>插件 → 宿主请求 <c>ui.showScreenLabels</c>：在本机显示器上显示大号标签，到时自动消失；新请求替换本插件之前的标签。返回 <c>{ ok: true }</c>。</summary>
+public sealed class UiShowScreenLabelsParams
+{
+    public const int MaxLabels = 16;
+    public const int MaxDurationMs = 10000;
+
+    /// <summary>为空时清除本插件当前显示的标签。</summary>
+    [JsonPropertyName("labels")]
+    public List<UiScreenLabel> Labels { get; set; } = [];
+
+    /// <summary>显示时长（毫秒），缺省 2500，最长 10 秒。</summary>
+    [JsonPropertyName("duration_ms")]
+    public int? DurationMs { get; set; }
+}
+
+/// <summary>
+/// 一个屏幕标签：显示在桌面坐标（物理像素，与系统的显示器坐标一致）矩形 <c>x, y, w, h</c> 的中央；
+/// 省略矩形时按 <c>display</c>（显示器序号，从 0 开始，按宿主枚举顺序）定位到该显示器中央。
+/// </summary>
+public sealed class UiScreenLabel
+{
+    [JsonPropertyName("text")]
+    public string Text { get; set; } = string.Empty;
+
+    /// <summary>标签下方的小字（如设备名），可缺省。</summary>
+    [JsonPropertyName("subtitle")]
+    public string? Subtitle { get; set; }
+
+    [JsonPropertyName("x")]
+    public int? X { get; set; }
+
+    [JsonPropertyName("y")]
+    public int? Y { get; set; }
+
+    [JsonPropertyName("w")]
+    public int? W { get; set; }
+
+    [JsonPropertyName("h")]
+    public int? H { get; set; }
+
+    [JsonPropertyName("display")]
+    public int? Display { get; set; }
 }
 
 /// <summary>
@@ -129,6 +243,22 @@ public sealed class UiNotifyParams
     [JsonPropertyName("duration_ms")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? DurationMs { get; set; }
+
+    /// <summary>通知按钮（<see cref="HostFeatures.NotifyActions"/>，最多 2 个），如“打开”“撤销”；带按钮的通知至少显示 6 秒。</summary>
+    [JsonPropertyName("actions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<UiNotifyAction>? Actions { get; set; }
+
+    /// <summary>通知 id，随 <c>event.notifyAction</c> 回传，用于区分是哪条通知的按钮。</summary>
+    [JsonPropertyName("id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Id { get; set; }
+
+    /// <summary>通知最多带几个按钮。</summary>
+    public const int MaxActions = 2;
+
+    /// <summary>带按钮时显示时长的下限（毫秒）。</summary>
+    public const int ActionMinDurationMs = 6000;
 
     /// <summary>按级别与请求的时长算出实际显示时长（毫秒）。</summary>
     public static int ResolveDurationMs(string? severity, int? durationMs) =>

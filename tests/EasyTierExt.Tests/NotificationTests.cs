@@ -624,6 +624,19 @@ public sealed class NotificationTests : IDisposable
     }
 
     [Fact]
+    public void ScreenShare_PlatformNotices_AreShortSummaries()
+    {
+        // 说明性提示只取标题，共享与观看的编码提示合并为一句（详情在能力标签的悬停提示里）
+        string sw = ScreenShareNotices.PlatformSummary([
+            ScreenShare.Platform.Unix.UnixDependencyHints.SoftwareShareNotice,
+            ScreenShare.Platform.Unix.UnixDependencyHints.SoftwareViewNotice]);
+        Assert.Equal("将使用 H.264 软件编解码", sw);
+        AssertConcise(sw);
+        Assert.Equal("将使用 H.264 软件编码共享", ScreenShareNotices.PlatformSummary([ScreenShare.Platform.Unix.UnixDependencyHints.SoftwareShareNotice]));
+        AssertConcise(ScreenShareNotices.PlatformSummary([ScreenShare.Platform.Unix.UnixDependencyHints.H264ShareNotice, ScreenShare.Platform.Unix.UnixDependencyHints.H264ViewNotice]));
+    }
+
+    [Fact]
     public void PeerSpeedTest_OutcomeNotices_OnlyForCancelledAndFailed()
     {
         var target = new SpeedTestTarget("net|10.0.0.2", "OSAKASTAR", "10.0.0.2", "relay", "home", "190 ms", 8);

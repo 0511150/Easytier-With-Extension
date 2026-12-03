@@ -19,6 +19,9 @@ public sealed class PluginHostEvents
     public Func<EventViewportInputParams, Task>? ViewportInput { get; init; }
     public Func<EventViewportPopoutChangedParams, Task>? ViewportPopoutChanged { get; init; }
 
+    /// <summary>用户点了通知上的按钮（<see cref="PluginHost.NotifyAsync(string, IReadOnlyList{UiNotifyAction}, string?, string, int?)"/>）。</summary>
+    public Func<EventNotifyActionParams, Task>? NotifyAction { get; init; }
+
     /// <summary>以上没有覆盖的通知（方法名与原始参数）。</summary>
     public Func<string, JsonElement?, Task>? Other { get; init; }
 
@@ -174,6 +177,95 @@ public sealed class PluginHost : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 带按钮的顶栏通知（需要 <see cref="HostFeatures.NotifyActions"/>，如“收到文件 [打开] [忽略]”）：用户点按钮后宿主发来
+    /// <c>event.notifyAction</c>（<see cref="PluginHostEvents.NotifyAction"/>，带 <paramref name="notifyId"/> 与按钮 id）。最多 2 个按钮，至少显示 6 秒。
+    /// 宿主不支持按钮时退回普通通知（不带按钮）；连普通通知也不支持时返回 false。
+    /// </summary>
+    public async Task<bool> NotifyAsync(string text, IReadOnlyList<UiNotifyAction> actions, string? notifyId = null,
+        string severity = UiNotifySeverities.Info, int? durationMs = null)
+    {
+        if (!HasHostFeature(HostFeatures.NotifyActions) || actions.Count == 0) return await NotifyAsync(text, severity, durationMs).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        try
+        {
+            await Ipc.SendRequestAsync<object>(IpcMethods.UiNotify, new UiNotifyParams
+            {
+                Text = text,
+                Severity = severity == UiNotifySeverities.Info ? null : severity,
+                DurationMs = durationMs,
+                Actions = actions.ToList(),
+                Id = notifyId
+            }).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>宿主是否支持图片资源（<see cref="HostFeatures.Assets"/>）：支持时图片上传一次，界面里用 <c>asset:id</c>（<see cref="UiAssetRef"/>）引用。</summary>
+    public bool CanUseAssets => _ipc is not null && HasHostFeature(HostFeatures.Assets);
+
+    /// <summary>
+    /// 上传或替换图片资源（PNG / JPEG 等，每张不超过 4 MB）；之后在 <c>image</c>、<c>tile_grid</c>、<c>card_list</c>、<c>canvas</c> 等图片字段写
+    /// <see cref="UiAssetRef.Of"/> 引用。重新上传同 id 时所有引用处自动刷新。宿主不支持或请求失败时返回 false，插件应改为直接发 base64。
+    /// </summary>
+    public async Task<bool> PutAssetsAsync(IEnumerable<(string Id, byte[] Data)> assets)
+    {
+        if (!CanUseAssets) return false;
+        var list = assets.Select(a => new UiAsset { Id = a.Id, DataBase64 = Convert.ToBase64String(a.Data) }).ToList();
+        if (list.Count == 0) return true;
+        try
+        {
+            await Ipc.SendRequestAsync<object>(IpcMethods.UiPutAssets, new UiPutAssetsParams { Assets = list }).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>删除图片资源；<paramref name="ids"/> 为 null 时删除本插件的全部资源。插件退出时宿主自动清理。</summary>
+    public async Task RemoveAssetsAsync(IReadOnlyList<string>? ids = null)
+    {
+        if (!CanUseAssets) return;
+        try
+        {
+            await Ipc.SendRequestAsync<object>(IpcMethods.UiRemoveAssets, new UiRemoveAssetsParams { Ids = ids?.ToList() }).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>宿主是否能在显示器上显示标签（<see cref="HostFeatures.ScreenLabels"/>，如“识别显示器”）。</summary>
+    public bool CanShowScreenLabels => _ipc is not null && HasHostFeature(HostFeatures.ScreenLabels);
+
+    /// <summary>
+    /// 在本机显示器上显示大号标签（替换本插件之前的标签，到时自动关闭；空列表为立即关闭）。每个标签按 <see cref="UiScreenLabel.Display"/>
+    /// （显示器序号）或像素矩形（X/Y/W/H，虚拟桌面坐标）定位。宿主不支持或请求失败时返回 false，插件可改用自己的实现。
+    /// </summary>
+    public async Task<bool> ShowScreenLabelsAsync(IReadOnlyList<UiScreenLabel> labels, int? durationMs = null)
+    {
+        if (!CanShowScreenLabels) return false;
+        try
+        {
+            await Ipc.SendRequestAsync<object>(IpcMethods.UiShowScreenLabels, new UiShowScreenLabelsParams
+            {
+                Labels = labels.ToList(),
+                DurationMs = durationMs
+            }).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     // ---------------- 请求 ----------------
 
     public async Task<List<HostNetworkStatus>> GetNetworksAsync() =>
@@ -235,6 +327,7 @@ public sealed class PluginHost : IAsyncDisposable
             IpcMethods.EventViewportChanged => Invoke(_events.ViewportChanged, @params),
             IpcMethods.EventViewportInput => Invoke(_events.ViewportInput, @params),
             IpcMethods.EventViewportPopoutChanged => Invoke(_events.ViewportPopoutChanged, @params),
+            IpcMethods.EventNotifyAction => Invoke(_events.NotifyAction, @params),
             _ => _events.Other?.Invoke(method, @params) ?? Task.CompletedTask
         };
     }

@@ -127,6 +127,21 @@ public sealed partial class DeclarativePluginRenderer
             }, false);
         }
 
+        if (HasTabs(section) && !string.Equals(section.Layout, "split", StringComparison.OrdinalIgnoreCase))
+        {
+            // 分组页签：当前页签的最后一个列表类控件取剩余高度（DeclarativePluginRenderer.Tabs.cs）
+            Add(CreateTabbedBody(pluginId, menuId, section, cachedValues, fill: true), true);
+            return new Border
+            {
+                Background = Brush(CardBackground),
+                BorderBrush = Brush(CardBorder),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(18, 16, 18, 16),
+                Child = grid
+            };
+        }
+
         _fillDepth++;
         try
         {
@@ -145,7 +160,7 @@ public sealed partial class DeclarativePluginRenderer
                     var item = section.Items[i];
                     _fillTableAllowed = i == star;
                     var control = CreateItem(pluginId, menuId, item, ResolveValue(item, cachedValues));
-                    if (i == star && item.Type is not ("table" or "screen_layout"))
+                    if (i == star && item.Type is not ("table" or "screen_layout" or "canvas"))
                     {
                         // 表格自己虚拟化滚动；其他列表在分组内滚动，页面不随之变长
                         control = new ScrollViewer
@@ -180,7 +195,7 @@ public sealed partial class DeclarativePluginRenderer
     private bool _fillTableAllowed;
 
     /// <summary>填充分组里撑满剩余高度的列表类控件。</summary>
-    private static readonly HashSet<string> FillListTypes = new(StringComparer.Ordinal) { "table", "card_list", "file_list", "item_list", "tile_grid", "screen_layout" };
+    private static readonly HashSet<string> FillListTypes = new(StringComparer.Ordinal) { "table", "card_list", "file_list", "item_list", "tile_grid", "screen_layout", "tree", "canvas" };
 
     /// <summary>当前创建的表格是否位于填充分组的最后一项（改为虚拟化滚动、撑满剩余高度）。</summary>
     private bool InFillSlot => _fillDepth > 0 && _fillTableAllowed;
