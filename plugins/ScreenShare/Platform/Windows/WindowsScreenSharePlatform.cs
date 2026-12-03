@@ -2,8 +2,8 @@ namespace ScreenShare.Platform.Windows;
 
 /// <summary>
 /// Windows 实现：WGC 采集窗口 / 显示器（失败时 DXGI 桌面复制，采集画面都不含光标），Media Foundation H.265 硬件编码与 D3D11 硬件解码，
-/// WASAPI 回环采集与播放，SendInput 注入，GetCursorInfo 光标采样，观看端 D3D11 子窗口嵌入宿主 HWND。
-/// Windows 主程序固定为 hwnd 模式；遇到 shared_memory 模式的宿主时不提供观看端（CreateViewer 返回 null，界面提示不支持）。
+/// WASAPI 回环采集与播放，SendInput 注入，GetCursorInfo 光标采样。观看端优先用 shared_texture 模式（画面写入共享纹理、宿主显示），
+/// 旧主程序或渲染后端不支持时为 hwnd 模式（D3D11 子窗口嵌入宿主 HWND）；shared_memory 模式的宿主不提供观看端（CreateViewer 返回 null）。
 /// </summary>
 public sealed class WindowsScreenSharePlatform : IScreenSharePlatform
 {
@@ -46,6 +46,16 @@ public sealed class WindowsScreenSharePlatform : IScreenSharePlatform
 
     public IVideoViewer? CreateViewer(ViewerHostInfo host, IViewportChannel channel)
     {
+        if (host.IsSharedTexture)
+        {
+            var presenter = SharedTextureViewportPresenter.TryCreate(channel, host, out string? error);
+            if (presenter is null)
+            {
+                ScreenShare.Streaming.ShareLog.Write($"共享纹理呈现面创建失败：{error}");
+                return null;
+            }
+            return new WindowsVideoViewer(presenter);
+        }
         if (host.IsSharedMemory || host.Hwnd == 0)
         {
             return null;

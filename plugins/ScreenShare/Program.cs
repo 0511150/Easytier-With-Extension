@@ -688,16 +688,29 @@ internal static partial class Program
         try
         {
             if (_viewer is not null) return;
+            // Windows：优先 shared_texture（画面写入共享纹理、宿主显示，2.2.0 起），否则 hwnd（D3D11 子窗口嵌入）；
+            // Linux / macOS 宿主为 shared_memory 模式（共享内存帧 + 宿主绘制）
+            string[]? modes = OperatingSystem.IsWindows() ? [ViewportModes.SharedTexture, ViewportModes.Hwnd] : null;
             var vpHost = await _ipc.SendRequestAsync<UiGetViewportHostResult>(
                 IpcMethods.UiGetViewportHost,
-                new UiGetViewportHostParams { MenuId = MainMenuId });
+                new UiGetViewportHostParams { MenuId = MainMenuId, Modes = modes });
             if (vpHost is null) return;
 
-            // Windows 宿主为 hwnd 模式（D3D11 子窗口嵌入）；Linux / macOS 宿主为 shared_memory 模式（共享内存帧 + 宿主绘制）
             var host = ViewerHostInfo.From(vpHost, width, height, visible);
-            _viewerHost = host;
             var viewer = _platform.CreateViewer(host, new IpcViewportChannel(_ipc, MainMenuId));
-            ShareLog.Write($"观看窗口：mode={vpHost.Mode} hwnd={vpHost.Hwnd} {width}x{height} visible={visible} → {(viewer is null ? "创建失败" : "已创建")}");
+            ShareLog.Write($"观看窗口：mode={vpHost.Mode} hwnd={vpHost.Hwnd} luid={vpHost.AdapterLuid:X} {width}x{height} visible={visible} → {(viewer is null ? "创建失败" : "已创建")}");
+            if (viewer is null && host.IsSharedTexture)
+            {
+                // 共享纹理用不了（如找不到主程序所用的显卡）：改回子窗口嵌入
+                vpHost = await _ipc.SendRequestAsync<UiGetViewportHostResult>(
+                    IpcMethods.UiGetViewportHost,
+                    new UiGetViewportHostParams { MenuId = MainMenuId, Modes = [ViewportModes.Hwnd] });
+                if (vpHost is null) return;
+                host = ViewerHostInfo.From(vpHost, width, height, visible);
+                viewer = _platform.CreateViewer(host, new IpcViewportChannel(_ipc, MainMenuId));
+                ShareLog.Write($"观看窗口改用：mode={vpHost.Mode} hwnd={vpHost.Hwnd} → {(viewer is null ? "创建失败" : "已创建")}");
+            }
+            _viewerHost = host;
             if (viewer is null)
             {
                 _viewerUnavailableReason = OperatingSystem.IsWindows() && host.IsSharedMemory
@@ -1769,6 +1782,27 @@ internal static partial class Program
             cursor.MenuId = menuId;
             SendQuietly(IpcMethods.UiViewportCursor, cursor);
         }
+
+        public Task AttachTextureAsync(long textureId, long handle, int width, int height) =>
+            ipc.SendRequestAsync<object>(IpcMethods.UiAttachViewportTexture, new UiAttachViewportTextureParams
+            {
+                MenuId = menuId,
+                TextureId = textureId,
+                Handle = handle,
+                Width = width,
+                Height = height
+            });
+
+        public void NotifyTextureFrame(long textureId, long seq, int width, int height) =>
+            SendQuietly(IpcMethods.UiViewportFrame, new UiViewportFrameParams
+            {
+                MenuId = menuId,
+                TextureId = textureId,
+                Slot = 0,
+                Seq = seq,
+                Width = width,
+                Height = height
+            });
 
         private void SendQuietly(string method, object payload)
         {

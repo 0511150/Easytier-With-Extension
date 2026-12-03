@@ -405,6 +405,14 @@ public sealed class UiGetViewportHostParams
 {
     [JsonPropertyName("menu_id")]
     public string MenuId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 插件能用的嵌入方式（<see cref="ViewportModes"/>），按偏好排序，可缺省（主程序 2.2.0 起）：宿主选第一个本机支持的，
+    /// 结果的 <see cref="UiGetViewportHostResult.Mode"/> 为实际采用的方式。缺省或都不支持时用平台默认（Windows hwnd，其他 shared_memory）。
+    /// 同一菜单再次请求不同的方式时，宿主换用新的方式（旧画面作废）。
+    /// </summary>
+    [JsonPropertyName("modes")]
+    public string[]? Modes { get; set; }
 }
 
 public sealed class UiGetViewportHostResult
@@ -433,6 +441,13 @@ public sealed class UiGetViewportHostResult
     [JsonPropertyName("features")]
     public string[]? Features { get; set; }
 
+    /// <summary>
+    /// shared_texture 模式：宿主渲染所用显卡的 LUID（DXGI_ADAPTER_DESC.AdapterLuid，低 32 位 + 高 32 位 &lt;&lt; 32）。
+    /// 插件必须在这块显卡上创建 D3D11 设备与共享纹理。取不到时为 null（插件用默认显卡）。
+    /// </summary>
+    [JsonPropertyName("adapter_luid")]
+    public long? AdapterLuid { get; set; }
+
     /// <summary>宿主是否声明了某项能力（大小写敏感，缺省视为不支持）。</summary>
     public bool HasFeature(string feature) =>
         Features is { } features && Array.IndexOf(features, feature) >= 0;
@@ -442,6 +457,12 @@ public static class ViewportModes
 {
     public const string Hwnd = "hwnd";
     public const string SharedMemory = "shared_memory";
+
+    /// <summary>
+    /// Windows（主程序 2.2.0 起，渲染后端支持时）：插件在宿主给的显卡上解码并把画面写入 D3D11 共享纹理，宿主零拷贝显示，
+    /// 并负责缩放、光标（ui.viewportCursor）、输入（event.viewportInput）与独立窗口。见 <see cref="UiAttachViewportTextureParams"/>。
+    /// </summary>
+    public const string SharedTexture = "shared_texture";
 }
 
 /// <summary><see cref="UiGetViewportHostResult.Features"/> 的取值。</summary>
@@ -582,9 +603,41 @@ public sealed class UiAttachViewportSurfaceParams
     public string Path { get; set; } = string.Empty;
 }
 
-/// <summary>插件 → 宿主通知：共享内存的某个槽位写好了一帧，宿主据此拷贝并重绘。</summary>
+/// <summary>
+/// 插件 → 宿主请求 <c>ui.attachViewportTexture</c>（shared_texture 模式）：登记画面纹理。纹理要求：在
+/// <see cref="UiGetViewportHostResult.AdapterLuid"/> 显卡上创建的 2D 纹理，B8G8R8A8_UNORM、1 级 mip、绑定 ShaderResource | RenderTarget、
+/// MiscFlags = SHARED_KEYEDMUTEX；<see cref="Handle"/> 为 IDXGIResource::GetSharedHandle 的全局共享句柄。
+/// 同步：插件 AcquireSync(0) → 写入 → ReleaseSync(1) → 发 ui.viewportFrame（带 <see cref="TextureId"/>）；宿主 AcquireSync(1) → 取用 → ReleaseSync(0)。
+/// 每条帧通知宿主都会取用一次，因此只在 ReleaseSync(1) 之后发送、每次 ReleaseSync(1) 只发一条。
+/// 宿主导入完成后才响应；之后插件可以释放自己对旧纹理的引用。尺寸变化时创建新纹理并重新登记。
+/// 登记会清空宿主的光标形状缓存（同 ui.attachViewportSurface）。
+/// </summary>
+public sealed class UiAttachViewportTextureParams
+{
+    [JsonPropertyName("menu_id")]
+    public string MenuId { get; set; } = string.Empty;
+
+    /// <summary>插件指定的纹理编号（每次登记新纹理递增），帧通知用它指明纹理，宿主忽略旧纹理迟到的通知。</summary>
+    [JsonPropertyName("texture_id")]
+    public long TextureId { get; set; }
+
+    [JsonPropertyName("handle")]
+    public long Handle { get; set; }
+
+    [JsonPropertyName("width")]
+    public int Width { get; set; }
+
+    [JsonPropertyName("height")]
+    public int Height { get; set; }
+}
+
+/// <summary>插件 → 宿主通知：共享内存的某个槽位（或 shared_texture 模式的纹理）写好了一帧，宿主据此拷贝并重绘。</summary>
 public sealed class UiViewportFrameParams
 {
+    /// <summary>shared_texture 模式：写入的纹理编号（<see cref="UiAttachViewportTextureParams.TextureId"/>），<see cref="Slot"/> 填 0。</summary>
+    [JsonPropertyName("texture_id")]
+    public long TextureId { get; set; }
+
     [JsonPropertyName("menu_id")]
     public string MenuId { get; set; } = string.Empty;
 

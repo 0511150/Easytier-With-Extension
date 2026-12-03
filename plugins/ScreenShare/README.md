@@ -65,7 +65,7 @@
 | --- | --- | --- | --- |
 | 共享内容 | 屏幕、程序窗口（WGC，失败时 DXGI 桌面复制） | 屏幕、程序窗口（ffmpeg `x11grab`，按窗口所在的屏幕区域采集） | 只能共享整块屏幕（ffmpeg `avfoundation`） |
 | 编码 | Media Foundation H.265 / H.264 硬件编码（H.264 可回退到软件编码） | ffmpeg H.265 / H.264 硬件编码（VAAPI / NVENC / QSV；H.264 可回退到 `libx264` / `libopenh264`） | ffmpeg `hevc_videotoolbox` / `h264_videotoolbox`（H.264 可回退到 `libx264` / `libopenh264`） |
-| 观看 | D3D11 硬件解码（H.264 可回退到软件解码），子窗口嵌入 | ffmpeg 硬件解码（H.264 可回退到软件解码）+ 共享内存画面 | ffmpeg 硬件解码（H.264 可回退到软件解码）+ 共享内存画面 |
+| 观看 | D3D11 硬件解码（H.264 可回退到软件解码），画面经共享纹理交给主程序显示（主程序 2.2 起；旧主程序为子窗口嵌入） | ffmpeg 硬件解码（H.264 可回退到软件解码）+ 共享内存画面 | ffmpeg 硬件解码（H.264 可回退到软件解码）+ 共享内存画面 |
 | 远端光标（共享端取光标，采集画面都不含光标） | `GetCursorInfo` | X11 XFIXES 扩展（需要 `libXfixes`）；Wayland 下取不到 | AppKit `NSCursor` |
 | 系统声音 | WASAPI 回环 | PulseAudio / PipeWire 监听源 | 需要安装 BlackHole 等虚拟声卡并把系统输出设为它 |
 | 被远控 | SendInput | XTest | CGEvent（需辅助功能权限） |

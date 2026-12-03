@@ -15,6 +15,8 @@ public static class IpcMethods
     public const string UiGetViewportHost = "ui.getViewportHost";
     /// <summary>shared_memory 模式：插件登记共享内存帧文件（主程序 2.0.0 起）。</summary>
     public const string UiAttachViewportSurface = "ui.attachViewportSurface";
+    /// <summary>shared_texture 模式：插件登记跨进程 D3D11 共享纹理（主程序 2.2.0 起，Windows）。</summary>
+    public const string UiAttachViewportTexture = "ui.attachViewportTexture";
     /// <summary>把 viewport 画面弹出到独立窗口或收回到页面（宿主 features 含 <c>popout</c> 时可用）。</summary>
     public const string UiSetViewportPopout = "ui.setViewportPopout";
     /// <summary>由宿主弹出系统“打开文件”对话框，返回所选文件的本地路径（plugin.hello 的 features 含 <c>pick_files</c> 时可用，主程序 2.0.1 起）。</summary>
@@ -39,7 +41,7 @@ public static class IpcMethods
     public const string UiShowScreenLabels = "ui.showScreenLabels";
 
     // Plugin -> Host Notifications
-    /// <summary>shared_memory 模式：一帧已写入共享内存（主程序 2.0.0 起；通知，无需响应）。</summary>
+    /// <summary>shared_memory / shared_texture 模式：一帧已写入共享内存或共享纹理（主程序 2.0.0 起；通知，无需响应）。</summary>
     public const string UiViewportFrame = "ui.viewportFrame";
     /// <summary>shared_memory 模式：viewport 上的光标模式、位置与形状（宿主 features 含 <c>cursor</c> 时可用；通知，无需响应）。</summary>
     public const string UiViewportCursor = "ui.viewportCursor";

@@ -570,7 +570,25 @@ public sealed class PluginManager : IAsyncDisposable
                     {
                         throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
                     }
-                    return await _uiBridge.GetViewportHostAsync(authenticatedPluginId, req.MenuId);
+                    var modes = req.Modes?.Where(m => !string.IsNullOrWhiteSpace(m)).Take(8).ToArray();
+                    return await _uiBridge.GetViewportHostAsync(authenticatedPluginId, req.MenuId, modes);
+                }
+
+                case IpcMethods.UiAttachViewportTexture:
+                {
+                    var req = @params?.Deserialize<UiAttachViewportTextureParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少 viewport 共享纹理参数。");
+                    if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
+                    {
+                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                    }
+                    if (req.Handle == 0 || req.TextureId <= 0 ||
+                        req.Width is <= 0 or > MaxViewportTextureSize || req.Height is <= 0 or > MaxViewportTextureSize)
+                    {
+                        throw new ArgumentException("viewport 共享纹理参数无效。");
+                    }
+                    await _uiBridge.AttachViewportTextureAsync(authenticatedPluginId, req);
+                    return new { ok = true };
                 }
 
                 case IpcMethods.UiAttachViewportSurface:
@@ -781,6 +799,9 @@ public sealed class PluginManager : IAsyncDisposable
         info.Manifest.Menus.Any(m => string.Equals(m.Id, menuId, StringComparison.Ordinal));
 
     /// <summary>ui.viewportFrame 参数的基本校验（槽位、序号与尺寸）。</summary>
+    /// <summary>shared_texture 纹理的最大边长（D3D11 特性级别 11 的上限）。</summary>
+    public const int MaxViewportTextureSize = 16384;
+
     public static bool IsValidViewportFrame(UiViewportFrameParams frame) =>
         !string.IsNullOrWhiteSpace(frame.MenuId) &&
         frame.Slot >= 0 && frame.Slot < ViewportSharedBuffer.SlotCount &&
