@@ -112,7 +112,7 @@ internal static partial class Program
         _hub.MessageReceived += OnPeerMessage;
         ApplyBindings();
 
-        _engine = new InputEngine(_platform.Capture, _platform.Injector, _platform.Overlay, (id, frame) => _hub.Send(id, frame));
+        _engine = new InputEngine(_platform.Capture, _platform.Injector, OperatingSystem.IsMacOS() ? _platform.Overlay : new HostIdentifyOverlay(() => _host, _platform.Overlay), (id, frame) => _hub.Send(id, frame));
         _engine.StateChanged += () => MarkDirty(DirtyStatus | DirtyLayout);
         _engine.SetEnabled(_settings.Enabled);
         _platform.Displays.DisplaysChanged += OnDisplaysChanged;

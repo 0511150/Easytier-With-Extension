@@ -248,7 +248,7 @@ internal static partial class Program
             fresh = _caps.Notices.Where(n => ShownPlatformNotices.Add(n.Title + "\n" + n.Message)).ToList();
         }
         if (fresh.Count == 0) return;
-        string text = string.Join(" ｜ ", fresh.Select(n => $"{n.Title}：{ScreenShareUi.OneLine(n.Message)}"));
+        string text = ScreenShareNotices.PlatformSummary(fresh);
         string severity = fresh.Any(n => n.Severity == NoticeSeverity.Warning) ? UiNotifySeverities.Warning : UiNotifySeverities.Info;
         _notices.Show(text, severity);
     }
@@ -283,6 +283,16 @@ internal static partial class Program
                 }
                 case "source_picker":
                     await HandleSourcePickerActionAsync(ev);
+                    break;
+                // 通用选源（主程序 2.1.0 起）：页签、格子选中与刷新转成原 source_picker 的操作
+                case "share_panel" when ev.Action == "tab":
+                    await HandleSourcePickerActionAsync(new EventUiActionParams { MenuId = ev.MenuId, Key = "source_picker", Action = "tab", Value = ev.Value });
+                    break;
+                case SourceWindowTilesKey or SourceScreenTilesKey when ev.Action == "select" && !string.IsNullOrWhiteSpace(ev.RowId):
+                    await HandleSourcePickerActionAsync(new EventUiActionParams { MenuId = ev.MenuId, Key = "source_picker", Action = "select", Value = JsonSerializer.SerializeToElement(ev.RowId) });
+                    break;
+                case SourceRefreshKey:
+                    await HandleSourcePickerActionAsync(new EventUiActionParams { MenuId = ev.MenuId, Key = "source_picker", Action = "refresh" });
                     break;
                 case "resolution":
                     Settings.Resolution = ResolutionPresets.Normalize(ev.Value?.GetString());
@@ -932,6 +942,21 @@ internal static partial class Program
     private static async Task PushSourcePickerAsync()
     {
         if (_ipc is null || _inViewerMode) return;
+        if (GenericSourcePicker)
+        {
+            await UploadThumbnailsAsync();
+            await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
+            {
+                MenuId = MainMenuId,
+                Values = new Dictionary<string, JsonElement>
+                {
+                    [UiTabsKey.Key("share_panel")] = JsonSerializer.SerializeToElement(Settings.CaptureSource),
+                    [SourceWindowTilesKey] = JsonSerializer.SerializeToElement(BuildSourceTiles("window")),
+                    [SourceScreenTilesKey] = JsonSerializer.SerializeToElement(BuildSourceTiles("fullscreen"))
+                }
+            });
+            return;
+        }
         await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
         {
             MenuId = MainMenuId,
@@ -1037,6 +1062,60 @@ internal static partial class Program
     /// <summary>“共享屏幕”浮层是否打开。</summary>
     private static bool _sharePanelOpen;
 
+    /// <summary>
+    /// 主程序 2.1.0 起（新布局 + 分组页签 + 可选中缩略图网格）：选源用通用组件拼出，不再依赖专用的 <c>source_picker</c>。
+    /// </summary>
+    private static bool GenericSourcePicker =>
+        ModernLayout && _host is { } h && h.HasUiFeature(UiFeatures.SectionTabs) && h.HasUiFeature(UiFeatures.TileSelect);
+
+    private const string SourceRefreshKey = "source_refresh";
+    private const string SourceWindowTilesKey = "source_window_tiles";
+    private const string SourceScreenTilesKey = "source_screen_tiles";
+
+    /// <summary>已作为图片资源上传到宿主的缩略图（键同 <see cref="ThumbnailCache"/>，值为上传时的 base64）。</summary>
+    private static readonly ConcurrentDictionary<string, string> UploadedThumbnails = new(StringComparer.Ordinal);
+
+    /// <summary>通用选源的格子：缩略图（资源引用或 base64）、标题、副标题、选中状态。</summary>
+    private static List<object> BuildSourceTiles(string source)
+    {
+        string selected = SelectedSourceCardId();
+        var cards = source == "fullscreen"
+            ? _capturableMonitors.Select(m => (Id: $"mon:{m.Id}", Title: m.DisplayLabel, Subtitle: (string?)m.DeviceName))
+            : _capturableWindows.Take(16).Select(w => (Id: $"win:{w.Id}", Title: w.Title, Subtitle: (string?)$"进程: {w.ProcessName}"));
+        return cards.Select(c =>
+        {
+            ThumbnailCache.TryGetValue(c.Id, out var thumb);
+            string? image = UploadedThumbnails.TryGetValue(c.Id, out var up) && up == thumb ? UiAssetRef.Of(c.Id) : thumb;
+            return (object)new { id = c.Id, title = c.Title, subtitle = c.Subtitle, image, placeholder = c.Title, selected = c.Id == selected };
+        }).ToList();
+    }
+
+    /// <summary>把新截的缩略图作为图片资源上传（宿主支持时），之后刷新格子只发引用。</summary>
+    private static async Task UploadThumbnailsAsync()
+    {
+        if (_host is not { CanUseAssets: true } host) return;
+        var changed = ThumbnailCache
+            .Where(kv => !string.IsNullOrEmpty(kv.Value) && UiAsset.IsValidId(kv.Key) && (!UploadedThumbnails.TryGetValue(kv.Key, out var up) || up != kv.Value))
+            .Select(kv => (kv.Key, kv.Value!))
+            .ToList();
+        if (changed.Count == 0) return;
+        var assets = new List<(string Id, byte[] Data)>();
+        foreach (var (key, b64) in changed)
+        {
+            try
+            {
+                assets.Add((key, Convert.FromBase64String(b64)));
+            }
+            catch (FormatException)
+            {
+            }
+        }
+        if (await host.PutAssetsAsync(assets))
+        {
+            foreach (var (key, b64) in changed) UploadedThumbnails[key] = b64;
+        }
+    }
+
     /// <summary>其他节点共享画面的缩略图（键为节点行 id），null 为拿不到。</summary>
     private static readonly ConcurrentDictionary<string, string?> RemoteThumbnails = new(StringComparer.Ordinal);
 
@@ -1118,8 +1197,23 @@ internal static partial class Program
     private static JsonElement BuildShareDetailsValue()
     {
         var (status, caps) = BuildChipGroups();
-        return JsonSerializer.SerializeToElement(ScreenShareUi.SplitForPanel(status, caps).Details);
+        return JsonSerializer.SerializeToElement(ScreenShareUi.SplitForPanel(status, UseTitleChips ? [] : caps).Details);
     }
+
+    /// <summary>
+    /// 主程序 2.1.0 起：状态与本机能力（如 H.264 SW）放在主窗口顶栏（<c>layout: "title"</c> 分组），“共享屏幕”按钮放到节点列表标题行，
+    /// 页面不再有单独的状态栏。
+    /// </summary>
+    private static bool UseTitleChips =>
+        ModernLayout && _host is { } h && h.HasUiFeature(UiFeatures.TitleChips) && h.HasUiFeature(UiFeatures.SectionHeader);
+
+    /// <summary>主程序 2.1.0 起：帧率、共享声音、允许远控精简为一行（FPS 15/30/60 + 扬声器 / 鼠标图标开关）。</summary>
+    private static bool UseIconToggles => _host?.HasUiFeature(UiFeatures.IconToggle) == true;
+
+    private const string ShareCapsKey = "share_caps";
+
+    /// <summary>顶栏的本机能力标签（共享 / 观看各一个，如“H.264 SW”，说明在悬停提示里）。</summary>
+    private static JsonElement BuildCapabilityChipsValue() => JsonSerializer.SerializeToElement(BuildChipGroups().Capabilities);
 
     private static (List<ScreenShareUi.Chip> Status, List<ScreenShareUi.Chip> Capabilities) BuildChipGroups()
     {
@@ -1183,6 +1277,7 @@ internal static partial class Program
             ["btn_toggle_share"] = JsonSerializer.SerializeToElement(button)
         };
         if (ModernLayout && UseChips && _sharePanelOpen) values["share_details"] = BuildShareDetailsValue();
+        if (UseTitleChips) values[ShareCapsKey] = BuildCapabilityChipsValue();
         await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
         {
             MenuId = MainMenuId,
@@ -1328,19 +1423,21 @@ internal static partial class Program
             });
         }
 
+        // 主程序支持图标开关时精简为一行：FPS 15/30/60 在左，扬声器（共享声音）、鼠标（远控）图标开关在右，关闭时图标带叉号
+        bool compact = UseIconToggles;
         rightItems.Add(new UiItem
         {
             Key = "fps",
             Type = "segmented",
             Column = "right",
-            Stacked = true,
-            Label = "帧率",
+            Stacked = !compact,
+            Label = compact ? "FPS" : "帧率",
             Value = JsonSerializer.SerializeToElement(ShareSettings.NormalizeFps(Settings.Fps)),
             Options =
             [
-                new() { Label = "15 FPS", Value = JsonSerializer.SerializeToElement(15) },
-                new() { Label = "30 FPS", Value = JsonSerializer.SerializeToElement(30) },
-                new() { Label = "60 FPS", Value = JsonSerializer.SerializeToElement(60) }
+                new() { Label = compact ? "15" : "15 FPS", Value = JsonSerializer.SerializeToElement(15) },
+                new() { Label = compact ? "30" : "30 FPS", Value = JsonSerializer.SerializeToElement(30) },
+                new() { Label = compact ? "60" : "60 FPS", Value = JsonSerializer.SerializeToElement(60) }
             ]
         });
 
@@ -1349,6 +1446,7 @@ internal static partial class Program
             Key = "share_audio",
             Type = "switch",
             Column = "right",
+            Icon = compact ? UiIconNames.Volume : null,
             Label = "共享声音",
             Subtitle = _caps.CanShareAudio ? null : _caps.AudioHint,
             Disabled = !_caps.CanShareAudio,
@@ -1360,7 +1458,9 @@ internal static partial class Program
             Key = "allow_control",
             Type = "switch",
             Column = "right",
-            Label = "允许远控",
+            Icon = compact ? UiIconNames.Mouse : null,
+            // 图标开关的悬停提示为“开启远控 / 关闭远控”
+            Label = compact ? "远控" : "允许远控",
             Subtitle = _caps.CanBeControlled ? null : _caps.RemoteControlHint,
             Disabled = !_caps.CanBeControlled,
             Value = JsonSerializer.SerializeToElement(Settings.AllowRemoteControl)
@@ -1403,19 +1503,37 @@ internal static partial class Program
             Label = _sharingEnabled ? "停止共享" : "开始共享"
         });
 
-        var shareItems = new List<UiItem>
-        {
-            new()
+        // 主程序 2.1.0 起：选源改用通用的分组页签 + 可选中缩略图网格（缩略图作为图片资源上传一次）；旧主程序仍用 source_picker
+        var shareItems = GenericSourcePicker
+            ? new List<UiItem>
             {
-                Key = "source_picker",
-                Type = "source_picker",
-                Column = "left",
-                ActiveTab = Settings.CaptureSource,
-                Value = JsonSerializer.SerializeToElement(SelectedSourceCardId()),
-                Tabs = BuildSourceTabs(),
-                Cards = BuildCurrentSourceCards()
+                new() { Key = SourceRefreshKey, Type = "icon_button", Column = "left", Icon = UiIconNames.Refresh, Label = "刷新" },
+                new()
+                {
+                    Key = SourceWindowTilesKey, Type = "tile_grid", Column = "left", Tab = "window", Selectable = true, Min = 150,
+                    Placeholder = "暂无可捕获的窗口，请打开目标程序后点击“刷新”",
+                    Value = JsonSerializer.SerializeToElement(BuildSourceTiles("window"))
+                },
+                new()
+                {
+                    Key = SourceScreenTilesKey, Type = "tile_grid", Column = "left", Tab = "fullscreen", Selectable = true, Min = 150,
+                    Placeholder = "没有可共享的屏幕",
+                    Value = JsonSerializer.SerializeToElement(BuildSourceTiles("fullscreen"))
+                }
             }
-        };
+            : new List<UiItem>
+            {
+                new()
+                {
+                    Key = "source_picker",
+                    Type = "source_picker",
+                    Column = "left",
+                    ActiveTab = Settings.CaptureSource,
+                    Value = JsonSerializer.SerializeToElement(SelectedSourceCardId()),
+                    Tabs = BuildSourceTabs(),
+                    Cards = BuildCurrentSourceCards()
+                }
+            };
         shareItems.AddRange(rightItems);
 
         var sections = new List<UiSection>();
@@ -1459,17 +1577,35 @@ internal static partial class Program
 
         if (ModernLayout)
         {
-            // 上：状态标签 + “共享屏幕”按钮（打开浮层）；下：正在共享的节点缩略图网格占满剩余高度
-            sections.Insert(0, new UiSection
+            var sharePanelButton = new UiItem { Key = "btn_share_panel", Type = "button", Label = "共享屏幕", Icon = UiIconNames.Monitor, Style = UiItemStyles.Accent };
+            if (UseTitleChips)
             {
-                Id = "top",
-                Compact = true,
-                Items =
-                [
-                    new UiItem { Key = "share_status", Type = "chips", Value = BuildShareStatusValue() },
-                    new UiItem { Key = "btn_share_panel", Type = "button", Label = "共享屏幕", Icon = UiIconNames.Monitor, Style = UiItemStyles.Accent }
-                ]
-            });
+                // 主程序 2.1.0 起：状态与本机能力（如 H.264 SW）显示在主窗口顶栏，细竖线分隔
+                sections.Insert(0, new UiSection
+                {
+                    Id = "title",
+                    Layout = "title",
+                    Items =
+                    [
+                        new UiItem { Key = "share_status", Type = "chips", Value = BuildShareStatusValue() },
+                        new UiItem { Key = ShareCapsKey, Type = "chips", Value = BuildCapabilityChipsValue() }
+                    ]
+                });
+            }
+            else
+            {
+                // 上：状态标签 + “共享屏幕”按钮（打开浮层）；下：正在共享的节点缩略图网格占满剩余高度
+                sections.Insert(0, new UiSection
+                {
+                    Id = "top",
+                    Compact = true,
+                    Items =
+                    [
+                        new UiItem { Key = "share_status", Type = "chips", Value = BuildShareStatusValue() },
+                        sharePanelButton
+                    ]
+                });
+            }
             if (_sharingEnabled)
             {
                 // 共享中：帧率、共享声音、允许远控直接放在页面上（不用打开浮层），浮层里不再重复
@@ -1491,6 +1627,8 @@ internal static partial class Program
                 Id = "peers",
                 Title = "正在共享的节点",
                 Fill = true,
+                // 顶栏放状态时“共享屏幕”按钮在本分组标题行右侧（浮层锚在它下方）
+                HeaderItems = UseTitleChips ? [sharePanelButton] : null,
                 Items =
                 [
                     new UiItem { Key = "peers_grid", Type = "tile_grid", Placeholder = "暂无节点在共享屏幕", Value = JsonSerializer.SerializeToElement(Array.Empty<object>()) }
@@ -1504,6 +1642,8 @@ internal static partial class Program
                     Title = "共享屏幕",
                     Layout = "split",
                     Overlay = "btn_share_panel",
+                    Tabs = GenericSourcePicker ? BuildSourceTabs().Select(t => new UiTab { Id = t.Value.GetString() ?? "window", Label = t.Label }).ToList() : null,
+                    ActiveTab = GenericSourcePicker ? Settings.CaptureSource : null,
                     // 顶栏只留主要状态；网络、码率、编码与本机能力的标签放在“开始共享”上方
                     Items = shareItems.Select(i => i.Key == "share_status" && UseChips
                             ? new UiItem { Key = "share_details", Type = "chips", Column = "right", Value = BuildShareDetailsValue() }

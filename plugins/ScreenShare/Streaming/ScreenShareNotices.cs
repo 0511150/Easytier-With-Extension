@@ -10,6 +10,26 @@ public static class ScreenShareNotices
     public const string SelectWindowFirst = "请先选择要共享的窗口";
     public const string CaptureTargetClosed = "共享窗口已关闭，已停止共享";
 
+    /// <summary>
+    /// 进入页面时的平台提示合成一行短通知：说明性的（如“将使用 H.264 软件编码共享”）只取标题，共享与观看的编码提示合并为一句，
+    /// 详情在顶栏 / 浮层的能力标签悬停提示里；需要处理的（警告）为“标题：第一句原因”。
+    /// </summary>
+    public static string PlatformSummary(IReadOnlyList<ScreenShare.Platform.PlatformNotice> notices)
+    {
+        var parts = new List<string>();
+        var infos = notices.Where(n => n.Severity == ScreenShare.Platform.NoticeSeverity.Info).Select(n => n.Title).ToList();
+        if (infos.Count > 1 && infos.All(t => t.StartsWith("将使用 H.264", StringComparison.Ordinal)))
+        {
+            parts.Add(infos.Any(t => t.Contains("软件", StringComparison.Ordinal)) ? "将使用 H.264 软件编解码" : "将使用 H.264 编解码");
+        }
+        else
+        {
+            parts.AddRange(infos);
+        }
+        parts.AddRange(notices.Where(n => n.Severity != ScreenShare.Platform.NoticeSeverity.Info).Select(n => $"{n.Title}：{Brief(n.Message)}"));
+        return string.Join(" ｜ ", parts);
+    }
+
     /// <summary>观看断开 / 连接失败的原因 → 一行通知：常见原因换成短句，其余去掉括号里的补充说明、换行与句末标点。</summary>
     public static string Brief(string? message)
     {

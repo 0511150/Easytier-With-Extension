@@ -33,6 +33,7 @@ public sealed class TopBarNotification : Border
 
     private readonly Ellipse _dot;
     private readonly TextBlock _text;
+    private readonly StackPanel _actions;
     private readonly DispatcherTimer _hideTimer;
     private readonly DispatcherTimer _collapseTimer;
 
@@ -69,10 +70,14 @@ public sealed class TopBarNotification : Border
             TextTrimming = TextTrimming.CharacterEllipsis,
             MaxLines = 1
         };
-        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        // 通知按钮（ui.notify 的 actions）：文字右侧的小号文字按钮，点击后关闭通知
+        _actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(10, 0, -6, 0), VerticalAlignment = VerticalAlignment.Center };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
         Grid.SetColumn(_text, 1);
+        Grid.SetColumn(_actions, 2);
         row.Children.Add(_dot);
         row.Children.Add(_text);
+        row.Children.Add(_actions);
         Child = row;
 
         _hideTimer = new DispatcherTimer();
@@ -113,22 +118,63 @@ public sealed class TopBarNotification : Border
     /// <summary>左侧级别圆点（测试检查颜色用）。</summary>
     internal Ellipse Dot => _dot;
 
+    /// <summary>通知按钮的 Tag（测试用）。</summary>
+    internal const string ActionButtonTag = "notify-action";
+
+    /// <summary>当前通知的按钮（测试用）。</summary>
+    internal IEnumerable<Button> ActionButtons => _actions.Children.OfType<Button>();
+
     /// <summary>显示一条通知。</summary>
     /// <param name="sourceKey">来源标识（同一来源连续相同内容只重新计时），主程序自身可传 null。</param>
     /// <param name="sourceName">显示在文字前的来源名称（如插件名称），为空时不加前缀。</param>
     /// <param name="text">一行文字（调用方已去掉换行与控制字符）。</param>
     /// <param name="severity">级别，未知取值按 info。</param>
     /// <param name="duration">显示时长。</param>
-    public void Show(string? sourceKey, string? sourceName, string text, string? severity, TimeSpan duration)
+    public void Show(string? sourceKey, string? sourceName, string text, string? severity, TimeSpan duration) =>
+        Show(sourceKey, sourceName, text, severity, duration, null, null);
+
+    /// <summary>显示一条带按钮的通知：点击按钮后关闭通知并调用 <paramref name="onAction"/>（按钮 id）。</summary>
+    public void Show(string? sourceKey, string? sourceName, string text, string? severity, TimeSpan duration,
+        IReadOnlyList<UiNotifyAction>? actions, Action<string>? onAction)
     {
         string display = FormatText(sourceName, text);
         string level = UiNotifySeverities.Normalize(severity);
-        bool same = IsShowing && SourceKey == sourceKey && DisplayText == display && Severity == level;
+        bool hasActions = actions is { Count: > 0 } && onAction is not null;
+        bool same = IsShowing && SourceKey == sourceKey && DisplayText == display && Severity == level && !hasActions && _actions.Children.Count == 0;
 
         _hideTimer.Stop();
         _hideTimer.Interval = duration > TimeSpan.Zero ? duration : TimeSpan.FromMilliseconds(UiNotifyParams.DefaultDurationMs);
         _hideTimer.Start();
         if (same) return;
+
+        _actions.Children.Clear();
+        if (hasActions)
+        {
+            foreach (var a in actions!)
+            {
+                string id = a.Id;
+                var btn = new Button
+                {
+                    Content = a.Label,
+                    FontSize = 12.5,
+                    Padding = new Thickness(10, 2, 10, 2),
+                    MinHeight = 24,
+                    CornerRadius = new CornerRadius(12),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Background = new SolidColorBrush(Color.FromArgb(0x40, 0x7C, 0x5C, 0xFF)),
+                    Foreground = new SolidColorBrush(Color.Parse("#E9E4FF")),
+                    Tag = ActionButtonTag
+                };
+                btn.Click += (_, e) =>
+                {
+                    e.Handled = true;
+                    Dismiss();
+                    onAction!(id);
+                };
+                _actions.Children.Add(btn);
+            }
+        }
+        _actions.IsVisible = _actions.Children.Count > 0;
 
         SourceKey = sourceKey;
         Severity = level;

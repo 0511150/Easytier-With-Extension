@@ -96,7 +96,8 @@ internal static class Program
                 if (ev.MenuId == MenuId) _ = Task.Run(RefreshRemoteListsAsync);
                 return Task.CompletedTask;
             },
-            UiAction = PluginHostEvents.ForMenu(MenuId, HandleUiActionAsync)
+            UiAction = PluginHostEvents.ForMenu(MenuId, HandleUiActionAsync),
+            NotifyAction = HandleNotifyActionAsync
         });
         await _host.ConnectAsync();
         _canPickFiles = _host.HasHostFeature(HostFeatures.PickFiles);
@@ -645,7 +646,7 @@ internal static class Program
                     Downloads.Remove(key);
                     Completed[key] = (file.Sha256!, path);
                 }
-                SetActivity($"已下载 {file.Name}", "success");
+                NotifyDownloaded(file.Name, key);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -692,6 +693,36 @@ internal static class Program
     /// 临时反馈（severity：info / success / warning / error）：主程序支持 <c>ui.notify</c> 时弹出顶栏通知，不占用页面；
     /// 否则降级为原来的显示（旧布局的“最近动态”一行，新布局标题下方的提示条显示 8 秒），<paramref name="detail"/>（如错误原因）只在降级显示时接在后面。
     /// </summary>
+    /// <summary>
+    /// 下载完成：主程序支持通知按钮（2.1.0 起）时带“打开 / 位置”按钮，点击后切到本页并打开文件或在文件夹中显示；否则为普通通知。
+    /// </summary>
+    private static void NotifyDownloaded(string name, string key)
+    {
+        string text = $"已下载 {name}";
+        if (_notices is { Enabled: true } && _host is { } host && host.HasHostFeature(HostFeatures.NotifyActions))
+        {
+            _ = host.NotifyAsync(text, [new UiNotifyAction { Id = "open", Label = "打开" }, new UiNotifyAction { Id = "reveal", Label = "位置" }],
+                notifyId: key, severity: UiNotifySeverities.Success);
+            return;
+        }
+        SetActivity(text, "success");
+    }
+
+    /// <summary>通知按钮：打开文件需要本页正在显示，先切到本页。</summary>
+    private static async Task HandleNotifyActionAsync(EventNotifyActionParams ev)
+    {
+        if (ev.NotifyId is not { Length: > 0 } key || ev.Action is not ("open" or "reveal")) return;
+        try
+        {
+            if (_host is { } host) await host.NavigateToAsync(MenuId);
+            await Task.Delay(300);
+        }
+        catch
+        {
+        }
+        await HandleIncomingRowAsync(ev.Action, key);
+    }
+
     private static void SetActivity(string text, string severity = "info", string? detail = null)
     {
         if (_notices is { Enabled: true } notices) notices.Show(text, severity);

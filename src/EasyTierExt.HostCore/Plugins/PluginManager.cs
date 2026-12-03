@@ -650,7 +650,73 @@ public sealed class PluginManager : IAsyncDisposable
                     var name = _installed.TryGetValue(authenticatedPluginId, out var owner) && !string.IsNullOrWhiteSpace(owner.Manifest.Name)
                         ? SanitizeViewportPopoutTitle(owner.Manifest.Name) ?? authenticatedPluginId
                         : authenticatedPluginId;
-                    _uiBridge.ShowPluginNotification(authenticatedPluginId, name, text, severity, durationMs);
+                    var actions = SanitizeNotifyActions(req.Actions);
+                    if (actions.Count > 0 && _uiBridge.HostFeatureList.Contains(HostFeatures.NotifyActions))
+                    {
+                        durationMs = Math.Max(durationMs, UiNotifyParams.ActionMinDurationMs);
+                        string? notifyId = SanitizeNotifyText(req.Id);
+                        _uiBridge.ShowPluginNotification(authenticatedPluginId, name, text, severity, durationMs, actions,
+                            actionId => _ = SendNotifyActionAsync(authenticatedPluginId, notifyId, actionId));
+                    }
+                    else
+                    {
+                        _uiBridge.ShowPluginNotification(authenticatedPluginId, name, text, severity, durationMs);
+                    }
+                    return new { ok = true };
+                }
+
+                case IpcMethods.UiPutAssets:
+                {
+                    var req = @params?.Deserialize<UiPutAssetsParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少资源参数。");
+                    if (!_uiBridge.HostFeatureList.Contains(HostFeatures.Assets))
+                    {
+                        throw new NotSupportedException("当前宿主不支持图片资源。");
+                    }
+                    var decoded = new List<(string Id, byte[] Data)>();
+                    foreach (var asset in req.Assets)
+                    {
+                        if (!UiAsset.IsValidId(asset.Id)) throw new ArgumentException($"资源 id 无效：{asset.Id}");
+                        byte[] data;
+                        try
+                        {
+                            data = Convert.FromBase64String(asset.DataBase64 ?? string.Empty);
+                        }
+                        catch (FormatException)
+                        {
+                            throw new ArgumentException($"资源 {asset.Id} 不是有效的 base64。");
+                        }
+                        if (data.Length == 0 || data.Length > UiPutAssetsParams.MaxAssetBytes)
+                        {
+                            throw new ArgumentException($"资源 {asset.Id} 为空或超过 {UiPutAssetsParams.MaxAssetBytes / 1024 / 1024} MB。");
+                        }
+                        decoded.Add((asset.Id, data));
+                    }
+                    _uiBridge.PutAssets(authenticatedPluginId, decoded);
+                    return new { ok = true };
+                }
+
+                case IpcMethods.UiRemoveAssets:
+                {
+                    var req = @params?.Deserialize<UiRemoveAssetsParams>(IpcJsonContext.Options) ?? new UiRemoveAssetsParams();
+                    if (!_uiBridge.HostFeatureList.Contains(HostFeatures.Assets))
+                    {
+                        throw new NotSupportedException("当前宿主不支持图片资源。");
+                    }
+                    _uiBridge.RemoveAssets(authenticatedPluginId, req.Ids?.Where(UiAsset.IsValidId).ToList());
+                    return new { ok = true };
+                }
+
+                case IpcMethods.UiShowScreenLabels:
+                {
+                    var req = @params?.Deserialize<UiShowScreenLabelsParams>(IpcJsonContext.Options) ?? new UiShowScreenLabelsParams();
+                    if (!_uiBridge.HostFeatureList.Contains(HostFeatures.ScreenLabels))
+                    {
+                        throw new NotSupportedException("当前宿主不支持屏幕标签。");
+                    }
+                    var labels = SanitizeScreenLabels(req.Labels);
+                    int duration = Math.Clamp(req.DurationMs ?? 2500, 500, UiShowScreenLabelsParams.MaxDurationMs);
+                    _uiBridge.ShowScreenLabels(authenticatedPluginId, labels, duration);
                     return new { ok = true };
                 }
 
@@ -783,6 +849,63 @@ public sealed class PluginManager : IAsyncDisposable
             text = text[..length].TrimEnd();
         }
         return text.Length == 0 ? null : text;
+    }
+
+    /// <summary>通知按钮：去掉 id 或文字为空的，文字按通知文本规则清理并截到 12 个字符，最多 <see cref="UiNotifyParams.MaxActions"/> 个。</summary>
+    public static List<UiNotifyAction> SanitizeNotifyActions(List<UiNotifyAction>? actions)
+    {
+        var result = new List<UiNotifyAction>();
+        if (actions is null) return result;
+        foreach (var a in actions)
+        {
+            if (result.Count >= UiNotifyParams.MaxActions) break;
+            var label = SanitizeNotifyText(a.Label);
+            if (string.IsNullOrWhiteSpace(a.Id) || a.Id.Length > 64 || label is null) continue;
+            if (label.Length > 12) label = label[..12];
+            result.Add(new UiNotifyAction { Id = a.Id, Label = label });
+        }
+        return result;
+    }
+
+    /// <summary>屏幕标签：文字为空的去掉，文字截到 24 个字符、副标题 48 个，尺寸非正的矩形视为未给出，最多 <see cref="UiShowScreenLabelsParams.MaxLabels"/> 个。</summary>
+    public static List<UiScreenLabel> SanitizeScreenLabels(List<UiScreenLabel>? labels)
+    {
+        var result = new List<UiScreenLabel>();
+        if (labels is null) return result;
+        foreach (var l in labels)
+        {
+            if (result.Count >= UiShowScreenLabelsParams.MaxLabels) break;
+            var text = SanitizeNotifyText(l.Text);
+            if (text is null) continue;
+            bool hasRect = l is { X: not null, Y: not null, W: > 0, H: > 0 };
+            var sub = SanitizeNotifyText(l.Subtitle);
+            result.Add(new UiScreenLabel
+            {
+                Text = text.Length > 24 ? text[..24] : text,
+                Subtitle = sub is { Length: > 48 } ? sub[..48] : sub,
+                X = hasRect ? l.X : null,
+                Y = hasRect ? l.Y : null,
+                W = hasRect ? l.W : null,
+                H = hasRect ? l.H : null,
+                Display = l.Display is >= 0 and < 64 ? l.Display : null
+            });
+        }
+        return result;
+    }
+
+    /// <summary>通知按钮被点击：通知插件（插件已退出时忽略）。</summary>
+    public async Task SendNotifyActionAsync(string pluginId, string? notifyId, string actionId)
+    {
+        if (_running.TryGetValue(pluginId, out var rt) && rt.Connection is not null)
+        {
+            try
+            {
+                await rt.Connection.SendNotificationAsync(IpcMethods.EventNotifyAction, new EventNotifyActionParams { NotifyId = notifyId, Action = actionId });
+            }
+            catch
+            {
+            }
+        }
     }
 
     /// <summary>
