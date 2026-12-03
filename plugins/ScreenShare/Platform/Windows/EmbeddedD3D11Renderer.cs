@@ -21,7 +21,7 @@ namespace ScreenShare.Platform.Windows;
 /// </list>
 /// 插件进程为 Per-Monitor V2（<see cref="WindowsDpiAwareness"/>），窗口尺寸、鼠标坐标与光标位图都是物理像素。
 /// </summary>
-public sealed class EmbeddedD3D11Renderer : IVideoFrameSink, IDisposable
+public sealed class EmbeddedD3D11Renderer : IWindowsVideoSurface
 {
     /// <summary>本机缓存的远端形状上限（共享端每个形状只发一次，超出时丢最旧的）。</summary>
     public const int MaxRemoteShapes = 512;

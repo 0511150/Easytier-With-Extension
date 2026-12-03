@@ -149,6 +149,8 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         }
 
         Closing += OnWindowClosing;
+        // 探测能否向插件提供 shared_texture viewport（需要合成器已就绪）
+        Opened += (_, _) => _ = Native.SharedTextureSupport.ProbeAsync(this);
 
         _etManager.NetworksChanged += networks => Dispatcher.UIThread.Post(() =>
         {
@@ -653,6 +655,12 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
     public Task<UiGetViewportHostResult> GetViewportHostAsync(string pluginId, string menuId) =>
         Dispatcher.UIThread.InvokeAsync(() => _viewportController.GetOrCreateHost(pluginId, menuId)).GetTask();
+
+    public Task<UiGetViewportHostResult> GetViewportHostAsync(string pluginId, string menuId, IReadOnlyList<string>? modes) =>
+        Dispatcher.UIThread.InvokeAsync(() => _viewportController.GetOrCreateHost(pluginId, menuId, modes)).GetTask();
+
+    public Task AttachViewportTextureAsync(string pluginId, UiAttachViewportTextureParams texture) =>
+        _viewportController.AttachTextureAsync(pluginId, texture);
 
     public Task AttachViewportSurfaceAsync(string pluginId, string menuId, string path) =>
         Dispatcher.UIThread.InvokeAsync(() => _viewportController.AttachSurfaceAsync(pluginId, menuId, path));

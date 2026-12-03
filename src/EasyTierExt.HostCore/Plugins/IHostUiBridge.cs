@@ -13,6 +13,14 @@ public interface IHostUiBridge
     void OnPluginNavigateRequested(string pluginId, string menuId);
     Task<UiGetViewportHostResult> GetViewportHostAsync(string pluginId, string menuId);
 
+    /// <summary>ui.getViewportHost 带插件能用的嵌入方式（<see cref="UiGetViewportHostParams.Modes"/>，可能为 null）。</summary>
+    Task<UiGetViewportHostResult> GetViewportHostAsync(string pluginId, string menuId, IReadOnlyList<string>? modes) =>
+        GetViewportHostAsync(pluginId, menuId);
+
+    /// <summary>shared_texture 模式：插件登记了画面纹理（ui.attachViewportTexture，参数已校验）。导入失败时应抛出异常。</summary>
+    Task AttachViewportTextureAsync(string pluginId, UiAttachViewportTextureParams texture) =>
+        Task.FromException(new NotSupportedException("当前宿主不支持 shared_texture viewport。"));
+
     /// <summary>shared_memory 模式：插件登记了 viewport 帧文件（ui.attachViewportSurface）。文件无效时应抛出异常。</summary>
     Task AttachViewportSurfaceAsync(string pluginId, string menuId, string path) =>
         Task.FromException(new NotSupportedException("当前宿主不支持 shared_memory viewport。"));

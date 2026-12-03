@@ -128,12 +128,15 @@ public interface IBgraFrameSink
 }
 
 /// <summary>ui.getViewportHost 的结果加上调用方期望的初始尺寸 / 可见性。</summary>
-/// <param name="Mode">"hwnd"（Windows 子窗口嵌入）或 "shared_memory"（Linux / macOS 共享内存帧）。</param>
-/// <param name="Hwnd">hwnd 模式下的宿主容器 HWND；shared_memory 模式为 0。</param>
+/// <param name="Mode">"hwnd"（Windows 子窗口嵌入）、"shared_texture"（Windows D3D11 共享纹理，宿主显示）或 "shared_memory"（共享内存帧）。</param>
+/// <param name="Hwnd">hwnd 模式下的宿主容器 HWND；其他模式为 0。</param>
 /// <param name="Features">宿主声明的 viewport 扩展能力（<see cref="ViewportFeatures"/>）；旧宿主为空。</param>
-public sealed record ViewerHostInfo(string Mode, long Hwnd, int Width, int Height, bool Visible, IReadOnlyList<string>? Features = null)
+/// <param name="AdapterLuid">shared_texture 模式：宿主渲染所用显卡的 LUID（插件在同一块显卡上创建设备）。</param>
+public sealed record ViewerHostInfo(string Mode, long Hwnd, int Width, int Height, bool Visible, IReadOnlyList<string>? Features = null, long? AdapterLuid = null)
 {
     public bool IsSharedMemory => string.Equals(Mode, ViewportModes.SharedMemory, StringComparison.OrdinalIgnoreCase);
+
+    public bool IsSharedTexture => string.Equals(Mode, ViewportModes.SharedTexture, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>宿主支持 ui.setViewportPopout / event.viewportPopoutChanged（独立窗口）。</summary>
     public bool SupportsPopout => HasFeature(ViewportFeatures.Popout);
@@ -149,7 +152,8 @@ public sealed record ViewerHostInfo(string Mode, long Hwnd, int Width, int Heigh
         Math.Max(minWidth, host.Width),
         Math.Max(minHeight, host.Height),
         visible,
-        host.Features is { } features ? [.. features] : []);
+        host.Features is { } features ? [.. features] : [],
+        host.AdapterLuid);
 }
 
 /// <summary>
@@ -165,4 +169,13 @@ public interface IViewportChannel
 
     /// <summary>发送 ui.viewportCursor（不等待响应，不得阻塞；只在宿主声明了 cursor 能力时调用）。<see cref="UiViewportCursorParams.MenuId"/> 由通道填写。</summary>
     void SendCursor(UiViewportCursorParams cursor);
+
+    /// <summary>shared_texture 模式：登记共享纹理（ui.attachViewportTexture），宿主导入完成后返回。</summary>
+    Task AttachTextureAsync(long textureId, long handle, int width, int height) =>
+        Task.FromException(new NotSupportedException("通道不支持共享纹理。"));
+
+    /// <summary>shared_texture 模式：纹理写好了一帧（ui.viewportFrame 带 texture_id；不等待响应，不得阻塞）。</summary>
+    void NotifyTextureFrame(long textureId, long seq, int width, int height)
+    {
+    }
 }

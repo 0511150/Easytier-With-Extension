@@ -59,6 +59,8 @@ public sealed class SharedMemoryViewportControl : Control
     private double _lastY = 0.5;
     private WindowBase? _hostWindow;
     private volatile bool _closed;
+    private readonly bool _externalFrames;
+    private PixelSize? _externalFrameSize;
 
     private readonly ViewportCursorCache _cursorShapes = new();
     private CursorState _cursor = CursorState.Default;
@@ -66,11 +68,16 @@ public sealed class SharedMemoryViewportControl : Control
     private long _appliedCursorShapeId;
     private bool _pointerInImage;
 
-    public SharedMemoryViewportControl(string pluginId, string menuId, Action<EventViewportInputParams>? sendInput)
+    /// <param name="externalFrames">
+    /// true = shared_texture 模式：画面由下层的 <see cref="SharedTextureViewportView"/> 显示，本控件透明，只负责光标叠加、输入与“等待画面...”；
+    /// 帧尺寸由 <see cref="SetExternalFrame"/> 给出。
+    /// </param>
+    public SharedMemoryViewportControl(string pluginId, string menuId, Action<EventViewportInputParams>? sendInput, bool externalFrames = false)
     {
         PluginId = pluginId;
         _menuId = menuId;
         _sendInput = sendInput;
+        _externalFrames = externalFrames;
         Focusable = true;
         ClipToBounds = true;
         RenderOptions.SetBitmapInterpolationMode(this, BitmapInterpolationMode.MediumQuality);
@@ -81,15 +88,33 @@ public sealed class SharedMemoryViewportControl : Control
     public string MenuId => _menuId;
 
     /// <summary>当前显示帧的像素尺寸；尚无画面时为 null。</summary>
-    public PixelSize? FrameSize => _front?.PixelSize;
+    public PixelSize? FrameSize => _front?.PixelSize ?? _externalFrameSize;
+
+    /// <summary>shared_texture 模式（画面在下层显示）。</summary>
+    public bool ExternalFrames => _externalFrames;
 
     /// <summary>是否已登记共享内存帧文件。</summary>
     public bool HasSurface => _reader is not null;
 
     /// <summary>当前帧在控件内的显示区域（DIP）；尚无画面时为空矩形。</summary>
-    public Rect ImageRect => _front is { } bmp
-        ? ViewportGeometry.FitImage(Bounds.Size, bmp.PixelSize.Width, bmp.PixelSize.Height)
+    public Rect ImageRect => FrameSize is { } size
+        ? ViewportGeometry.FitImage(Bounds.Size, size.Width, size.Height)
         : default;
+
+    /// <summary>
+    /// shared_texture 模式：插件登记了新的纹理（UI 线程）。与 <see cref="AttachSurface"/> 一样清空光标形状缓存（插件重新附带）；
+    /// <paramref name="size"/> 为 null 表示纹理已释放（回到“等待画面...”）。
+    /// </summary>
+    public void SetExternalFrame(PixelSize? size)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (!_externalFrames) throw new InvalidOperationException("该画面控件不是 shared_texture 模式。");
+        if (_closed) throw new ObjectDisposedException(nameof(SharedMemoryViewportControl));
+        _externalFrameSize = size is { Width: > 0, Height: > 0 } s ? s : null;
+        ReleaseCursorShapes(_cursorShapes.Clear());
+        UpdateSystemCursor();
+        InvalidateVisual();
+    }
 
     /// <summary>换用新的帧文件（UI 线程）。旧文件的映射随即释放，新文件的帧序号从头计算。</summary>
     public void AttachSurface(ViewportSharedBuffer reader)
@@ -152,6 +177,7 @@ public sealed class SharedMemoryViewportControl : Control
         var reader = _reader;
         _reader = null;
         _lastSeq = 0;
+        _externalFrameSize = null;
         lock (_frameLock)
         {
             _pendingSlot = -1;
@@ -282,7 +308,18 @@ public sealed class SharedMemoryViewportControl : Control
     public override void Render(DrawingContext context)
     {
         var bounds = new Rect(Bounds.Size);
-        context.FillRectangle(Brushes.Black, bounds);
+        // shared_texture：透明（下层显示画面），透明填充仍参与命中测试
+        context.FillRectangle(_externalFrames ? Brushes.Transparent : Brushes.Black, bounds);
+
+        if (_externalFrames && _externalFrameSize is { } external)
+        {
+            var dest = ViewportGeometry.FitImage(bounds.Size, external.Width, external.Height);
+            if (dest.Width > 0 && dest.Height > 0)
+            {
+                RenderCursorOverlay(context, dest, external);
+            }
+            return;
+        }
 
         if (_front is { } bitmap)
         {
@@ -711,9 +748,9 @@ public sealed class SharedMemoryViewportControl : Control
     /// 不绘制时为 null。shape_id = 0 或形状未知时按 32×32 的默认箭头计算。
     /// </summary>
     internal Rect? GetOverlayCursorRect() =>
-        _front is { } bitmap && TryGetOverlayGeometry(
-            ViewportGeometry.FitImage(Bounds.Size, bitmap.PixelSize.Width, bitmap.PixelSize.Height),
-            bitmap.PixelSize, out var rect, out _, out _)
+        FrameSize is { } frameSize && TryGetOverlayGeometry(
+            ViewportGeometry.FitImage(Bounds.Size, frameSize.Width, frameSize.Height),
+            frameSize, out var rect, out _, out _)
             ? rect
             : null;
 
@@ -804,14 +841,14 @@ public sealed class SharedMemoryViewportControl : Control
             return;
         }
         if (_cursor.ShapeId <= 0 || _cursorShapes.Get(_cursor.ShapeId) is not { } entry ||
-            _front is not { } frame)
+            FrameSize is not { } frame)
         {
             ApplyCursor(null, 0);
             return;
         }
 
         var image = ImageRect;
-        double scale = image.Width > 0 ? image.Width / frame.PixelSize.Width * GetRenderScaling() : 1;
+        double scale = image.Width > 0 ? image.Width / frame.Width * GetRenderScaling() : 1;
         var cursor = EnsureSystemCursor(entry, scale);
         ApplyCursor(cursor, cursor is null ? 0 : entry.Id);
     }

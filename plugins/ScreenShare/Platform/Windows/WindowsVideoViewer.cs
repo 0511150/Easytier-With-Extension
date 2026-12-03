@@ -3,19 +3,29 @@ using ScreenShare.Media;
 namespace ScreenShare.Platform.Windows;
 
 /// <summary>
-/// Windows 观看端（hwnd 模式）：<see cref="EmbeddedD3D11Renderer"/> 子窗口嵌入宿主，Media Foundation H.265 / H.264 D3D11（DXVA）硬件解码，
-/// 画面留在显存；H.264 硬件解码不可用时回退到软件解码（内存 NV12 帧上传到渲染器）。远端光标（主控时 WM_SETCURSOR 跟随远端形状、只看时 D3D11 叠加绘制）与双击切换独立窗口都在渲染器里实现。
+/// Windows 观看端：Media Foundation H.265 / H.264 D3D11（DXVA）硬件解码，画面留在显存；H.264 硬件解码不可用时回退到软件解码（内存 NV12 帧）。
+/// 呈现面有两种：
+/// <list type="bullet">
+///   <item>shared_texture 模式（主程序 2.2.0 起）：<see cref="SharedTextureViewportPresenter"/> 把画面写入共享纹理，宿主显示并负责光标、输入与独立窗口。</item>
+///   <item>hwnd 模式：<see cref="EmbeddedD3D11Renderer"/> 子窗口嵌入宿主，远端光标（主控时 WM_SETCURSOR 跟随远端形状、只看时 D3D11 叠加绘制）与双击都在渲染器里实现。</item>
+/// </list>
 /// </summary>
-public sealed class WindowsVideoViewer : IVideoViewer
+public sealed class WindowsVideoViewer : IVideoViewer, IViewportInputSink
 {
-    private readonly EmbeddedD3D11Renderer _renderer;
+    private readonly IWindowsVideoSurface _renderer;
 
-    public WindowsVideoViewer(EmbeddedD3D11Renderer renderer)
+    public WindowsVideoViewer(IWindowsVideoSurface renderer)
     {
         _renderer = renderer;
     }
 
-    public EmbeddedD3D11Renderer Renderer => _renderer;
+    public IWindowsVideoSurface Renderer => _renderer;
+
+    /// <summary>shared_texture 模式：宿主转发的键鼠输入（hwnd 模式的渲染窗口自己收输入，忽略）。</summary>
+    public void HandleViewportInput(EasyTierExt.Contracts.Ipc.EventViewportInputParams input)
+    {
+        if (_renderer is IViewportInputSink sink) sink.HandleViewportInput(input);
+    }
 
     public bool ControlEnabled
     {

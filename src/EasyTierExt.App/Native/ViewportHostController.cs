@@ -14,7 +14,10 @@ internal enum ViewportHostMode
     Hwnd,
 
     /// <summary>Linux / macOS：插件把帧写入共享内存，宿主在控件里绘制并转发键鼠输入。</summary>
-    SharedMemory
+    SharedMemory,
+
+    /// <summary>Windows（插件请求、渲染后端支持时）：插件把帧写入 D3D11 共享纹理，宿主零拷贝显示并转发键鼠输入。</summary>
+    SharedTexture
 }
 
 /// <summary>
@@ -72,15 +75,62 @@ public sealed class ViewportHostController : IDisposable
         _window.ScalingChanged += OnWindowScalingChanged;
     }
 
+    /// <summary>平台默认的嵌入方式（插件没有指定 modes 时使用）。</summary>
     internal ViewportHostMode Mode { get; }
 
+    /// <summary>shared_texture 是否可用（测试可替换）。</summary>
+    internal Func<bool> SharedTextureAvailable { get; set; } = () => SharedTextureSupport.IsAvailable;
+
+    /// <summary>
+    /// 按插件给出的方式（按偏好排序）选本机支持的第一个：hwnd 只在 Windows；shared_texture 只在 Windows 且渲染后端支持；
+    /// shared_memory 各平台都支持。没有给出或都不支持时用平台默认。
+    /// </summary>
+    internal ViewportHostMode ResolveMode(IReadOnlyList<string>? modes)
+    {
+        if (modes is null) return Mode;
+        foreach (var mode in modes)
+        {
+            switch (mode)
+            {
+                case ViewportModes.Hwnd when Mode == ViewportHostMode.Hwnd:
+                    return ViewportHostMode.Hwnd;
+                case ViewportModes.SharedTexture when Mode == ViewportHostMode.Hwnd && SharedTextureAvailable():
+                    return ViewportHostMode.SharedTexture;
+                case ViewportModes.SharedMemory:
+                    return ViewportHostMode.SharedMemory;
+            }
+        }
+        return Mode;
+    }
+
+    /// <summary>槽位当前的嵌入方式（测试用）。</summary>
+    internal ViewportHostMode? GetSlotMode(string pluginId, string menuId) =>
+        _slots.TryGetValue(MakeKey(pluginId, menuId), out var slot) ? slot.Mode : null;
+
     /// <summary>ui.getViewportHost：返回槽位信息（Windows 为 HWND，其他平台 mode = shared_memory）与宿主能力。</summary>
-    public UiGetViewportHostResult GetOrCreateHost(string pluginId, string menuId)
+    public UiGetViewportHostResult GetOrCreateHost(string pluginId, string menuId) => GetOrCreateHost(pluginId, menuId, null);
+
+    /// <summary>ui.getViewportHost（界面线程）：按插件能用的方式选定嵌入方式（与槽位当前方式不同时换用），返回槽位信息与宿主能力。</summary>
+    public UiGetViewportHostResult GetOrCreateHost(string pluginId, string menuId, IReadOnlyList<string>? modes)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var slot = GetOrAddSlot(pluginId, menuId);
+        SwitchMode(slot, ResolveMode(modes));
 
-        if (Mode == ViewportHostMode.Hwnd)
+        if (slot.Mode == ViewportHostMode.SharedTexture)
+        {
+            return new UiGetViewportHostResult
+            {
+                Hwnd = 0,
+                Width = Math.Max(1, slot.Width),
+                Height = Math.Max(1, slot.Height),
+                Mode = ViewportModes.SharedTexture,
+                Features = [.. HostFeatures],
+                AdapterLuid = SharedTextureSupport.AdapterLuid
+            };
+        }
+
+        if (slot.Mode == ViewportHostMode.Hwnd)
         {
             EnsureNativeWindow(slot);
             return new UiGetViewportHostResult
@@ -233,6 +283,37 @@ public sealed class ViewportHostController : IDisposable
         }
     }
 
+    /// <summary>ui.attachViewportTexture（任意线程）：导入插件登记的共享纹理，导入完成后返回；失败时抛出异常（插件收到错误响应）。</summary>
+    public Task AttachTextureAsync(string pluginId, UiAttachViewportTextureParams texture)
+    {
+        ArgumentNullException.ThrowIfNull(texture);
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            return Dispatcher.UIThread.InvokeAsync(() => AttachTextureCoreAsync(pluginId, texture));
+        }
+        return AttachTextureCoreAsync(pluginId, texture);
+    }
+
+    private async Task AttachTextureCoreAsync(string pluginId, UiAttachViewportTextureParams texture)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var slot = GetOrAddSlot(pluginId, texture.MenuId);
+        if (slot.Mode != ViewportHostMode.SharedTexture)
+        {
+            throw new NotSupportedException("该 viewport 不是 shared_texture 模式（请先用 ui.getViewportHost 请求该模式）。");
+        }
+        EnsureElement(slot);
+        var view = slot.TextureView ?? throw new InvalidOperationException(NoViewportMessage);
+        bool applied = await view.AttachAsync(texture.TextureId, texture.Handle, texture.Width, texture.Height);
+        if (!applied || !ReferenceEquals(slot.TextureView, view))
+        {
+            // 更晚的登记已先完成，或导入期间槽位换了方式
+            return;
+        }
+        // 与 attachViewportSurface 一样：清空光标形状缓存，按新尺寸计算光标与输入坐标
+        slot.Surface?.SetExternalFrame(new PixelSize(texture.Width, texture.Height));
+    }
+
     /// <summary>ui.viewportFrame：插件写好一帧。可在任意线程调用。</summary>
     public void OnFrame(string pluginId, string menuId, UiViewportFrameParams frame)
     {
@@ -240,16 +321,24 @@ public sealed class ViewportHostController : IDisposable
         {
             return;
         }
-        if (_slots.TryGetValue(MakeKey(pluginId, menuId), out var slot) && slot.Surface is { } surface)
+        if (!_slots.TryGetValue(MakeKey(pluginId, menuId), out var slot))
+        {
+            return;
+        }
+        if (slot.TextureView is { } view)
+        {
+            view.NotifyFrame(frame.TextureId);
+        }
+        else if (slot.Surface is { } surface)
         {
             surface.NotifyFrame(frame.Slot, frame.Seq);
         }
     }
 
-    /// <summary>ui.viewportCursor：插件更新光标（只对 shared_memory 模式生效，hwnd 模式忽略）。可在任意线程调用。</summary>
+    /// <summary>ui.viewportCursor：插件更新光标（只对 shared_memory / shared_texture 模式生效，hwnd 模式忽略）。可在任意线程调用。</summary>
     public void OnCursor(string pluginId, UiViewportCursorParams cursor)
     {
-        if (_disposed || cursor is null || Mode != ViewportHostMode.SharedMemory)
+        if (_disposed || cursor is null)
         {
             return;
         }
@@ -321,6 +410,7 @@ public sealed class ViewportHostController : IDisposable
             }
             RestoreFromPopout(slot, notify: false, closeWindow: true);
             slot.Surface?.DetachSurface();
+            slot.TextureView?.Detach();
         }
     }
 
@@ -383,6 +473,7 @@ public sealed class ViewportHostController : IDisposable
             try
             {
                 slot.Surface?.Close();
+                slot.TextureView?.Close();
             }
             catch
             {
@@ -410,7 +501,49 @@ public sealed class ViewportHostController : IDisposable
     {
         pluginId ??= string.Empty;
         menuId ??= string.Empty;
-        return _slots.GetOrAdd(MakeKey(pluginId, menuId), key => new Slot(key, pluginId, menuId));
+        return _slots.GetOrAdd(MakeKey(pluginId, menuId), key => new Slot(key, pluginId, menuId) { Mode = Mode });
+    }
+
+    /// <summary>
+    /// 插件换用另一种嵌入方式（界面线程）：收回独立窗口，换掉画面元素——旧的共享内存 / 纹理画面作废，原生子窗口隐藏（保留以便换回）。
+    /// </summary>
+    private void SwitchMode(Slot slot, ViewportHostMode mode)
+    {
+        if (slot.Mode == mode)
+        {
+            return;
+        }
+        RestoreFromPopout(slot, notify: true, closeWindow: true);
+        if (slot.Element is { } old)
+        {
+            if (slot.Subscribed)
+            {
+                old.LayoutUpdated -= slot.LayoutHandler;
+                old.AttachedToVisualTree -= slot.AttachedHandler;
+                old.DetachedFromVisualTree -= slot.DetachedHandler;
+                slot.Subscribed = false;
+            }
+            DetachFromParent(old);
+        }
+        HideNative(slot);
+        try
+        {
+            slot.Surface?.Close();
+            slot.TextureView?.Close();
+        }
+        catch
+        {
+        }
+        slot.Surface = null;
+        slot.TextureView = null;
+        slot.Element = null;
+        slot.Mode = mode;
+        // 新画面元素排列后重新通知插件尺寸与可见性
+        slot.Visible = false;
+        if (slot.Host is { } host)
+        {
+            host.ShowElement(EnsureElement(slot));
+        }
     }
 
     /// <summary>Windows：按需在主窗口下创建子窗口（主窗口句柄可用后才能创建）。</summary>
@@ -460,6 +593,16 @@ public sealed class ViewportHostController : IDisposable
             string pluginId = slot.PluginId;
             send = input => queue.Enqueue(pluginId, input);
         }
+        if (slot.Mode == ViewportHostMode.SharedTexture)
+        {
+            // 下层显示纹理，上层透明控件负责光标叠加与输入
+            var view = new SharedTextureViewportView();
+            var overlay = new SharedMemoryViewportControl(slot.PluginId, slot.MenuId, send, externalFrames: true);
+            slot.Element = new Panel { Children = { view, overlay } };
+            slot.TextureView = view;
+            slot.Surface = overlay;
+            return overlay;
+        }
         var control = new SharedMemoryViewportControl(slot.PluginId, slot.MenuId, send);
         slot.Element = control;
         slot.Surface = control;
@@ -470,14 +613,15 @@ public sealed class ViewportHostController : IDisposable
     private Control EnsureElement(Slot slot)
     {
         Control element;
-        if (Mode == ViewportHostMode.Hwnd)
+        if (slot.Mode == ViewportHostMode.Hwnd)
         {
             EnsureNativeWindow(slot);
             element = slot.Element ??= new HwndViewportPlaceholder(slot.PluginId, slot.MenuId);
         }
         else
         {
-            element = EnsureSurfaceControl(slot);
+            EnsureSurfaceControl(slot);
+            element = slot.Element!;
         }
         SubscribeElement(slot, element);
         return element;
@@ -547,16 +691,16 @@ public sealed class ViewportHostController : IDisposable
     private void AttachSurfaceCore(string pluginId, string menuId, string path)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (Mode != ViewportHostMode.SharedMemory)
-        {
-            throw new NotSupportedException("当前平台的 viewport 使用 hwnd 嵌入模式，不支持共享内存画面。");
-        }
         if (string.IsNullOrWhiteSpace(path))
         {
             throw new ArgumentException("缺少 viewport 共享内存文件路径。", nameof(path));
         }
 
         var slot = GetOrAddSlot(pluginId, menuId);
+        if (slot.Mode != ViewportHostMode.SharedMemory)
+        {
+            throw new NotSupportedException("该 viewport 不是 shared_memory 模式，不支持共享内存画面。");
+        }
         var reader = ViewportSharedBuffer.OpenReader(path);
         try
         {
@@ -681,7 +825,7 @@ public sealed class ViewportHostController : IDisposable
         double scale = topLevel.RenderScaling;
         var size = ViewportGeometry.ToPhysicalSize(element.Bounds.Size, scale);
 
-        if (Mode == ViewportHostMode.Hwnd)
+        if (slot.Mode == ViewportHostMode.Hwnd)
         {
             // 子窗口坐标为所在顶层窗口客户区的物理像素
             if (element.TranslatePoint(default, topLevel) is not { } origin)
@@ -799,7 +943,7 @@ public sealed class ViewportHostController : IDisposable
             return;
         }
 
-        if (Mode == ViewportHostMode.Hwnd)
+        if (slot.Mode == ViewportHostMode.Hwnd)
         {
             EnsureNativeWindow(slot);
             if (slot.Hwnd == IntPtr.Zero)
@@ -1019,8 +1163,19 @@ public sealed class ViewportHostController : IDisposable
     private sealed class Slot(string key, string pluginId, string menuId)
     {
         private volatile SharedMemoryViewportControl? _surface;
+        private volatile SharedTextureViewportView? _textureView;
 
         public string Key { get; } = key;
+
+        /// <summary>嵌入方式（界面线程修改）。</summary>
+        public ViewportHostMode Mode { get; set; }
+
+        /// <summary>shared_texture 模式的纹理画面层（帧通知可能来自任意线程读取）。</summary>
+        public SharedTextureViewportView? TextureView
+        {
+            get => _textureView;
+            set => _textureView = value;
+        }
         public string PluginId { get; } = pluginId;
         public string MenuId { get; } = menuId;
 

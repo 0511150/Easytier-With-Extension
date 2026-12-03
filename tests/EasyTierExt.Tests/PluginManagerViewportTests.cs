@@ -38,6 +38,21 @@ public class PluginManagerViewportTests
             return Task.FromResult(new UiGetViewportHostResult { Hwnd = 0, Width = 640, Height = 360, Mode = ViewportModes.SharedMemory });
         }
 
+        public ConcurrentQueue<string[]?> RequestedModes { get; } = new();
+        public ConcurrentQueue<(string PluginId, UiAttachViewportTextureParams Texture)> Textures { get; } = new();
+
+        public Task<UiGetViewportHostResult> GetViewportHostAsync(string pluginId, string menuId, IReadOnlyList<string>? modes)
+        {
+            RequestedModes.Enqueue(modes?.ToArray());
+            return GetViewportHostAsync(pluginId, menuId);
+        }
+
+        public Task AttachViewportTextureAsync(string pluginId, UiAttachViewportTextureParams texture)
+        {
+            Textures.Enqueue((pluginId, texture));
+            return Task.CompletedTask;
+        }
+
         public Task AttachViewportSurfaceAsync(string pluginId, string menuId, string path)
         {
             Attached.Enqueue((pluginId, menuId, path));
@@ -173,6 +188,45 @@ public class PluginManagerViewportTests
         await conn.SendRequestAsync<JsonElement>(IpcMethods.UiNavigateTo, new UiNavigateToParams { MenuId = NoViewportMenu });
         Assert.Equal([(PluginId, "main")], h.Bridge.ViewportHostRequests);
         Assert.Equal([(PluginId, NoViewportMenu)], h.Bridge.Navigations);
+    }
+
+    [Fact]
+    public async Task GetViewportHost_PassesModes_AndAttachViewportTexture_IsValidated()
+    {
+        await using var h = await Harness.StartAsync("tok-texture");
+        var conn = h.Connection;
+
+        // modes 原样（去掉空项）传给界面层；不带 modes 的旧插件为 null
+        await conn.SendRequestAsync<UiGetViewportHostResult>(IpcMethods.UiGetViewportHost,
+            new UiGetViewportHostParams { MenuId = "main", Modes = [ViewportModes.SharedTexture, "", ViewportModes.Hwnd] });
+        await conn.SendRequestAsync<UiGetViewportHostResult>(IpcMethods.UiGetViewportHost, new UiGetViewportHostParams { MenuId = "main" });
+        Assert.Equal([[ViewportModes.SharedTexture, ViewportModes.Hwnd], null], h.Bridge.RequestedModes.ToArray());
+
+        async Task<string> AttachError(UiAttachViewportTextureParams p)
+        {
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                conn.SendRequestAsync<JsonElement>(IpcMethods.UiAttachViewportTexture, p));
+            return ex.Message;
+        }
+        Assert.Contains("不属于", await AttachError(new() { MenuId = "other", TextureId = 1, Handle = 0x40, Width = 8, Height = 8 }));
+        Assert.Contains("无效", await AttachError(new() { MenuId = "main", TextureId = 1, Handle = 0, Width = 8, Height = 8 }));
+        Assert.Contains("无效", await AttachError(new() { MenuId = "main", TextureId = 0, Handle = 0x40, Width = 8, Height = 8 }));
+        Assert.Contains("无效", await AttachError(new() { MenuId = "main", TextureId = 1, Handle = 0x40, Width = 0, Height = 8 }));
+        Assert.Contains("无效", await AttachError(new() { MenuId = "main", TextureId = 1, Handle = 0x40, Width = 8, Height = PluginManager.MaxViewportTextureSize + 1 }));
+        Assert.Empty(h.Bridge.Textures);
+
+        var ok = await conn.SendRequestAsync<JsonElement>(IpcMethods.UiAttachViewportTexture,
+            new UiAttachViewportTextureParams { MenuId = "main", TextureId = 7, Handle = 0x40, Width = 1280, Height = 720 });
+        Assert.True(ok.GetProperty("ok").GetBoolean());
+        var (pluginId, texture) = Assert.Single(h.Bridge.Textures);
+        Assert.Equal(PluginId, pluginId);
+        Assert.Equal((7L, 0x40L, 1280, 720), (texture.TextureId, texture.Handle, texture.Width, texture.Height));
+
+        // 帧通知带 texture_id 转发（slot 填 0）
+        await conn.SendNotificationAsync(IpcMethods.UiViewportFrame,
+            new UiViewportFrameParams { MenuId = "main", TextureId = 7, Slot = 0, Seq = 1, Width = 1280, Height = 720 });
+        var frame = await h.Bridge.FrameSeen.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(7, frame.TextureId);
     }
 
     [Fact]
