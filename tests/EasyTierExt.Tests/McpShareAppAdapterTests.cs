@@ -281,7 +281,8 @@ public sealed class McpShareAppAdapterTests : IDisposable
         a.Upsert("a", d);
         var text = File.ReadAllText(a.ConfigPath);
         Assert.DoesNotContain("[mcp_servers.a.env]", text);
-        Assert.Contains("[tui]\ntheme = \"x\"", text);
+        // 示例配置随 Windows 检出可能是 CRLF，适配器保留原换行：按统一换行比较
+        Assert.Contains("[tui]\ntheme = \"x\"", text.ReplaceLineEndings("\n"));
         Assert.Equal(d.Fingerprint(), Assert.Single(a.Read()).Definition.Fingerprint());
     }
 
