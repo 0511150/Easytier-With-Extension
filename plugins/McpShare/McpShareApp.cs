@@ -490,7 +490,6 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 _cliScanning = false;
                 scanned = [.. _clis];
             }
-            Quietly.Fire(() => CheckCliLoginsAsync(scanned));
             Interlocked.Increment(ref _rev);
             Quietly.Fire(() => _host.UpdateDiscoveryMetaAsync(DiscoveryMeta()));
             MarkDirty();

@@ -3,21 +3,18 @@ using System.Diagnostics;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using McpShare.Auth;
-using McpShare.Cli;
 using McpShare.Model;
 
 namespace McpShare;
 
 /// <summary>
-/// 登录：远程 MCP 的 OAuth 登录（令牌存在插件数据目录 oauth.json，读取工具与组网转发时附上，过期前自动刷新），
-/// 以及命令行工具的登录（在终端里运行该工具的登录命令，之后检测是否已登录）。
+/// 登录：远程 MCP 的 OAuth 登录（令牌存在插件数据目录 oauth.json，读取工具与组网转发时附上，过期前自动刷新）。
 /// </summary>
 internal sealed partial class McpShareApp
 {
     private const string TokensFile = "oauth.json";
     private Dictionary<string, OAuthToken>? _tokens;
     private readonly ConcurrentDictionary<string, byte> _loggingIn = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, CliLoginState> _cliLogin = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _tokenGate = new(1, 1);
 
     /// <summary>已保存的令牌（按 <see cref="McpOAuth.KeyOf"/>）；调用方持有 _lock。</summary>
@@ -139,70 +136,5 @@ internal sealed partial class McpShareApp
         var psi = OperatingSystem.IsWindows() ? new ProcessStartInfo(url) { UseShellExecute = true }
             : new ProcessStartInfo(OperatingSystem.IsMacOS() ? "open" : "xdg-open") { UseShellExecute = false, ArgumentList = { url } };
         using var _ = Process.Start(psi);
-    }
-
-    // ---------------- 命令行工具 ----------------
-
-    private CliLoginState CliLoginOf(CliInfo cli) => _cliLogin.GetValueOrDefault(cli.Name, CliLoginState.Unknown);
-
-    /// <summary>检测各工具是否已登录（检测完成后刷新行）。</summary>
-    private async Task CheckCliLoginsAsync(IEnumerable<CliInfo> clis)
-    {
-        var tasks = clis.Where(c => CliLogin.For(c.Name)?.Status is not null && !c.Custom).Select(async c =>
-        {
-            _cliLogin.TryAdd(c.Name, CliLoginState.Checking);
-            var state = await CliLogin.CheckAsync(c, _cts.Token);
-            _cliLogin[c.Name] = state;
-            MarkDirty();
-        });
-        await Task.WhenAll(tasks);
-    }
-
-    /// <summary>在终端里运行登录命令；终端关闭或检测到已登录后更新行。</summary>
-    private async Task LoginCliAsync(CliInfo cli)
-    {
-        string key = "c:" + cli.Name;
-        if (!_loggingIn.TryAdd(key, 0)) return;
-        MarkDirty();
-        try
-        {
-            Process? terminal;
-            try
-            {
-                terminal = CliLogin.LaunchInTerminal(cli);
-            }
-            catch (Exception ex)
-            {
-                await NotifyAsync(Shorten(ex.Message, 80), UiNotifySeverities.Error);
-                return;
-            }
-            await NotifyAsync($"已打开终端登录 {cli.DisplayName}，按提示完成即可");
-            // 最多等 10 分钟：终端退出（Windows）或检测到已登录就结束
-            var until = DateTime.UtcNow.AddMinutes(10);
-            while (DateTime.UtcNow < until && !_cts.IsCancellationRequested)
-            {
-                bool exited = terminal is null || terminal.HasExited;
-                if (!exited) await Task.WhenAny(terminal!.WaitForExitAsync(_cts.Token), Task.Delay(TimeSpan.FromSeconds(OperatingSystem.IsWindows() ? 30 : 5), _cts.Token));
-                if (CliLogin.For(cli.Name)?.Status is null) break;
-                var state = await CliLogin.CheckAsync(cli, _cts.Token);
-                _cliLogin[cli.Name] = state;
-                MarkDirty();
-                if (state == CliLoginState.LoggedIn)
-                {
-                    await NotifyAsync($"{cli.DisplayName} 已登录", UiNotifySeverities.Success);
-                    break;
-                }
-                if (exited || terminal!.HasExited) break;
-            }
-            terminal?.Dispose();
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        finally
-        {
-            _loggingIn.TryRemove(key, out _);
-            MarkDirty();
-        }
     }
 }

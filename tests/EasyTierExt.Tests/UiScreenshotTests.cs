@@ -452,7 +452,7 @@ public class UiScreenshotTests
             new { id = "l:notion", title = "notion", subtitle = "", dot = UiTones.Warning, checks = Checks("claude"), login = true },
             new { id = "r:gaming", title = "blender", subtitle = "GAMING · 8 个工具", dot = UiTones.Accent, checks = Checks() },
             new { id = "c:gh", title = "GitHub CLI 2.62.0", subtitle = "2 个工具", dot = UiTones.Success },
-            new { id = "c:wrangler", title = "Wrangler 4.20.0", subtitle = "2 个工具", dot = UiTones.Success, login = true }
+            new { id = "c:wrangler", title = "Wrangler 4.20.0", subtitle = "2 个工具", dot = UiTones.Success }
         };
         Shot("mcp-share-list", new UiPageSchema
         {

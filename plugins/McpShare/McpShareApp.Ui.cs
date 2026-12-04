@@ -479,24 +479,7 @@ internal sealed partial class McpShareApp
                 text = serveError;
                 dot = "error";
             }
-            var login = CliLogin.For(c.Name) is not null && !c.Custom ? CliLoginOf(c) : (CliLoginState?)null;
-            bool loggingIn = IsLoggingIn("c:" + c.Name);
-            if (loggingIn) text += " · 正在登录…";
-            else if (UseLoginLink) { }
-            else if (login == CliLoginState.LoggedIn) text += " · 已登录";
-            else if (login == CliLoginState.LoggedOut)
-            {
-                text += " · 未登录";
-                if (dot == "success") dot = "warning";
-            }
-            var more = new List<object>();
-            if (login is not null && !UseLoginLink)
-            {
-                more.Add(new { id = "login", label = login == CliLoginState.LoggedIn ? "重新登录" : "登录", disabled = IsLoggingIn("c:" + c.Name) });
-                more.Add(new { id = "checklogin", label = "检测登录状态" });
-                more.Add(new { separator = true });
-            }
-            more.Add(c.Custom ? new { id = "remove", label = "移除" } : new { id = "hide", label = "不再显示" });
+            object[] more = [c.Custom ? new { id = "remove", label = "移除" } : new { id = "hide", label = "不再显示" }];
             list.Add(new Dictionary<string, object?>
             {
                 ["id"] = "c:" + c.Name,
@@ -505,10 +488,9 @@ internal sealed partial class McpShareApp
                 ["tip"] = c.Path + (tip.Length > 0 ? "\n\n" + tip : string.Empty),
                 ["dot"] = dot,
                 ["ra"] = "none",
-                ["login"] = login == CliLoginState.LoggedOut && !loggingIn,
                 ["menus"] = new Dictionary<string, object>
                 {
-                    ["more"] = more.ToArray()
+                    ["more"] = more
                 }
             });
         }
@@ -1048,20 +1030,9 @@ internal sealed partial class McpShareApp
         lock (_lock) s = _settings.Services.FirstOrDefault(x => x.Kind == ServiceKind.Cli && PathEquals(x.CliPath, cli.Path));
         switch (action)
         {
-            case "login":
-                Quietly.Fire(() => LoginCliAsync(cli));
-                return;
             case "more":
                 switch (menuItem)
                 {
-                    case "login":
-                        Quietly.Fire(() => LoginCliAsync(cli));
-                        return;
-                    case "checklogin":
-                        _cliLogin[cli.Name] = CliLoginState.Checking;
-                        MarkDirty();
-                        Quietly.Fire(() => CheckCliLoginsAsync([cli]));
-                        return;
                     case "remove":
                         lock (_lock)
                         {
