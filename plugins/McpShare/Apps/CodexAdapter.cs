@@ -21,6 +21,9 @@ internal sealed class CodexAdapter : IAppAdapter
 
     public bool IsInstalled() => Directory.Exists(_dir);
 
+    /// <summary>Codex 自己管理的内置项（如 Codex 应用写入的 <c>node_repl</c>），不列出、不共享。</summary>
+    private static readonly HashSet<string> Ignored = new(StringComparer.OrdinalIgnoreCase) { "node_repl" };
+
     public IReadOnlyList<AppMcpEntry> Read()
     {
         var list = new List<AppMcpEntry>();
@@ -40,7 +43,7 @@ internal sealed class CodexAdapter : IAppAdapter
             else TomlValue.SetPath(entry.Fields, p, off + 1, k.Value);
         }
         foreach (var (name, v) in servers)
-            if (ToDefinition(v) is { } d) list.Add(new AppMcpEntry(Id, name, d));
+            if (!Ignored.Contains(name) && ToDefinition(v) is { } d) list.Add(new AppMcpEntry(Id, name, d));
         return list;
     }
 

@@ -88,7 +88,7 @@
 | 剪贴板共享（`clipboard-share`） | 复制后立即同步到选择的设备（首次需对方同意），内存剪贴板历史按时间分色、掉线重连自动合并、到时自动清除 | [查看](plugins/ClipboardShare/README.md) |
 | 共享鼠标（`mouse-share`） | 一套键盘鼠标控制组网内多台电脑：拖动排列各台设备的显示器，光标移过相接的屏幕边缘即切换，可按缩放或屏幕尺寸换算 | [查看](plugins/MouseShare/README.md) |
 | 文件分享（`file-share`） | 把本机文件挂到虚拟局域网（只记录路径，文件留在原处就在线），分享给指定设备或所有人（含以后加入的设备），对方自己点下载才接收，断点续传与 SHA-256 校验（需主程序 2.0.1） | [查看](plugins/FileShare/README.md) |
-| MCP 共享（`mcp-share`） | 统一读写本机各 AI 应用（Claude Code、Codex、Gemini 等）的 MCP；把本机 MCP、stdio 命令与命令行工具发布到虚拟局域网，与配对的设备互用（一次同意长期有效），并把其他设备的 MCP 挂载到本机 127.0.0.1、一键写入 AI 应用（需主程序 2.0.6） | [查看](plugins/McpShare/README.md) |
+| MCP 共享（`mcp-share`） | 统一读写本机各 AI 应用（Claude Code、Codex、Gemini 等）的 MCP；与配对的设备互用本机 MCP、stdio 命令与命令行工具（一次同意长期有效，无需逐个发布），并把其他设备的 MCP 挂载到本机 127.0.0.1、一键写入 AI 应用（需主程序 2.2.3） | [查看](plugins/McpShare/README.md) |
 | *更多官方插件* | *敬请期待* | [官方插件源](https://github.com/0511150/Easytier_Extension_v2_Registry) |
 
 <!-- 新增官方插件：在「更多官方插件」上方追加一行，链接指向 plugins/<插件目录>/README.md -->

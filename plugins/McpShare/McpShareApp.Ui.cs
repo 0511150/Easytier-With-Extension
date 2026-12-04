@@ -11,7 +11,7 @@ namespace McpShare;
 
 /// <summary>
 /// 页面：上方一行工具栏（状态、本机 / 组网切换、搜索、按钮），下方占满剩余高度的列表（MCP 与命令行工具在同一个列表里）；
-/// 添加 / 编辑、工具列表、共享设备、调用记录都是浮层，对端共享请求为全局浮层。
+/// 每行显示 MCP 的工具（启动时读取，之后手动刷新）；添加 / 编辑、共享设备、调用记录、设置是浮层，对端共享请求为全局浮层。
 /// </summary>
 internal sealed partial class McpShareApp
 {
@@ -28,10 +28,9 @@ internal sealed partial class McpShareApp
 
     private string _tab = TabLocal;
     private string _search = string.Empty;
-    /// <summary>当前打开的浮层：edit / tools / devices / audit / settings；没有时为 null。</summary>
+    /// <summary>当前打开的浮层：edit / devices / audit / settings；没有时为 null。</summary>
     private string? _overlay;
     private EditState? _edit;
-    private (string Title, List<McpToolInfo> Tools)? _toolsView;
     private string _lastValues = string.Empty;
 
     private sealed class EditState
@@ -81,12 +80,12 @@ internal sealed partial class McpShareApp
                     new UiItem { Key = KeySummary, Type = "status" },
                     new UiItem
                     {
-                        Key = "tab", Type = "select", Value = J(_tab), Placeholder = "本机 / 组网", Width = 76,
+                        Key = "tab", Type = "select", Value = J(_tab), Placeholder = "本机 / 组网", Width = 72,
                         Options = [Opt("本机", TabLocal, ToneLocal), Opt("组网", TabNetwork, ToneNetwork)]
                     },
                     new UiItem { Key = "search", Type = "input", Placeholder = "搜索", Value = J(_search), Width = 160 },
                     new UiItem { Key = "btn_refresh", Type = "icon_button", Label = "刷新", Icon = UiIconNames.Refresh },
-                    new UiItem { Key = "btn_settings", Type = "icon_button", Label = "设置（发布端口段）", Icon = UiIconNames.Settings },
+                    new UiItem { Key = "btn_settings", Type = "icon_button", Label = "设置（端口段）", Icon = UiIconNames.Settings },
                     .. local
                         ? new[] { new UiItem { Key = "btn_audit", Type = "icon_button", Label = "命令行调用记录", Icon = UiIconNames.Document } }
                         : [],
@@ -113,10 +112,10 @@ internal sealed partial class McpShareApp
         if (_tab == TabLocal) return "各 AI 应用里还没有 MCP，也没有检测到命令行工具，可点“添加”";
         bool anyShared;
         lock (_lock) anyShared = _settings.Paired.Count > 0 || _networks.Any(n => n.Running && n.Trusted);
-        return anyShared ? "共享的设备还没有发布 MCP 或命令行工具" : "还没有与其他设备共享，点“设备”选择要共享的设备";
+        return anyShared ? "共享的设备上还没有 MCP 或命令行工具" : "还没有与其他设备共享，点“设备”选择要共享的设备";
     }
 
-    /// <summary>行操作：“应用”菜单与“更多”菜单（发布 / 停止发布也在“更多”里）。</summary>
+    /// <summary>行操作：“应用”菜单与“更多”菜单。</summary>
     private static List<UiRowAction> RowActions() =>
     [
         new UiRowAction { Id = "apps", Label = "应用", WhenKey = "ra", WhenEquals = J("apps"), Menu = J(Array.Empty<object>()) },
@@ -126,20 +125,6 @@ internal sealed partial class McpShareApp
     private UiSection? OverlaySection() => _overlay switch
     {
         "edit" when _edit is not null => EditSection(_edit),
-        "tools" when _toolsView is not null => new UiSection
-        {
-            Id = "tools",
-            Title = _toolsView.Value.Title,
-            Overlay = string.Empty,
-            Items =
-            [
-                new UiItem
-                {
-                    Key = "tools_list", Type = "item_list", Placeholder = "没有工具",
-                    Value = J(_toolsView.Value.Tools.Select(t => new { id = t.Name, title = t.Name, subtitle = Shorten(t.Description ?? string.Empty, 160) }).ToList())
-                }
-            ]
-        },
         "devices" => DevicesSection(),
         "settings" => SettingsSection(),
         "audit" => new UiSection
@@ -231,8 +216,8 @@ internal sealed partial class McpShareApp
             Overlay = "btn_settings",
             Items =
             [
-                new UiItem { Key = "st_port_start", Type = "number", Label = "发布端口段起始", Value = J(start), Min = 1024, Max = 65535, Step = 1 },
-                new UiItem { Key = "st_port_end", Type = "number", Label = "发布端口段结束", Value = J(end), Min = 1024, Max = 65535, Step = 1 },
+                new UiItem { Key = "st_port_start", Type = "number", Label = "组网端口段起始", Value = J(start), Min = 1024, Max = 65535, Step = 1 },
+                new UiItem { Key = "st_port_end", Type = "number", Label = "组网端口段结束", Value = J(end), Min = 1024, Max = 65535, Step = 1 },
                 new UiItem { Key = "st_info", Type = "key_value" }
             ]
         };
@@ -286,14 +271,35 @@ internal sealed partial class McpShareApp
         lock (_lock) return HostNetworks.RunningAddresses(_networks).FirstOrDefault()?.ToString() ?? "-";
     }
 
-    /// <summary>发布状态文字（“已发布：IP，端口：P”）：(文字, 颜色, 圆点)。</summary>
-    private (string Text, string Tone, string Dot) PublishStatus(LocalService? s)
+    /// <summary>行里的工具说明：(说明, 悬停提示, 圆点)。读取中、失败与工具列表都显示在行里，不弹窗。</summary>
+    private (string Text, string Tip, string Dot) ToolsLine(string probeKey, string okDot, IReadOnlyList<(string Name, string? Description)>? fallback = null)
     {
-        if (s is not { Published: true }) return ("未发布", UiTones.Muted, "muted");
+        if (_probing.ContainsKey(probeKey)) return ("正在读取工具…", string.Empty, "muted");
+        if (_probes.TryGetValue(probeKey, out var p))
+        {
+            return p.Ok
+                ? ToolsText(p.Tools.Select(t => (t.Name, t.Description)).ToList(), okDot)
+                : ("连接失败：" + OneLine(p.Error ?? "未知错误"), p.Error ?? string.Empty, "error");
+        }
+        return fallback is null ? (string.Empty, string.Empty, okDot) : ToolsText(fallback, okDot);
+    }
+
+    private static (string Text, string Tip, string Dot) ToolsText(IReadOnlyList<(string Name, string? Description)> tools, string dot)
+    {
+        if (tools.Count == 0) return ("没有工具", string.Empty, dot);
+        var tip = string.Join('\n', tools.Take(40).Select(t => t.Description is { Length: > 0 } d ? $"{t.Name} — {Shorten(OneLine(d), 80)}" : t.Name));
+        if (tools.Count > 40) tip += $"\n…共 {tools.Count} 个";
+        return ($"{tools.Count} 个工具：{string.Join("、", tools.Select(t => t.Name))}", tip, dot);
+    }
+
+    private static string OneLine(string s) => string.Join(' ', s.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(l => l.Trim()));
+
+    /// <summary>服务在组网里监听失败时的说明（正常时为 null）。</summary>
+    private string? ServeError(LocalService? s)
+    {
+        if (s is null) return null;
         var st = _gateway.StatusOf(s.Id);
-        if (st is { Direct: true }) return ($"已直接可达：{SelfIp()}，端口：{s.Port}", ToneLocal, "success");
-        if (st is { Running: true }) return ($"已发布：{SelfIp()}，端口：{s.Port}", ToneLocal, "success");
-        return ("发布失败：" + (st?.Error ?? "未监听"), UiTones.Error, "error");
+        return st is { Running: false, Direct: false, Error: { } err } ? "组网监听失败：" + err : null;
     }
 
     private List<object> LocalRowValues()
@@ -303,31 +309,21 @@ internal sealed partial class McpShareApp
         {
             var def = row.Definition;
             if (!Matches(row.Name, def.Summary(), AppNames(row.Apps))) continue;
-            var (text, tone, dot) = PublishStatus(row.Service);
-            if (!CanPublish(def)) text = "其他设备可直接访问";
             string key = "l:" + row.Name;
-            var extra = new List<string>();
-            if (_probing.ContainsKey(key)) extra.Add("检测中…");
-            else if (_probes.TryGetValue(key, out var p))
+            var (text, tip, dot) = ToolsLine(key, "success");
+            if (IsServable(def) && ServeError(row.Service) is { } serveError)
             {
-                if (p.Ok) extra.Add($"{p.Tools.Count} 工具 · {p.LatencyMs} ms");
-                else
-                {
-                    // 连接失败时状态显示原因
-                    text = Shorten(p.Error ?? "连接失败", 30);
-                    dot = "error";
-                    tone = UiTones.Error;
-                }
+                text = serveError;
+                dot = "error";
             }
-            if (row.Conflict) extra.Add("各应用定义不同");
-            string apps = row.Apps.Count == 0 ? "未写入应用" : AppNames(row.Apps);
+            if (row.Conflict) tip = (tip.Length > 0 ? tip + "\n\n" : string.Empty) + "各应用里的同名定义不同，以第一个应用的为准";
             list.Add(new Dictionary<string, object?>
             {
                 ["id"] = key,
                 ["title"] = row.Name,
-                ["subtitle"] = string.Join(" · ", new[] { TransportLabel(def), Shorten(def.Summary(), 90), apps }.Concat(extra)),
+                ["subtitle"] = text,
+                ["tip"] = tip.Length > 0 ? tip : null,
                 ["dot"] = dot,
-                ["status"] = new { text, tone },
                 ["ra"] = "apps",
                 ["menus"] = new Dictionary<string, object>
                 {
@@ -339,16 +335,6 @@ internal sealed partial class McpShareApp
         list.AddRange(CliRows());
         return list;
     }
-
-    private static bool CanPublish(McpDefinition def) =>
-        !def.IsRemote || (Uri.TryCreate(def.Url, UriKind.Absolute, out var u) && u.Scheme == "http");
-
-    private static string TransportLabel(McpDefinition d) => d.Transport switch
-    {
-        McpTransport.Http => "http",
-        McpTransport.Sse => "sse",
-        _ => "stdio"
-    };
 
     private object[] AppsMenu(IReadOnlySet<string> present)
     {
@@ -363,15 +349,9 @@ internal sealed partial class McpShareApp
         return [.. items];
     }
 
-    /// <summary>“更多”菜单顶部的发布 / 停止发布。</summary>
-    private static object? PublishMenuItem(bool published, bool canPublish) =>
-        published ? new { id = "unpublish", label = "停止发布" } : canPublish ? new { id = "publish", label = "发布到组网" } : null;
-
     private static object[] LocalMoreMenu(LocalRow row) =>
     [
-        .. PublishMenuItem(row.Service is { Published: true }, CanPublish(row.Definition)) is { } pub ? new[] { pub, new { separator = true } } : Array.Empty<object>(),
-        new { id = "probe", label = "检测连接" },
-        new { id = "tools", label = "查看工具" },
+        new { id = "refresh", label = "刷新工具" },
         new { id = "edit", label = "编辑" },
         new { separator = true },
         new { id = "delete", label = row.Apps.Count > 0 ? "从所有应用删除" : "删除" }
@@ -393,25 +373,25 @@ internal sealed partial class McpShareApp
         {
             if (!Matches(c.DisplayName, c.Name, c.Path, "命令行")) continue;
             var s = services.FirstOrDefault(x => PathEquals(x.CliPath, c.Path));
-            var (text, tone, dot) = PublishStatus(s);
+            var target = new CliTarget(c.Name, c.DisplayName, c.Path, c.Version, c.Description, null, SelfName);
+            var tools = CliBackend.ToolDefinitions(target).Select(t => (JsonRpc.GetString(t, "name") ?? string.Empty, JsonRpc.GetString(t, "description"))).ToList();
+            var (text, tip, dot) = ToolsText(tools, "success");
+            if (ServeError(s) is { } serveError)
+            {
+                text = serveError;
+                dot = "error";
+            }
             list.Add(new Dictionary<string, object?>
             {
                 ["id"] = "c:" + c.Name,
                 ["title"] = c.DisplayName + (c.Version.Length > 0 ? " " + c.Version : string.Empty),
-                ["subtitle"] = "命令行 · " + c.Path,
+                ["subtitle"] = text,
+                ["tip"] = c.Path + (tip.Length > 0 ? "\n\n" + tip : string.Empty),
                 ["dot"] = dot,
-                ["status"] = new { text, tone },
                 ["ra"] = "none",
                 ["menus"] = new Dictionary<string, object>
                 {
-                    ["more"] = new object[]
-                    {
-                        PublishMenuItem(s is { Published: true }, true)!,
-                        new { separator = true },
-                        new { id = "tools", label = "查看工具" },
-                        new { separator = true },
-                        c.Custom ? new { id = "remove", label = "移除" } : new { id = "hide", label = "不再显示" }
-                    }
+                    ["more"] = new object[] { c.Custom ? new { id = "remove", label = "移除" } : new { id = "hide", label = "不再显示" } }
                 }
             });
         }
@@ -452,54 +432,34 @@ internal sealed partial class McpShareApp
             }
             foreach (var s in doc.Services)
             {
-                if (!Matches(s.Name, d.Name, d.Ip, s.ServerName, KindLabel(s.Kind))) continue;
+                if (!Matches(s.Name, d.Name, d.Ip, s.ServerName, s.Kind == "cli" ? "命令行" : s.Kind)) continue;
                 Mount? mount;
                 lock (_lock) mount = _settings.Mounts.FirstOrDefault(m => m.Key == Mount.RemoteKey(d.Id, s.Id));
                 string entry = RemoteEntryName(d, s);
                 var inApps = AppsContaining(entry);
-                var (statusText, tone, dot) = s.Running
-                    ? ((s.ToolCount is { } n ? $"{n} 工具" : "可使用") + (s.Sessions > 0 ? $" · {s.Sessions} 连接" : string.Empty), ToneNetwork, "accent")
-                    : ("未运行" + (s.Error is null ? string.Empty : "：" + Shorten(s.Error, 24)), UiTones.Error, "error");
-                var subtitle = $"{d.Name} · {KindLabel(s.Kind)} · {d.Ip}:{s.Port}{s.Path}";
-                if (mount is not null) subtitle += $" · 已挂载 127.0.0.1:{mount.LocalPort}";
-                if (inApps.Count > 0) subtitle += " · " + AppNames(inApps);
+                string rowKey = $"r:{d.Id}/{s.Id}";
+                var (text, tip, dot) = s.Running
+                    ? ToolsLine(rowKey, "accent", s.Tools?.Select(t => (t.Name, t.Description)).ToList())
+                    : ("未运行" + (s.Error is null ? string.Empty : "：" + OneLine(s.Error)), s.Error ?? string.Empty, "error");
+                if (text.Length == 0) text = "工具未读取";
                 list.Add(new Dictionary<string, object?>
                 {
-                    ["id"] = $"r:{d.Id}/{s.Id}",
+                    ["id"] = rowKey,
                     ["title"] = s.Name,
-                    ["subtitle"] = subtitle,
+                    ["subtitle"] = $"{d.Name} · {text}",
+                    ["tip"] = tip.Length > 0 ? tip : null,
                     ["dot"] = dot,
-                    ["status"] = new { text = statusText, tone },
                     ["ra"] = "apps",
                     ["menus"] = new Dictionary<string, object>
                     {
                         ["apps"] = AppsMenu(inApps),
-                        ["more"] = RemoteMoreMenu(doc, s, mount)
-                    }
-                });
-            }
-            foreach (var c in doc.Clis.Where(c => !c.Published))
-            {
-                if (!Matches(c.DisplayName, c.Name, d.Name, "命令行")) continue;
-                list.Add(new Dictionary<string, object?>
-                {
-                    ["id"] = $"rc:{d.Id}/{c.Name}",
-                    ["title"] = c.DisplayName + (c.Version.Length > 0 ? " " + c.Version : string.Empty),
-                    ["subtitle"] = $"{d.Name} · 命令行 · 未发布",
-                    ["dot"] = "muted",
-                    ["status"] = new { text = string.Empty, tone = UiTones.Muted },
-                    ["ra"] = "none",
-                    ["menus"] = new Dictionary<string, object>
-                    {
-                        ["more"] = doc.CanManage ? new object[] { new { id = "rpublish", label = "在该设备上发布" } } : []
+                        ["more"] = RemoteMoreMenu(s, mount)
                     }
                 });
             }
         }
         return list;
     }
-
-    private static string KindLabel(string kind) => kind switch { "cli" => "命令行", "stdio" => "stdio", _ => "http" };
 
     private HashSet<string> AppsContaining(string entryName)
     {
@@ -509,21 +469,12 @@ internal sealed partial class McpShareApp
         }
     }
 
-    private static object[] RemoteMoreMenu(CatalogDocument doc, CatalogService s, Mount? mount)
-    {
-        var items = new List<object>
-        {
-            new { id = "tools", label = "查看工具", disabled = s.Tools is null },
-            mount is null ? new { id = "mount", label = $"挂载到 127.0.0.1:{s.Port}" } : new { id = "unmount", label = "取消挂载" },
-            new { id = "copyurl", label = "复制地址到搜索框" }
-        };
-        if (doc.CanManage)
-        {
-            items.Add(new { separator = true });
-            items.Add(new { id = "runpublish", label = "在该设备上停止发布" });
-        }
-        return [.. items];
-    }
+    private static object[] RemoteMoreMenu(CatalogService s, Mount? mount) =>
+    [
+        new { id = "refresh", label = "刷新工具" },
+        mount is null ? new { id = "mount", label = $"挂载到 127.0.0.1:{s.Port}" } : new { id = "unmount", label = $"取消挂载（127.0.0.1:{mount.LocalPort}）" },
+        new { id = "copyurl", label = "复制地址到搜索框" }
+    ];
 
     /// <summary>“共享设备”表：组网内运行本插件的设备，以及离线的已共享设备。</summary>
     private List<Dictionary<string, object?>> DeviceRows()
@@ -637,7 +588,6 @@ internal sealed partial class McpShareApp
     {
         _overlay = null;
         _edit = null;
-        _toolsView = null;
         await RebuildSchemaAsync();
     }
 
@@ -667,9 +617,17 @@ internal sealed partial class McpShareApp
                 await RefreshValuesAsync(force: true);
                 return;
             case "btn_refresh":
+                // 手动刷新：重新读取各应用配置、命令行工具与其他设备的目录，并重新读取当前页每个 MCP 的工具
                 foreach (var a in _adapters) ReloadApp(a.Id);
-                ProbeHttpRows();
-                Quietly.Fire(ScanClisAsync);
+                if (_tab == TabLocal)
+                {
+                    foreach (var row in LocalRows()) ProbeRow(row);
+                    Quietly.Fire(ScanClisAsync);
+                }
+                else
+                {
+                    ProbeRemoteServices(null);
+                }
                 Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
                 await RefreshValuesAsync(force: true);
                 return;
@@ -736,7 +694,7 @@ internal sealed partial class McpShareApp
             var row = LocalRows().FirstOrDefault(r => r.Name == rowId[2..]);
             if (row is not null) await HandleLocalRowAsync(action, row, menuItem);
         }
-        else if (rowId.StartsWith("r:", StringComparison.Ordinal) || rowId.StartsWith("rc:", StringComparison.Ordinal))
+        else if (rowId.StartsWith("r:", StringComparison.Ordinal))
         {
             await HandleRemoteRowAsync(action, rowId, menuItem);
         }
@@ -753,23 +711,6 @@ internal sealed partial class McpShareApp
     {
         switch (action)
         {
-            case "publish":
-                if (PublishRow(row) is { } error) await NotifyAsync(error, UiNotifySeverities.Warning);
-                else
-                {
-                    await SyncGatewayAsync();
-                    LocalService? s;
-                    lock (_lock) s = _settings.Services.FirstOrDefault(x => x.Kind != ServiceKind.Cli && x.Name == row.Name);
-                    var st = s is null ? null : _gateway.StatusOf(s.Id);
-                    await NotifyAsync(st is { Running: true } ? $"已发布 {row.Name}，端口：{s!.Port}" : $"{row.Name} 发布失败：{st?.Error ?? "未监听"}",
-                        st is { Running: true } ? UiNotifySeverities.Success : UiNotifySeverities.Error);
-                }
-                return;
-            case "unpublish" when row.Service is not null:
-                SetPublished(row.Service.Id, false);
-                await SyncGatewayAsync();
-                await NotifyAsync($"已停止发布 {row.Name}");
-                return;
             case "apps" when menuItem is not null && menuItem.StartsWith("app:", StringComparison.Ordinal):
                 var appId = menuItem[4..];
                 var appName = _adapters.FirstOrDefault(a => a.Id == appId)?.Name ?? appId;
@@ -783,26 +724,11 @@ internal sealed partial class McpShareApp
                 }
                 SaveSettings();
                 return;
-            case "more" when menuItem is "publish" or "unpublish":
-                await HandleLocalRowAsync(menuItem, row, null);
-                return;
             case "more":
                 switch (menuItem)
                 {
-                    case "probe":
-                        ProbeRow(row, notify: true);
-                        return;
-                    case "tools":
-                        if (_probes.TryGetValue("l:" + row.Name, out var p) && p.Ok)
-                        {
-                            _toolsView = ($"{row.Name} 的工具（{p.Tools.Count}）", p.Tools.ToList());
-                            _overlay = "tools";
-                            await RebuildSchemaAsync();
-                        }
-                        else
-                        {
-                            ProbeRow(row, notify: true);
-                        }
+                    case "refresh":
+                        ProbeRow(row);
                         return;
                     case "edit":
                         _edit = EditFrom(row);
@@ -879,7 +805,7 @@ internal sealed partial class McpShareApp
         text.Replace("\r", string.Empty).Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0);
 
     /// <summary>
-    /// 保存添加 / 编辑：新加的 MCP 只记录在本插件里并发布（不写入任何应用，需要时用“应用”菜单写入）；
+    /// 保存添加 / 编辑：新加的 MCP 只记录在本插件里（不写入任何应用，需要时用“应用”菜单写入）；
     /// 编辑已有的 MCP 时写回它所在的应用。
     /// </summary>
     private async Task SaveEditAsync(EditState e)
@@ -927,12 +853,12 @@ internal sealed partial class McpShareApp
         }
 
         foreach (var app in e.Apps) WriteToApp(app, e.Name, def, "copy");
-        bool published = true;
         lock (_lock)
         {
             var s = _settings.Services.FirstOrDefault(x => x.Kind != ServiceKind.Cli && x.Name == e.Name);
             if (s is null)
             {
+                // 在本插件里添加的 MCP：不写入任何应用也保留，与共享的设备照样可以使用
                 s = new LocalService
                 {
                     Id = ServiceIds.Unique(ServiceIds.FromName(e.Name), id => _settings.Services.Any(x => x.Id == id)),
@@ -942,21 +868,14 @@ internal sealed partial class McpShareApp
             }
             s.Definition = def.Clone();
             s.Kind = def.IsRemote ? ServiceKind.Http : ServiceKind.Stdio;
-            published = s.Published && CanPublish(def);
-        }
-        string? publishError = null;
-        if (published)
-        {
-            var row = LocalRows().FirstOrDefault(r => r.Name == e.Name);
-            publishError = row is null ? "找不到该 MCP" : PublishRow(row);
+            AssignPortsLocked();
         }
         SaveSettings();
         await SyncGatewayAsync();
         _overlay = null;
         _edit = null;
         await RebuildSchemaAsync();
-        await NotifyAsync(publishError is null ? $"已保存 {e.Name}" : $"已保存，发布失败：{publishError}",
-            publishError is null ? UiNotifySeverities.Success : UiNotifySeverities.Warning);
+        await NotifyAsync($"已保存 {e.Name}", UiNotifySeverities.Success);
         var saved = LocalRows().FirstOrDefault(r => r.Name == e.Name);
         if (saved is not null) ProbeRow(saved);
     }
@@ -991,36 +910,9 @@ internal sealed partial class McpShareApp
         lock (_lock) s = _settings.Services.FirstOrDefault(x => x.Kind == ServiceKind.Cli && PathEquals(x.CliPath, cli.Path));
         switch (action)
         {
-            case "publish":
-                if (PublishCli(cli) is { } error)
-                {
-                    await NotifyAsync(error, UiNotifySeverities.Warning);
-                    return;
-                }
-                await SyncGatewayAsync();
-                lock (_lock) s = _settings.Services.FirstOrDefault(x => x.Kind == ServiceKind.Cli && PathEquals(x.CliPath, cli.Path));
-                var st = s is null ? null : _gateway.StatusOf(s.Id);
-                await NotifyAsync(st is { Running: true } ? $"已发布 {cli.DisplayName}，端口：{s!.Port}" : $"发布失败：{st?.Error ?? "未监听"}",
-                    st is { Running: true } ? UiNotifySeverities.Success : UiNotifySeverities.Error);
-                return;
-            case "unpublish" when s is not null:
-                SetPublished(s.Id, false);
-                await SyncGatewayAsync();
-                await NotifyAsync($"已停止发布 {cli.DisplayName}");
-                return;
-            case "more" when menuItem is "publish" or "unpublish":
-                await HandleCliRowAsync(menuItem, cli, null);
-                return;
             case "more":
                 switch (menuItem)
                 {
-                    case "tools":
-                        var target = new CliTarget(cli.Name, cli.DisplayName, cli.Path, cli.Version, cli.Description, null, SelfName);
-                        _toolsView = ($"{cli.DisplayName} 的工具", CliBackend.ToolDefinitions(target)
-                            .Select(t => new McpToolInfo(JsonRpc.GetString(t, "name") ?? string.Empty, JsonRpc.GetString(t, "description"))).ToList());
-                        _overlay = "tools";
-                        await RebuildSchemaAsync();
-                        return;
                     case "remove":
                         lock (_lock)
                         {
@@ -1035,7 +927,7 @@ internal sealed partial class McpShareApp
                         lock (_lock)
                         {
                             if (!_settings.HiddenClis.Contains(cli.Name)) _settings.HiddenClis.Add(cli.Name);
-                            if (s is not null) s.Published = false;
+                            if (s is not null) _settings.Services.Remove(s);
                             _clis.RemoveAll(c => c.Name == cli.Name);
                         }
                         SaveSettings();
@@ -1049,26 +941,13 @@ internal sealed partial class McpShareApp
 
     private async Task HandleRemoteRowAsync(string action, string rowId, string? menuItem)
     {
-        bool isCli = rowId.StartsWith("rc:", StringComparison.Ordinal);
-        var rest = rowId[(isCli ? 3 : 2)..];
+        var rest = rowId[2..];
         int slash = rest.IndexOf('/');
         if (slash <= 0) return;
         string deviceId = rest[..slash], itemId = rest[(slash + 1)..];
         RemoteDevice? device;
         lock (_lock) _remotes.TryGetValue(deviceId, out device);
         if (device?.Catalog is not { } doc) return;
-
-        if (isCli)
-        {
-            if (action == "more" && menuItem == "rpublish")
-            {
-                var reply = await CatalogClient.ManageAsync(device.Ip, _deviceId, SelfName, LocalBindFor(device), KeyFor(device.Id), "publish", "cli:" + itemId, _cts.Token);
-                var cliName = doc.Clis.FirstOrDefault(c => c.Name == itemId)?.DisplayName ?? itemId;
-                await NotifyAsync(reply.Ok ? $"已在 {device.Name} 上发布 {cliName}" : $"发布失败：{reply.Message}", reply.Ok ? UiNotifySeverities.Success : UiNotifySeverities.Error);
-                await RefreshRemotesAsync(onlyChanged: false);
-            }
-            return;
-        }
 
         var service = doc.Services.FirstOrDefault(s => s.Id == itemId);
         if (service is null) return;
@@ -1102,10 +981,9 @@ internal sealed partial class McpShareApp
             case "more":
                 switch (menuItem)
                 {
-                    case "tools" when service.Tools is not null:
-                        _toolsView = ($"{service.Name} 的工具（{service.Tools.Count}）", service.Tools.Select(t => new McpToolInfo(t.Name, t.Description)).ToList());
-                        _overlay = "tools";
-                        await RebuildSchemaAsync();
+                    case "refresh":
+                        ProbeRemoteServices(device.Id, service.Id);
+                        Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
                         return;
                     case "mount":
                         var m = EnsureMount(device, service);
@@ -1132,18 +1010,33 @@ internal sealed partial class McpShareApp
                         _search = mounted?.LocalUrl ?? $"http://{device.Ip}:{service.Port}{service.Path}";
                         await RebuildSchemaAsync();
                         return;
-                    case "runpublish":
-                        var reply = await CatalogClient.ManageAsync(device.Ip, _deviceId, SelfName, LocalBindFor(device), KeyFor(device.Id), "unpublish", service.Id, _cts.Token);
-                        await NotifyAsync(reply.Ok ? $"已在 {device.Name} 上停止发布 {service.Name}" : $"操作失败：{reply.Message}",
-                            reply.Ok ? UiNotifySeverities.Success : UiNotifySeverities.Error);
-                        await RefreshRemotesAsync(onlyChanged: false);
-                        return;
                 }
                 return;
         }
     }
 
-    /// <summary>修改发布端口段：段外的服务重新分配端口并重新监听。</summary>
+    /// <summary>
+    /// 经组网直接连接其他设备的服务并读取工具（带配对密钥），结果显示在组网列表的行里；
+    /// <paramref name="deviceId"/> 为 null 时刷新全部共享设备。
+    /// </summary>
+    private void ProbeRemoteServices(string? deviceId, string? serviceId = null)
+    {
+        List<(RemoteDevice Device, CatalogService Service)> targets;
+        lock (_lock)
+        {
+            targets = _remotes.Values
+                .Where(d => d.Online && (deviceId is null || d.Id == deviceId) && d.Catalog is { State: CatalogShareState.Shared })
+                .SelectMany(d => d.Catalog!.Services.Where(s => s.Running && (serviceId is null || s.Id == serviceId)).Select(s => (d, s)))
+                .ToList();
+        }
+        foreach (var (d, s) in targets)
+        {
+            var headers = KeyFor(d.Id) is { } key ? new Dictionary<string, string> { [CatalogProtocol.KeyHeader] = key } : null;
+            ProbeDefinition($"r:{d.Id}/{s.Id}", McpDefinition.ForUrl($"http://{d.Ip}:{s.Port}{s.Path}"), headers);
+        }
+    }
+
+    /// <summary>修改组网端口段：段外的服务重新分配端口并重新监听。</summary>
     private async Task SetPortRangeAsync(bool isStart, int value)
     {
         int start, end;
@@ -1167,6 +1060,6 @@ internal sealed partial class McpShareApp
         SaveSettings();
         EnsurePortsInRange();
         await SyncGatewayAsync();
-        await NotifyAsync($"发布端口段：{start}–{end}（{CatalogProtocol.Port} 保留给插件）");
+        await NotifyAsync($"组网端口段：{start}–{end}（{CatalogProtocol.Port} 保留给插件）");
     }
 }

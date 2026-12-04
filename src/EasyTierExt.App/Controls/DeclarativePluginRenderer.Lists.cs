@@ -98,7 +98,7 @@ public sealed partial class DeclarativePluginRenderer
 
     /// <summary>
     /// 紧凑列表：每行一个圆角块，左侧状态圆点 + 标题，下方说明，右侧状态文字与行操作（<c>row_actions</c>，按 <c>when_key</c> 过滤）。
-    /// value 为行数组 <c>[{ id, title, subtitle?, dot?, status?, menus?, ...条件字段 }]</c>；没有行时显示 <c>placeholder</c>（省略时什么都不显示）。
+    /// value 为行数组 <c>[{ id, title, subtitle?, tip?, dot?, status?, menus?, ...条件字段 }]</c>（<c>tip</c>：说明的悬停提示，省略时为说明全文）；没有行时显示 <c>placeholder</c>（省略时什么都不显示）。
     /// </summary>
     private Control CreateItemList(string pluginId, string menuId, UiItem item, JsonElement? initial)
     {
@@ -150,7 +150,7 @@ public sealed partial class DeclarativePluginRenderer
                         VerticalAlignment = VerticalAlignment.Center,
                         Margin = new Thickness(10, 0, 0, 0)
                     };
-                    ToolTip.SetTip(subText, sub);
+                    ToolTip.SetTip(subText, GetJsonString(row, "tip") is { Length: > 0 } tip ? tip : sub);
                     Grid.SetColumn(subText, 2);
                     line.Children.Add(subText);
                 }
@@ -165,14 +165,16 @@ public sealed partial class DeclarativePluginRenderer
                 stack.Children.Add(titleLine);
                 if (GetJsonString(row, "subtitle") is { Length: > 0 } subtitle)
                 {
-                    stack.Children.Add(new TextBlock
+                    var subLine = new TextBlock
                     {
                         Text = subtitle,
                         FontSize = 12.5,
                         Foreground = Brush(TextSecondary),
                         TextTrimming = TextTrimming.CharacterEllipsis,
                         Margin = new Thickness(titleLine.Children.Count > 1 ? 16 : 0, 0, 0, 0)
-                    });
+                    };
+                    if (GetJsonString(row, "tip") is { Length: > 0 } tip) ToolTip.SetTip(subLine, tip);
+                    stack.Children.Add(subLine);
                 }
                 content = stack;
             }

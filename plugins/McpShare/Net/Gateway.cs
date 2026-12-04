@@ -25,8 +25,6 @@ public interface IGatewayHost
     /// <summary>对方取消配对。</summary>
     CatalogReply Unpair(IPEndPoint remote, string? claimedId, string? key);
 
-    Task<CatalogReply> ManageAsync(IPEndPoint remote, string? claimedId, string claimedName, string? key, CatalogManageBody body, CancellationToken ct);
-
     /// <summary>CLI 服务对应的工具（每次会话启动时读取）。</summary>
     CliTarget CliTargetFor(LocalService service);
 
@@ -333,8 +331,6 @@ public sealed class Gateway : IAsyncDisposable
                     ("POST", "/v1/pair") => await _host.PairAsync(remote, claimedId, claimedName,
                         JsonSerializer.Deserialize<CatalogPairBody>(body, McpJson.Options) ?? new CatalogPairBody(), ct).ConfigureAwait(false),
                     ("POST", "/v1/unpair") => _host.Unpair(remote, claimedId, key),
-                    ("POST", "/v1/manage") => await _host.ManageAsync(remote, claimedId, claimedName, key,
-                        JsonSerializer.Deserialize<CatalogManageBody>(body, McpJson.Options) ?? new CatalogManageBody(), ct).ConfigureAwait(false),
                     _ => null
                 };
                 if (reply is null) status = 404;

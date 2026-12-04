@@ -83,7 +83,7 @@ public sealed class McpDefinition
 /// <summary>某个 AI 应用配置里的一项 MCP。</summary>
 public sealed record AppMcpEntry(string AppId, string Name, McpDefinition Definition);
 
-/// <summary>本插件发布的服务种类。</summary>
+/// <summary>本机在组网里提供的服务种类。</summary>
 public enum ServiceKind
 {
     /// <summary>本机已有的 HTTP MCP（如 127.0.0.1:65001/mcp），按 HTTP 转发并改写 Host。</summary>
@@ -94,7 +94,9 @@ public enum ServiceKind
     Cli
 }
 
-/// <summary>本机发布到组网的服务。</summary>
+/// <summary>
+/// 本机在组网里提供的服务：各应用里的 MCP、检测到的命令行工具都自动对应一个服务，与本机共享的设备即可使用（没有单独的“发布”）。
+/// </summary>
 public sealed class LocalService
 {
     /// <summary>稳定标识（小写字母、数字、- _），用于目录、授权与应用配置里的名称。</summary>
@@ -112,8 +114,11 @@ public sealed class LocalService
     /// <summary>Cli：默认工作目录（缺省为用户主目录）。</summary>
     public string? CliCwd { get; set; }
 
-    /// <summary>发布到组网（默认不发布，用户在“更多”里发布）。</summary>
-    public bool Published { get; set; }
+    /// <summary>
+    /// 自动创建：跟随应用里的 MCP 或检测到的命令行工具，对应项不在后自动删除；
+    /// 为 false 时是在本插件里“添加”的 MCP（不写入任何应用也保留）。
+    /// </summary>
+    public bool Auto { get; set; }
     /// <summary>在虚拟 IP 上监听的端口；Http 默认与本机端口相同。</summary>
     public int Port { get; set; }
 

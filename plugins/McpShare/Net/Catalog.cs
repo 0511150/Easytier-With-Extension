@@ -66,7 +66,8 @@ public sealed class CatalogCli
     public string Name { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public string Version { get; set; } = string.Empty;
-    public bool Published { get; set; }
+    /// <summary>1.2.0 起命令行工具都在 <see cref="CatalogDocument.Services"/> 里，始终为 true（兼容 1.1.x 显示“未发布”的判断）。</summary>
+    public bool Published { get; set; } = true;
 }
 
 public sealed class CatalogDocument
@@ -81,8 +82,6 @@ public sealed class CatalogDocument
     public string State { get; set; } = CatalogShareState.None;
     /// <summary>本设备完全信任请求方所在的网络（无需配对）。</summary>
     public bool Trusted { get; set; }
-    /// <summary>请求方能否管理本设备（启停发布）：共享中即可。</summary>
-    public bool CanManage { get; set; }
 }
 
 public sealed class CatalogPairBody
@@ -91,14 +90,6 @@ public sealed class CatalogPairBody
     public string Key { get; set; } = string.Empty;
     /// <summary>自动发起（请求方完全信任该网络）：接收方不信任时静默拒绝，不弹确认。</summary>
     public bool Auto { get; set; }
-}
-
-public sealed class CatalogManageBody
-{
-    /// <summary>publish / unpublish。</summary>
-    public string Op { get; set; } = string.Empty;
-    /// <summary>服务 id（已有的服务）或 <c>cli:&lt;名称&gt;</c>（发布检测到的 CLI）。</summary>
-    public string Target { get; set; } = string.Empty;
 }
 
 public sealed class CatalogReply
@@ -139,9 +130,6 @@ public static class CatalogClient
     /// <summary>通知对方取消配对。</summary>
     public static Task<CatalogReply> UnpairAsync(string ip, string selfId, string selfName, IPAddress? localBind, string key, CancellationToken ct) =>
         PostAsync(ip, "/v1/unpair", selfId, selfName, localBind, key, new { }, TimeSpan.FromSeconds(8), ct);
-
-    public static Task<CatalogReply> ManageAsync(string ip, string selfId, string selfName, IPAddress? localBind, string? key, string op, string target, CancellationToken ct) =>
-        PostAsync(ip, "/v1/manage", selfId, selfName, localBind, key, new CatalogManageBody { Op = op, Target = target }, TimeSpan.FromSeconds(20), ct);
 
     private static async Task<CatalogReply> PostAsync(string ip, string path, string selfId, string selfName, IPAddress? localBind, string? key, object body, TimeSpan timeout, CancellationToken ct)
     {

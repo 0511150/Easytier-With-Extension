@@ -13,8 +13,8 @@ using Xunit.Abstractions;
 namespace EasyTierExt.Tests;
 
 /// <summary>
-/// 两台“设备”（127.0.0.2 / 127.0.0.3 上的两个插件实例，各连一个假宿主）走完整流程：读取与发布（默认不发布）、共享（配对）与同意、挂载（带密钥）、写入应用、stdio 桥、
-/// 无密钥拒绝、暂停与恢复、远程管理、添加与删除、文件监视、取消共享、完全信任网络。
+/// 两台“设备”（127.0.0.2 / 127.0.0.3 上的两个插件实例，各连一个假宿主）走完整流程：读取与启动时读取工具（没有单独的发布）、共享（配对）与同意、挂载（带密钥）、写入应用、stdio 桥、
+/// 无密钥拒绝、暂停与恢复、刷新对方的工具、添加与删除、文件监视、取消共享、完全信任网络。
 /// 需要 node，并占用 65000 起的端口，所以只在设置 <c>MCP_SHARE_E2E=1</c> 时运行；页面快照写到 <see cref="ShotDir"/>。
 /// </summary>
 public sealed class McpShareEndToEndTests(ITestOutputHelper output)
@@ -96,7 +96,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         }.ToJsonString());
         Directory.CreateDirectory(Path.Combine(a.AppHome, ".codex"));
         string codexPath = Path.Combine(a.AppHome, ".codex", "config.toml");
-        File.WriteAllText(codexPath, $"model = \"gpt-x\" # keep\n\n[mcp_servers.echo-stdio]\ncommand = \"node\"\nargs = [{JsonSerializer.Serialize(script)}]\n");
+        File.WriteAllText(codexPath, $"model = \"gpt-x\" # keep\n\n[mcp_servers.echo-stdio]\ncommand = \"node\"\nargs = [{JsonSerializer.Serialize(script)}]\n\n[mcp_servers.node_repl]\ncommand = \"node\"\nargs = [\"repl.js\"]\n");
         Directory.CreateDirectory(Path.Combine(b.AppHome, "AppData", "Claude"));
         File.WriteAllText(Path.Combine(b.AppHome, ".claude.json"), "{\"numStartups\": 3}");
 
@@ -104,23 +104,20 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await b.StartAsync(exe);
         string aid = a.DeviceId, bid = b.DeviceId;
 
-        // ---- 本机读取与探测；默认都不发布，在“更多”里发布 ----
-        await WaitAsync(() => a.Row("l:echo-stdio") is { } r && Str(r, "subtitle").Contains("Claude Code、Codex"), "A 读到 echo-stdio（Claude Code、Codex 合并）", a);
-        await WaitAsync(() => Str(a.Row("l:local-http"), "subtitle").Contains("2 工具"), "A 探测 local-http 成功", a);
-        await WaitAsync(() => a.Row("c:node") is not null, "A 检测到 node（与 MCP 在同一列表）", a, 40);
-        Assert.Equal("未发布", Status(a.Row("l:local-http")));
-        Assert.Equal("未发布", Status(a.Row("c:node")));
-        a.Snapshot(ShotDir, "a-local-unpublished");
-        await a.UiAsync("rows", "more", "publish", "l:local-http");
-        await WaitAsync(() => Status(a.Row("l:local-http")).StartsWith("已发布：127.0.0.2，端口："), "A 发布 local-http", a);
-        int httpPort = PortOf(Status(a.Row("l:local-http")));
-        Assert.InRange(httpPort, 65001, 65535); // 原端口不在发布端口段内：在段内分配
-        await a.UiAsync("rows", "more", "publish", "l:echo-stdio");
-        await WaitAsync(() => Status(a.Row("l:echo-stdio")).StartsWith("已发布：127.0.0.2，端口：650") && Str(a.Row("l:echo-stdio"), "subtitle").Contains("1 工具"), "A 发布 echo-stdio（stdio → HTTP，端口段 65001 起）", a);
-        int echoPort = PortOf(Status(a.Row("l:echo-stdio")));
-        Assert.InRange(echoPort, 65001, 65535);
-        await a.UiAsync("rows", "more", "publish", "c:node");
-        await WaitAsync(() => Status(a.Row("c:node")).StartsWith("已发布："), "A 发布 node 命令行", a);
+        // ---- 本机读取：MCP 与命令行工具都直接可用（没有单独的发布）；启动时读取工具，显示在行里 ----
+        await WaitAsync(() => a.Row("l:echo-stdio") is not null, "A 读到 echo-stdio（Claude Code、Codex 合并）", a);
+        await WaitAsync(() => Str(a.Row("l:local-http"), "subtitle") == "2 个工具：run、help", "A 启动时读取 local-http 的工具", a);
+        await WaitAsync(() => Str(a.Row("l:echo-stdio"), "subtitle") == "1 个工具：echo", "A 启动时读取 echo-stdio（stdio）的工具", a);
+        await WaitAsync(() => Str(a.Row("c:node"), "subtitle") == "2 个工具：run、help", "A 检测到 node（与 MCP 在同一列表）", a, 40);
+        Assert.Null(a.Row("l:node_repl")); // Codex 内置项不列出
+        Assert.Equal("success", Str(a.Row("l:echo-stdio"), "dot"));
+        Assert.Equal("", Status(a.Row("l:local-http")));
+        Assert.Contains("echo", Str(a.Row("l:echo-stdio"), "tip"));
+        // 手动刷新工具：结果只显示在行里，不弹通知
+        int notices = a.Notifications.Count;
+        await a.UiAsync("rows", "more", "refresh", "l:echo-stdio");
+        await WaitAsync(() => Str(a.Row("l:echo-stdio"), "subtitle") == "1 个工具：echo", "A 手动刷新 echo-stdio 的工具", a);
+        Assert.Equal(notices, a.Notifications.Count);
         a.Snapshot(ShotDir, "a-local");
 
         // ---- 未共享：B 的组网列表为空；设备表里能看到 A ----
@@ -139,8 +136,13 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await WaitAsync(() => a.Notified("已与 devB 共享 MCP"), "A 记录共享", a);
         await WaitAsync(() => Str(DeviceRow(b, aid), "state") == "双向共享", "B 设备表显示双向共享", b);
         await b.UiAsync("devices", "dismiss");
-        await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "ra") == "apps" && b.Row($"r:{aid}/node") is not null, "B 看到 A 的全部服务", b);
+        await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "ra") == "apps" && b.Row($"r:{aid}/node") is not null
+                              && Str(b.Row($"r:{aid}/echo-stdio"), "subtitle") == "devA · 1 个工具：echo", "B 看到 A 的全部服务与工具", b);
         b.Snapshot(ShotDir, "b-network");
+        int httpPort = MountPortOf(b.Row($"r:{aid}/local-http"));
+        Assert.InRange(httpPort, 65001, 65535); // 原端口不在组网端口段内：在段内分配
+        int echoPort = MountPortOf(b.Row($"r:{aid}/echo-stdio"));
+        Assert.InRange(echoPort, 65001, 65535);
 
         // ---- 写入 B 的 Claude Code：挂载到 127.0.0.1，经挂载访问时自动带上配对密钥 ----
         await b.UiAsync("rows", "apps", "app:claude", $"r:{aid}/local-http");
@@ -212,17 +214,11 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         Assert.True((await McpClient.ProbeHttpAsync(mountUrl, null, McpTransport.Http, TimeSpan.FromSeconds(10), default)).Ok);
         await a.UiAsync("devices", "dismiss");
 
-        // ---- 远程管理（共享即可）：B 停止发布 A 的 node，再重新发布 ----
-        await b.UiAsync("btn_refresh");
-        await b.UiAsync("rows", "more", "runpublish", $"r:{aid}/node");
-        await WaitAsync(() => b.Notified("已在 devA 上停止发布 Node.js"), "B 远程停止发布 node", b);
-        await WaitAsync(() => a.Notified("devB 停止发布了 Node.js"), "A 收到远程停止通知", a);
-        await WaitAsync(() => b.Row($"rc:{aid}/node") is not null, "B 看到 A 的 node 未发布", b);
-        await b.UiAsync("rows", "more", "rpublish", $"rc:{aid}/node");
-        await WaitAsync(() => b.Notified("已在 devA 上发布 Node.js"), "B 远程发布 node", b);
-        await WaitAsync(() => b.Row($"r:{aid}/node") is not null, "B 看到 A 的 node 已发布", b);
+        // ---- B 刷新 A 的服务的工具：经组网直接连接（带配对密钥）读取，显示在行里 ----
+        await b.UiAsync("rows", "more", "refresh", $"r:{aid}/local-http");
+        await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "subtitle") == "devA · 2 个工具：run、help", "B 刷新 A 的 local-http 的工具", b);
 
-        // ---- 添加：不选择应用，只发布；需要时再用“应用”菜单写入 ----
+        // ---- 添加：不选择应用（共享的设备照样可以使用）；需要时再用“应用”菜单写入 ----
         await a.UiAsync("btn_add");
         await WaitAsync(() => a.HasSection("edit"), "A 打开添加浮层", a);
         a.Snapshot(ShotDir, "a-add");
@@ -231,7 +227,8 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await Task.Delay(300);
         await a.UiAsync("ed_save");
         await WaitAsync(() => a.Notified("已保存 added-http"), "A 保存 added-http", a);
-        await WaitAsync(() => a.Row("l:added-http") is { } r && Str(r, "subtitle").Contains("未写入应用"), "A 列出 added-http（未写入应用）", a);
+        await WaitAsync(() => Str(a.Row("l:added-http"), "subtitle") == "2 个工具：run、help", "A 列出 added-http（未写入应用）并读取工具", a);
+        await WaitAsync(() => b.Row($"r:{aid}/added-http") is not null, "B 直接看到 A 新添加的 added-http", b);
         Assert.DoesNotContain("added-http", File.ReadAllText(codexPath));
         await a.UiAsync("rows", "apps", "app:codex", "l:added-http");
         await WaitAsync(() => File.ReadAllText(codexPath).Contains("[mcp_servers.added-http]"), "用“应用”菜单写入 Codex", a);
@@ -275,8 +272,17 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         output.WriteLine("B stderr: " + b.StdErr);
     }
 
-    private static int PortOf(string status) =>
-        int.Parse(System.Text.RegularExpressions.Regex.Match(status, @"端口：(\d+)").Groups[1].Value);
+    /// <summary>组网列表行“更多”菜单里“挂载到 127.0.0.1:端口”的端口（与对方服务的端口相同）。</summary>
+    private static int MountPortOf(JsonElement? row)
+    {
+        Assert.NotNull(row);
+        foreach (var item in row.Value.GetProperty("menus").GetProperty("more").EnumerateArray())
+        {
+            if (item.TryGetProperty("id", out var id) && id.GetString() == "mount")
+                return int.Parse(System.Text.RegularExpressions.Regex.Match(item.GetProperty("label").GetString()!, @":(\d+)$").Groups[1].Value);
+        }
+        throw new Xunit.Sdk.XunitException("没有挂载菜单项");
+    }
 
     private static JsonElement? DeviceRow(McpShareFakeHost host, string deviceId)
     {

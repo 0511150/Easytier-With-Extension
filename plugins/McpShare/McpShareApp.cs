@@ -39,7 +39,7 @@ internal sealed class RemoteDevice
 internal sealed record LocalRow(string Name, McpDefinition Definition, IReadOnlySet<string> Apps, bool Conflict, LocalService? Service);
 
 /// <summary>
-/// 插件主体：读取各 AI 应用的 MCP、发布本机服务、读取组网内其他设备的目录、挂载与写入应用。网关回调（<see cref="IGatewayHost"/>）也在这里。
+/// 插件主体：读取各 AI 应用的 MCP、在组网里提供本机服务、读取组网内其他设备的目录、挂载与写入应用。网关回调（<see cref="IGatewayHost"/>）也在这里。
 /// </summary>
 internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 {
@@ -59,6 +59,11 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private readonly Dictionary<string, RemoteDevice> _remotes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, McpProbeResult> _probes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _probing = new(StringComparer.Ordinal);
+    /// <summary>读取工具时所用定义的指纹：定义变了才重新读取，其余只在手动刷新时读取。</summary>
+    private readonly ConcurrentDictionary<string, string> _probeFp = new(StringComparer.Ordinal);
+    /// <summary>同时读取工具的数量上限（启动时 stdio MCP 各要启动一个进程）。</summary>
+    private readonly SemaphoreSlim _probeGate = new(3, 3);
+    private int _metaDirty;
     /// <summary>本机用户拒绝某台设备的共享请求后，60 秒内不再询问。</summary>
     private readonly ConcurrentDictionary<string, DateTime> _pairRejectedUntil = new(StringComparer.Ordinal);
     /// <summary>正在向这些设备发送共享请求（受 _lock 保护）。</summary>
@@ -72,6 +77,8 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private AppConfigWatcher? _watcher;
     private List<CliInfo> _clis = [];
     private bool _cliScanning;
+    /// <summary>命令行工具至少检测完成过一次（之前不按检测结果过滤）。</summary>
+    private bool _clisScanned;
     private List<HostNetworkStatus> _networks = [];
     private List<ServicePeerInfo> _servicePeers = [];
     private readonly Dictionary<string, List<HostPeerInfo>> _peers = new(StringComparer.Ordinal);
@@ -113,7 +120,6 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 {
                     await RefreshValuesAsync(force: true);
                     await RefreshRemotesAsync(onlyChanged: false);
-                    ProbeHttpRows();
                 });
                 return Task.CompletedTask;
             },
@@ -123,7 +129,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             rebuildPage: RebuildSchemaAsync,
             showPage: () => _host.HasUiFeature(UiFeatures.GlobalOverlay) ? Task.CompletedTask : _host.NavigateToAsync(MenuId),
             showStatus: text => _host.UpdateValuesAsync(MenuId, new Dictionary<string, object?> { [ConsentPrompt<PairRequest>.StatusKey] = text }),
-            statusText: (r, s) => $"{(r.DeviceName == r.Ip ? r.Ip : $"{r.DeviceName}（{r.Ip}）")} 请求与你共享 MCP：同意后双方可以使用对方发布的全部 MCP 与命令行工具 · {s} 秒后自动拒绝");
+            statusText: (r, s) => $"{(r.DeviceName == r.Ip ? r.Ip : $"{r.DeviceName}（{r.Ip}）")} 请求与你共享 MCP：同意后双方可以使用对方的全部 MCP 与命令行工具 · {s} 秒后自动拒绝");
     }
 
     public async Task RunAsync()
@@ -150,8 +156,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 
         Quietly.Fire(ScanClisAsync);
         Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
-        ProbeHttpRows();
-        foreach (var s in PublishedServices().Where(s => s.Kind == ServiceKind.Stdio)) ProbeService(s);
+        ProbeMissing();
 
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         _ = Task.Run(async () =>
@@ -165,11 +170,16 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                     if (tick % 15 == 0) Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
                     if (tick % 60 == 0)
                     {
-                        ProbeHttpRows();
                         _gateway.RecheckDirect();
                         Quietly.Fire(LoadPeersAsync);
                     }
                     if (tick % 3 == 0) MarkDirty(); // 会话数等实时状态
+                    if (Interlocked.Exchange(ref _metaDirty, 0) == 1)
+                    {
+                        // 工具读取完成后通知其他设备重新读取目录（合并成每秒最多一次）
+                        Interlocked.Increment(ref _rev);
+                        Quietly.Fire(() => _host.UpdateDiscoveryMetaAsync(DiscoveryMeta()));
+                    }
                     if (Interlocked.Exchange(ref _dirty, 0) == 1) await Quietly.RunAsync(() => RefreshValuesAsync(force: false));
                 }
             }
@@ -250,28 +260,61 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         ReconcileServices();
     }
 
-    /// <summary>应用里同名定义变化时，同步到已发布的服务（stdio 命令或本机 URL 改了以后，发布跟着变）。</summary>
+    /// <summary>
+    /// 让服务与本机列表一致：各应用里的 MCP 与检测到的命令行工具各自动对应一个服务（与本机共享的设备即可使用，没有单独的“发布”），
+    /// 应用里的定义变了服务跟着变，没有端口或端口不在段内的在段内分配；随后读取还没读过（或定义变了）的 MCP 的工具。
+    /// </summary>
+    /// <remarks>应用里暂时没有的自动服务不删除（只是不显示、不提供），重新出现时沿用原来的端口，其他设备的挂载不用改。</remarks>
     private void ReconcileServices()
     {
         bool changed = false;
         lock (_lock)
         {
-            var rows = BuildLocalRowsLocked();
-            foreach (var s in _settings.Services.Where(s => s.Kind != ServiceKind.Cli))
+            foreach (var row in BuildLocalRowsLocked().Where(r => r.Apps.Count > 0))
             {
-                var row = rows.FirstOrDefault(r => r.Name == s.Name && r.Apps.Count > 0);
-                if (row is null || row.Definition.Fingerprint() == s.Definition.Fingerprint()) continue;
                 var kind = row.Definition.IsRemote ? ServiceKind.Http : ServiceKind.Stdio;
-                if (kind != s.Kind) continue;
-                s.Definition = row.Definition.Clone();
+                var s = row.Service;
+                if (s is null)
+                {
+                    _settings.Services.Add(new LocalService
+                    {
+                        Id = ServiceIds.Unique(ServiceIds.FromName(row.Name), id => _settings.Services.Any(x => x.Id == id)),
+                        Name = row.Name,
+                        Kind = kind,
+                        Definition = row.Definition.Clone(),
+                        Auto = true
+                    });
+                    changed = true;
+                }
+                else if (s.Kind != kind || s.Definition.Fingerprint() != row.Definition.Fingerprint())
+                {
+                    s.Kind = kind;
+                    s.Definition = row.Definition.Clone();
+                    changed = true;
+                }
+            }
+            foreach (var c in _clis)
+            {
+                if (_settings.Services.Any(x => x.Kind == ServiceKind.Cli && PathEquals(x.CliPath, c.Path))) continue;
+                _settings.Services.Add(new LocalService
+                {
+                    Id = ServiceIds.Unique(ServiceIds.FromName(c.Name), id => _settings.Services.Any(x => x.Id == id)),
+                    Name = c.DisplayName,
+                    Kind = ServiceKind.Cli,
+                    CliPath = c.Path,
+                    CliDescription = c.Description,
+                    Auto = true
+                });
                 changed = true;
             }
+            changed |= AssignPortsLocked();
         }
         if (changed)
         {
             SaveSettings();
             Quietly.Fire(SyncGatewayAsync);
         }
+        ProbeMissing();
         MarkDirty();
     }
 
@@ -295,7 +338,8 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             var service = _settings.Services.FirstOrDefault(s => s.Kind != ServiceKind.Cli && s.Name == name);
             rows.Add(new LocalRow(name, def, entries.Select(e => e.AppId).ToHashSet(StringComparer.Ordinal), conflict, service));
         }
-        foreach (var s in _settings.Services.Where(s => s.Kind != ServiceKind.Cli && !byName.ContainsKey(s.Name)))
+        // 本插件里添加的 MCP（没有写入任何应用也列出）；应用里已经没有的自动服务不列出
+        foreach (var s in _settings.Services.Where(s => s.Kind != ServiceKind.Cli && !s.Auto && !byName.ContainsKey(s.Name)))
         {
             rows.Add(new LocalRow(s.Name, s.Definition, new HashSet<string>(), false, s));
         }
@@ -360,35 +404,42 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 
     // ---------------- 探测 ----------------
 
-    private void ProbeHttpRows()
+    /// <summary>读取还没读过（或定义变了）的本机 MCP 的工具；启动时读取一次，之后只在手动刷新时重新读取。</summary>
+    private void ProbeMissing()
     {
-        foreach (var row in LocalRows().Where(r => r.Definition.IsRemote)) ProbeRow(row);
+        foreach (var row in LocalRows())
+        {
+            string key = "l:" + row.Name;
+            if (_probeFp.TryGetValue(key, out var fp) && fp == row.Definition.Fingerprint()) continue;
+            ProbeDefinition(key, row.Definition);
+        }
     }
 
-    private void ProbeRow(LocalRow row, bool notify = false) => ProbeDefinition("l:" + row.Name, row.Name, row.Definition, notify);
+    /// <summary>重新读取本机列表一行的工具（手动刷新）。</summary>
+    private void ProbeRow(LocalRow row) => ProbeDefinition("l:" + row.Name, row.Definition);
 
-    private void ProbeService(LocalService s)
-    {
-        if (s.Kind == ServiceKind.Cli) return;
-        ProbeDefinition("l:" + s.Name, s.Name, s.Definition, false);
-    }
-
-    private void ProbeDefinition(string key, string name, McpDefinition def, bool notify)
+    /// <summary>连接 MCP 并读取工具列表，结果显示在列表行里，也放进给其他设备的目录。</summary>
+    private void ProbeDefinition(string key, McpDefinition def, IReadOnlyDictionary<string, string>? extraHeaders = null)
     {
         if (!_probing.TryAdd(key, 0)) return;
+        _probeFp[key] = def.Fingerprint();
         MarkDirty();
         _ = Task.Run(async () =>
         {
             try
             {
-                var result = def.IsRemote
-                    ? await McpClient.ProbeHttpAsync(def.Url ?? string.Empty, def.Headers, def.Transport, TimeSpan.FromSeconds(10), _cts.Token)
-                    : await McpClient.ProbeStdioAsync(def, TimeSpan.FromSeconds(30), _cts.Token);
-                _probes[key] = result;
-                if (notify)
+                await _probeGate.WaitAsync(_cts.Token);
+                try
                 {
-                    await NotifyAsync(result.Ok ? $"{name}：{result.Tools.Count} 个工具" : $"{name}：{Shorten(result.Error ?? "失败", 40)}",
-                        result.Ok ? UiNotifySeverities.Success : UiNotifySeverities.Error);
+                    var headers = new Dictionary<string, string>(def.Headers, StringComparer.OrdinalIgnoreCase);
+                    if (extraHeaders is not null) foreach (var kv in extraHeaders) headers[kv.Key] = kv.Value;
+                    _probes[key] = def.IsRemote
+                        ? await McpClient.ProbeHttpAsync(def.Url ?? string.Empty, headers, def.Transport, TimeSpan.FromSeconds(15), _cts.Token)
+                        : await McpClient.ProbeStdioAsync(def, TimeSpan.FromSeconds(45), _cts.Token);
+                }
+                finally
+                {
+                    _probeGate.Release();
                 }
             }
             catch
@@ -397,6 +448,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             finally
             {
                 _probing.TryRemove(key, out _);
+                if (key.StartsWith("l:", StringComparison.Ordinal)) Interlocked.Exchange(ref _metaDirty, 1);
                 MarkDirty();
             }
         });
@@ -417,7 +469,13 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         try
         {
             var found = await CliCatalog.DetectAsync(custom, _cts.Token);
-            lock (_lock) _clis = found.Where(c => !_settings.HiddenClis.Contains(c.Name)).ToList();
+            lock (_lock)
+            {
+                _clis = found.Where(c => !_settings.HiddenClis.Contains(c.Name)).ToList();
+                _clisScanned = true;
+            }
+            ReconcileServices();
+            await SyncGatewayAsync();
         }
         finally
         {
@@ -459,10 +517,27 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 
     // ---------------- 发布 ----------------
 
-    private List<LocalService> PublishedServices()
+    /// <summary>
+    /// 当前在组网里提供的服务：本插件里添加的与各应用里的 MCP（HTTPS 的互联网服务各设备可直接访问，不提供），
+    /// 以及检测到的命令行工具。
+    /// </summary>
+    private List<LocalService> ServedServices()
     {
-        lock (_lock) return _settings.Services.Where(s => s.Published).ToList();
+        lock (_lock)
+        {
+            var inApps = _apps.Values.SelectMany(a => a.Entries).Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+            return _settings.Services.Where(s => s.Port != 0 && s.Kind switch
+            {
+                ServiceKind.Cli => !_clisScanned || _clis.Any(c => PathEquals(c.Path, s.CliPath)),
+                _ => (!s.Auto || inApps.Contains(s.Name)) && IsServable(s.Definition)
+            }).ToList();
+        }
     }
+
+    /// <summary>能否在组网里提供：本机 http:// 地址或 stdio 命令。</summary>
+    private static bool IsServable(McpDefinition def) => def.IsRemote
+        ? Uri.TryCreate(def.Url, UriKind.Absolute, out var u) && u.Scheme == "http"
+        : !string.IsNullOrWhiteSpace(def.Command);
 
     private async Task SyncGatewayAsync()
     {
@@ -477,7 +552,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 mounts = [.. _settings.Mounts];
             }
             _gateway.SetAddresses(addresses);
-            await _gateway.SyncServicesAsync(PublishedServices());
+            await _gateway.SyncServicesAsync(ServedServices());
             await _gateway.SyncMountsAsync(mounts, MountTarget, MountBind, m => KeyFor(m.DeviceId));
         }
         finally
@@ -526,102 +601,33 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         return 0;
     }
 
-    /// <summary>发布本机列表的一行（没有服务记录时创建）。返回说明失败原因的文字，成功时为 null。</summary>
-    private string? PublishRow(LocalRow row)
+    /// <summary>
+    /// 给没有端口、端口不在段内或与其他服务冲突的服务在段内分配端口（HTTP 服务的原端口在段内时沿用）。须持有 _lock。
+    /// </summary>
+    private bool AssignPortsLocked()
     {
-        var def = row.Definition;
-        LocalService? s;
-        lock (_lock) s = _settings.Services.FirstOrDefault(x => x.Kind != ServiceKind.Cli && x.Name == row.Name);
-        if (def.IsRemote)
+        bool changed = false;
+        foreach (var s in _settings.Services)
         {
-            if (!Uri.TryCreate(def.Url, UriKind.Absolute, out var u)) return "地址无效";
-            if (u.Scheme != "http") return "HTTPS 服务其他设备可直接访问，无需发布";
+            bool bad = s.Port == 0 || s.Port == CatalogProtocol.Port || !_settings.InPortRange(s.Port)
+                       || _settings.Services.Any(x => x.Id != s.Id && x.Port == s.Port);
+            if (!bad) continue;
+            int wanted = s.Kind == ServiceKind.Http && Uri.TryCreate(s.Definition.Url, UriKind.Absolute, out var u) ? u.Port : 0;
+            s.Port = 0;
+            s.Port = wanted > 0 && wanted != CatalogProtocol.Port && _settings.InPortRange(wanted) && !_settings.Services.Any(x => x.Id != s.Id && x.Port == wanted)
+                ? wanted
+                : AllocatePort(s.Id);
+            changed = true;
         }
-        else if (string.IsNullOrWhiteSpace(def.Command))
-        {
-            return "没有设置命令";
-        }
-        lock (_lock)
-        {
-            if (s is null)
-            {
-                s = new LocalService
-                {
-                    Id = ServiceIds.Unique(ServiceIds.FromName(row.Name), id => _settings.Services.Any(x => x.Id == id)),
-                    Name = row.Name,
-                    Kind = def.IsRemote ? ServiceKind.Http : ServiceKind.Stdio,
-                    Definition = def.Clone()
-                };
-                _settings.Services.Add(s);
-            }
-            s.Definition = def.Clone();
-            s.Kind = def.IsRemote ? ServiceKind.Http : ServiceKind.Stdio;
-            if (s.Port == 0 || !_settings.InPortRange(s.Port) || _settings.Services.Any(x => x.Id != s.Id && x.Published && x.Port == s.Port))
-            {
-                int wanted = s.Kind == ServiceKind.Http && Uri.TryCreate(def.Url, UriKind.Absolute, out var u2) ? u2.Port : 0;
-                s.Port = wanted > 0 && _settings.InPortRange(wanted) && !_settings.Services.Any(x => x.Id != s.Id && x.Published && x.Port == wanted)
-                    ? wanted
-                    : 0;
-            }
-            s.Published = true;
-        }
-        if (s.Port == 0) s.Port = AllocatePort(s.Id);
-        if (s.Port == 0) return "端口段内没有可用的端口";
-        SaveSettings();
-        ProbeService(s);
-        return null;
-    }
-
-    private string? PublishCli(CliInfo cli)
-    {
-        LocalService? s;
-        lock (_lock)
-        {
-            s = _settings.Services.FirstOrDefault(x => x.Kind == ServiceKind.Cli && PathEquals(x.CliPath, cli.Path));
-            if (s is null)
-            {
-                s = new LocalService
-                {
-                    Id = ServiceIds.Unique(ServiceIds.FromName(cli.Name), id => _settings.Services.Any(x => x.Id == id)),
-                    Name = cli.DisplayName,
-                    Kind = ServiceKind.Cli,
-                    CliPath = cli.Path,
-                    CliDescription = cli.Description
-                };
-                _settings.Services.Add(s);
-            }
-            s.Published = true;
-        }
-        if (s.Port == 0 || !_settings.InPortRange(s.Port)) s.Port = AllocatePort(s.Id);
-        if (s.Port == 0) return "端口段内没有可用的端口";
-        SaveSettings();
-        return null;
+        return changed;
     }
 
     /// <summary>端口段改变后（或启动时）把段外的服务端口重新分配到段内。</summary>
     private void EnsurePortsInRange()
     {
-        List<LocalService> outside;
-        lock (_lock) outside = _settings.Services.Where(s => s.Port != 0 && !_settings.InPortRange(s.Port)).ToList();
-        if (outside.Count == 0) return;
-        foreach (var s in outside)
-        {
-            int wanted = s.Kind == ServiceKind.Http && Uri.TryCreate(s.Definition.Url, UriKind.Absolute, out var u) ? u.Port : 0;
-            bool taken;
-            lock (_lock) taken = _settings.Services.Any(x => x.Id != s.Id && x.Port == wanted);
-            s.Port = wanted > 0 && _settings.InPortRange(wanted) && !taken ? wanted : 0;
-            if (s.Port == 0) s.Port = AllocatePort(s.Id);
-        }
-        SaveSettings();
-    }
-
-    private void SetPublished(string serviceId, bool published)
-    {
-        lock (_lock)
-        {
-            if (_settings.Services.FirstOrDefault(s => s.Id == serviceId) is { } s) s.Published = published;
-        }
-        SaveSettings();
+        bool changed;
+        lock (_lock) changed = AssignPortsLocked();
+        if (changed) SaveSettings();
     }
 
     // ---------------- 共享（配对）与访问控制 ----------------
@@ -717,17 +723,12 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             Name = SelfName,
             Os = OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux",
             State = state,
-            Trusted = trusted,
-            CanManage = state == CatalogShareState.Shared
+            Trusted = trusted
         };
         if (state != CatalogShareState.Shared) return doc;
-        List<LocalService> services;
+        var services = ServedServices();
         List<CliInfo> clis;
-        lock (_lock)
-        {
-            services = _settings.Services.Where(s => s.Published).ToList();
-            clis = [.. _clis];
-        }
+        lock (_lock) clis = [.. _clis];
         foreach (var s in services)
         {
             var status = _gateway.StatusOf(s.Id);
@@ -763,8 +764,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             {
                 Name = c.Name,
                 DisplayName = c.DisplayName,
-                Version = c.Version,
-                Published = services.Any(s => s.Kind == ServiceKind.Cli && PathEquals(s.CliPath, c.Path))
+                Version = c.Version
             });
         }
         return doc;
@@ -817,63 +817,6 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         SaveSettings();
         Quietly.Fire(() => NotifyAsync($"{paired.Name} 取消了 MCP 共享"));
         Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
-        return new CatalogReply { Ok = true };
-    }
-
-    public async Task<CatalogReply> ManageAsync(IPEndPoint remote, string? claimedId, string claimedName, string? key, CatalogManageBody body, CancellationToken ct)
-    {
-        if (ShareStateFor(remote, key, out _) != CatalogShareState.Shared) return new CatalogReply { Ok = false, Message = "没有与对方共享" };
-        string name = NameForIp(Normalize(remote.Address).ToString());
-        if (name.Length == 0 || name == Normalize(remote.Address).ToString()) name = claimedName.Length > 0 ? claimedName : name;
-        string? error;
-        string label;
-        if (body.Target.StartsWith("cli:", StringComparison.Ordinal))
-        {
-            CliInfo? cli;
-            lock (_lock) cli = _clis.FirstOrDefault(c => c.Name == body.Target[4..]);
-            if (cli is null) return new CatalogReply { Ok = false, Message = "找不到该命令行工具" };
-            label = cli.DisplayName;
-            if (body.Op == "publish") error = PublishCli(cli);
-            else
-            {
-                LocalService? s;
-                lock (_lock) s = _settings.Services.FirstOrDefault(x => x.Kind == ServiceKind.Cli && PathEquals(x.CliPath, cli.Path));
-                if (s is not null) SetPublished(s.Id, false);
-                error = null;
-            }
-        }
-        else
-        {
-            LocalService? s;
-            lock (_lock) s = _settings.Services.FirstOrDefault(x => x.Id == body.Target);
-            if (s is null) return new CatalogReply { Ok = false, Message = "服务不存在" };
-            label = s.Name;
-            if (body.Op == "publish")
-            {
-                if (s.Kind == ServiceKind.Cli)
-                {
-                    SetPublished(s.Id, true);
-                    error = null;
-                }
-                else
-                {
-                    var row = LocalRows().FirstOrDefault(r => r.Name == s.Name);
-                    error = row is null ? "找不到该 MCP" : PublishRow(row);
-                }
-            }
-            else if (body.Op == "unpublish")
-            {
-                SetPublished(s.Id, false);
-                error = null;
-            }
-            else
-            {
-                return new CatalogReply { Ok = false, Message = "不支持的操作" };
-            }
-        }
-        if (error is not null) return new CatalogReply { Ok = false, Message = error };
-        await SyncGatewayAsync().ConfigureAwait(false);
-        await NotifyAsync($"{name} {(body.Op == "publish" ? "发布了" : "停止发布了")} {label}").ConfigureAwait(false);
         return new CatalogReply { Ok = true };
     }
 

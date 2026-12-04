@@ -1333,7 +1333,6 @@ public sealed class McpShareGatewayTests
                 Id = new string('a', 32),
                 Name = "fake-device",
                 Os = "testos",
-                CanManage = true,
                 State = CatalogShareState.Shared,
                 Services = [new CatalogService { Id = "s1", Name = "服务一", Kind = "cli", Port = 1234, Running = true, ToolCount = 2, Tools = [new CatalogTool { Name = "run", Description = "d" }] }],
                 Clis = [new CatalogCli { Name = "git", DisplayName = "Git", Version = "2.0", Published = true }]
@@ -1344,9 +1343,6 @@ public sealed class McpShareGatewayTests
             Task.FromResult(new CatalogReply { Ok = !body.Auto, Message = $"pair:{body.Key.Length}:{body.Auto}" });
 
         public CatalogReply Unpair(IPEndPoint remote, string? claimedId, string? key) => new() { Ok = key is not null, Message = "unpair:" + key };
-
-        public Task<CatalogReply> ManageAsync(IPEndPoint remote, string? claimedId, string claimedName, string? key, CatalogManageBody body, CancellationToken ct) =>
-            Task.FromResult(new CatalogReply { Ok = body.Op == "publish", Message = $"{body.Op}:{body.Target}:{key}" });
 
         public CliTarget CliTargetFor(LocalService service) => ShellTarget();
 
@@ -1362,7 +1358,6 @@ public sealed class McpShareGatewayTests
         Name = id,
         Kind = ServiceKind.Cli,
         CliPath = ShellPath(),
-        Published = true,
         Port = port
     };
 
@@ -1389,7 +1384,6 @@ public sealed class McpShareGatewayTests
             var doc = JsonSerializer.Deserialize<CatalogDocument>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!;
             Assert.Equal("fake-device", doc.Name);
             Assert.Equal("testos", doc.Os);
-            Assert.True(doc.CanManage);
             var svc = Assert.Single(doc.Services);
             Assert.Equal(("s1", "cli", 1234, true), (svc.Id, svc.Kind, svc.Port, svc.Running));
             Assert.Equal(CatalogShareState.Shared, doc.State);
@@ -1435,18 +1429,15 @@ public sealed class McpShareGatewayTests
             using var resp = await http.SendAsync(req, cts.Token);
             Assert.Equal("unpair:k2", JsonSerializer.Deserialize<CatalogReply>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!.Message);
         }
-        using (var req = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/v1/manage") { Content = JsonBody(new CatalogManageBody { Op = "publish", Target = "cli:git" }) })
-        {
-            req.Headers.TryAddWithoutValidation(CatalogProtocol.KeyHeader, "k3");
-            using var resp = await http.SendAsync(req, cts.Token);
-            var reply = JsonSerializer.Deserialize<CatalogReply>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!;
-            Assert.True(reply.Ok);
-            Assert.Equal("publish:cli:git:k3", reply.Message);
-        }
-        using (var resp = await http.PostAsync(baseUrl + "/v1/manage", new StringContent("{broken", Encoding.UTF8, "application/json"), cts.Token))
+        using (var resp = await http.PostAsync(baseUrl + "/v1/pair", new StringContent("{broken", Encoding.UTF8, "application/json"), cts.Token))
         {
             Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
             Assert.False(JsonSerializer.Deserialize<CatalogReply>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!.Ok);
+        }
+        // 1.2.0 起没有远程启停发布
+        using (var resp = await http.PostAsync(baseUrl + "/v1/manage", JsonBody(new { op = "publish", target = "cli:git" }), cts.Token))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, resp.StatusCode);
         }
         using (var resp = await http.GetAsync(baseUrl + "/v1/unknown", cts.Token))
         {

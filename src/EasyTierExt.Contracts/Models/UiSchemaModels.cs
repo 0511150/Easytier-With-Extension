@@ -455,7 +455,7 @@ public static class UiFeatures
     /// </summary>
     public const string RowActionMenu = "row_action_menu";
 
-    /// <summary><c>item_list</c> 紧凑列表：每行 <c>{ id, title, subtitle?, dot?, status? }</c> + 右侧行操作（<c>row_actions</c>，支持 <c>style</c> 与 <c>menu</c>）。</summary>
+    /// <summary><c>item_list</c> 紧凑列表：每行 <c>{ id, title, subtitle?, tip?, dot?, status? }</c>（<c>tip</c> 为说明的悬停提示，主程序 2.2.4 起） + 右侧行操作（<c>row_actions</c>，支持 <c>style</c> 与 <c>menu</c>）。</summary>
     public const string ItemList = "item_list";
 
     /// <summary><c>activity</c> 任务状态行：转圈或进度条 + 文字 + 说明 + 右侧按钮，value 为 <c>{ text, sub?, busy?, progress?, severity?, actions? }</c>。</summary>
