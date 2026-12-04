@@ -467,27 +467,4 @@ public class ClientUpdateCrossPlatformTests
         }
         return null;
     }
-
-    [Fact]
-    public void ParseReleaseList_SkipsDrafts_PicksPlatformPackage_MarksCurrent()
-    {
-        const string json = """
-        [
-          { "tag_name": "v3.0.0", "draft": true, "assets": [] },
-          { "tag_name": "v2.3.0-beta", "prerelease": true, "assets": [] },
-          { "tag_name": "v2.2.0", "body": "说明", "html_url": "https://example.invalid/v2.2.0",
-            "assets": [ { "name": "EasyTier-with-Extension-win-x64-2.2.0.zip", "browser_download_url": "https://example.invalid/x64.zip", "size": 3 } ] },
-          { "tag_name": "v2.1.0", "assets": [ { "name": "EasyTier-with-Extension-linux-x64-2.1.0.tar.gz", "browser_download_url": "https://example.invalid/l.tgz" } ] }
-        ]
-        """;
-        var list = ClientUpdateService.ParseReleaseListJson(json, "2.2.0", ["win-x64"]);
-        Assert.Equal(["2.3.0-beta", "2.2.0", "2.1.0"], list.Select(r => r.LatestVersion).ToList());
-        Assert.True(list[0].Prerelease);
-        Assert.Equal("https://example.invalid/x64.zip", list[1].DownloadUrl);
-        Assert.True(ClientUpdateService.IsCurrentRelease(list[1]));
-        Assert.False(ClientUpdateService.IsCurrentRelease(list[2]));
-        // 旧版本：不算更新，但有本平台包时可以安装；没有本平台包时只能打开 Release 页
-        Assert.False(list[2].HasUpdate);
-        Assert.Equal(string.Empty, list[2].DownloadUrl);
-    }
 }
