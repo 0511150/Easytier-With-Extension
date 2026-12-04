@@ -282,7 +282,10 @@ public static class ScreenShareUi
     /// 观看页（主程序 2.2.1 起，<c>title_controls</c>）：工具栏放进主窗口顶栏——观看对象与分辨率、解码方式（如“H.265 硬解”）两组小标签，
     /// 码率、缓存下拉，声音（扬声器）、远控（鼠标）图标开关，“离开”；页面只有画面。画面出来之前的提示显示在画面中间。
     /// </summary>
-    public static UiPageSchema BuildViewerTitleBarSchema(int bitrateMbps, int bufferSeconds = PlayoutBufferSeconds.Default)
+    /// <param name="chipsOnViewport">
+    /// 宿主支持画面上的小标签（<see cref="UiFeatures.ViewportOverlay"/>，主程序 2.2.5 起）：两组小标签叠在画面左上角（约 2/3 不透明），顶栏只留控件。
+    /// </param>
+    public static UiPageSchema BuildViewerTitleBarSchema(int bitrateMbps, int bufferSeconds = PlayoutBufferSeconds.Default, bool chipsOnViewport = false)
     {
         var schema = BuildViewerSchema(supportsPopout: false, bitrateMbps, viewportMessage: true, bufferSeconds);
         var toolbar = schema.Sections[0].Items;
@@ -309,6 +312,14 @@ public static class ScreenShareUi
                 new UiItem { Key = "btn_disconnect", Type = "button", Label = "离开", Danger = true }
             ]
         };
+        if (chipsOnViewport)
+        {
+            var title = schema.Sections[0].Items;
+            var chips = title.Where(i => i.Type == "chips").ToList();
+            title.RemoveAll(i => i.Type == "chips");
+            foreach (var c in chips) c.Style = UiItemStyles.Overlay;
+            schema.Sections[1].Items.AddRange(chips);
+        }
         return schema;
     }
 

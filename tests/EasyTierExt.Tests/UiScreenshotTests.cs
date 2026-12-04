@@ -541,15 +541,23 @@ public class UiScreenshotTests
     }
 
     [AvaloniaFact]
-    public void ScreenShareViewerTitleBar()
+    public void ScreenShareViewerTitleBar() => RenderViewerShot(onPicture: false, "screenshare-viewer-titlebar.png");
+
+    /// <summary>主程序 2.2.5 起：观看对象、分辨率、解码方式叠在画面左上角，顶栏只留控件。</summary>
+    [AvaloniaFact]
+    public void ScreenShareViewerChipsOnPicture() => RenderViewerShot(onPicture: true, "screenshare-viewer-chips-on-picture.png");
+
+    private static void RenderViewerShot(bool onPicture, string file)
     {
         if (AvaloniaTestApp.ShotDirectory is not { } dir) return;
         static JsonElement J(object v) => JsonSerializer.SerializeToElement(v);
         Directory.CreateDirectory(dir);
         var window = new Window { Width = 1280, Height = 620, Background = new SolidColorBrush(Color.Parse("#141416")) };
-        using var viewport = new ViewportHostController(window, (_, _) => Task.CompletedTask);
+        using var viewport = onPicture
+            ? new ViewportHostController(window, (_, _) => Task.CompletedTask, null, ViewportHostMode.SharedTexture)
+            : new ViewportHostController(window, (_, _) => Task.CompletedTask);
         var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, viewport) { TitleBarSupported = true };
-        var page = renderer.Render("shot-ssv", "main", ScreenShare.Streaming.ScreenShareUi.BuildViewerTitleBarSchema(2, 5), new Dictionary<string, JsonElement>
+        var page = renderer.Render("shot-ssv", "main", ScreenShare.Streaming.ScreenShareUi.BuildViewerTitleBarSchema(2, 5, chipsOnViewport: onPicture), new Dictionary<string, JsonElement>
         {
             ["viewer_status"] = J(new object[] { new { text = "test (10.10.10.254)", tip = "正在观看", icon = UiIconNames.Monitor }, new { text = "2560x1600@30", tip = "分辨率与帧率" } }),
             ["viewer_codec"] = J(new object[] { new { text = "H.265 硬解", tip = "H.265 硬解" } }),
@@ -595,7 +603,7 @@ public class UiScreenshotTests
         window.Content = grid;
         window.Show();
         for (int i = 0; i < 20; i++) { Dispatcher.UIThread.RunJobs(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(); window.UpdateLayout(); System.Threading.Thread.Sleep(30); }
-        window.CaptureRenderedFrame()?.Save(Path.Combine(dir, "screenshare-viewer-titlebar.png"));
+        window.CaptureRenderedFrame()?.Save(Path.Combine(dir, file));
         window.Close();
     }
 }

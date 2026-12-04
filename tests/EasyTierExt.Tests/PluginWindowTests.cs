@@ -126,17 +126,18 @@ public sealed class PluginWindowTests : IDisposable
             Assert.Equal(Avalonia.Platform.ExtendClientAreaChromeHints.NoChrome, main.ExtendClientAreaChromeHints);
             var captions = main.GetVisualDescendants().OfType<Border>()
                 .Where(b => Equals(b.Tag, EasyTierExt.App.Controls.WindowChrome.CaptionTag)).ToList();
-            Assert.Equal(["最小化", "最大化", "关闭"], captions.Select(c => ToolTip.GetTip(c) as string));
-            // 窗口按钮在顶栏最右侧
-            var close = captions[2];
-            var p = Avalonia.VisualExtensions.TranslatePoint(close, new Avalonia.Point(close.Bounds.Width, 0), main)!.Value;
+            // 主窗口只有“最小化”（不提供最大化与关闭，从托盘退出），在顶栏最右侧
+            Assert.Equal(["最小化"], captions.Select(c => ToolTip.GetTip(c) as string));
+            var min = captions[0];
+            var p = Avalonia.VisualExtensions.TranslatePoint(min, new Avalonia.Point(min.Bounds.Width, 0), main)!.Value;
             Assert.True(Math.Abs(p.X - main.Bounds.Width) < 1 && p.Y < 1, $"{p}");
 
-            // 分离出的插件窗口同样
+            // “在新窗口中打开”的插件窗口：最小化 / 最大化 / 关闭
             var window = main.OpenPluginWindow("demo", "main");
             Settle();
             Assert.True(window.ExtendClientAreaToDecorationsHint);
-            Assert.Equal(3, window.GetVisualDescendants().OfType<Border>().Count(b => Equals(b.Tag, EasyTierExt.App.Controls.WindowChrome.CaptionTag)));
+            Assert.Equal(["最小化", "最大化", "关闭"], window.GetVisualDescendants().OfType<Border>()
+                .Where(b => Equals(b.Tag, EasyTierExt.App.Controls.WindowChrome.CaptionTag)).Select(c => ToolTip.GetTip(c) as string));
             window.Close();
         }
         finally

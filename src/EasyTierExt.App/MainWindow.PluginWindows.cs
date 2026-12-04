@@ -14,14 +14,17 @@ public sealed partial class MainWindow
 {
     private readonly Dictionary<string, PluginPageWindow> _pluginWindows = new(StringComparer.Ordinal);
 
-    /// <summary>Windows：去掉系统标题栏，顶栏与侧栏标题区可拖动，窗口按钮放在顶栏最右侧。</summary>
+    /// <summary>
+    /// Windows：去掉系统标题栏，顶栏与侧栏标题区可拖动，顶栏最右侧只有“最小化”（主窗口不提供最大化与关闭，从托盘退出；
+    /// “在新窗口中打开”的插件窗口才有最小化 / 最大化 / 关闭三个按钮）。
+    /// </summary>
     private void InitializeWindowChrome()
     {
         if (!Controls.WindowChrome.Enabled) return;
         Controls.WindowChrome.Apply(this, RootGrid);
-        Controls.WindowChrome.MakeDragRegion(this, TopBar);
-        Controls.WindowChrome.MakeDragRegion(this, SidebarHeader);
-        var caption = Controls.WindowChrome.CreateCaptionButtons(this);
+        Controls.WindowChrome.MakeDragRegion(this, TopBar, maximize: false);
+        Controls.WindowChrome.MakeDragRegion(this, SidebarHeader, maximize: false);
+        var caption = Controls.WindowChrome.CreateCaptionButtons(this, minimizeOnly: true);
         Grid.SetColumn(caption, 4);
         TopBarGrid.Children.Add(caption);
         // 通知不盖住窗口按钮

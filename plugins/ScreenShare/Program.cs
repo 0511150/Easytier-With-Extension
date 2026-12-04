@@ -1727,7 +1727,8 @@ internal static partial class Program
 
     private static UiPageSchema BuildViewerSchema() =>
         UseViewerTitleBar
-            ? ScreenShareUi.BuildViewerTitleBarSchema(_client?.BitrateMbps ?? VideoBitrates.Default, Settings.PlayoutBufferSeconds)
+            ? ScreenShareUi.BuildViewerTitleBarSchema(_client?.BitrateMbps ?? VideoBitrates.Default, Settings.PlayoutBufferSeconds,
+                chipsOnViewport: _host?.HasUiFeature(UiFeatures.ViewportOverlay) == true)
             : ScreenShareUi.BuildViewerSchema(supportsPopout: false, _client?.BitrateMbps ?? VideoBitrates.Default, UseViewportMessage, Settings.PlayoutBufferSeconds);
 
     /// <summary>宿主支持画面区域居中提示（主程序 2.0.12 起）：提示放到画面中间，工具栏精简为一行。</summary>

@@ -295,6 +295,9 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>画面区域居中提示层的 Tag（测试用）。</summary>
     internal const string ViewportMessageTag = "viewport-message";
 
+    /// <summary>画面上的小标签层的 Tag（测试用）。</summary>
+    internal const string ViewportOverlayTag = "viewport-overlay";
+
     private Control CreateViewportSection(string pluginId, string menuId, UiSection section, Dictionary<string, JsonElement>? cachedValues)
     {
         var vpGrid = new Grid { RowSpacing = 10 };
@@ -346,6 +349,49 @@ public sealed partial class DeclarativePluginRenderer
         layers.Children.Add(vp);
         layers.Children.Add(messageLayer);
 
+        // 画面上的小标签（viewport_overlay）：左上角、约 2/3 不透明、不挡键鼠输入；
+        // 原生子窗口嵌入（hwnd）时画面会盖住叠加层，改排在画面上方
+        Border? aboveHost = null;
+        var overlayItems = section.Items.Where(i => i.Type == "chips" && string.Equals(i.Style, UiItemStyles.Overlay, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (overlayItems.Count > 0)
+        {
+            var overlay = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
+            foreach (var oi in overlayItems) overlay.Children.Add(CreateItem(pluginId, menuId, oi, ResolveValue(oi, cachedValues)));
+            var overlayHost = new Border
+            {
+                Child = overlay,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                Tag = ViewportOverlayTag
+            };
+            var above = aboveHost = new Border();
+            void Place()
+            {
+                bool native = _viewportController.GetSlotMode(pluginId, menuId) == ViewportHostMode.Hwnd;
+                if (native ? ReferenceEquals(above.Child, overlayHost) : ReferenceEquals(overlayHost.Parent, layers)) return;
+                DetachFromParent(overlayHost);
+                overlayHost.Opacity = native ? 1 : 0.67;
+                overlayHost.IsHitTestVisible = native;
+                overlayHost.Margin = native ? default : new Thickness(10);
+                above.Margin = native ? new Thickness(0, 0, 0, 8) : default;
+                if (native) above.Child = overlayHost;
+                else layers.Children.Add(overlayHost);
+            }
+            Place();
+            void OnModeChanged(string p, string m)
+            {
+                if (p == pluginId && m == menuId) Place();
+            }
+            // 页面在可视树上时才跟随嵌入方式变化（页面重建后旧的布局不再订阅）
+            layers.AttachedToVisualTree += (_, _) =>
+            {
+                _viewportController.SlotModeChanged -= OnModeChanged;
+                _viewportController.SlotModeChanged += OnModeChanged;
+                Place();
+            };
+            layers.DetachedFromVisualTree += (_, _) => _viewportController.SlotModeChanged -= OnModeChanged;
+        }
+
         var viewportItem = section.Items.FirstOrDefault(i => i.Type == "viewport");
         if (viewportItem is not null)
         {
@@ -376,8 +422,18 @@ public sealed partial class DeclarativePluginRenderer
             VerticalAlignment = VerticalAlignment.Stretch,
             Child = layers
         };
-        Grid.SetRow(vpBorder, hasTitle ? 1 : 0);
-        vpGrid.Children.Add(vpBorder);
+        Control body = vpBorder;
+        if (aboveHost is not null)
+        {
+            // 小标签排在画面上方时用的一行（叠在画面上时为空、不占高度）
+            var withAbove = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+            withAbove.Children.Add(aboveHost);
+            Grid.SetRow(vpBorder, 1);
+            withAbove.Children.Add(vpBorder);
+            body = withAbove;
+        }
+        Grid.SetRow(body, hasTitle ? 1 : 0);
+        vpGrid.Children.Add(body);
         return vpGrid;
     }
 

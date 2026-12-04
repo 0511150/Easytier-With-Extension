@@ -312,6 +312,12 @@ public static class UiItemStyles
     /// <summary><c>item_list</c> 单行显示：说明（subtitle）接在标题后面同一行，放不下时截断（主程序 2.2.3 起；旧主程序仍分两行）。</summary>
     public const string Inline = "inline";
 
+    /// <summary>
+    /// 叠在画面上（<see cref="UiFeatures.ViewportOverlay"/>，主程序 2.2.5 起）：<c>viewport</c> 所在分组里带这个样式的 <c>chips</c>
+    /// 显示在画面左上角（约 2/3 不透明，不挡键鼠输入）。
+    /// </summary>
+    public const string Overlay = "overlay";
+
     /// <summary>下划线文字链接（<c>path</c> 的操作，<see cref="UiFeatures.PathBar"/>）。</summary>
     public const string Link = "link";
 }
@@ -544,10 +550,17 @@ public static class UiFeatures
     /// </summary>
     public const string TitleControls = "title_controls";
 
+    /// <summary>
+    /// 画面上的小标签（主程序 2.2.5 起）：<c>viewport</c> 所在分组里 <c>style: "overlay"</c> 的 <c>chips</c> 显示在画面左上角，约 2/3 不透明、不挡键鼠输入，
+    /// 用于观看对象、分辨率、解码方式等，顶栏不再拥挤。原生子窗口嵌入（hwnd）时画面会盖住叠加层，这些小标签改为排在画面上方。
+    /// 旧主程序不显示 viewport 分组里的其他控件：插件应按能力退回顶栏小标签。
+    /// </summary>
+    public const string ViewportOverlay = "viewport_overlay";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
         Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage,
-        SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle, TitleControls];
+        SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle, TitleControls, ViewportOverlay];
 }
 
 public sealed class UiSelectOption

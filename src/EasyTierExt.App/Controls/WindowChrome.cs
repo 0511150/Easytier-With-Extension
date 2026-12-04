@@ -40,9 +40,9 @@ internal static class WindowChrome
     }
 
     /// <summary>
-    /// 让 <paramref name="region"/> 可拖动窗口、双击最大化 / 还原。点在按钮、输入框等可交互控件上时不处理。
+    /// 让 <paramref name="region"/> 可拖动窗口、双击最大化 / 还原（<paramref name="maximize"/> 为 false 时双击不处理）。点在按钮、输入框等可交互控件上时不处理。
     /// </summary>
-    public static void MakeDragRegion(Window window, Control region)
+    public static void MakeDragRegion(Window window, Control region, bool maximize = true)
     {
         if (!Enabled) return;
         region.PointerPressed += (_, e) =>
@@ -50,6 +50,7 @@ internal static class WindowChrome
             if (!e.GetCurrentPoint(region).Properties.IsLeftButtonPressed || IsInteractive(e.Source)) return;
             if (e.ClickCount == 2)
             {
+                if (!maximize) return;
                 ToggleMaximize(window);
                 e.Handled = true;
                 return;
@@ -72,8 +73,11 @@ internal static class WindowChrome
     public static void ToggleMaximize(Window window) =>
         window.WindowState = window.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
 
-    /// <summary>顶栏右侧的最小化 / 最大化（还原）/ 关闭按钮，高度与顶栏一致；未启用时返回不可见的空面板。</summary>
-    public static Control CreateCaptionButtons(Window window, double height = 46)
+    /// <summary>
+    /// 顶栏右侧的最小化 / 最大化（还原）/ 关闭按钮，高度与顶栏一致；<paramref name="minimizeOnly"/> 时只有最小化（主窗口：关闭从托盘退出）。
+    /// 未启用时返回不可见的空面板。
+    /// </summary>
+    public static Control CreateCaptionButtons(Window window, double height = 46, bool minimizeOnly = false)
     {
         var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Stretch, IsVisible = Enabled };
         if (!Enabled) return panel;
@@ -90,6 +94,7 @@ internal static class WindowChrome
 
         panel.Children.Add(CaptionButton(new Path { Data = Geometry.Parse("M0,0.5 H10"), Stroke = GlyphBrush, StrokeThickness = 1, Width = 10, Height = 1 },
             "最小化", HoverBrush, height, () => window.WindowState = WindowState.Minimized));
+        if (minimizeOnly) return panel;
         var max = CaptionButton(maxGlyph, "最大化", HoverBrush, height, () => ToggleMaximize(window));
         window.PropertyChanged += (_, e) =>
         {

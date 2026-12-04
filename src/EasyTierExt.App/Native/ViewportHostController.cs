@@ -103,7 +103,10 @@ public sealed class ViewportHostController : IDisposable
         return Mode;
     }
 
-    /// <summary>槽位当前的嵌入方式（测试用）。</summary>
+    /// <summary>槽位换用了另一种嵌入方式（界面线程；参数为插件 id、菜单 id）。</summary>
+    internal event Action<string, string>? SlotModeChanged;
+
+    /// <summary>槽位当前的嵌入方式。</summary>
     internal ViewportHostMode? GetSlotMode(string pluginId, string menuId) =>
         _slots.TryGetValue(MakeKey(pluginId, menuId), out var slot) ? slot.Mode : null;
 
@@ -538,6 +541,7 @@ public sealed class ViewportHostController : IDisposable
         slot.TextureView = null;
         slot.Element = null;
         slot.Mode = mode;
+        SlotModeChanged?.Invoke(slot.PluginId, slot.MenuId);
         // 新画面元素排列后重新通知插件尺寸与可见性
         slot.Visible = false;
         if (slot.Host is { } host)
