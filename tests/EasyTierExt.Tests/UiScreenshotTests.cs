@@ -438,7 +438,7 @@ public class UiScreenshotTests
         string? Icon(string id) => File.Exists(Path.Combine(iconDir, id + ".png")) ? Convert.ToBase64String(File.ReadAllBytes(Path.Combine(iconDir, id + ".png"))) : null;
         var apps = new (string Id, string Name, string Badge)[]
         {
-            ("claude", "Claude Code", "CC"), ("codex", "Codex", "Cx"), ("gemini", "Gemini CLI", "Ge"), ("cursor", "Cursor", "Cu"),
+            ("claude", "Claude Code", "CC"), ("codex", "Codex", "Cx"), ("antigravity", "Antigravity", "Ag"), ("cursor", "Cursor", "Cu"),
             ("vscode", "VS Code", "VS"), ("windsurf", "Windsurf", "Ws"), ("opencode", "OpenCode", "OC"), ("claude-desktop", "Claude Desktop", "CD")
         };
         var columns = apps.Select(a => new UiTableColumn { Key = a.Id, Label = a.Name, Badge = a.Badge, Image = Icon(a.Id) }).ToList();

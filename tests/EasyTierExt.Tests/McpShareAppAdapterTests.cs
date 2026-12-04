@@ -39,17 +39,28 @@ public sealed class McpShareAppAdapterTests : IDisposable
         return d;
     }
 
-    private static readonly string[] JsonIds = ["claude", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop"];
-    public static TheoryData<string> AllIds => new("claude", "codex", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop");
+    private static readonly string[] JsonIds = ["claude", "antigravity", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop"];
+    public static TheoryData<string> AllIds => new("claude", "codex", "antigravity", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop");
     public static TheoryData<string> Json => new(JsonIds);
 
     [Fact]
     public void CreateAllOrderAndFlags()
     {
         var all = AppAdapters.CreateAll(_env);
-        Assert.Equal(["claude", "codex", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop"], all.Select(a => a.Id));
+        Assert.Equal(["claude", "codex", "antigravity", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop"], all.Select(a => a.Id));
         Assert.False(Get("claude-desktop").SupportsRemote);
         Assert.All(all.Where(a => a.Id != "claude-desktop"), a => Assert.True(a.SupportsRemote));
+    }
+
+    /// <summary>~/.gemini 目录由 Antigravity 创建：只有 Antigravity 时不算装了 Gemini CLI；Antigravity 远程服务写成 serverUrl。</summary>
+    [Fact]
+    public void AntigravityOnly_IsNotGeminiCli_AndUsesServerUrl()
+    {
+        Directory.CreateDirectory(Path.Combine(_env.Home, ".gemini", "antigravity"));
+        Assert.True(Get("antigravity").IsInstalled());
+        Assert.False(Get("gemini").IsInstalled());
+        Get("antigravity").Upsert("r", Http());
+        Assert.Contains("\"serverUrl\"", File.ReadAllText(Get("antigravity").ConfigPath));
     }
 
     [Theory, MemberData(nameof(AllIds))]

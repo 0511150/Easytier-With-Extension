@@ -10,6 +10,7 @@ public static class AppAdapters
     [
         new ClaudeCodeAdapter(env),
         new CodexAdapter(env),
+        new AntigravityAdapter(env),
         new GeminiAdapter(env),
         new CursorAdapter(env),
         new VsCodeAdapter(env),
@@ -43,6 +44,9 @@ internal sealed class ClaudeCodeAdapter(AppEnvironment env)
 internal sealed class GeminiAdapter(AppEnvironment env)
     : JsonAppAdapter("gemini", "Gemini CLI", Path.Combine(env.Home, ".gemini", "settings.json"), "mcpServers")
 {
+    /// <summary>~/.gemini 目录也由 Antigravity 创建：只认 settings.json 或 PATH 里的 gemini。</summary>
+    public override bool IsInstalled() => File.Exists(ConfigPath) || McpShare.Mcp.ProcessLauncher.Resolve("gemini") is not null;
+
     protected override McpDefinition? Parse(JsonObject o) =>
         ParseStdio(o) ?? ParseRemote(o, "httpUrl", McpTransport.Http) ?? ParseRemote(o, "url", McpTransport.Sse);
 
@@ -50,6 +54,21 @@ internal sealed class GeminiAdapter(AppEnvironment env)
     {
         var o = new JsonObject();
         if (d.IsRemote) PutRemote(o, d, d.Transport == McpTransport.Sse ? "url" : "httpUrl"); else PutStdio(o, d, true);
+        return o;
+    }
+}
+
+/// <summary>Google Antigravity：~/.gemini/antigravity/mcp_config.json，远程服务用 serverUrl。</summary>
+internal sealed class AntigravityAdapter(AppEnvironment env)
+    : JsonAppAdapter("antigravity", "Antigravity", Path.Combine(env.Home, ".gemini", "antigravity", "mcp_config.json"), "mcpServers")
+{
+    protected override McpDefinition? Parse(JsonObject o) =>
+        ParseStdio(o) ?? ParseRemote(o, "serverUrl", McpTransport.Http) ?? ParseRemote(o, "url", McpTransport.Http) ?? ParseRemote(o, "httpUrl", McpTransport.Http);
+
+    protected override JsonObject Build(McpDefinition d)
+    {
+        var o = new JsonObject();
+        if (d.IsRemote) PutRemote(o, d, "serverUrl"); else PutStdio(o, d, false);
         return o;
     }
 }

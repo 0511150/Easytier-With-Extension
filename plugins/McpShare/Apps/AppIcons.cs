@@ -5,7 +5,8 @@ namespace McpShare.Apps;
 
 /// <summary>
 /// 各 AI 应用的图标（Assets/Apps/&lt;应用 id&gt;.png，64px 透明背景，嵌入程序集）。
-/// 来源：Claude Code、Claude、Codex、Gemini CLI、Cursor、Windsurf、OpenCode 取自 lobe-icons（MIT），单色图标加深色圆角底；VS Code 取自 vscode-icons（MIT）。
+/// 来源：lobe-icons（MIT）的 Claude 菊花（Claude Code 另加终端小角标）、OpenAI 标志（Codex）、Antigravity、Gemini CLI、Cursor、Windsurf、OpenCode，
+/// 单色图标加深色圆角底；VS Code 取自 vscode-icons（MIT）。
 /// </summary>
 internal static class AppIcons
 {

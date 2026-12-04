@@ -9,7 +9,7 @@
 列表右侧每个 AI 应用一列复选框（列头为应用图标与已写入的数量，悬停显示应用名）：勾选即写入该应用的配置，取消即删除（只改这一项；第一次改某个文件前备份为 `<文件>.etbak`）。默认显示已安装或已有 MCP 的应用，可在“设置”里选择显示哪些应用。每行最右侧的“⋯”菜单里是刷新工具、登录、编辑、删除、挂载等操作。
 
 - **本机**：
-  - 自动读取 Claude Code、Codex、Gemini CLI、Cursor、VS Code、Windsurf、OpenCode、Claude Desktop 的 MCP 配置，按名称合并成一行；配置文件被修改后自动刷新。
+  - 自动读取 Claude Code、Codex、Antigravity、Gemini CLI、Cursor、VS Code、Windsurf、OpenCode、Claude Desktop 的 MCP 配置，按名称合并成一行；配置文件被修改后自动刷新。
   - 本机检测到的命令行工具（`cf`、`wrangler`、`gh`、`git`、`docker`、`kubectl`、`az`、`aws`、`gcloud`、`terraform`、`node`、`python`、`dotnet`、`ffmpeg`、Unity Hub 与 Unity 编辑器）也列在这里。
   - 不需要单独发布：与本机共享的设备可以直接使用这里列出的全部 MCP 与命令行工具。Codex 自己的 `node_repl` 不列出。
   - 每行显示该 MCP 的工具数量（启动时读取，悬停可看各工具名与说明）；读取中、连接失败也显示在行里。之后只在“⋯ → 刷新工具”或工具栏刷新时重新读取。

@@ -136,6 +136,7 @@ internal sealed partial class McpShareApp
     {
         ["claude"] = ("CC", "#D97757"),
         ["codex"] = ("Cx", "#10A37F"),
+        ["antigravity"] = ("Ag", "#3186FF"),
         ["gemini"] = ("Ge", "#4285F4"),
         ["cursor"] = ("Cu", "#6B7280"),
         ["vscode"] = ("VS", "#007ACC"),
