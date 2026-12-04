@@ -35,6 +35,14 @@ public interface IScreenSharePlatform
     /// <summary>系统声音采集；不支持时返回 null。</summary>
     ISystemAudioCapturer? CreateAudioCapturer(Action<byte[]> onOpusPacket);
 
+    /// <summary>
+    /// 按范围采集声音（共享窗口只录该程序、共享屏幕可不录某些程序）。平台不支持按程序采集时录全部声音（默认实现）。
+    /// </summary>
+    ISystemAudioCapturer? CreateAudioCapturer(AudioCaptureScope scope, Action<byte[]> onOpusPacket) => CreateAudioCapturer(onOpusPacket);
+
+    /// <summary>按程序采集声音的能力；不支持时为 null（共享窗口也录全部声音、没有“不录制的程序”）。</summary>
+    IAppAudioSupport? AppAudio => null;
+
     /// <summary>观看端声音播放；不支持时返回 <see cref="NullAudioPlayer"/>。</summary>
     IAudioPlayer CreateAudioPlayer();
 

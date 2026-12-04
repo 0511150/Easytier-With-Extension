@@ -47,6 +47,7 @@
    - 诊断日志（2.0.8 起）：插件数据目录下的 `screen-share.log`，记录观众接入、画面发往的地址、每 10 秒发送的帧数、采集 / 编码方式、观看端收到第一个视频包与开始出画面的时间等，黑屏时可据此排查。
 7. **音频与全局网络生效**
    - 默认开启 **共享声音**（Opus 编码同步传输）。
+   - Windows 10 2004 起（2.0.17 起）：共享**程序**时只录制该程序（含其子进程）的声音；共享**屏幕**时录制全部声音，可在“共享声音”下方把某些程序设为**不录制**（如 Oopz 等语音软件：对方在语音里说话时，不会再从共享声音里听到自己），共享中修改立即生效。旧系统与 Linux / macOS 仍录制全部声音。
    - 开启共享后自动生效到当前所有已连接的 EasyTier 虚拟网络，同网络内运行本插件的节点可在上方列表直接点击 **观看** 或 **远控**。
 
 ## 编解码要求（硬件优先：H.265 优先，H.264 备用，H.264 可软件回退）
@@ -70,7 +71,7 @@
 | 编码 | Media Foundation H.265 / H.264 硬件编码（H.264 可回退到软件编码） | ffmpeg H.265 / H.264 硬件编码（VAAPI / NVENC / QSV；H.264 可回退到 `libx264` / `libopenh264`） | ffmpeg `hevc_videotoolbox` / `h264_videotoolbox`（H.264 可回退到 `libx264` / `libopenh264`） |
 | 观看 | D3D11 硬件解码（H.264 可回退到软件解码），画面经共享纹理交给主程序显示（主程序 2.2 起；旧主程序为子窗口嵌入） | ffmpeg 硬件解码（H.264 可回退到软件解码）+ 共享内存画面 | ffmpeg 硬件解码（H.264 可回退到软件解码）+ 共享内存画面 |
 | 远端光标（共享端取光标，采集画面都不含光标） | `GetCursorInfo` | X11 XFIXES 扩展（需要 `libXfixes`）；Wayland 下取不到 | AppKit `NSCursor` |
-| 系统声音 | WASAPI 回环 | PulseAudio / PipeWire 监听源 | 需要安装 BlackHole 等虚拟声卡并把系统输出设为它 |
+| 系统声音 | WASAPI 回环；Windows 10 2004 起按程序采集（进程环回） | PulseAudio / PipeWire 监听源 | 需要安装 BlackHole 等虚拟声卡并把系统输出设为它 |
 | 被远控 | SendInput | XTest | CGEvent（需辅助功能权限） |
 
 - **Linux / macOS 依赖系统安装的 ffmpeg**（屏幕采集、编解码与声音都通过它完成）。设置页会列出缺少的组件（ffmpeg、显卡的 VA-API 驱动、render / video 用户组权限、X11 扩展库），点“一键安装”即可：Linux 按发行版用 apt / dnf / zypper / pacman 安装，只弹一次系统授权窗口（加入用户组需注销重新登录后生效）；macOS 用 Homebrew 安装（需要先装好 Homebrew）。NVIDIA 专有驱动和 Fedora 的完整版 ffmpeg（RPM Fusion）不能自动安装，会给出说明。也可以手动安装：

@@ -35,7 +35,10 @@ internal static partial class Program
     /// <summary>本次启动是否已记录过硬件解码检查（只记一次）。</summary>
     private static bool _hardwareDecodeLogged;
     /// <summary>共享中直接显示在页面“共享设置”里的项（帧率、共享声音、允许远控）。</summary>
-    private static readonly HashSet<string> LiveShareSettingKeys = ["fps", "share_audio", "allow_control"];
+    private static readonly HashSet<string> LiveShareSettingKeys = ["fps", "share_audio", AudioAppsHintKey, AudioAppsKey, "allow_control"];
+
+    private const string AudioAppsKey = "audio_apps";
+    private const string AudioAppsHintKey = "audio_apps_hint";
     private static List<HostNetworkStatus> _networks = [];
     private static List<ServicePeerInfo> _servicePeers = [];
     private static List<CapturableWindowInfo> _capturableWindows = [];
@@ -57,6 +60,19 @@ internal static partial class Program
 
     public static async Task Main(string[] args)
     {
+#if WINDOWS
+        // 诊断：ScreenShare.exe --app-audio-selftest [进程号]：激活该进程（缺省为本进程）的进程环回采集并列出声音会话
+        if (args.Length >= 1 && args[0] == "--app-audio-selftest")
+        {
+            int pid = args.Length >= 2 && int.TryParse(args[1], out int p) ? p : Environment.ProcessId;
+            using var source = new ScreenShare.Platform.Windows.ProcessLoopbackSource(pid, _ => { });
+            string? error = ScreenShare.Platform.Windows.AppAudioNative.Supported ? source.Start() : "系统早于 Windows 10 2004";
+            Console.WriteLine(error is null ? $"进程环回：可用（进程 {pid}）" : $"进程环回：失败：{error}");
+            foreach (var app in new ScreenShare.Platform.Windows.WindowsAppAudioSupport().ListAudioApps())
+                Console.WriteLine($"声音会话：{app.Name}（{app.DisplayName}）{(app.Playing ? " 正在播放" : string.Empty)}");
+            return;
+        }
+#endif
         var launch = PluginLaunchArgs.Parse(args, "screen-share");
         _store = new JsonFileStore(launch.DataDirectory);
         ShareLog.Init(launch.DataDirectory);
@@ -208,10 +224,80 @@ internal static partial class Program
         });
     }
 
+    /// <summary>共享屏幕、共享声音、平台能按程序采集时，列出“不录制的程序”。</summary>
+    private static bool ShowAudioApps =>
+        _platform.AppAudio is not null && Settings.CaptureSource == "fullscreen" && EffectiveShareAudio && _host?.HasUiFeature(UiFeatures.ItemList) == true;
+
+    /// <summary>正在使用声音的程序与已设为不录制的程序（不录制的排在前面）。</summary>
+    private static List<Dictionary<string, object?>> BuildAudioAppRows()
+    {
+        var excluded = Settings.ExcludedAudioApps.Select(AppAudioNames.Normalize).Where(n => n.Length > 0).ToHashSet(StringComparer.Ordinal);
+        var apps = _platform.AppAudio?.ListAudioApps() ?? [];
+        var rows = new List<Dictionary<string, object?>>();
+        foreach (var name in excluded.Order(StringComparer.Ordinal))
+        {
+            var app = apps.FirstOrDefault(a => a.Name == name);
+            rows.Add(new Dictionary<string, object?>
+            {
+                ["id"] = name,
+                ["title"] = app?.DisplayName ?? name,
+                ["subtitle"] = app is null ? "不录制 · 未运行" : app.Playing ? "不录制 · 正在播放" : "不录制",
+                ["dot"] = "error",
+                ["ra"] = "out"
+            });
+        }
+        foreach (var app in apps.Where(a => !excluded.Contains(a.Name)))
+        {
+            rows.Add(new Dictionary<string, object?>
+            {
+                ["id"] = app.Name,
+                ["title"] = app.DisplayName,
+                ["subtitle"] = app.Playing ? "正在播放" : null,
+                ["dot"] = app.Playing ? "success" : "muted",
+                ["ra"] = "in"
+            });
+        }
+        return rows;
+    }
+
+    private static string _lastAudioAppRows = string.Empty;
+    private static int _audioAppLoopStarted;
+
+    /// <summary>刷新“不录制的程序”列表（内容变了才推送）。</summary>
+    private static async Task PushAudioAppsAsync(bool force = false)
+    {
+        if (_ipc is null || _inViewerMode || !ShowAudioApps || !(_sharePanelOpen || _sharingEnabled || !ModernLayout)) return;
+        var rows = JsonSerializer.SerializeToElement(BuildAudioAppRows());
+        string json = rows.GetRawText();
+        if (!force && json == _lastAudioAppRows) return;
+        _lastAudioAppRows = json;
+        await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
+        {
+            MenuId = MainMenuId,
+            Values = new Dictionary<string, JsonElement> { [AudioAppsKey] = rows }
+        });
+    }
+
+    /// <summary>页面打开后每 3 秒刷新一次“不录制的程序”（程序开始 / 停止播放声音时更新）。</summary>
+    private static void StartAudioAppLoop()
+    {
+        if (_platform.AppAudio is null || Interlocked.Exchange(ref _audioAppLoopStarted, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+            while (await timer.WaitForNextTickAsync())
+            {
+                if (DateTime.UtcNow - _pageOpenedAt > TimeSpan.FromMinutes(10)) continue;
+                try { await PushAudioAppsAsync(); } catch { }
+            }
+        });
+    }
+
     private static async Task OnPageOpenedAsync()
     {
         _pageOpenedAt = DateTime.UtcNow;
         StartRemoteThumbnailLoop();
+        StartAudioAppLoop();
         // 每次从侧栏切到本页面都刷新：先列出最新的窗口 / 显示器与共享节点，再探测能力、重拍缩略图
         var thumbnails = RefreshThumbnailsAndPushUiAsync(forceRefresh: true);
         try
@@ -317,8 +403,20 @@ internal static partial class Program
                     SaveSettings();
                     // 共享中切换声音只启停采集，不重开共享（观众不断开）
                     _server?.UpdateAudio();
+                    if (_platform.AppAudio is not null) await RebuildMainSchemaAsync(); // 显示 / 隐藏“不录制的程序”
                     await PushMetaUpdateAsync();
                     break;
+                case AudioAppsKey when ev.Action is "exclude" or "include" && !string.IsNullOrWhiteSpace(ev.RowId):
+                {
+                    string name = AppAudioNames.Normalize(ev.RowId);
+                    Settings.ExcludedAudioApps.RemoveAll(n => AppAudioNames.Normalize(n) == name);
+                    if (ev.Action == "exclude") Settings.ExcludedAudioApps.Add(name);
+                    SaveSettings();
+                    // 共享中立即生效：换一个采集器，观众不断开
+                    _server?.UpdateAudio();
+                    await PushAudioAppsAsync(force: true);
+                    break;
+                }
                 case "allow_control":
                     if (!_caps.CanBeControlled) break;
                     Settings.AllowRemoteControl = ev.Value?.ValueKind == JsonValueKind.True;
@@ -1471,10 +1569,35 @@ internal static partial class Program
             Type = "switch",
             Column = "right",
             Label = "共享声音",
-            Subtitle = _caps.CanShareAudio ? null : _caps.AudioHint,
+            Subtitle = !_caps.CanShareAudio ? _caps.AudioHint
+                : _platform.AppAudio is not null && Settings.CaptureSource == "window" ? "只录制所选窗口所属程序的声音" : null,
             Disabled = !_caps.CanShareAudio,
             Value = JsonSerializer.SerializeToElement(EffectiveShareAudio)
         });
+        if (ShowAudioApps)
+        {
+            // 共享屏幕：可以不录制某些程序（如语音软件，否则对方会从共享声音里听到自己说话）
+            rightItems.Add(new UiItem
+            {
+                Key = AudioAppsHintKey,
+                Type = "text",
+                Column = "right",
+                Value = JsonSerializer.SerializeToElement("不录制声音的程序（如语音软件，避免对方听到自己说话）：")
+            });
+            rightItems.Add(new UiItem
+            {
+                Key = AudioAppsKey,
+                Type = "item_list",
+                Column = "right",
+                Placeholder = "没有正在使用声音的程序",
+                Value = JsonSerializer.SerializeToElement(BuildAudioAppRows()),
+                RowActions =
+                [
+                    new UiRowAction { Id = "exclude", Label = "不录制", WhenKey = "ra", WhenEquals = JsonSerializer.SerializeToElement("in") },
+                    new UiRowAction { Id = "include", Label = "恢复录制", WhenKey = "ra", WhenEquals = JsonSerializer.SerializeToElement("out") }
+                ]
+            });
+        }
 
         rightItems.Add(new UiItem
         {

@@ -42,6 +42,29 @@ public sealed class WindowsScreenSharePlatform : IScreenSharePlatform
 
     public ISystemAudioCapturer? CreateAudioCapturer(Action<byte[]> onOpusPacket) => new WasapiLoopbackOpusCapturer(onOpusPacket);
 
+    /// <summary>
+    /// 共享窗口：只录该窗口所属程序（含子进程）的声音；共享屏幕且有不录制的程序：其余程序各采集一路再混音；否则录全部声音。
+    /// 系统早于 Windows 10 2004 时都录全部声音。
+    /// </summary>
+    public ISystemAudioCapturer? CreateAudioCapturer(AudioCaptureScope scope, Action<byte[]> onOpusPacket)
+    {
+        if (AppAudioNative.Supported)
+        {
+            if (scope.WindowId != 0)
+            {
+                _ = AppAudioNative.GetWindowThreadProcessId(new IntPtr(scope.WindowId), out uint pid);
+                if (pid != 0 && pid != (uint)Environment.ProcessId) return new ProcessLoopbackOpusCapturer((int)pid, onOpusPacket);
+            }
+            else if (scope.ExcludedApps.Any(n => AppAudioNames.Normalize(n).Length > 0))
+            {
+                return new ExcludingAppAudioCapturer(scope.ExcludedApps, onOpusPacket);
+            }
+        }
+        return new WasapiLoopbackOpusCapturer(onOpusPacket);
+    }
+
+    public IAppAudioSupport? AppAudio { get; } = AppAudioNative.Supported ? new WindowsAppAudioSupport() : null;
+
     public IAudioPlayer CreateAudioPlayer() => new WasapiOpusPlayer();
 
     public IVideoViewer? CreateViewer(ViewerHostInfo host, IViewportChannel channel)

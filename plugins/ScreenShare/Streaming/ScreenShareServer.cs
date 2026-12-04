@@ -156,6 +156,16 @@ public sealed class ShareSettings
     [JsonPropertyName("share_audio")]
     public bool ShareAudio { get; set; } = true;
 
+    /// <summary>共享屏幕时不录制声音的程序（进程名，不含 .exe，小写），如语音软件。共享窗口时只录该窗口的程序，不看这个列表。</summary>
+    [JsonPropertyName("excluded_audio_apps")]
+    public List<string> ExcludedAudioApps { get; set; } = [];
+
+    /// <summary>当前设置对应的声音采集范围。</summary>
+    public AudioCaptureScope ToAudioScope() =>
+        string.Equals(CaptureSource, "window", StringComparison.OrdinalIgnoreCase)
+            ? new AudioCaptureScope(TargetWindowId, [])
+            : new AudioCaptureScope(0, [.. ExcludedAudioApps]);
+
     /// <summary>允许远控：默认关闭且不保存（旧设置文件里的值被忽略），每次启动插件、每次停止共享后都回到关闭。</summary>
     [JsonIgnore]
     public bool AllowRemoteControl { get; set; } = false;
@@ -453,37 +463,49 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     }
 
     private readonly object _audioLock = new();
+    private string? _audioScopeKey;
 
     /// <summary>
-    /// 按 <see cref="ShareSettings.ShareAudio"/> 启停系统声音采集（共享中切换“声音”时调用，不重开共享、观众不断开）。
+    /// 按 <see cref="ShareSettings.ShareAudio"/> 启停声音采集（共享中切换“声音”时调用，不重开共享、观众不断开）；
+    /// 采集范围（所选窗口、不录制的程序，见 <see cref="ShareSettings.ToAudioScope"/>）变了时换一个采集器。
     /// 关闭后观众只是收不到音频包；重新打开时音频序号继续递增。
     /// </summary>
     public void UpdateAudio()
     {
-        ISystemAudioCapturer? stale = null;
+        var stale = new List<ISystemAudioCapturer>();
         lock (_audioLock)
         {
             bool want = _settings.ShareAudio && IsRunning;
+            var scope = _settings.ToAudioScope();
+            if (want && _audioCapturer is not null && scope.Key != _audioScopeKey)
+            {
+                if (_audioCapturer is not null) stale.Add(_audioCapturer);
+                _audioCapturer = null;
+            }
             if (want && _audioCapturer is null)
             {
                 try
                 {
-                    _audioCapturer = _platform.CreateAudioCapturer(OnOpusAudioPacket);
+                    _audioScopeKey = scope.Key;
+                    _audioCapturer = _platform.CreateAudioCapturer(scope, OnOpusAudioPacket);
                     _audioCapturer?.Start();
                 }
                 catch
                 {
-                    stale = _audioCapturer;
+                    if (_audioCapturer is not null) stale.Add(_audioCapturer);
                     _audioCapturer = null;
                 }
             }
             else if (!want && _audioCapturer is not null)
             {
-                stale = _audioCapturer;
+                if (_audioCapturer is not null) stale.Add(_audioCapturer);
                 _audioCapturer = null;
             }
         }
-        try { stale?.Dispose(); } catch { }
+        foreach (var old in stale)
+        {
+            try { old.Dispose(); } catch { }
+        }
     }
 
     public async Task UpdateControlPolicyAsync()
