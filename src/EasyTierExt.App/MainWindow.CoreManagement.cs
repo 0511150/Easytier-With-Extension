@@ -1,3 +1,4 @@
+using EasyTierExt.HostCore.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -140,7 +141,8 @@ public sealed partial class MainWindow
                 }
                 catch (Exception ex)
                 {
-                    if (force) ShowNotification($"读取 EasyTier 版本列表失败：{ex.Message}", UiNotifySeverities.Error);
+                    if (force) await ShowErrorAsync("读取 EasyTier 版本列表失败", ex);
+                    else ClientLog.Write($"读取 EasyTier 版本列表失败：{ex}");
                 }
                 finally
                 {
@@ -189,7 +191,7 @@ public sealed partial class MainWindow
             }
             catch (Exception ex)
             {
-                ShowNotification($"安装 EasyTier 核心失败：{ex.Message}", UiNotifySeverities.Error);
+                await ShowErrorAsync("安装 EasyTier 核心失败", ex);
             }
             finally
             {

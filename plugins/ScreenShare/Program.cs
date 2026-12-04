@@ -126,7 +126,15 @@ internal static partial class Program
         // 在发现服务中登记（所有已连接的虚拟网络）
         await _host.RegisterDiscoveryAsync(ScreenShareServer.ControlPort, BuildMetaElement());
 
-        _servicePeers = await _host.GetServicePeersAsync();
+        // 读取对端失败不能让插件退出：先显示空列表，之后的发现通知会刷新
+        try
+        {
+            _servicePeers = await _host.GetServicePeersAsync();
+        }
+        catch (Exception ex)
+        {
+            ShareLog.Write($"读取对端列表失败：{ex.Message}");
+        }
         await RefreshPeersTableAsync();
 
         // 缩略图在后台拍摄，启动不必等待
@@ -550,6 +558,8 @@ internal static partial class Program
         _viewerTargetName = string.IsNullOrWhiteSpace(target.Hostname) ? target.Ipv4 : target.Hostname;
         await _host!.SetSchemaAsync(MainMenuId, BuildViewerSchema());
 
+        _viewerTarget = target;
+        _viewerDecodable = decodable;
         var localIp = _networks.FirstOrDefault(n => n.NetworkId == target.NetworkId)?.Ipv4;
         try
         {
@@ -771,11 +781,64 @@ internal static partial class Program
     }
 
     /// <summary>对方关闭连接或解码失败：回到列表页，顶部说明原因。</summary>
+    /// <summary>正在观看的共享端与本机能解码的格式（断线重连用）。</summary>
+    private static ServicePeerInfo? _viewerTarget;
+    private static IReadOnlyList<VideoCodec>? _viewerDecodable;
+
+    /// <summary>连接意外中断后自动重连的等待时间（共约 15 秒）；对方明确停止共享或拒绝时不重连。</summary>
+    internal static readonly int[] ReconnectDelaysMs = [1000, 2000, 3000, 4000, 5000];
+
     private static async Task OnClientDisconnectedAsync(string reason)
     {
         if (!_inViewerMode) return;
+        // 弱网下连接可能被重置（不是对方停止共享）：留在观看页自动重连，画面停在最后一帧
+        if (reason == ScreenShareProtocol.RemoteClosedMessage && _viewerTarget is { } target && _viewerDecodable is { } decodable &&
+            await TryReconnectAsync(target, decodable))
+        {
+            return;
+        }
+        if (!_inViewerMode) return;
         SetViewerNotice(reason, $"{DateTime.Now:HH:mm} {reason}");
         await ExitViewerModeAsync();
+    }
+
+    /// <summary>按 <see cref="ReconnectDelaysMs"/> 重连；连上或用户已离开时返回 true。</summary>
+    private static async Task<bool> TryReconnectAsync(ServicePeerInfo target, IReadOnlyList<VideoCodec> decodable)
+    {
+        ShareLog.Write($"观看连接中断，自动重连 {target.Ipv4}");
+        _notices?.Show("连接中断，正在重连…", UiNotifySeverities.Warning);
+        for (int i = 0; i < ReconnectDelaysMs.Length; i++)
+        {
+            await Task.Delay(ReconnectDelaysMs[i]);
+            if (!_inViewerMode || _client is null) return true;
+            var localIp = _networks.FirstOrDefault(n => n.NetworkId == target.NetworkId)?.Ipv4;
+            try
+            {
+                _client.StartMuted = _client.IsMuted || Settings.ViewerMuted;
+                _client.PreferredBitrateMbps = Settings.ViewerBitrateMbps;
+                await _client.ConnectAsync(
+                    target.Ipv4,
+                    target.Port > 0 ? target.Port : ScreenShareServer.ControlPort,
+                    localIp,
+                    $"{target.Hostname} ({target.Ipv4})",
+                    autoRequestControl: false,
+                    decodable);
+                ShareLog.Write($"第 {i + 1} 次重连成功");
+                _notices?.Show("已重新连接", UiNotifySeverities.Success);
+                return true;
+            }
+            catch (ScreenShareConnectException ex) when (ex.Message != ScreenShareProtocol.ConnectFailedMessage)
+            {
+                // 对方拒绝（版本过旧、人数已满等）：不再重试
+                ShareLog.Write($"重连被拒绝：{ex.Message}");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                ShareLog.Write($"第 {i + 1} 次重连失败：{ex.Message}");
+            }
+        }
+        return false;
     }
 
     /// <summary>

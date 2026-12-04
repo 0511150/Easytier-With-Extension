@@ -1,3 +1,4 @@
+using EasyTierExt.HostCore.Diagnostics;
 using Avalonia.Controls;
 using Avalonia.Threading;
 using EasyTierExt.Contracts.Ipc;
@@ -123,8 +124,8 @@ public sealed partial class MainWindow
         }
         else
         {
-            ShowNotification($"{failures.Count} 个插件更新失败", UiNotifySeverities.Error);
-            await ShowMessageAsync("部分插件更新失败", string.Join("\n", failures));
+            // 完整原因已写入日志（MarketInstallAsync），通知只说数量
+            ShowNotification($"{failures.Count} 个插件更新失败，详见日志", UiNotifySeverities.Error);
         }
     }
 
@@ -212,8 +213,10 @@ public sealed partial class MainWindow
             if (manifest is not null) RebuildPluginMenus();
             MarketRerenderIfActive();
             RefreshMarketUpdateAllButton();
-            if (showErrorDialog) await ShowMessageAsync(isUpdate ? "更新失败" : "安装失败", ex.Message);
-            return ex.Message;
+            var failTitle = $"{(isUpdate ? "更新" : "安装")} {entry.Name} 失败";
+            if (showErrorDialog) await ShowErrorAsync(failTitle, ex);
+            else ClientLog.Write($"{failTitle}：{ex}");
+            return ClientLog.Brief(ex);
         }
     }
 

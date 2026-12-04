@@ -585,7 +585,7 @@ public sealed partial class MainWindow
                         try { toggle.IsChecked = false; } finally { suppressToggle = false; }
                     }
                     RebuildPluginMenus();
-                    await ShowMessageAsync(on ? "启用插件失败" : "停用插件失败", ex.Message);
+                    await ShowErrorAsync(on ? "启用插件失败" : "停用插件失败", ex);
                     return;
                 }
                 RebuildPluginMenus();
@@ -609,7 +609,7 @@ public sealed partial class MainWindow
                 {
                     // 没卸载掉：原来在运行的插件恢复运行
                     if (inst.Enabled) { try { await _pluginManager.StartPluginAsync(pluginId); } catch { } }
-                    await ShowMessageAsync("卸载失败", ex.Message);
+                    await ShowErrorAsync("卸载失败", ex);
                 }
                 _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
                 RebuildPluginMenus();
@@ -684,7 +684,7 @@ public sealed partial class MainWindow
         }
         catch (Exception ex)
         {
-            await ShowMessageAsync("导入失败", $"无法打开文件选择框: {ex.Message}");
+            await ShowErrorAsync("无法打开文件选择框", ex);
             return;
         }
         if (string.IsNullOrWhiteSpace(zipPath)) return;
@@ -721,7 +721,7 @@ public sealed partial class MainWindow
                 RebuildPluginMenus();
                 MarketRerenderIfActive();
             }
-            await ShowMessageAsync("导入失败", ex.Message);
+            await ShowErrorAsync("导入失败", ex);
         }
     }
 

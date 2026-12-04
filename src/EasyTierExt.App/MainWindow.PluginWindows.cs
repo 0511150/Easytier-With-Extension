@@ -1,3 +1,4 @@
+using EasyTierExt.Contracts.Ipc;
 using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Threading;
@@ -108,14 +109,19 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>侧栏点击已分离的页面：切到它的窗口。返回是否已处理。</summary>
-    private bool TryActivateDetached(string route)
+    /// <summary>已分离页面的提示（侧栏点击时，主窗口顶栏通知）。</summary>
+    internal const string DetachedPageNotice = "此插件当前已在新窗口打开";
+
+    /// <summary>
+    /// 侧栏点击已分离的页面：不抢到前台打开它的窗口，只在主窗口顶栏提示，主窗口页面不变（要收回可右键“收回到主窗口”）。返回是否已处理。
+    /// </summary>
+    private bool TryHandleDetached(string route)
     {
-        if (!_pluginWindows.TryGetValue(route, out var window))
+        if (!_pluginWindows.ContainsKey(route))
         {
             return false;
         }
-        ActivatePluginWindow(window);
+        ShowNotification(DetachedPageNotice, UiNotifySeverities.Info);
         return true;
     }
 

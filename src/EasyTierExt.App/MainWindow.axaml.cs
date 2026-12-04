@@ -1,3 +1,4 @@
+using EasyTierExt.HostCore.Diagnostics;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
@@ -93,6 +94,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
         var appDataDir = options.DataRootDirectory ?? ClientConfigStore.GetDefaultAppDataRoot();
         _dataRootDir = appDataDir;
+        ClientLog.Init(appDataDir);
         _configStore = new ClientConfigStore(appDataDir, _baseDir);
         _updateFailureFile = Path.Combine(appDataDir, "config", ClientUpdateService.UpdateFailureFileName);
         _firewall = new WindowsFirewall(appDataDir);
@@ -320,7 +322,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
         if (ClientUpdateService.TakeUpdateFailure(_updateFailureFile) is { } updateFailure)
         {
-            await ShowMessageAsync("上次更新没有完成", updateFailure);
+            await ShowMessageAsync("上次更新没有完成", updateFailure, UiNotifySeverities.Warning);
         }
 
         if (pipeError is not null)
@@ -331,12 +333,12 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
         if (autoStartErrors.Count > 0)
         {
-            await ShowMessageAsync("自动启动失败", string.Join("\n\n", autoStartErrors));
+            await ShowMessageAsync(autoStartErrors.Count > 1 ? $"{autoStartErrors.Count} 项自动启动失败" : "自动启动失败", string.Join("\n\n", autoStartErrors));
         }
 
         if (adoptNotes.Count > 0)
         {
-            await ShowMessageAsync("接管运行中的核心", string.Join("\n\n", adoptNotes));
+            await ShowMessageAsync("接管运行中的核心", string.Join("\n\n", adoptNotes), UiNotifySeverities.Info);
         }
     }
 
@@ -367,7 +369,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             _config.RunOnStartup = AutoStartService.IsEnabled();
             if (showErrorDialog)
             {
-                await ShowMessageAsync("开机自启动设置失败", ex.Message);
+                await ShowErrorAsync("开机自启动设置失败", ex);
             }
         }
         finally

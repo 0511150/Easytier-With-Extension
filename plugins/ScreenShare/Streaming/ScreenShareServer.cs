@@ -581,6 +581,9 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         }
         _listeners.Clear();
 
+        // 先告诉观众“已停止共享”（最多等 300ms），观看端据此直接退出，而不是当作网络中断去重连
+        var bye = new ControlMsg { Type = ScreenShareProtocol.Types.Error, Message = ScreenShareProtocol.SharerStoppedMessage };
+        try { Task.WaitAll([.. _viewers.Values.Where(v => v.Welcomed).Select(v => v.SendAsync(bye))], 300); } catch { }
         foreach (var v in _viewers.Values)
         {
             v.Dispose();
@@ -665,6 +668,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                     continue;
                 }
                 EnableKeepAlive(tcp.Client);
+                // 关掉 Nagle：光标、码率等小消息立即发出
+                tcp.NoDelay = true;
                 _ = Task.Run(async () =>
                 {
                     int pendingReleased = 0;
