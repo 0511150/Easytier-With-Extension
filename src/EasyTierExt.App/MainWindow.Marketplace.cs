@@ -918,8 +918,7 @@ public sealed partial class MainWindow
                     ToolTip.SetTip(refBtn, "刷新中...");
                     try
                     {
-                        var url = MarketplaceService.ApplyGithubMirror(src.Url, _config.GithubMirrorPrefix);
-                        var idx = await _marketplace.FetchRegistryAsync(url);
+                        var idx = await _marketplace.FetchRegistryAsync(src.Url, _config.GithubMirrorPrefix);
                         src.CachedPluginCount = idx.Plugins.Count;
                         _configStore.Save(_config);
                         RebuildThirdPartyCards();
@@ -980,8 +979,7 @@ public sealed partial class MainWindow
             string? validationError = null;
             try
             {
-                var fetchUrl = MarketplaceService.ApplyGithubMirror(url, _config.GithubMirrorPrefix);
-                var idx = await _marketplace.FetchRegistryAsync(fetchUrl);
+                var idx = await _marketplace.FetchRegistryAsync(url, _config.GithubMirrorPrefix);
                 count = idx.Plugins.Count;
             }
             catch (Exception ex)
