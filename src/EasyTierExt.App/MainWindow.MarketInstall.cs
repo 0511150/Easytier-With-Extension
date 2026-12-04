@@ -132,9 +132,14 @@ public sealed partial class MainWindow
     /// 安装或更新一个插件（与页面无关：切到其他页面时继续）。成功返回 null，失败返回原因
     /// （<paramref name="showErrorDialog"/> 为 true 时同时弹出提示）。同一插件已有任务时直接返回。
     /// </summary>
-    private async Task<string?> MarketInstallAsync(SourcedRegistryPlugin item, bool showErrorDialog)
+    private async Task<string?> MarketInstallAsync(SourcedRegistryPlugin item, bool showErrorDialog, RegistryPluginEntry? pinnedVersion = null)
     {
         var entry = item.Entry;
+        if (pinnedVersion is not null)
+        {
+            // 指定版本（版本历史）：只装这个版本，SHA256 不符时不换用插件源里的新条目
+            item = new SourcedRegistryPlugin { Entry = pinnedVersion, SourceId = item.SourceId, SourceName = item.SourceName, SourceUrl = item.SourceUrl, IsOfficial = item.IsOfficial };
+        }
         if (_marketJobs.ContainsKey(entry.Id)) return null;
         var inst = _pluginManager.GetInstalledPlugins().FirstOrDefault(i => string.Equals(i.Manifest.Id, entry.Id, StringComparison.OrdinalIgnoreCase));
         bool isUpdate = inst is not null;
@@ -168,8 +173,11 @@ public sealed partial class MainWindow
             }
             var (installedManifest, refreshedEntry) = MarketInstallOverride is { } install
                 ? await install(item, progress)
-                : await _marketplace.InstallFromRegistryWithRefreshAsync(entry, item.SourceUrl, _config.GithubMirrorPrefix, progress,
-                    beforeReplace: StopBeforeReplaceAsync);
+                : pinnedVersion is not null
+                    ? (await _marketplace.InstallFromRegistryAsync(pinnedVersion, item.SourceUrl, _config.GithubMirrorPrefix, progress,
+                        beforeReplace: StopBeforeReplaceAsync), (RegistryPluginEntry?)null)
+                    : await _marketplace.InstallFromRegistryWithRefreshAsync(entry, item.SourceUrl, _config.GithubMirrorPrefix, progress,
+                        beforeReplace: StopBeforeReplaceAsync);
             manifest = installedManifest;
             // 新安装的插件启用并启动；更新保持原来的启用状态，用户停用过的插件更新后不会自己运行
             bool enable = inst is null || inst.Enabled;
@@ -180,7 +188,12 @@ public sealed partial class MainWindow
             _marketJobs.Remove(entry.Id);
             RebuildPluginMenus();
             MarketRerenderIfActive();
-            if (!_marketUpdatingAll) ShowNotification($"{(isUpdate ? "已更新" : "已安装")} {manifest.Name}", UiNotifySeverities.Success);
+            if (!_marketUpdatingAll)
+            {
+                ShowNotification(pinnedVersion is not null
+                    ? $"已安装 {manifest.Name} v{manifest.Version}"
+                    : $"{(isUpdate ? "已更新" : "已安装")} {manifest.Name}", UiNotifySeverities.Success);
+            }
             if (refreshedEntry is not null)
             {
                 // 缓存的插件源列表已过期：后台重新读取，之后其他插件的安装 / 更新按最新的包校验

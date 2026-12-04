@@ -493,6 +493,8 @@ public sealed partial class MainWindow
         {
             metaBlock.Inlines.Add(new Run($"v{shownVersion}"));
         }
+        // 插件源带历史版本时版本号可点：列出各版本，可安装任一版本（MainWindow.MarketVersions.cs）
+        if (!isLocalOnly) MarketAttachVersionHistory(metaBlock, item, inst);
         // 正在安装 / 更新（包括切到别的页面再回来）：按钮显示进度，描述下方显示进度条
         bool installing = !isLocalOnly && _marketJobs.ContainsKey(entry.Id);
         var progressBar = new ProgressBar

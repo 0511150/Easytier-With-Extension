@@ -172,7 +172,7 @@ public sealed partial class DeclarativePluginRenderer
         {
             foreach (var section in next.Where(s => !Overlays.ContainsKey(s.Id)))
             {
-                var card = CreateSectionCard(pluginId, menuId, section, cachedValues, out _);
+                var card = CreateOverlaySectionCard(pluginId, menuId, section, cachedValues);
                 var popup = CreateOverlay(pluginId, menuId, section, card, OverlayHost, _renderedPageContent);
                 OverlayHost.Children.Add(popup);
                 Overlays[section.Id] = popup;
@@ -261,19 +261,39 @@ public sealed partial class DeclarativePluginRenderer
         card.BoxShadow = new BoxShadows(new BoxShadow { OffsetY = 10, Blur = 32, Color = Color.FromArgb(150, 0, 0, 0) });
     }
 
+    /// <summary>左右分栏的浮层（如选源 + 设置）。</summary>
+    private static bool IsSplitOverlay(UiSection section) =>
+        section.Overlay is not null && string.Equals(section.Layout, "split", StringComparison.OrdinalIgnoreCase) && section.Items.All(i => i.Type != "viewport");
+
+    /// <summary>
+    /// 浮层卡片。左右分栏的浮层按“填充”布局：卡片不超过最大高度，左栏最后一个控件（如选源缩略图）在栏内滚动，
+    /// 右栏（设置）不随之滚动；内容不高时卡片按内容收缩。其他浮层整体滚动。
+    /// </summary>
+    private Border CreateOverlaySectionCard(string pluginId, string menuId, UiSection section, Dictionary<string, JsonElement>? cachedValues) =>
+        IsSplitOverlay(section)
+            ? CreateFillSectionCard(pluginId, menuId, section, cachedValues)
+            : CreateSectionCard(pluginId, menuId, section, cachedValues, out _);
+
     private Popup CreateOverlay(string pluginId, string menuId, UiSection section, Border card, Control root, Control pageContent)
     {
         // 卡片换成浮层样式：更明显的边框、圆角与投影，内容过高时滚动
         StyleOverlayCard(card);
-        var content = card.Child;
-        card.Child = null; // 先从卡片上取下，再放进滚动区
-        var scroller = new ScrollViewer
+        if (IsSplitOverlay(section) && card.Child is Grid fillGrid)
         {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = content
-        };
-        card.Child = scroller;
+            // 分栏浮层：两栏各自滚动（见 CreateOverlaySectionCard），卡片整体不滚动
+            foreach (var split in fillGrid.Children.OfType<ResponsiveSplit>()) split.ShrinkToContent = true;
+        }
+        else
+        {
+            var content = card.Child;
+            card.Child = null; // 先从卡片上取下，再放进滚动区
+            card.Child = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = content
+            };
+        }
         card.Focusable = true;
 
         bool anchored = !string.IsNullOrEmpty(section.Overlay) && _anchors.TryGetValue(section.Overlay, out _);

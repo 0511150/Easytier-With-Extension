@@ -410,6 +410,62 @@ public sealed class MarketplaceUiTests : IDisposable
     }
 
     [AvaloniaFact]
+    public async Task VersionHistory_ClickVersion_InstallsChosenVersion()
+    {
+        var entry = Versioned(CrossPlatformEntry("test.alpha", "Alpha 插件", "网络工具"), "2.0.0");
+        entry.PublishedAt = "2026-12-04T00:00:00Z";
+        entry.History =
+        [
+            new RegistryPluginVersion { Version = "1.5.0", PublishedAt = "2026-11-20T00:00:00Z", Packages = PluginPlatforms.Official.ToDictionary(r => r, r => new RegistryPackage { DownloadUrl = $"a-1.5.0-{r}.zip" }) },
+            new RegistryPluginVersion { Version = "1.0.0", PublishedAt = "2026-11-01T00:00:00Z", Packages = PluginPlatforms.Official.ToDictionary(r => r, r => new RegistryPackage { DownloadUrl = $"a-1.0.0-{r}.zip" }) },
+            new RegistryPluginVersion { Version = "0.9.0", PublishedAt = "2026-10-01T00:00:00Z", Packages = new() { [PluginPlatforms.LinuxArm64 == CurrentRid ? PluginPlatforms.OsxX64 : PluginPlatforms.LinuxArm64] = new RegistryPackage { DownloadUrl = "a-0.9.0.zip" } } },
+            new RegistryPluginVersion { Version = "0.8.0", MinHostVersion = "99.0.0", Packages = PluginPlatforms.Official.ToDictionary(r => r, r => new RegistryPackage { DownloadUrl = $"a-0.8.0-{r}.zip" }) }
+        ];
+        PrepareEnvironment([entry], installed: [Manifest("test.alpha", "Alpha 插件", [CurrentRid])]);
+        var release = new Dictionary<string, TaskCompletionSource> { ["test.alpha"] = new() };
+        var installedVersions = new List<string>();
+        var fake = FakeInstall(release);
+        var window = CreateWindow();
+        window.MarketInstallOverride = (item, progress) => { installedVersions.Add(item.Entry.Version); return fake(item, progress); };
+        window.Show();
+        try
+        {
+            await OpenMarketplaceAsync(window);
+            var version = window.ContentHost.GetLogicalDescendants().OfType<TextBlock>().Single(t => Equals(t.Tag, MainWindow.MarketVersionTag));
+            Assert.Equal("历史版本", ToolTip.GetTip(version));
+            window.MarketShowVersions(window.MarketItemsForTest.Single(i => i.Entry.Id == "test.alpha"), window.InstalledForTest("test.alpha"), version);
+            Dispatcher.UIThread.RunJobs();
+            var popup = Assert.IsType<Avalonia.Controls.Primitives.Popup>(window.PluginVersionsPopup);
+            var rows = popup.Child!.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Equal(["v2.0.0", "v1.5.0", "v1.0.0", "v0.9.0", "v0.8.0"], rows.Where(t => t is not null && t.StartsWith("v")).ToList());
+            Assert.Contains("已安装", rows);
+            var buttons = popup.Child!.GetLogicalDescendants().OfType<Button>().Where(b => Equals(b.Tag, MainWindow.PluginVersionInstallTag)).ToList();
+            // 已安装的 1.0.0 没有按钮；0.9.0 没有本平台包、0.8.0 需要更新的主程序：不可点
+            Assert.Equal(["更新", "更新", "安装", "安装"], buttons.Select(b => b.Content as string).ToList());
+            Assert.Equal([true, true, false, false], buttons.Select(b => b.IsEnabled).ToList());
+            if (AvaloniaTestApp.ShotDirectory is { } shots)
+            {
+                Directory.CreateDirectory(shots);
+                for (int i = 0; i < 6; i++) { Dispatcher.UIThread.RunJobs(); Avalonia.Headless.AvaloniaHeadlessPlatform.ForceRenderTimerTick(); }
+                window.CaptureRenderedFrame()?.Save(Path.Combine(shots, "market-plugin-versions.png"));
+            }
+
+            // 选 1.5.0：浮层关闭，按该版本安装；之后卡片显示 v1.5.0 -> v2.0.0
+            buttons[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            Assert.Null(window.PluginVersionsPopup);
+            release["test.alpha"].SetResult();
+            await WaitUntilAsync(() => installedVersions.Count == 1 && window.MarketJobs.Count == 0, "安装指定版本");
+            Assert.Equal(["1.5.0"], installedVersions);
+            await WaitUntilAsync(() => Buttons(window.ContentHost).Any(b => b.Content as string == "更新 v2.0.0"), "卡片刷新");
+        }
+        finally
+        {
+            await window.ShutdownAndExitAsync();
+        }
+    }
+
+    [AvaloniaFact]
     public async Task UpdateAll_UpdatesEveryPluginWithNewVersion()
     {
         PrepareEnvironment(

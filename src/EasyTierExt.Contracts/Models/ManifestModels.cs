@@ -167,6 +167,47 @@ public sealed class RegistryPluginEntry
     public Dictionary<string, RegistryPackage>? Packages { get; set; }
 
     /// <summary>
+    /// 插件源 2.2.2 起：之前发布过的版本（新的在前，不含 <see cref="Version"/>），插件中心点版本号可安装其中任一版本。旧插件源没有该字段。
+    /// </summary>
+    [JsonPropertyName("history")]
+    public List<RegistryPluginVersion>? History { get; set; }
+
+    /// <summary>本条目换成历史版本 <paramref name="version"/>（名称、图标等沿用当前条目，不带历史）。</summary>
+    public RegistryPluginEntry ForVersion(RegistryPluginVersion version) => new()
+    {
+        Id = Id,
+        Name = Name,
+        Version = version.Version,
+        Author = Author,
+        Description = Description,
+        Icon = Icon,
+        Category = Category,
+        Homepage = Homepage,
+        MinHostVersion = string.IsNullOrWhiteSpace(version.MinHostVersion) ? MinHostVersion : version.MinHostVersion,
+        PublishedAt = version.PublishedAt,
+        Platforms = version.Packages?.Keys.ToList(),
+        Packages = version.Packages
+    };
+
+    /// <summary>可选的全部版本：当前版本在前，随后是 <see cref="History"/>（去掉与当前版本相同的）。</summary>
+    public IReadOnlyList<RegistryPluginEntry> AllVersions()
+    {
+        var current = new RegistryPluginEntry
+        {
+            Id = Id, Name = Name, Version = Version, Author = Author, Description = Description, Icon = Icon, Category = Category,
+            Homepage = Homepage, MinHostVersion = MinHostVersion, PublishedAt = PublishedAt, Platforms = Platforms, Packages = Packages
+        };
+        var list = new List<RegistryPluginEntry> { current };
+        foreach (var h in History ?? [])
+        {
+            if (h is null || string.IsNullOrWhiteSpace(h.Version)) continue;
+            if (list.Any(e => string.Equals(e.Version, h.Version, StringComparison.OrdinalIgnoreCase))) continue;
+            list.Add(ForVersion(h));
+        }
+        return list;
+    }
+
+    /// <summary>
     /// 该条目在 <paramref name="rid"/> 上可安装的插件包；不支持该平台时返回 null。
     /// 选包规则见 <see cref="PluginPlatforms.ResolvePackageRid"/>：先精确匹配，win-arm64 没有专用包时用 win-x64 包（x64 仿真运行）。
     /// </summary>
@@ -204,6 +245,22 @@ public sealed class RegistryPluginEntry
         Packages is { Count: > 0 }
             ? [.. Packages.Where(kv => !string.IsNullOrWhiteSpace(kv.Value.DownloadUrl)).Select(kv => kv.Key.Trim())]
             : PluginPlatforms.Effective(Platforms);
+}
+
+/// <summary>插件源里的一个历史版本（<see cref="RegistryPluginEntry.History"/>）。</summary>
+public sealed class RegistryPluginVersion
+{
+    [JsonPropertyName("version")]
+    public string Version { get; set; } = string.Empty;
+
+    [JsonPropertyName("min_host_version")]
+    public string MinHostVersion { get; set; } = string.Empty;
+
+    [JsonPropertyName("published_at")]
+    public string PublishedAt { get; set; } = string.Empty;
+
+    [JsonPropertyName("packages")]
+    public Dictionary<string, RegistryPackage>? Packages { get; set; }
 }
 
 public sealed class RegistryPackage
