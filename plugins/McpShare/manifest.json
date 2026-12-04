@@ -1,7 +1,7 @@
 {
   "id": "mcp-share",
   "name": "MCP 共享",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "author": "EasyTier Extension",
   "description": "统一管理本机各 AI 应用（Claude Code、Codex、Antigravity、Gemini、Cursor 等）的 MCP（支持 MCP 与命令行工具登录），与共享的设备互用本机 MCP、stdio 命令与命令行工具，并把其他设备的 MCP 挂载到本机 127.0.0.1、一键写入 AI 应用",
   "icon": "🧩",

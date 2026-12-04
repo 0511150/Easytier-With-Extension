@@ -15,8 +15,7 @@ public static class AppAdapters
         new CursorAdapter(env),
         new VsCodeAdapter(env),
         new WindsurfAdapter(env),
-        new OpenCodeAdapter(env),
-        new ClaudeDesktopAdapter(env)
+        new OpenCodeAdapter(env)
     ];
 }
 
@@ -148,21 +147,6 @@ internal sealed class OpenCodeAdapter(AppEnvironment env)
             if (d.Env.Count > 0) o["environment"] = ToObject(d.Env);
         }
         o["enabled"] = true;
-        return o;
-    }
-}
-
-internal sealed class ClaudeDesktopAdapter(AppEnvironment env)
-    : JsonAppAdapter("claude-desktop", "Claude Desktop", Path.Combine(env.AppData, "Claude", "claude_desktop_config.json"), "mcpServers")
-{
-    public override bool SupportsRemote => false;
-
-    protected override McpDefinition? Parse(JsonObject o) => ParseStdio(o) ?? ParseRemote(o, "url", McpTransport.Http);
-
-    protected override JsonObject Build(McpDefinition d)
-    {
-        var o = new JsonObject();
-        PutStdio(o, d, false);
         return o;
     }
 }

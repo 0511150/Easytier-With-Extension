@@ -439,7 +439,7 @@ public class UiScreenshotTests
         var apps = new (string Id, string Name, string Badge)[]
         {
             ("claude", "Claude Code", "CC"), ("codex", "Codex", "Cx"), ("antigravity", "Antigravity", "Ag"), ("cursor", "Cursor", "Cu"),
-            ("vscode", "VS Code", "VS"), ("windsurf", "Windsurf", "Ws"), ("opencode", "OpenCode", "OC"), ("claude-desktop", "Claude Desktop", "CD")
+            ("vscode", "VS Code", "VS"), ("windsurf", "Windsurf", "Ws"), ("opencode", "OpenCode", "OC")
         };
         var columns = apps.Select(a => new UiTableColumn { Key = a.Id, Label = a.Name, Badge = a.Badge, Image = Icon(a.Id) }).ToList();
         object Checks(params string[] on) => apps.ToDictionary(a => a.Id, a => on.Contains(a.Id));

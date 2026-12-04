@@ -141,8 +141,7 @@ internal sealed partial class McpShareApp
         ["cursor"] = ("Cu", "#6B7280"),
         ["vscode"] = ("VS", "#007ACC"),
         ["windsurf"] = ("Ws", "#0EA5A4"),
-        ["opencode"] = ("OC", "#8B5CF6"),
-        ["claude-desktop"] = ("CD", "#B45309")
+        ["opencode"] = ("OC", "#8B5CF6")
     };
 
     /// <summary>列表里显示勾选列的应用：设置中选择的，或（没有选择过时）已安装、已有 MCP 的应用。</summary>

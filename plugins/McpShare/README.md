@@ -9,7 +9,7 @@
 列表右侧每个 AI 应用一列复选框（列头为应用图标与已写入的数量，悬停显示应用名）：勾选即写入该应用的配置，取消即删除（只改这一项；第一次改某个文件前备份为 `<文件>.etbak`）。默认显示已安装或已有 MCP 的应用，可在“设置”里选择显示哪些应用。每行最右侧的“⋯”菜单里是刷新工具、登录、编辑、删除、挂载等操作。
 
 - **本机**：
-  - 自动读取 Claude Code、Codex、Antigravity、Gemini CLI、Cursor、VS Code、Windsurf、OpenCode、Claude Desktop 的 MCP 配置，按名称合并成一行；配置文件被修改后自动刷新。
+  - 自动读取 Claude Code、Codex、Antigravity、Gemini CLI、Cursor、VS Code、Windsurf、OpenCode 的 MCP 配置（Claude 只管 `~/.claude.json`），按名称合并成一行；配置文件被修改后自动刷新。
   - 本机检测到的命令行工具（`cf`、`wrangler`、`gh`、`git`、`docker`、`kubectl`、`az`、`aws`、`gcloud`、`terraform`、`node`、`python`、`dotnet`、`ffmpeg`、Unity Hub 与 Unity 编辑器）也列在这里。
   - 不需要单独发布：与本机共享的设备可以直接使用这里列出的全部 MCP 与命令行工具。Codex 自己的 `node_repl` 不列出。
   - 每行显示该 MCP 的工具数量（启动时读取，悬停可看各工具名与说明）；读取中、连接失败也显示在行里。之后只在“⋯ → 刷新工具”或工具栏刷新时重新读取。
@@ -47,7 +47,7 @@
 
 组网服务写入 AI 应用时，先挂载到本机 `127.0.0.1` 上与对方相同的端口（被占用时顺延），配置里写的是 `http://127.0.0.1:<端口>/…`，对方 IP 变化后不需要改配置。挂载会自动附上配对密钥。
 
-只支持 stdio 的应用（Claude Desktop）写成 `McpShare --stdio-bridge <url>`，由本插件在 stdio 与 HTTP 之间转换。
+另有 `McpShare --stdio-bridge <url>`，供只支持 stdio 的客户端使用 HTTP MCP。
 
 ## 端口
 

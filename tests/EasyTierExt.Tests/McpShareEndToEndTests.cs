@@ -173,13 +173,9 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         Assert.True(viaMount.Ok, "经挂载探测失败：" + viaMount.Error);
         Assert.Equal(2, viaMount.Tools.Count);
 
-        // ---- Claude Desktop 只支持 stdio：写成 --stdio-bridge，实际跑一遍 ----
-        await b.UiAsync("rows", "apps", "app:claude-desktop", $"r:{aid}/local-http");
-        await WaitAsync(() => b.Notified("已写入 Claude Desktop"), "B 写入 Claude Desktop", b);
-        var desk = JsonNode.Parse(File.ReadAllText(Path.Combine(b.AppHome, "AppData", "Claude", "claude_desktop_config.json")))!["mcpServers"]!["local-http-deva"]!;
-        string bridgeCmd = (string)desk["command"]!;
-        var bridgeArgs = desk["args"]!.AsArray().Select(x => (string)x!).ToList();
-        Assert.Equal("--stdio-bridge", bridgeArgs[0]);
+        // ---- stdio 客户端桥：McpShare --stdio-bridge <挂载地址>，实际跑一遍 ----
+        string bridgeCmd = exe;
+        var bridgeArgs = new List<string> { "--stdio-bridge", mountUrl };
         var psi = new ProcessStartInfo(bridgeCmd) { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
         foreach (var arg in bridgeArgs) psi.ArgumentList.Add(arg);
         using (var bridge = Process.Start(psi)!)
@@ -263,9 +259,9 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await Task.Delay(300);
         Assert.Equal(before, File.ReadAllText(codexPath));
         // 设置里取消显示 Codex：勾选列不再有 Codex；再打开恢复
-        await a.UiAsync("st_apps", "change", new[] { "claude", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop" });
+        await a.UiAsync("st_apps", "change", new[] { "claude", "gemini", "cursor", "vscode", "windsurf", "opencode" });
         await WaitAsync(() => Checked(a.Row("l:added-http"), "codex") is null && Checked(a.Row("l:added-http"), "claude") is not null, "设置中隐藏 Codex 勾选列", a);
-        await a.UiAsync("st_apps", "change", new[] { "claude", "codex", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop" });
+        await a.UiAsync("st_apps", "change", new[] { "claude", "codex", "gemini", "cursor", "vscode", "windsurf", "opencode" });
         await WaitAsync(() => Checked(a.Row("l:added-http"), "codex") == true, "设置中恢复 Codex 勾选列", a);
         string codex = File.ReadAllText(codexPath);
         Assert.Contains("model = \"gpt-x\" # keep", codex);

@@ -39,17 +39,16 @@ public sealed class McpShareAppAdapterTests : IDisposable
         return d;
     }
 
-    private static readonly string[] JsonIds = ["claude", "antigravity", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop"];
-    public static TheoryData<string> AllIds => new("claude", "codex", "antigravity", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop");
+    private static readonly string[] JsonIds = ["claude", "antigravity", "gemini", "cursor", "vscode", "windsurf", "opencode"];
+    public static TheoryData<string> AllIds => new("claude", "codex", "antigravity", "gemini", "cursor", "vscode", "windsurf", "opencode");
     public static TheoryData<string> Json => new(JsonIds);
 
     [Fact]
     public void CreateAllOrderAndFlags()
     {
         var all = AppAdapters.CreateAll(_env);
-        Assert.Equal(["claude", "codex", "antigravity", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop"], all.Select(a => a.Id));
-        Assert.False(Get("claude-desktop").SupportsRemote);
-        Assert.All(all.Where(a => a.Id != "claude-desktop"), a => Assert.True(a.SupportsRemote));
+        Assert.Equal(["claude", "codex", "antigravity", "gemini", "cursor", "vscode", "windsurf", "opencode"], all.Select(a => a.Id));
+        Assert.All(all, a => Assert.True(a.SupportsRemote));
     }
 
     /// <summary>~/.gemini 目录由 Antigravity 创建：只有 Antigravity 时不算装了 Gemini CLI；Antigravity 远程服务写成 serverUrl。</summary>
@@ -107,24 +106,6 @@ public sealed class McpShareAppAdapterTests : IDisposable
             Get(id).Upsert("s", d);
             Assert.Equal(McpTransport.Sse, Get(id).Read().Single().Definition.Transport);
         }
-    }
-
-    [Fact]
-    public void ClaudeDesktopRejectsRemote()
-    {
-        var a = Get("claude-desktop");
-        Assert.Throws<NotSupportedException>(() => a.Upsert("r", Http()));
-        Assert.False(File.Exists(a.ConfigPath));
-    }
-
-    [Fact]
-    public void ClaudeDesktopReadsUrlEntryReadOnly()
-    {
-        var a = Get("claude-desktop");
-        Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
-        File.WriteAllText(a.ConfigPath, """{ "mcpServers": { "r": { "url": "http://x/mcp" } } }""");
-        var e = Assert.Single(a.Read());
-        Assert.Equal(McpTransport.Http, e.Definition.Transport);
     }
 
     [Theory, MemberData(nameof(Json))]

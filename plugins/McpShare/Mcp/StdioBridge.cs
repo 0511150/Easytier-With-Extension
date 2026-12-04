@@ -7,7 +7,7 @@ using McpShare.Http;
 namespace McpShare.Mcp;
 
 /// <summary>
-/// stdio 客户端桥（<c>McpShare --stdio-bridge &lt;url&gt;</c>）：给只支持 stdio 的应用（Claude Desktop 等）使用 HTTP MCP。
+/// stdio 客户端桥（<c>McpShare --stdio-bridge &lt;url&gt;</c>）：给只支持 stdio 的客户端使用 HTTP MCP。
 /// 标准输入每行一条消息，POST 到 URL；响应（JSON 或 SSE）与服务器主动消息（GET 事件流）逐行写到标准输出。不连接宿主。
 /// </summary>
 public static class StdioBridge
