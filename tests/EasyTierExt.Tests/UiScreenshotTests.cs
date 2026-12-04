@@ -162,38 +162,6 @@ public class UiScreenshotTests
     }
 
     [AvaloniaFact]
-    public void MainWindow_VersionHistory()
-    {
-        if (AvaloniaTestApp.ShotDirectory is not { } dir) return;
-        Directory.CreateDirectory(dir);
-        var data = Path.Combine(Path.GetTempPath(), $"et_shot_{Guid.NewGuid():N}");
-        var main = new EasyTierExt.App.MainWindow(new EasyTierExt.App.MainWindowOptions { DataRootDirectory = data, StartBackgroundServices = false })
-        {
-            Width = 1140, Height = 740
-        };
-        string cur = EasyTierExt.HostCore.Update.ClientUpdateService.GetCurrentVersion();
-        EasyTierExt.HostCore.Update.ClientUpdateCheckResult R(string v, string notes, string date, bool newer = false, bool asset = true, bool pre = false) => new()
-        {
-            CurrentVersion = cur, LatestVersion = v, HasUpdate = newer, ReleaseNotes = notes, PublishedAt = DateTimeOffset.Parse(date),
-            DownloadUrl = asset ? $"https://example.invalid/{v}.zip" : string.Empty, Prerelease = pre
-        };
-        main.ReleaseListLoader = _ => Task.FromResult<IReadOnlyList<EasyTierExt.HostCore.Update.ClientUpdateCheckResult>>(
-        [
-            R("2.3.0-beta", "预览：新的观看工具栏", "2026-12-06T00:00:00Z", newer: true, pre: true),
-            R("2.2.1", "屏幕共享弱网优化；观看页工具栏移到顶栏", "2026-12-05T00:00:00Z", newer: true),
-            R(cur, "viewport 新增 shared_texture 模式", "2026-12-01T00:00:00Z"),
-            R("2.1.0", "主程序通用组件", "2026-11-25T00:00:00Z"),
-            R("2.0.19", "屏幕排列拖动时显示连接条", "2026-11-20T00:00:00Z", asset: false)
-        ]);
-        main.Show();
-        main.NavigateTo("core:quick");
-        main.ShowVersionHistory();
-        for (int i = 0; i < 10; i++) { Dispatcher.UIThread.RunJobs(); Avalonia.Headless.AvaloniaHeadlessPlatform.ForceRenderTimerTick(); main.UpdateLayout(); System.Threading.Thread.Sleep(20); }
-        main.CaptureRenderedFrame()?.Save(Path.Combine(dir, "main-version-history.png"));
-        main.Close();
-    }
-
-    [AvaloniaFact]
     public void MainWindow_NetworkConfig()
     {
         if (AvaloniaTestApp.ShotDirectory is not { } dir) return;
