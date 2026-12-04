@@ -152,11 +152,25 @@ public sealed class PlayoutBufferTests
     }
 
     [Fact]
-    public void Options_AreOneTwoThreeFiveSeconds_DefaultTwo()
+    public void Options_AreOneTwoThreeFiveSeconds_DefaultOne()
     {
         Assert.Equal([1, 2, 3, 5], PlayoutBufferSeconds.Options);
-        Assert.Equal(2, PlayoutBufferSeconds.Default);
-        Assert.Equal(2, PlayoutBufferSeconds.Normalize(4));
+        Assert.Equal(1, PlayoutBufferSeconds.Default);
+        Assert.Equal(1, PlayoutBufferSeconds.Normalize(4));
         Assert.Equal("缓存 2s", PlayoutBufferSeconds.Label(2));
+    }
+
+    [Fact]
+    public void Settings_OldFileMigratesToOneSecondOnce()
+    {
+        // 旧设置（2.0.17 及以前，没有迁移标记）：不论保存的是几秒都改为 1 秒
+        var old = System.Text.Json.JsonSerializer.Deserialize<ShareSettings>("""{"playout_buffer_seconds":2}""")!;
+        Assert.True(old.MigratePlayoutBuffer());
+        Assert.Equal(1, old.PlayoutBufferSeconds);
+        // 迁移后用户再选 3 秒：保存、读回后保持 3 秒
+        old.PlayoutBufferSeconds = 3;
+        var reloaded = System.Text.Json.JsonSerializer.Deserialize<ShareSettings>(System.Text.Json.JsonSerializer.Serialize(old))!;
+        Assert.False(reloaded.MigratePlayoutBuffer());
+        Assert.Equal(3, reloaded.PlayoutBufferSeconds);
     }
 }

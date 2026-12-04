@@ -182,6 +182,19 @@ public sealed class ShareSettings
     }
     private int _playoutBufferSeconds = global::ScreenShare.Streaming.PlayoutBufferSeconds.Default;
 
+    /// <summary>直播缓存是否已按 2.0.18 的默认值（1 秒）迁移过；旧设置文件没有这一项（读出为 false）。</summary>
+    [JsonPropertyName("playout_buffer_v2")]
+    public bool PlayoutBufferMigrated { get; set; }
+
+    /// <summary>2.0.18 起默认缓存由 2 秒改为 1 秒：旧设置一律改为 1 秒（只做一次，之后用户的选择照常保存）。返回是否做了迁移。</summary>
+    public bool MigratePlayoutBuffer()
+    {
+        if (PlayoutBufferMigrated) return false;
+        PlayoutBufferSeconds = global::ScreenShare.Streaming.PlayoutBufferSeconds.Default;
+        PlayoutBufferMigrated = true;
+        return true;
+    }
+
     public static int NormalizeFps(int fps) => fps is 15 or 30 or 60 ? fps : 30;
 
     /// <summary>当前设置对应的采集目标。</summary>

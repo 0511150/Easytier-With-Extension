@@ -357,10 +357,10 @@ public class ScreenShareProtocolV2Tests
         Assert.Equal(12, bitrate.Value!.Value.GetInt32());
         Assert.Equal(["2 Mbps", "4 Mbps", "8 Mbps", "12 Mbps", "16 Mbps", "20 Mbps"], bitrate.Options!.Select(o => o.Label));
         Assert.Equal([2, 4, 8, 12, 16, 20], bitrate.Options!.Select(o => o.Value.GetInt32()));
-        // 直播缓存：紧跟码率，默认 2 秒
+        // 直播缓存：紧跟码率，默认 1 秒
         var buffer = Assert.Single(toolbar.Items, i => i.Key == "buffer");
         Assert.Equal(("select", "缓存"), (buffer.Type, buffer.Label));
-        Assert.Equal(2, buffer.Value!.Value.GetInt32());
+        Assert.Equal(1, buffer.Value!.Value.GetInt32());
         Assert.Equal(["缓存 1s", "缓存 2s", "缓存 3s", "缓存 5s"], buffer.Options!.Select(o => o.Label));
         Assert.Equal([1, 2, 3, 5], buffer.Options!.Select(o => o.Value.GetInt32()));
         Assert.Equal(toolbar.Items.IndexOf(bitrate) + 1, toolbar.Items.IndexOf(buffer));

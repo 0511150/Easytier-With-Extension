@@ -74,7 +74,7 @@ public class ViewportMessageTests
             var disconnect = root.GetVisualDescendants().OfType<Button>().Single(b => b.Content is string s && s == "离开"
                 || b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "离开"));
             Assert.All(combos, c => Assert.Same(c.Parent, disconnect.Parent));
-            Assert.Contains("缓存 2s", combos[1].GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text));
+            Assert.Contains("缓存 1s", combos[1].GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text));
         }
         finally
         {

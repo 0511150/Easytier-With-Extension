@@ -5,7 +5,7 @@ namespace ScreenShare.Streaming;
 /// <summary>观看端直播缓存的可选时长（秒）。</summary>
 public static class PlayoutBufferSeconds
 {
-    public const int Default = 2;
+    public const int Default = 1;
 
     public static IReadOnlyList<int> Options { get; } = [1, 2, 3, 5];
 

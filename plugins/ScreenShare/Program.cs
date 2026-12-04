@@ -15,7 +15,7 @@ internal static partial class Program
     private const int ThumbnailWidth = 288;
     private const int ThumbnailHeight = 162;
 
-    private static ShareSettings Settings = new();
+    private static ShareSettings Settings = new() { PlayoutBufferMigrated = true };
     private static JsonFileStore? _store;
     private static readonly SemaphoreSlim RendererInitLock = new(1, 1);
     private static readonly SemaphoreSlim ThumbnailRefreshLock = new(1, 1);
@@ -1866,7 +1866,9 @@ internal static partial class Program
             loaded.CaptureSource = loaded.CaptureSource == "fullscreen" ? "fullscreen" : "window";
             loaded.Fps = ShareSettings.NormalizeFps(loaded.Fps);
             loaded.TargetNetworkId = "__all__";
+            bool migrated = loaded.MigratePlayoutBuffer();
             Settings = loaded;
+            if (migrated) SaveSettings();
         }
     }
 
