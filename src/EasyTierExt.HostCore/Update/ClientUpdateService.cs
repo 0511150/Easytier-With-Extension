@@ -28,6 +28,9 @@ public sealed class ClientUpdateCheckResult
     public string? ExpectedSha256 { get; init; }
     public DateTimeOffset? PublishedAt { get; init; }
 
+    /// <summary>预发布版本（版本历史里标注）。</summary>
+    public bool Prerelease { get; init; }
+
     /// <summary>
     /// 选中的更新包所属平台（解压时按它定位程序目录）；没有可用的包时为首选平台。
     /// Windows on ARM 上以 x64 仿真运行的客户端选中 ARM64 包时为 win-arm64（见 <see cref="Platform.PlatformInfo.ClientUpdateRids"/>）。
@@ -64,6 +67,9 @@ public sealed class ClientUpdateService
     public const string DefaultRepo = "0511150/Easytier_Extension_v2";
     public const string LatestReleaseApiUrl = $"https://api.github.com/repos/{DefaultRepo}/releases/latest";
     public const string ReleasesPageUrl = $"https://github.com/{DefaultRepo}/releases";
+
+    /// <summary>最近的 Release 列表（版本历史，最多 30 个）。</summary>
+    public const string ReleaseListApiUrl = $"https://api.github.com/repos/{DefaultRepo}/releases?per_page=30";
 
     /// <summary>客户端更新包文件名前缀，所有平台相同：<c>EasyTier-with-Extension-&lt;rid&gt;-v&lt;版本&gt;.zip|.tar.gz</c>。</summary>
     public const string AssetPrefix = "EasyTier-with-Extension";
@@ -143,6 +149,29 @@ public sealed class ClientUpdateService
     public static ClientUpdateCheckResult ParseReleaseJson(string json, string currentVersion) =>
         ParseReleaseJson(json, currentVersion, PlatformInfo.ClientUpdateRids);
 
+    /// <summary>版本历史：最近的 Release（新的在前，不含草稿），每个按本平台选好更新包，可以安装任一版本（包括旧版本）。</summary>
+    public async Task<IReadOnlyList<ClientUpdateCheckResult>> ListReleasesAsync(string? currentVersionOverride = null, CancellationToken ct = default)
+    {
+        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        reqCts.CancelAfter(TimeSpan.FromSeconds(15));
+        var json = await Http.GetStringAsync(ReleaseListApiUrl, reqCts.Token).ConfigureAwait(false);
+        return ParseReleaseListJson(json, currentVersionOverride ?? GetCurrentVersion(), PlatformInfo.ClientUpdateRids);
+    }
+
+    /// <summary>解析 Release 列表（GitHub <c>/releases</c>）：跳过草稿，保持原顺序。</summary>
+    public static IReadOnlyList<ClientUpdateCheckResult> ParseReleaseListJson(string json, string currentVersion, IReadOnlyList<string> rids)
+    {
+        var list = JsonSerializer.Deserialize<List<GitHubReleaseDto>>(json, JsonOptions)
+            ?? throw new InvalidDataException("GitHub Release 列表为空或格式无效。");
+        return list.Where(r => !r.Draft).Select(r => FromDto(r, currentVersion, rids)).ToList();
+    }
+
+    /// <summary><paramref name="release"/> 是否就是正在运行的版本。</summary>
+    public static bool IsCurrentRelease(ClientUpdateCheckResult release) =>
+        !MarketplaceService.IsUpdateAvailable(release.CurrentVersion, release.LatestVersion) &&
+        !MarketplaceService.IsUpdateAvailable(release.LatestVersion, release.CurrentVersion) &&
+        !string.IsNullOrWhiteSpace(release.LatestVersion);
+
     /// <summary>解析 GitHub Release，按平台标识 <paramref name="rid"/> 选择客户端更新包。</summary>
     public static ClientUpdateCheckResult ParseReleaseJson(string json, string currentVersion, string rid) =>
         ParseReleaseJson(json, currentVersion, [rid]);
@@ -157,7 +186,11 @@ public sealed class ClientUpdateService
         if (rids.Count == 0) throw new ArgumentException("至少需要一个平台标识。", nameof(rids));
         var dto = JsonSerializer.Deserialize<GitHubReleaseDto>(json, JsonOptions)
             ?? throw new InvalidDataException("GitHub Release 响应为空或格式无效。");
+        return FromDto(dto, currentVersion, rids);
+    }
 
+    private static ClientUpdateCheckResult FromDto(GitHubReleaseDto dto, string currentVersion, IReadOnlyList<string> rids)
+    {
         var tag = dto.TagName?.Trim() ?? string.Empty;
         var latestVer = tag.TrimStart('v', 'V');
         if (string.IsNullOrWhiteSpace(latestVer) && !string.IsNullOrWhiteSpace(dto.Name))
@@ -198,7 +231,8 @@ public sealed class ClientUpdateService
             AssetSizeBytes = clientAsset?.Size ?? 0,
             ExpectedSha256 = expectedSha256,
             PublishedAt = dto.PublishedAt,
-            PackageRid = packageRid
+            PackageRid = packageRid,
+            Prerelease = dto.Prerelease
         };
     }
 
@@ -920,6 +954,8 @@ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
         [JsonPropertyName("html_url")] public string? HtmlUrl { get; set; }
         [JsonPropertyName("published_at")] public DateTimeOffset? PublishedAt { get; set; }
         [JsonPropertyName("assets")] public List<GitHubAssetDto>? Assets { get; set; }
+        [JsonPropertyName("draft")] public bool Draft { get; set; }
+        [JsonPropertyName("prerelease")] public bool Prerelease { get; set; }
     }
 
     private sealed class GitHubAssetDto

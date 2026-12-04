@@ -84,7 +84,7 @@ public sealed class NotificationTests : IDisposable
             // 左上角：“with Extension · ” + 版本号（点击检查更新）；没有新版本时不显示“Update”
             Assert.Equal("with Extension · ", window.AppVersionSubText.Text);
             Assert.Equal($"v{EasyTierExt.HostCore.Update.ClientUpdateService.GetCurrentVersion()}", window.AppVersionLink.Text);
-            Assert.Equal("点击检查更新", ToolTip.GetTip(window.AppVersionLink));
+            Assert.Equal("版本历史与检查更新", ToolTip.GetTip(window.AppVersionLink));
             window.SetLatestUpdateForTest(null);
             Assert.False(window.AppUpdateLink.IsVisible);
 
@@ -101,6 +101,35 @@ public sealed class NotificationTests : IDisposable
 
             window.SetLatestUpdateForTest(new EasyTierExt.HostCore.Update.ClientUpdateCheckResult { HasUpdate = true, LatestVersion = "9.9.9" });
             Assert.Equal("前往 Release v9.9.9", ToolTip.GetTip(window.AppUpdateLink));
+
+            // 点版本号：窗口内浮层列出版本历史，当前版本不能安装，其他版本可以（新的为“更新”，旧的为“安装”）
+            var u = new Func<string, string, bool, EasyTierExt.HostCore.Update.ClientUpdateCheckResult>((v, cur, newer) => new()
+            {
+                CurrentVersion = cur, LatestVersion = v, HasUpdate = newer, DownloadUrl = $"https://example.invalid/{v}.zip",
+                ReleaseNotes = $"## v{v}\n说明 {v}", PublishedAt = DateTimeOffset.Parse("2026-11-30T00:00:00Z")
+            });
+            string cur = EasyTierExt.HostCore.Update.ClientUpdateService.GetCurrentVersion();
+            window.ReleaseListLoader = _ => Task.FromResult<IReadOnlyList<EasyTierExt.HostCore.Update.ClientUpdateCheckResult>>(
+            [
+                u("99.0.0", cur, true),
+                u(cur, cur, false),
+                new() { CurrentVersion = cur, LatestVersion = "0.0.1", HtmlUrl = "https://example.invalid/r" }
+            ]);
+            window.ShowVersionHistory();
+            Settle();
+            var popup = Assert.IsType<Avalonia.Controls.Primitives.Popup>(window.VersionHistoryPopup);
+            Assert.True(popup.IsOpen);
+            var texts = popup.Child!.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains("版本历史", texts);
+            Assert.Contains("v99.0.0", texts);
+            Assert.Contains("当前", texts);
+            var installs = popup.Child!.GetLogicalDescendants().OfType<Button>().Where(b => (b.Tag as string) == MainWindow.VersionInstallTag).ToList();
+            Assert.Equal(["更新"], installs.Select(b => b.Content as string).ToList());
+            // 打开时顺带检查更新：最新正式版有更新，左上角出现“Update”
+            Assert.True(window.AppUpdateLink.IsVisible);
+            window.ShowVersionHistory();
+            Settle();
+            Assert.Null(window.VersionHistoryPopup);
 
             // 快捷设置页里没有“软件版本与更新”
             window.NavigateTo("core:quick");

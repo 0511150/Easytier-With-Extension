@@ -145,7 +145,9 @@ internal sealed class SharedTextureViewportView : Control
             {
                 Width = width,
                 Height = height,
-                Format = PlatformGraphicsExternalImageFormat.B8G8R8A8UNorm
+                Format = PlatformGraphicsExternalImageFormat.B8G8R8A8UNorm,
+                // D3D 纹理第一行在上；缺省按 OpenGL（第一行在下）处理会上下颠倒
+                TopLeftOrigin = true
             });
         try
         {

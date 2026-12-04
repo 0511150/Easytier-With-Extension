@@ -104,6 +104,9 @@ public static class ScreenShareProtocol
         public const string Welcome = "welcome";
         public const string Error = "error";
         public const string Pli = "pli";
+
+        /// <summary>观看端请求重传（插件 2.0.16 起）：<c>{ type: "nack", frame_id, slices? }</c>，slices 缺省为整帧。旧共享端忽略。</summary>
+        public const string Nack = "nack";
         public const string Mute = "mute";
         public const string AcquireControl = "acquire_control";
         public const string ReleaseControl = "release_control";
@@ -193,6 +196,14 @@ internal sealed class ControlMsg
     /// <summary>cursor：远端光标是否可见。</summary>
     [JsonPropertyName("visible"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Visible { get; set; }
+
+    /// <summary>nack：要重传的帧号。</summary>
+    [JsonPropertyName("frame_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public uint? FrameId { get; set; }
+
+    /// <summary>nack：缺的分片序号；null 表示整帧。</summary>
+    [JsonPropertyName("slices"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int[]? Slices { get; set; }
 
     /// <summary>thumbnail：共享画面的缩略图（JPEG / PNG base64），拿不到时为 null。</summary>
     [JsonPropertyName("image"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

@@ -278,6 +278,40 @@ public static class ScreenShareUi
     /// 宿主支持画面区域居中提示（viewport_message）：工具栏只有一行（简短状态 + 不带标签的码率下拉 + 按钮），
     /// 出画面之前的提示显示在画面中间的深色底上。
     /// </param>
+    /// <summary>
+    /// 观看页（主程序 2.2.1 起，<c>title_controls</c>）：工具栏放进主窗口顶栏——观看对象与分辨率、解码方式（如“H.265 硬解”）两组小标签，
+    /// 码率、缓存下拉，声音（扬声器）、远控（鼠标）图标开关，“离开”；页面只有画面。画面出来之前的提示显示在画面中间。
+    /// </summary>
+    public static UiPageSchema BuildViewerTitleBarSchema(int bitrateMbps, int bufferSeconds = PlayoutBufferSeconds.Default)
+    {
+        var schema = BuildViewerSchema(supportsPopout: false, bitrateMbps, viewportMessage: true, bufferSeconds);
+        var toolbar = schema.Sections[0].Items;
+        UiItem Take(string key) => toolbar.First(i => i.Key == key);
+        var bitrate = Take("bitrate");
+        bitrate.Label = "码率";
+        bitrate.Placeholder = null;
+        var buffer = Take("buffer");
+        buffer.Label = "缓存（抹平网络抖动，远控时不缓存）";
+        buffer.Placeholder = null;
+        schema.Sections[0] = new UiSection
+        {
+            Id = "title",
+            Layout = "title",
+            Items =
+            [
+                new UiItem { Key = "viewer_status", Type = "chips", Value = JsonSerializer.SerializeToElement(new[] { new Chip("正在连接...") }) },
+                new UiItem { Key = "viewer_codec", Type = "chips", Value = JsonSerializer.SerializeToElement(Array.Empty<Chip>()) },
+                bitrate,
+                buffer,
+                // 图标开关：悬停提示为“开启 / 关闭 + label”，关闭时带叉号
+                new UiItem { Key = "btn_mute", Type = "switch", Icon = UiIconNames.Volume, Label = "声音", Value = JsonSerializer.SerializeToElement(true) },
+                new UiItem { Key = "btn_control", Type = "switch", Icon = UiIconNames.Mouse, Label = "远控", Value = JsonSerializer.SerializeToElement(false) },
+                new UiItem { Key = "btn_disconnect", Type = "button", Label = "离开", Danger = true }
+            ]
+        };
+        return schema;
+    }
+
     public static UiPageSchema BuildViewerSchema(bool supportsPopout, int bitrateMbps, bool viewportMessage = false, int bufferSeconds = PlayoutBufferSeconds.Default)
     {
         var toolbar = new List<UiItem>

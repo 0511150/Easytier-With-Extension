@@ -574,6 +574,63 @@ public class GenericComponentsTests
     }
 
     [AvaloniaFact]
+    public void TitleControls_GoToTitleBarInOrder()
+    {
+        using var h = new Harness();
+        var events = new List<(string Key, string Action)>();
+        var renderer = new DeclarativePluginRenderer((_, _, a) => { events.Add((a.Key, a.Action)); return Task.CompletedTask; }, h.Viewport) { TitleBarSupported = true };
+        var schema = new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "title", Layout = "title",
+                    Items =
+                    [
+                        new UiItem { Key = "st", Type = "chips", Value = J(new[] { new { text = "test" } }) },
+                        new UiItem { Key = "codec", Type = "chips", Value = J(new[] { new { text = "H.265 硬解" } }) },
+                        new UiItem { Key = "rate", Type = "select", Label = "码率", Value = J(8), Options = [new() { Label = "2 Mbps", Value = J(2) }, new() { Label = "8 Mbps", Value = J(8) }] },
+                        new UiItem { Key = "mute", Type = "switch", Icon = UiIconNames.Volume, Label = "声音", Value = J(false) },
+                        new UiItem { Key = "ctl", Type = "switch", Icon = UiIconNames.Mouse, Label = "远控", Value = J(true) },
+                        new UiItem { Key = "leave", Type = "button", Label = "离开", Danger = true },
+                        new UiItem { Key = "ignored", Type = "textarea", Label = "不支持的控件" }
+                    ]
+                },
+                new UiSection { Id = "body", Title = "页面", Items = [new UiItem { Key = "t", Type = "text", Value = J("正文") }] }
+            ]
+        };
+        var page = renderer.Render("p", "m", schema, null);
+        var title = Assert.IsAssignableFrom<Control>(renderer.TitleBarContent);
+        h.Window.Content = new StackPanel { Children = { title, page } };
+        h.Window.Show();
+        h.Pump();
+
+        // 两组 chips + 一段控件：三条竖线（第一条与宿主状态胶囊之间）
+        Assert.Equal(3, title.GetVisualDescendants().OfType<Border>().Count(b => (b.Tag as string) == DeclarativePluginRenderer.TitleSeparatorTag && b.IsVisible));
+        var combo = Assert.Single(title.GetVisualDescendants().OfType<ComboBox>());
+        Assert.Equal("码率", ToolTip.GetTip(combo));
+        Assert.Equal(DeclarativePluginRenderer.TitleControlHeight, combo.Bounds.Height, 1);
+        var toggles = title.GetVisualDescendants().OfType<Button>().Where(b => (b.Tag as string) == DeclarativePluginRenderer.IconToggleTag).ToList();
+        Assert.Equal(["开启声音", "关闭远控"], toggles.Select(t => ToolTip.GetTip(t) as string).ToList());
+        var leave = title.GetVisualDescendants().OfType<Button>().Single(b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "离开"));
+        // 顺序：小标签 → 下拉 → 图标开关 → 离开
+        double X(Control c) => c.TranslatePoint(default, h.Window)!.Value.X;
+        var codecChip = title.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "H.265 硬解");
+        Assert.True(X(codecChip) < X(combo) && X(combo) < X(toggles[0]) && X(toggles[1]) < X(leave));
+        Assert.DoesNotContain(page.GetVisualDescendants().OfType<TextBlock>(), t => t.Text is "离开" or "不支持的控件");
+        Assert.Empty(page.GetVisualDescendants().OfType<ComboBox>());
+
+        // 事件与刷新：图标开关回传 change，值更新后换提示
+        toggles[0].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        h.Pump();
+        Assert.Contains(("mute", "change"), events);
+        renderer.ApplyValues(new Dictionary<string, JsonElement> { ["ctl"] = J(false) });
+        h.Pump();
+        Assert.Equal("开启远控", ToolTip.GetTip(toggles[1]));
+    }
+
+    [AvaloniaFact]
     public void TitleChips_WithoutTitleBarShowAtPageTop()
     {
         using var h = new Harness();

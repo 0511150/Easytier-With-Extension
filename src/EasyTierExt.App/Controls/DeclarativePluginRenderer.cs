@@ -74,7 +74,7 @@ public sealed partial class DeclarativePluginRenderer
         Control? viewportSectionElement = null;
         var overlaySections = new List<(UiSection Section, Border Card)>();
 
-        // 顶栏小标签（title_chips）：主窗口放进顶栏，其他窗口显示在页面顶部
+        // 顶栏小标签与小控件（title_chips / title_controls）：主窗口放进顶栏，其他窗口显示在页面顶部
         var titleSections = schema.Sections.Where(IsTitleSection).ToList();
         if (titleSections.Count > 0)
         {

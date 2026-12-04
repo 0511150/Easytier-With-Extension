@@ -162,6 +162,38 @@ public class UiScreenshotTests
     }
 
     [AvaloniaFact]
+    public void MainWindow_VersionHistory()
+    {
+        if (AvaloniaTestApp.ShotDirectory is not { } dir) return;
+        Directory.CreateDirectory(dir);
+        var data = Path.Combine(Path.GetTempPath(), $"et_shot_{Guid.NewGuid():N}");
+        var main = new EasyTierExt.App.MainWindow(new EasyTierExt.App.MainWindowOptions { DataRootDirectory = data, StartBackgroundServices = false })
+        {
+            Width = 1140, Height = 740
+        };
+        string cur = EasyTierExt.HostCore.Update.ClientUpdateService.GetCurrentVersion();
+        EasyTierExt.HostCore.Update.ClientUpdateCheckResult R(string v, string notes, string date, bool newer = false, bool asset = true, bool pre = false) => new()
+        {
+            CurrentVersion = cur, LatestVersion = v, HasUpdate = newer, ReleaseNotes = notes, PublishedAt = DateTimeOffset.Parse(date),
+            DownloadUrl = asset ? $"https://example.invalid/{v}.zip" : string.Empty, Prerelease = pre
+        };
+        main.ReleaseListLoader = _ => Task.FromResult<IReadOnlyList<EasyTierExt.HostCore.Update.ClientUpdateCheckResult>>(
+        [
+            R("2.3.0-beta", "预览：新的观看工具栏", "2026-12-06T00:00:00Z", newer: true, pre: true),
+            R("2.2.1", "屏幕共享弱网优化；观看页工具栏移到顶栏", "2026-12-05T00:00:00Z", newer: true),
+            R(cur, "viewport 新增 shared_texture 模式", "2026-12-01T00:00:00Z"),
+            R("2.1.0", "主程序通用组件", "2026-11-25T00:00:00Z"),
+            R("2.0.19", "屏幕排列拖动时显示连接条", "2026-11-20T00:00:00Z", asset: false)
+        ]);
+        main.Show();
+        main.NavigateTo("core:quick");
+        main.ShowVersionHistory();
+        for (int i = 0; i < 10; i++) { Dispatcher.UIThread.RunJobs(); Avalonia.Headless.AvaloniaHeadlessPlatform.ForceRenderTimerTick(); main.UpdateLayout(); System.Threading.Thread.Sleep(20); }
+        main.CaptureRenderedFrame()?.Save(Path.Combine(dir, "main-version-history.png"));
+        main.Close();
+    }
+
+    [AvaloniaFact]
     public void MainWindow_NetworkConfig()
     {
         if (AvaloniaTestApp.ShotDirectory is not { } dir) return;
@@ -509,55 +541,24 @@ public class UiScreenshotTests
     }
 
     [AvaloniaFact]
-    public void ScreenShareTitleBarAndCompactSettings()
+    public void ScreenShareViewerTitleBar()
     {
         if (AvaloniaTestApp.ShotDirectory is not { } dir) return;
         static JsonElement J(object v) => JsonSerializer.SerializeToElement(v);
         Directory.CreateDirectory(dir);
-        var window = new Window { Width = 1000, Height = 620, Background = new SolidColorBrush(Color.Parse("#141416")) };
+        var window = new Window { Width = 1280, Height = 620, Background = new SolidColorBrush(Color.Parse("#141416")) };
         using var viewport = new ViewportHostController(window, (_, _) => Task.CompletedTask);
         var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, viewport) { TitleBarSupported = true };
-        var page = renderer.Render("shot-ss", "m", new UiPageSchema
+        var page = renderer.Render("shot-ssv", "main", ScreenShare.Streaming.ScreenShareUi.BuildViewerTitleBarSchema(2, 5), new Dictionary<string, JsonElement>
         {
-            Sections =
-            [
-                new UiSection
-                {
-                    Id = "title", Layout = "title",
-                    Items =
-                    [
-                        new UiItem { Key = "share_status", Type = "chips", Value = J(new object[] { new { text = "未开启" }, new { text = "就绪", severity = "success" } }) },
-                        new UiItem
-                        {
-                            Key = "share_caps", Type = "chips",
-                            Value = J(new object[] { new { text = "H.264 SW", tip = "共享：H.264 软件编码", icon = UiIconNames.Upload, severity = "warning" }, new { text = "H.264 SW", tip = "观看：H.264 软件解码", icon = UiIconNames.Download, severity = "warning" } })
-                        }
-                    ]
-                },
-                new UiSection
-                {
-                    Id = "panel", Title = "共享屏幕", Layout = "split",
-                    Tabs = [new UiTab { Id = "window", Label = "程序" }, new UiTab { Id = "fullscreen", Label = "屏幕" }],
-                    Items =
-                    [
-                        new UiItem { Key = "refresh", Type = "icon_button", Icon = UiIconNames.Refresh, Label = "刷新", Column = "left" },
-                        new UiItem { Key = "win", Type = "tile_grid", Tab = "window", Column = "left", Selectable = true, Min = 150, Value = J(new object[] { new { id = "1", title = "记事本", placeholder = "记事本", selected = true }, new { id = "2", title = "浏览器", placeholder = "浏览器" } }) },
-                        new UiItem { Key = "fps", Type = "segmented", Label = "FPS", Column = "right", Value = J(15), Options = [new() { Label = "15", Value = J(15) }, new() { Label = "30", Value = J(30) }, new() { Label = "60", Value = J(60) }] },
-                        new UiItem { Key = "share_audio", Type = "switch", Icon = UiIconNames.Volume, Label = "共享声音", Column = "right", Value = J(false) },
-                        new UiItem { Key = "allow_control", Type = "switch", Icon = UiIconNames.Mouse, Label = "远控", Column = "right", Value = J(true) },
-                        new UiItem { Key = "go", Type = "button", Label = "开始共享", Primary = true, Column = "right" }
-                    ]
-                },
-                new UiSection
-                {
-                    Id = "peers", Title = "正在共享的节点", Fill = true,
-                    HeaderItems = [new UiItem { Key = "btn_share_panel", Type = "button", Label = "共享屏幕", Icon = UiIconNames.Monitor, Style = UiItemStyles.Accent }],
-                    Items = [new UiItem { Key = "peers_grid", Type = "tile_grid", Placeholder = "暂无节点在共享屏幕", Value = J(Array.Empty<object>()) }]
-                }
-            ]
-        }, null);
+            ["viewer_status"] = J(new object[] { new { text = "test (10.10.10.254)", tip = "正在观看", icon = UiIconNames.Monitor }, new { text = "2560x1600@30", tip = "分辨率与帧率" } }),
+            ["viewer_codec"] = J(new object[] { new { text = "H.265 硬解", tip = "H.265 硬解" } }),
+            ["btn_mute"] = J(false),
+            ["btn_control"] = J(true),
+            ["main_canvas"] = J(new { message = "正在等待画面..." })
+        });
 
-        // 模拟主窗口顶栏：页面标题 + 状态胶囊 + 插件小标签
+        // 模拟主窗口顶栏：页面标题 + 状态胶囊 + 插件小标签与控件
         var pill = new Border
         {
             Background = new SolidColorBrush(Color.Parse("#232329")), CornerRadius = new Avalonia.CornerRadius(10), Padding = new Avalonia.Thickness(10, 4),
@@ -594,7 +595,7 @@ public class UiScreenshotTests
         window.Content = grid;
         window.Show();
         for (int i = 0; i < 20; i++) { Dispatcher.UIThread.RunJobs(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(); window.UpdateLayout(); System.Threading.Thread.Sleep(30); }
-        window.CaptureRenderedFrame()?.Save(Path.Combine(dir, "screenshare-titlebar.png"));
+        window.CaptureRenderedFrame()?.Save(Path.Combine(dir, "screenshare-viewer-titlebar.png"));
         window.Close();
     }
 }
