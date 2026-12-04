@@ -1,3 +1,4 @@
+using EasyTierExt.HostCore.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
@@ -71,6 +72,49 @@ public sealed class MarketplaceService
         client.DefaultRequestHeaders.UserAgent.ParseAdd("EasyTierWithExtension/1.0");
         return client;
     }
+
+    /// <summary>经加速前缀的请求遇到临时错误时，重试前等待的时长（测试可调短）。</summary>
+    public static TimeSpan MirrorRetryDelay { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// 带 GitHub 加速前缀的请求：每次都先经加速前缀，临时错误（超时、网络、5xx）重试一次，仍失败则<b>本次</b>直连；
+    /// 下一次请求照样先试加速前缀（不会因为某次失败就不再使用）。失败与改为直连写入主程序日志。
+    /// 地址不是 GitHub 或没有设置前缀时直接请求。
+    /// </summary>
+    public static async Task<T> WithMirrorAsync<T>(string rawUrl, string? mirrorPrefix, Func<string, Task<T>> request, CancellationToken ct = default)
+    {
+        var mirrored = ApplyGithubMirror(rawUrl, mirrorPrefix);
+        if (!string.Equals(mirrored, rawUrl, StringComparison.Ordinal))
+        {
+            for (int attempt = 1; attempt <= 2; attempt++)
+            {
+                try
+                {
+                    return await request(mirrored).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    ClientLog.Write($"加速请求失败（第 {attempt} 次）：{mirrored}：{ex.GetType().Name} {ex.Message}");
+                    if (attempt == 2 || !IsTransient(ex)) break;
+                    await Task.Delay(MirrorRetryDelay, ct).ConfigureAwait(false);
+                }
+            }
+            ClientLog.Write($"本次改为直连：{rawUrl}");
+        }
+        return await request(rawUrl).ConfigureAwait(false);
+    }
+
+    /// <summary>值得再试一次的错误：超时、连接失败、服务器 5xx / 429。404、内容不符等不重试。</summary>
+    private static bool IsTransient(Exception ex) => ex switch
+    {
+        HttpRequestException h => h.StatusCode is null || (int)h.StatusCode >= 500 || h.StatusCode == System.Net.HttpStatusCode.TooManyRequests,
+        TaskCanceledException or TimeoutException or IOException => true,
+        _ => false
+    };
+
+    /// <summary>读取插件源：GitHub 上的地址先经加速前缀，失败时本次直连（见 <see cref="WithMirrorAsync{T}"/>）。</summary>
+    public Task<RegistryIndex> FetchRegistryAsync(string source, string? mirrorPrefix, CancellationToken ct = default) =>
+        WithMirrorAsync(source, mirrorPrefix, url => FetchRegistryAsync(url, ct), ct);
 
     public static string ApplyGithubMirror(string url, string? mirrorPrefix)
     {
@@ -251,8 +295,7 @@ public sealed class MarketplaceService
         {
             try
             {
-                var url = ApplyGithubMirror(officialSource.Url, mirrorPrefix);
-                index = await FetchRegistryAsync(url, ct).ConfigureAwait(false);
+                index = await FetchRegistryAsync(officialSource.Url, mirrorPrefix, ct).ConfigureAwait(false);
             }
             catch
             {
@@ -292,8 +335,7 @@ public sealed class MarketplaceService
         {
             try
             {
-                var url = ApplyGithubMirror(src.Url, mirrorPrefix);
-                var idx = await FetchRegistryAsync(url, ct).ConfigureAwait(false);
+                var idx = await FetchRegistryAsync(src.Url, mirrorPrefix, ct).ConfigureAwait(false);
                 src.CachedPluginCount = idx.Plugins.Count;
                 src.LastLoadFailed = false;
                 return idx.Plugins.Select(p => new SourcedRegistryPlugin
@@ -453,7 +495,7 @@ public sealed class MarketplaceService
         RegistryIndex index;
         try
         {
-            index = await FetchRegistryAsync(ApplyGithubMirror(registrySource, githubMirrorPrefix), ct).ConfigureAwait(false);
+            index = await FetchRegistryAsync(registrySource, githubMirrorPrefix, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -693,21 +735,11 @@ public sealed class MarketplaceService
         CancellationToken ct,
         long expectedSizeBytes = 0)
     {
-        var mirroredUrl = ApplyGithubMirror(rawUrl, mirrorPrefix);
-        if (!string.Equals(mirroredUrl, rawUrl, StringComparison.Ordinal))
+        await WithMirrorAsync(rawUrl, mirrorPrefix, async url =>
         {
-            try
-            {
-                await DownloadFileAsync(new Uri(mirroredUrl), destinationPath, progress, ct, expectedSizeBytes).ConfigureAwait(false);
-                return;
-            }
-            catch when (!ct.IsCancellationRequested)
-            {
-                // Fall back to direct origin URL if mirror fails
-            }
-        }
-
-        await DownloadFileAsync(new Uri(rawUrl), destinationPath, progress, ct, expectedSizeBytes).ConfigureAwait(false);
+            await DownloadFileAsync(new Uri(url), destinationPath, progress, ct, expectedSizeBytes).ConfigureAwait(false);
+            return true;
+        }, ct).ConfigureAwait(false);
     }
 
     private static async Task DownloadFileAsync(

@@ -1,3 +1,4 @@
+using EasyTierExt.HostCore.Diagnostics;
 using System.Diagnostics;
 using System.Formats.Tar;
 using System.IO.Compression;
@@ -861,20 +862,12 @@ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
         IProgress<double>? progress,
         CancellationToken ct)
     {
-        var mirrored = MarketplaceService.ApplyGithubMirror(rawUrl, mirrorPrefix);
-        if (!string.Equals(mirrored, rawUrl, StringComparison.Ordinal))
+        // 每次都先试加速前缀，失败时本次直连（见 MarketplaceService.WithMirrorAsync）
+        await MarketplaceService.WithMirrorAsync(rawUrl, mirrorPrefix, async url =>
         {
-            try
-            {
-                await DownloadFileAsync(new Uri(mirrored), destinationPath, progress, ct).ConfigureAwait(false);
-                return;
-            }
-            catch when (!ct.IsCancellationRequested)
-            {
-            }
-        }
-
-        await DownloadFileAsync(new Uri(rawUrl), destinationPath, progress, ct).ConfigureAwait(false);
+            await DownloadFileAsync(new Uri(url), destinationPath, progress, ct).ConfigureAwait(false);
+            return true;
+        }, ct).ConfigureAwait(false);
     }
 
     private static async Task DownloadFileAsync(
