@@ -119,6 +119,17 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await WaitAsync(() => Str(a.Row("l:echo-stdio"), "subtitle") == "1 个工具：echo", "A 手动刷新 echo-stdio 的工具", a);
         Assert.Equal(notices, a.Notifications.Count);
         a.Snapshot(ShotDir, "a-local");
+        // 默认筛选“全部”；工具栏不随筛选变化（没有调用记录按钮，“添加”始终在）
+        Assert.Equal("all", Str(ToolbarItem(a, "tab"), "value"));
+        string toolbarAll = ToolbarKeys(a);
+        Assert.Equal("summary,tab,search,btn_refresh,btn_settings,btn_devices,btn_add", toolbarAll);
+        await a.UiAsync("tab", "change", "network");
+        await WaitAsync(() => Str(ToolbarItem(a, "tab"), "value") == "network", "A 切换到组网", a);
+        Assert.Equal(toolbarAll, ToolbarKeys(a));
+        await a.UiAsync("tab", "change", "local");
+        await WaitAsync(() => Str(ToolbarItem(a, "tab"), "value") == "local", "A 切换到本机", a);
+        Assert.Equal(toolbarAll, ToolbarKeys(a));
+        await a.UiAsync("tab", "change", "all");
 
         // ---- 未共享：B 的组网列表为空；设备表里能看到 A ----
         await b.UiAsync("tab", "change", "network");
@@ -218,9 +229,12 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await b.UiAsync("rows", "more", "refresh", $"r:{aid}/local-http");
         await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "subtitle") == "devA · 2 个工具：run、help", "B 刷新 A 的 local-http 的工具", b);
 
-        // ---- 添加：不选择应用（共享的设备照样可以使用）；需要时再用“应用”菜单写入 ----
+        // ---- 添加：任何筛选下都能添加，切换筛选不关闭；不选择应用（共享的设备照样可以使用），需要时再用“应用”菜单写入 ----
+        await a.UiAsync("tab", "change", "network");
         await a.UiAsync("btn_add");
-        await WaitAsync(() => a.HasSection("edit"), "A 打开添加浮层", a);
+        await WaitAsync(() => a.HasSection("edit"), "A 在组网筛选下打开添加浮层", a);
+        await a.UiAsync("tab", "change", "all");
+        Assert.True(a.HasSection("edit"));
         a.Snapshot(ShotDir, "a-add");
         await a.UiAsync("ed_name", "change", "added-http");
         await a.UiAsync("ed_url", "change", localUrl);
@@ -265,12 +279,26 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await WaitAsync(() => Str(b.Row($"r:{aid}/echo-stdio"), "ra") == "apps", "A 信任后 B 无需配对即可看到服务", b);
         Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync($"http://127.0.0.2:{echoPort}/mcp", "127.0.0.4"));
         b.Snapshot(ShotDir, "b-network-trusted");
+        // “全部”：本机（绿色）与组网（蓝色）在同一列表
+        await b.UiAsync("tab", "change", "all");
+        await WaitAsync(() => Str(b.Row("c:node"), "dot") == "success" && Str(b.Row($"r:{aid}/echo-stdio"), "dot") == "accent", "B 的“全部”同时列出本机与组网", b);
+        b.Snapshot(ShotDir, "b-all");
 
         output.WriteLine("A notifications: " + string.Join(" | ", a.Notifications));
         output.WriteLine("B notifications: " + string.Join(" | ", b.Notifications));
         output.WriteLine("A stderr: " + a.StdErr);
         output.WriteLine("B stderr: " + b.StdErr);
     }
+
+    private static List<UiItemView> Toolbar(McpShareFakeHost host) =>
+        host.Schema!.Sections.Single(sec => sec.Id == "toolbar").Items.Select(i => new UiItemView(i.Key, i.Value)).ToList();
+
+    private sealed record UiItemView(string Key, JsonElement? Value);
+
+    private static string ToolbarKeys(McpShareFakeHost host) => string.Join(',', Toolbar(host).Select(i => i.Key));
+
+    private static JsonElement? ToolbarItem(McpShareFakeHost host, string key) =>
+        Toolbar(host).Single(i => i.Key == key) is { Value: { } v } ? JsonSerializer.SerializeToElement(new { value = v }) : null;
 
     /// <summary>组网列表行“更多”菜单里“挂载到 127.0.0.1:端口”的端口（与对方服务的端口相同）。</summary>
     private static int MountPortOf(JsonElement? row)

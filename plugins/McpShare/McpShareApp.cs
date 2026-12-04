@@ -70,7 +70,6 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private readonly HashSet<string> _pairing = new(StringComparer.Ordinal);
     /// <summary>本次运行已自动发起过共享的设备（信任网络内，每台最多一次；受 _lock 保护）。</summary>
     private readonly HashSet<string> _autoPairTried = new(StringComparer.Ordinal);
-    private readonly List<CliCallRecord> _audit = [];
     private readonly Gateway _gateway;
     private readonly ConsentPrompt<PairRequest> _consent;
     private readonly CancellationTokenSource _cts = new();
@@ -498,13 +497,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private static bool PathEquals(string? a, string? b) =>
         a is not null && b is not null && string.Equals(a, b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
+    /// <summary>命令行工具被调用：只追加到数据目录的 audit.log（页面不显示）。</summary>
     public void OnCliCall(CliCallRecord record)
     {
-        lock (_lock)
-        {
-            _audit.Add(record);
-            if (_audit.Count > 200) _audit.RemoveAt(0);
-        }
         try
         {
             File.AppendAllText(_files.PathOf("audit.log"), JsonSerializer.Serialize(record, McpJson.Options) + "\n");
@@ -512,10 +507,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         catch
         {
         }
-        MarkDirty();
     }
 
-    // ---------------- 发布 ----------------
+    // ---------------- 组网服务 ----------------
 
     /// <summary>
     /// 当前在组网里提供的服务：本插件里添加的与各应用里的 MCP（HTTPS 的互联网服务各设备可直接访问，不提供），

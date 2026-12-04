@@ -15,6 +15,7 @@ namespace McpShare;
 /// </summary>
 internal sealed partial class McpShareApp
 {
+    private const string TabAll = "all";
     private const string TabLocal = "local";
     private const string TabNetwork = "network";
 
@@ -26,9 +27,10 @@ internal sealed partial class McpShareApp
     private const string ToneLocal = UiTones.Success;
     private const string ToneNetwork = UiTones.Accent;
 
-    private string _tab = TabLocal;
+    /// <summary>列表筛选：全部（默认）/ 本机 / 组网；只影响列表，工具栏始终相同。</summary>
+    private string _tab = TabAll;
     private string _search = string.Empty;
-    /// <summary>当前打开的浮层：edit / devices / audit / settings；没有时为 null。</summary>
+    /// <summary>当前打开的浮层：edit / devices / settings；没有时为 null。</summary>
     private string? _overlay;
     private EditState? _edit;
     private string _lastValues = string.Empty;
@@ -67,10 +69,9 @@ internal sealed partial class McpShareApp
 
     private List<UiSection> BuildSections()
     {
-        bool local = _tab == TabLocal;
         var sections = new List<UiSection>
         {
-            // 一行工具栏：状态在左；本机 / 组网（两个字宽、按颜色区分）、搜索与按钮在右
+            // 一行工具栏：状态在左；全部 / 本机 / 组网（两个字宽，本机、组网按颜色区分）、搜索与按钮在右，不随筛选变化
             new()
             {
                 Id = "toolbar",
@@ -80,19 +81,14 @@ internal sealed partial class McpShareApp
                     new UiItem { Key = KeySummary, Type = "status" },
                     new UiItem
                     {
-                        Key = "tab", Type = "select", Value = J(_tab), Placeholder = "本机 / 组网", Width = 72,
-                        Options = [Opt("本机", TabLocal, ToneLocal), Opt("组网", TabNetwork, ToneNetwork)]
+                        Key = "tab", Type = "select", Value = J(_tab), Placeholder = "全部 / 本机 / 组网", Width = 72,
+                        Options = [Opt("全部", TabAll), Opt("本机", TabLocal, ToneLocal), Opt("组网", TabNetwork, ToneNetwork)]
                     },
                     new UiItem { Key = "search", Type = "input", Placeholder = "搜索", Value = J(_search), Width = 160 },
                     new UiItem { Key = "btn_refresh", Type = "icon_button", Label = "刷新", Icon = UiIconNames.Refresh },
                     new UiItem { Key = "btn_settings", Type = "icon_button", Label = "设置（端口段）", Icon = UiIconNames.Settings },
-                    .. local
-                        ? new[] { new UiItem { Key = "btn_audit", Type = "icon_button", Label = "命令行调用记录", Icon = UiIconNames.Document } }
-                        : [],
                     new UiItem { Key = "btn_devices", Type = "button", Label = "设备", Icon = UiIconNames.User },
-                    .. local
-                        ? new[] { new UiItem { Key = "btn_add", Type = "button", Label = "添加", Icon = UiIconNames.Plus, Style = UiItemStyles.Accent } }
-                        : []
+                    new UiItem { Key = "btn_add", Type = "button", Label = "添加", Icon = UiIconNames.Plus, Style = UiItemStyles.Accent }
                 ]
             },
             new()
@@ -110,6 +106,7 @@ internal sealed partial class McpShareApp
     private string Placeholder()
     {
         if (_tab == TabLocal) return "各 AI 应用里还没有 MCP，也没有检测到命令行工具，可点“添加”";
+        if (_tab == TabAll) return "还没有 MCP 或命令行工具，可点“添加”，或点“设备”与其他设备共享";
         bool anyShared;
         lock (_lock) anyShared = _settings.Paired.Count > 0 || _networks.Any(n => n.Running && n.Trusted);
         return anyShared ? "共享的设备上还没有 MCP 或命令行工具" : "还没有与其他设备共享，点“设备”选择要共享的设备";
@@ -127,14 +124,6 @@ internal sealed partial class McpShareApp
         "edit" when _edit is not null => EditSection(_edit),
         "devices" => DevicesSection(),
         "settings" => SettingsSection(),
-        "audit" => new UiSection
-        {
-            Id = "audit",
-            Title = "命令行调用记录",
-            Overlay = "btn_audit",
-            HeaderItems = [new UiItem { Key = "audit_clear", Type = "button", Label = "清空" }],
-            Items = [new UiItem { Key = "audit_list", Type = "item_list", Placeholder = "还没有调用" }]
-        },
         _ => null
     };
 
@@ -230,11 +219,15 @@ internal sealed partial class McpShareApp
         var values = new Dictionary<string, object?>
         {
             [KeySummary] = SummaryText(),
-            [KeyRows] = _tab == TabNetwork ? NetworkRows() : LocalRowValues()
+            [KeyRows] = _tab switch
+            {
+                TabLocal => LocalRowValues(),
+                TabNetwork => NetworkRows(),
+                _ => [.. LocalRowValues(), .. NetworkRows()]
+            }
         };
         if (_overlay == "devices") values[KeyDevices] = DeviceRows();
         if (_overlay == "settings") values["st_info"] = SelfInfo();
-        if (_overlay == "audit") values["audit_list"] = AuditRows();
         var json = JsonSerializer.Serialize(values);
         if (!force && json == _lastValues) return;
         _lastValues = json;
@@ -547,21 +540,6 @@ internal sealed partial class McpShareApp
         new { label = "目录端口", value = _gateway.CatalogError is { } err ? $"{CatalogProtocol.Port}（{err}）" : CatalogProtocol.Port.ToString() }
     ];
 
-    private List<object> AuditRows()
-    {
-        lock (_lock)
-        {
-            return _audit.AsEnumerable().Reverse().Take(100).Select((a, i) => (object)new
-            {
-                id = i.ToString(),
-                title = $"{a.Cli} {string.Join(' ', a.Args.Select(x => x.Contains(' ') ? "\"" + x + "\"" : x))}",
-                subtitle = $"{a.Time:MM-dd HH:mm:ss} · {a.Device}（{a.RemoteIp}）· {a.DurationMs} ms",
-                dot = a.ExitCode == 0 && !a.TimedOut ? "success" : "error",
-                status = new { text = a.TimedOut ? "超时" : $"退出码 {a.ExitCode}", tone = a.ExitCode == 0 && !a.TimedOut ? UiTones.Muted : UiTones.Error }
-            }).ToList();
-        }
-    }
-
     // ---------------- 操作 ----------------
 
     private async Task HandleUiActionAsync(EventUiActionParams ev)
@@ -606,11 +584,10 @@ internal sealed partial class McpShareApp
         }
         switch (ev.Key)
         {
-            case "tab" when Str(ev.Value) is { } tab && tab != _tab && tab is TabLocal or TabNetwork:
+            case "tab" when Str(ev.Value) is { } tab && tab != _tab && tab is TabAll or TabLocal or TabNetwork:
                 _tab = tab;
-                if (_overlay is "edit" or "audit") _overlay = null;
                 await RebuildSchemaAsync();
-                if (tab == TabNetwork) Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
+                if (tab != TabLocal) Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
                 return;
             case "search":
                 _search = (Str(ev.Value) ?? string.Empty).Trim();
@@ -619,15 +596,12 @@ internal sealed partial class McpShareApp
             case "btn_refresh":
                 // 手动刷新：重新读取各应用配置、命令行工具与其他设备的目录，并重新读取当前页每个 MCP 的工具
                 foreach (var a in _adapters) ReloadApp(a.Id);
-                if (_tab == TabLocal)
+                if (_tab != TabNetwork)
                 {
                     foreach (var row in LocalRows()) ProbeRow(row);
                     Quietly.Fire(ScanClisAsync);
                 }
-                else
-                {
-                    ProbeRemoteServices(null);
-                }
+                if (_tab != TabLocal) ProbeRemoteServices(null);
                 Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
                 await RefreshValuesAsync(force: true);
                 return;
@@ -635,18 +609,11 @@ internal sealed partial class McpShareApp
                 await ToggleOverlayAsync("devices");
                 if (_overlay == "devices") Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
                 return;
-            case "btn_audit":
-                await ToggleOverlayAsync("audit");
-                return;
             case "btn_settings":
                 await ToggleOverlayAsync("settings");
                 return;
             case "st_port_start" or "st_port_end" when ev.Value is { ValueKind: JsonValueKind.Number } n && n.TryGetDouble(out var d):
                 await SetPortRangeAsync(ev.Key == "st_port_start", (int)d);
-                return;
-            case "audit_clear":
-                lock (_lock) _audit.Clear();
-                await RefreshValuesAsync(force: true);
                 return;
             case "btn_add":
                 _edit = _overlay == "edit" ? null : new EditState { IsNew = true, Kind = "http" };
