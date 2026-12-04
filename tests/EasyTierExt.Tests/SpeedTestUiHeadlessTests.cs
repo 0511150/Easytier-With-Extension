@@ -247,14 +247,17 @@ public sealed class SpeedTestUiHeadlessTests
             Assert.Empty(Descendants<CheckBox>(row3)); // 没有 checks 的行不显示复选框
             Assert.False(Descendants<CheckBox>(row2).Single(c => Equals(c.Tag, "b")).IsEnabled);
 
-            // 列对齐：勾选列在最右侧，不同行（行操作个数不同）的同一列复选框、与列头徽标水平位置相同；行操作在勾选列左侧
+            // 列对齐：不同行（行操作个数不同）的同一列复选框、与列头徽标水平位置相同；行操作在最右侧（勾选列之后），各行的“更多”也对齐
             double X(Visual v) => v.TranslatePoint(new Point(v.Bounds.Width / 2, 0), root)!.Value.X;
             var a1 = Descendants<CheckBox>(row1).Single(c => Equals(c.Tag, "a"));
             var a2 = Descendants<CheckBox>(row2).Single(c => Equals(c.Tag, "a"));
             var badgeA = Descendants<TextBlock>(header).First(t => t.Text == "A");
             Assert.InRange(Math.Abs(X(a1) - X(a2)), 0, 1);
             Assert.InRange(Math.Abs(X(a1) - X(badgeA)), 0, 1);
-            Assert.True(X(Descendants<Button>(row1).Single(b => Equals(b.Tag, "more"))) < X(a1));
+            var more1 = Descendants<Button>(row1).Single(b => Equals(b.Tag, "more"));
+            var more2 = Descendants<Button>(row2).Single(b => Equals(b.Tag, "more"));
+            Assert.True(X(more1) > X(Descendants<CheckBox>(row1).Single(c => Equals(c.Tag, "b"))));
+            Assert.InRange(Math.Abs(X(more1) - X(more2)), 0, 1);
 
             // 勾选回传 check 事件
             Descendants<CheckBox>(row1).Single(c => Equals(c.Tag, "b")).IsChecked = true;

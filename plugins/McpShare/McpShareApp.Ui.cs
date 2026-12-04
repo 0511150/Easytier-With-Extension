@@ -23,6 +23,7 @@ internal sealed partial class McpShareApp
     private const string KeyRows = "rows";
     private const string KeySummary = "summary";
     private const string KeyDevices = "devices_table";
+    private const string KeyVisibleApps = "st_apps";
 
     /// <summary>本机、组网在切换框与列表里的颜色。</summary>
     private const string ToneLocal = UiTones.Success;
@@ -158,7 +159,8 @@ internal sealed partial class McpShareApp
         Key = a.Id,
         Label = a.Name,
         Badge = AppBadges.TryGetValue(a.Id, out var b) ? b.Badge : null,
-        Color = AppBadges.TryGetValue(a.Id, out var c) ? c.Color : null
+        Color = AppBadges.TryGetValue(a.Id, out var c) ? c.Color : null,
+        Image = AppIcons.Ref(a.Id, _iconsUploaded)
     }).ToList();
 
     /// <summary>一行在各显示的应用里是否已写入（勾选列），以及配置读取失败、不能修改的应用。</summary>
@@ -227,15 +229,9 @@ internal sealed partial class McpShareApp
             new UiItem
             {
                 Key = KeyDevices,
-                Type = "table",
+                Type = "item_list",
+                Style = UiItemStyles.Inline,
                 Placeholder = "组网内还没有其他设备运行 MCP 共享（双方都需要安装并启用本插件）",
-                Columns =
-                [
-                    new() { Key = "name", Label = "设备" },
-                    new() { Key = "ipv4", Label = "虚拟 IP" },
-                    new() { Key = "network", Label = "所属网络" },
-                    new() { Key = "state", Label = "状态" }
-                ],
                 RowActions =
                 [
                     new() { Id = "share", Label = "共享", WhenKey = "can_share", WhenEquals = J(true) },
@@ -247,22 +243,17 @@ internal sealed partial class McpShareApp
         ]
     };
 
-    /// <summary>设置里每个应用一个勾选框：是否在列表中显示它的勾选列。</summary>
-    private List<UiItem> AppToggles()
+    /// <summary>设置里的应用多选（按宽度一排多个）：在列表中显示哪些应用的勾选列。</summary>
+    private UiItem AppToggles()
     {
-        var visible = VisibleAdapters().Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
-        return _adapters.Select(a =>
+        var visible = VisibleAdapters().Select(a => a.Id).ToList();
+        var options = _adapters.Select(a =>
         {
             AppState? st;
             lock (_lock) _apps.TryGetValue(a.Id, out st);
-            return new UiItem
-            {
-                Key = "st_app:" + a.Id,
-                Type = "checkbox",
-                Label = a.Name + (st is { Installed: false } ? "（未安装）" : string.Empty),
-                Value = J(visible.Contains(a.Id))
-            };
+            return Opt(a.Name + (st is { Installed: false } ? "（未安装）" : string.Empty), a.Id);
         }).ToList();
+        return new UiItem { Key = KeyVisibleApps, Type = "checklist", Label = "列表中显示的应用", Value = J(visible), Options = options, Stacked = true };
     }
 
     private UiSection SettingsSection()
@@ -282,8 +273,7 @@ internal sealed partial class McpShareApp
             [
                 new UiItem { Key = "st_port_start", Type = "number", Label = "组网端口段起始", Value = J(start), Min = 1024, Max = 65535, Step = 1 },
                 new UiItem { Key = "st_port_end", Type = "number", Label = "组网端口段结束", Value = J(end), Min = 1024, Max = 65535, Step = 1 },
-                new UiItem { Key = "st_apps_title", Type = "text", Value = J("列表中显示的应用：") },
-                .. AppToggles(),
+                AppToggles(),
                 new UiItem { Key = "st_info", Type = "key_value" }
             ]
         };
@@ -386,6 +376,18 @@ internal sealed partial class McpShareApp
                 text = serveError;
                 dot = "error";
             }
+            if (IsLoggingIn(key))
+            {
+                (text, dot) = ("正在登录…（在浏览器中完成授权）", "muted");
+            }
+            else if (CanLogin(def) && _probes.TryGetValue(key, out var probe) && !probe.Ok && probe.Error?.Contains("401", StringComparison.Ordinal) == true)
+            {
+                (text, dot) = (HasToken(def.Url) ? "登录已失效，在“⋯”中重新登录" : "需要登录，在“⋯”中登录", "warning");
+            }
+            else if (CanLogin(def) && HasToken(def.Url))
+            {
+                tip = "已登录" + (def.Url is { } u && u.StartsWith("https:", StringComparison.OrdinalIgnoreCase) ? "（组网设备经本机使用此登录）" : string.Empty) + (tip.Length > 0 ? "\n\n" + tip : string.Empty);
+            }
             if (row.Conflict) tip = (tip.Length > 0 ? tip + "\n\n" : string.Empty) + "各应用里的同名定义不同，以第一个应用的为准";
             list.Add(new Dictionary<string, object?>
             {
@@ -421,13 +423,27 @@ internal sealed partial class McpShareApp
         return [.. items];
     }
 
-    private static object[] LocalMoreMenu(LocalRow row) =>
-    [
-        new { id = "refresh", label = "刷新工具" },
-        new { id = "edit", label = "编辑" },
-        new { separator = true },
-        new { id = "delete", label = row.Apps.Count > 0 ? "从所有应用删除" : "删除" }
-    ];
+    private object[] LocalMoreMenu(LocalRow row)
+    {
+        var items = new List<object> { new { id = "refresh", label = "刷新工具" } };
+        if (CanLogin(row.Definition))
+        {
+            bool busy = IsLoggingIn("l:" + row.Name);
+            if (HasToken(row.Definition.Url))
+            {
+                items.Add(new { id = "login", label = "重新登录", disabled = busy });
+                items.Add(new { id = "logout", label = "退出登录", disabled = busy });
+            }
+            else
+            {
+                items.Add(new { id = "login", label = "登录", disabled = busy });
+            }
+        }
+        items.Add(new { id = "edit", label = "编辑" });
+        items.Add(new { separator = true });
+        items.Add(new { id = "delete", label = row.Apps.Count > 0 ? "从所有应用删除" : "删除" });
+        return [.. items];
+    }
 
     private List<object> CliRows()
     {
@@ -453,6 +469,22 @@ internal sealed partial class McpShareApp
                 text = serveError;
                 dot = "error";
             }
+            var login = CliLogin.For(c.Name) is not null && !c.Custom ? CliLoginOf(c) : (CliLoginState?)null;
+            if (IsLoggingIn("c:" + c.Name)) text += " · 正在登录…";
+            else if (login == CliLoginState.LoggedIn) text += " · 已登录";
+            else if (login == CliLoginState.LoggedOut)
+            {
+                text += " · 未登录";
+                if (dot == "success") dot = "warning";
+            }
+            var more = new List<object>();
+            if (login is not null)
+            {
+                more.Add(new { id = "login", label = login == CliLoginState.LoggedIn ? "重新登录" : "登录", disabled = IsLoggingIn("c:" + c.Name) });
+                more.Add(new { id = "checklogin", label = "检测登录状态" });
+                more.Add(new { separator = true });
+            }
+            more.Add(c.Custom ? new { id = "remove", label = "移除" } : new { id = "hide", label = "不再显示" });
             list.Add(new Dictionary<string, object?>
             {
                 ["id"] = "c:" + c.Name,
@@ -463,7 +495,7 @@ internal sealed partial class McpShareApp
                 ["ra"] = "none",
                 ["menus"] = new Dictionary<string, object>
                 {
-                    ["more"] = new object[] { c.Custom ? new { id = "remove", label = "移除" } : new { id = "hide", label = "不再显示" } }
+                    ["more"] = more.ToArray()
                 }
             });
         }
@@ -550,7 +582,7 @@ internal sealed partial class McpShareApp
         new { id = "copyurl", label = "复制地址到搜索框" }
     ];
 
-    /// <summary>“共享设备”表：组网内运行本插件的设备，以及离线的已共享设备。</summary>
+    /// <summary>“共享设备”列表：组网内运行本插件的设备，以及离线的已共享设备（标题为设备名，说明为虚拟 IP 与网络，右侧为状态与操作）。</summary>
     private List<Dictionary<string, object?>> DeviceRows()
     {
         var rows = new List<Dictionary<string, object?>>();
@@ -565,13 +597,14 @@ internal sealed partial class McpShareApp
                 bool busy = _pairing.Contains(d.Id);
                 bool trusted = HostNetworks.IsTrustedNetwork(_networks, d.NetworkId);
                 string remoteState = d.Catalog?.State ?? string.Empty;
+                string state = DeviceStateText(d, paired, compatible, busy, trusted, _autoPairTried.Contains(d.Id));
                 rows.Add(new Dictionary<string, object?>
                 {
-                    ["row_id"] = d.Id,
-                    ["name"] = d.Name,
-                    ["ipv4"] = d.Ip,
-                    ["network"] = d.NetworkName.Length > 0 ? d.NetworkName : "-",
-                    ["state"] = DeviceStateText(d, paired, compatible, busy, trusted, _autoPairTried.Contains(d.Id)),
+                    ["id"] = d.Id,
+                    ["title"] = d.Name,
+                    ["subtitle"] = d.NetworkName.Length > 0 ? $"{d.Ip} · {d.NetworkName}" : d.Ip,
+                    ["status"] = state,
+                    ["dot"] = paired is not null || remoteState == CatalogShareState.Shared ? UiTones.Success : UiTones.Muted,
                     ["can_share"] = compatible && !busy && (paired is null || remoteState == CatalogShareState.None),
                     ["can_pause"] = paired is { Paused: false },
                     ["can_resume"] = paired is { Paused: true },
@@ -582,11 +615,10 @@ internal sealed partial class McpShareApp
             {
                 rows.Add(new Dictionary<string, object?>
                 {
-                    ["row_id"] = p.DeviceId,
-                    ["name"] = p.Name,
-                    ["ipv4"] = "-",
-                    ["network"] = "-",
-                    ["state"] = p.Paused ? "离线 · 已暂停" : "离线",
+                    ["id"] = p.DeviceId,
+                    ["title"] = p.Name,
+                    ["status"] = p.Paused ? "离线 · 已暂停" : "离线",
+                    ["dot"] = UiTones.Muted,
                     ["can_pause"] = !p.Paused,
                     ["can_resume"] = p.Paused,
                     ["can_unpair"] = true
@@ -707,12 +739,9 @@ internal sealed partial class McpShareApp
             case KeyRows when ev.RowId is { } rowId:
                 await HandleRowAsync(ev.Action, rowId, Str(ev.Value));
                 return;
-            case { } appKey when appKey.StartsWith("st_app:", StringComparison.Ordinal):
+            case KeyVisibleApps when ev.Value is { ValueKind: JsonValueKind.Array } chosen:
             {
-                bool on = ev.Value is { ValueKind: JsonValueKind.True };
-                var visible = VisibleAdapters().Select(a => a.Id).ToList();
-                visible.Remove(appKey[7..]);
-                if (on) visible.Add(appKey[7..]);
+                var visible = chosen.EnumerateArray().Select(e => e.ToString()).ToHashSet(StringComparer.Ordinal);
                 lock (_lock) _settings.VisibleApps = _adapters.Select(a => a.Id).Where(visible.Contains).ToList();
                 SaveSettings();
                 await RebuildSchemaAsync();
@@ -816,6 +845,12 @@ internal sealed partial class McpShareApp
                 {
                     case "refresh":
                         ProbeRow(row);
+                        return;
+                    case "login" when CanLogin(row.Definition):
+                        Quietly.Fire(() => LoginMcpAsync(row));
+                        return;
+                    case "logout":
+                        await LogoutMcpAsync(row);
                         return;
                     case "edit":
                         _edit = EditFrom(row);
@@ -1000,6 +1035,14 @@ internal sealed partial class McpShareApp
             case "more":
                 switch (menuItem)
                 {
+                    case "login":
+                        Quietly.Fire(() => LoginCliAsync(cli));
+                        return;
+                    case "checklogin":
+                        _cliLogin[cli.Name] = CliLoginState.Checking;
+                        MarkDirty();
+                        Quietly.Fire(() => CheckCliLoginsAsync([cli]));
+                        return;
                     case "remove":
                         lock (_lock)
                         {

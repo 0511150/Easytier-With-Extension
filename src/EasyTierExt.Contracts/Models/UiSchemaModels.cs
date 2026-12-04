@@ -608,6 +608,13 @@ public sealed class UiTableColumn
     /// <summary>勾选列列头徽标的底色（#RRGGBB）；省略时为灰色。</summary>
     [JsonPropertyName("color")]
     public string? Color { get; set; }
+
+    /// <summary>
+    /// 勾选列列头的图标（PNG 等，base64 或 <c>asset:&lt;id&gt;</c>，透明背景，按 22×22 显示）：给出时代替 <see cref="Badge"/>；
+    /// 加载失败或旧主程序（2.2.7 之前）仍显示徽标，所以 badge / color 也要给。
+    /// </summary>
+    [JsonPropertyName("image")]
+    public string? Image { get; set; }
 }
 
 public sealed class UiRowAction

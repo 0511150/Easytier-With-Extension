@@ -393,6 +393,84 @@ public class UiScreenshotTests
         Shot("screen-share-viewer-waiting", schema, 1100, 700);
     }
 
+    /// <summary>MCP 共享：勾选列列头为应用图标、“⋯”在行最右侧；设置里的应用多选一排多个；共享设备为紧凑列表（无横向滚动条）。</summary>
+    [AvaloniaFact]
+    public void McpSharePage()
+    {
+        string iconDir = Path.Combine(SecurityHardeningTests.FindRepoRoot(), "plugins", "McpShare", "Assets", "Apps");
+        string? Icon(string id) => File.Exists(Path.Combine(iconDir, id + ".png")) ? Convert.ToBase64String(File.ReadAllBytes(Path.Combine(iconDir, id + ".png"))) : null;
+        var apps = new (string Id, string Name, string Badge)[]
+        {
+            ("claude", "Claude Code", "CC"), ("codex", "Codex", "Cx"), ("gemini", "Gemini CLI", "Ge"), ("cursor", "Cursor", "Cu"),
+            ("vscode", "VS Code", "VS"), ("windsurf", "Windsurf", "Ws"), ("opencode", "OpenCode", "OC"), ("claude-desktop", "Claude Desktop", "CD")
+        };
+        var columns = apps.Select(a => new UiTableColumn { Key = a.Id, Label = a.Name, Badge = a.Badge, Image = Icon(a.Id) }).ToList();
+        object Checks(params string[] on) => apps.ToDictionary(a => a.Id, a => on.Contains(a.Id));
+        var more = new UiRowAction { Id = "more", Label = "更多", Icon = UiIconNames.More, Style = UiItemStyles.Icon, Menu = J(Array.Empty<object>()) };
+        var rows = new object[]
+        {
+            new { id = "l:unity", title = "unity", subtitle = "12 个工具", dot = UiTones.Success, checks = Checks("claude", "codex") },
+            new { id = "l:fs", title = "filesystem", subtitle = "14 个工具", dot = UiTones.Success, checks = Checks("claude", "codex", "gemini", "vscode") },
+            new { id = "l:notion", title = "notion", subtitle = "需要登录，在“⋯”中登录", dot = UiTones.Warning, checks = Checks("claude") },
+            new { id = "r:gaming", title = "blender", subtitle = "GAMING · 8 个工具", dot = UiTones.Accent, checks = Checks() },
+            new { id = "c:gh", title = "GitHub CLI 2.62.0", subtitle = "2 个工具 · 已登录", dot = UiTones.Success },
+            new { id = "c:wrangler", title = "Wrangler 4.20.0", subtitle = "2 个工具 · 未登录", dot = UiTones.Warning }
+        };
+        Shot("mcp-share-list", new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "list", Fill = true,
+                    Items = [new UiItem { Key = "rows", Type = "item_list", Style = UiItemStyles.Inline, Columns = columns, RowActions = [more], Value = J(rows) }]
+                }
+            ]
+        }, 1100, 420);
+
+        Shot("mcp-share-settings-devices", new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "settings", Title = "设置",
+                    Items =
+                    [
+                        new UiItem { Key = "st_port_start", Type = "number", Label = "组网端口段起始", Value = J(65001), Min = 1024, Max = 65535, Step = 1 },
+                        new UiItem
+                        {
+                            Key = "st_apps", Type = "checklist", Label = "列表中显示的应用", Stacked = true, Value = J(new[] { "claude", "codex", "gemini" }),
+                            Options = apps.Select((a, i) => new UiSelectOption { Label = a.Name + (i >= 3 ? "（未安装）" : ""), Value = J(a.Id) }).ToList()
+                        }
+                    ]
+                },
+                new UiSection
+                {
+                    Id = "devices", Title = "共享设备",
+                    Items =
+                    [
+                        new UiItem
+                        {
+                            Key = "devices", Type = "item_list", Style = UiItemStyles.Inline,
+                            RowActions =
+                            [
+                                new() { Id = "share", Label = "共享", WhenKey = "can_share", WhenEquals = J(true) },
+                                new() { Id = "unpair", Label = "取消共享", WhenKey = "can_unpair", WhenEquals = J(true) }
+                            ],
+                            Value = J(new object[]
+                            {
+                                new { id = "d1", title = "GAMING", subtitle = "10.10.10.10 · Minecraft", status = "对方信任该网络 · 可使用对方的服务", dot = UiTones.Success, can_share = true },
+                                new { id = "d2", title = "OFFICE-PC", subtitle = "10.10.10.12 · Minecraft", status = "双向共享", dot = UiTones.Success, can_unpair = true },
+                                new { id = "d3", title = "LAPTOP", status = "离线", dot = UiTones.Muted, can_unpair = true }
+                            })
+                        }
+                    ]
+                }
+            ]
+        }, 640, 560);
+    }
+
     [AvaloniaFact]
     public void ClipboardHistoryHeader()
     {

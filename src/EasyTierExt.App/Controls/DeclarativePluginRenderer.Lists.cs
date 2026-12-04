@@ -124,9 +124,13 @@ public sealed partial class DeclarativePluginRenderer
         var cache = new Dictionary<string, (string Signature, Control Element)>(StringComparer.Ordinal);
         bool inline = string.Equals(item.Style, UiItemStyles.Inline, StringComparison.OrdinalIgnoreCase);
 
-        // 勾选列（item_list_checks）：列头一行（徽标 + 勾选数量），各行最右侧按固定宽度显示复选框（在行操作之后），各行与列头天然对齐
+        // 勾选列（item_list_checks）：列头一行（图标或徽标 + 勾选数量），各行按固定宽度显示复选框，行操作在最右侧（固定宽度），各行与列头天然对齐
         var checkColumns = item.Columns?.Where(c => !string.IsNullOrWhiteSpace(c.Key)).ToList() ?? [];
         const double CheckWidth = 36;
+        const double ActionSpacing = 8;
+        // 行操作槽的宽度：图标按钮 32，文字按钮至少 72；各行与列头右侧都留这么宽，复选框才能对齐
+        double actionSlot = actions.Count == 0 ? 0 : actions.Sum(a =>
+            string.Equals(a.Style, UiItemStyles.Icon, StringComparison.OrdinalIgnoreCase) && UiIcons.IsKnown(a.Icon) ? 32.0 : 72.0) + (actions.Count - 1) * ActionSpacing;
         var countTexts = new Dictionary<string, TextBlock>(StringComparer.Ordinal);
         if (checkColumns.Count > 0)
         {
@@ -135,12 +139,25 @@ public sealed partial class DeclarativePluginRenderer
             {
                 string badgeText = string.IsNullOrWhiteSpace(col.Badge) ? (col.Label.Length > 0 ? col.Label[..1] : col.Key[..1]) : col.Badge!;
                 Color bg = Color.TryParse(col.Color, out var parsed) ? parsed : Color.FromArgb(255, 75, 85, 99);
-                var badge = new Border
+                Control badge = new Border
                 {
                     Width = 24, Height = 20, CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(bg),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     Child = new TextBlock { Text = badgeText, FontSize = badgeText.Length > 2 ? 9 : 10.5, FontWeight = FontWeight.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
                 };
+                if (!string.IsNullOrWhiteSpace(col.Image))
+                {
+                    // 应用图标（base64 或 asset:id）；加载失败时保留文字徽标
+                    var fallback = badge;
+                    var host = new Panel { Width = 22, Height = 22, HorizontalAlignment = HorizontalAlignment.Center };
+                    var img = new Image { Width = 22, Height = 22, IsVisible = false };
+                    RenderOptions.SetBitmapInterpolationMode(img, Avalonia.Media.Imaging.BitmapInterpolationMode.HighQuality);
+                    host.Children.Add(fallback);
+                    host.Children.Add(img);
+                    fallback.VerticalAlignment = VerticalAlignment.Center;
+                    LoadImageInto(pluginId, col.Image!, 64, img, _ => { img.IsVisible = true; fallback.IsVisible = false; });
+                    badge = host;
+                }
                 var count = new TextBlock { Text = "0", FontSize = 11, Foreground = Brush(TextSecondary), HorizontalAlignment = HorizontalAlignment.Center };
                 countTexts[col.Key] = count;
                 var cell = new StackPanel { Width = CheckWidth, Spacing = 2, Background = Brushes.Transparent };
@@ -154,6 +171,7 @@ public sealed partial class DeclarativePluginRenderer
             {
                 headerGrid.Children.Add(new TextBlock { Text = item.Label, FontSize = 12.5, Foreground = Brush(TextSecondary), VerticalAlignment = VerticalAlignment.Center });
             }
+            if (actionSlot > 0) badges.Children.Add(new Border { Width = actionSlot + 6 });
             Grid.SetColumn(badges, 1);
             headerGrid.Children.Add(badges);
             // 与行的边框、内边距一致，列头才能与复选框对齐
@@ -264,7 +282,7 @@ public sealed partial class DeclarativePluginRenderer
             Panel actionsPanel = right;
             if (checkColumns.Count > 0)
             {
-                // 状态文字（可选）｜行操作｜各勾选列（最右侧，固定宽度）
+                // 状态文字（可选）｜各勾选列（固定宽度）｜行操作（最右侧，固定宽度）
                 var checkGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto"), VerticalAlignment = VerticalAlignment.Center };
                 if (right.Children.Count > 0)
                 {
@@ -272,7 +290,7 @@ public sealed partial class DeclarativePluginRenderer
                     right.Children.Clear();
                     if (status is Control sc) { sc.Margin = new Thickness(0, 0, 10, 0); checkGrid.Children.Add(sc); }
                 }
-                var checks = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 0, 0, 0) };
+                var checks = new StackPanel { Orientation = Orientation.Horizontal };
                 var rowChecks = Get("checks");
                 var disabledChecks = Get("checks_disabled") is { ValueKind: JsonValueKind.Array } da
                     ? da.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToHashSet(StringComparer.Ordinal)
@@ -298,11 +316,19 @@ public sealed partial class DeclarativePluginRenderer
                     }
                     checks.Children.Add(cell);
                 }
-                Grid.SetColumn(checks, 2);
+                Grid.SetColumn(checks, 1);
                 checkGrid.Children.Add(checks);
-                var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-                Grid.SetColumn(acts, 1);
-                checkGrid.Children.Add(acts);
+                // 行操作槽固定宽度、按钮靠右：各行的“⋯”对齐，列头右侧留同样宽度
+                var acts = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal, Spacing = ActionSpacing, VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Right
+                };
+                var actsSlot = new Panel { Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+                if (actionSlot > 0) actsSlot.Width = actionSlot;
+                actsSlot.Children.Add(acts);
+                Grid.SetColumn(actsSlot, 2);
+                checkGrid.Children.Add(actsSlot);
                 right.Children.Add(checkGrid);
                 actionsPanel = acts;
             }

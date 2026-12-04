@@ -140,7 +140,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         // ---- 未共享：B 的组网列表为空；设备表里能看到 A ----
         await b.UiAsync("tab", "change", "network");
         await b.UiAsync("btn_devices");
-        await WaitAsync(() => DeviceRow(b, aid) is { } r && Str(r, "state") == "未共享" && Str(r, "can_share") == "True", "B 的设备表列出 A（未共享）", b);
+        await WaitAsync(() => DeviceRow(b, aid) is { } r && Str(r, "status") == "未共享" && Str(r, "can_share") == "True", "B 的设备表列出 A（未共享）", b);
         Assert.Empty(Rows(b));
         b.Snapshot(ShotDir, "b-devices");
 
@@ -151,7 +151,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await a.UiAsync("btn_accept");
         await WaitAsync(() => b.Notified("已与 devA 共享 MCP"), "B 共享成功", b);
         await WaitAsync(() => a.Notified("已与 devB 共享 MCP"), "A 记录共享", a);
-        await WaitAsync(() => Str(DeviceRow(b, aid), "state") == "双向共享", "B 设备表显示双向共享", b);
+        await WaitAsync(() => Str(DeviceRow(b, aid), "status") == "双向共享", "B 设备表显示双向共享", b);
         await b.UiAsync("devices", "dismiss");
         await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "ra") == "apps" && b.Row($"r:{aid}/node") is not null
                               && Str(b.Row($"r:{aid}/echo-stdio"), "subtitle") == "devA · 1 个工具", "B 看到 A 的全部服务与工具", b);
@@ -215,19 +215,19 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
 
         // ---- A 暂停与 B 的共享：B 暂时不能使用 A 的服务；恢复后继续 ----
         await a.UiAsync("btn_devices");
-        await WaitAsync(() => Str(DeviceRow(a, bid), "state") == "双向共享", "A 设备表显示双向共享", a);
+        await WaitAsync(() => Str(DeviceRow(a, bid), "status") == "双向共享", "A 设备表显示双向共享", a);
         a.Snapshot(ShotDir, "a-devices");
         await a.UiAsync("devices_table", "pause", null, bid);
-        await WaitAsync(() => Str(DeviceRow(a, bid), "state").StartsWith("已暂停"), "A 暂停与 B 的共享", a);
+        await WaitAsync(() => Str(DeviceRow(a, bid), "status").StartsWith("已暂停"), "A 暂停与 B 的共享", a);
         var paused = await McpClient.ProbeHttpAsync(mountUrl, null, McpTransport.Http, TimeSpan.FromSeconds(10), default);
         Assert.False(paused.Ok);
         Assert.Contains("403", paused.Error);
         await b.UiAsync("btn_refresh");
         await b.UiAsync("btn_devices");
-        await WaitAsync(() => Str(DeviceRow(b, aid), "state") == "对方已暂停", "B 看到对方已暂停", b);
+        await WaitAsync(() => Str(DeviceRow(b, aid), "status") == "对方已暂停", "B 看到对方已暂停", b);
         await b.UiAsync("devices", "dismiss");
         await a.UiAsync("devices_table", "resume", null, bid);
-        await WaitAsync(() => Str(DeviceRow(a, bid), "state") == "双向共享", "A 恢复共享", a);
+        await WaitAsync(() => Str(DeviceRow(a, bid), "status") == "双向共享", "A 恢复共享", a);
         Assert.True((await McpClient.ProbeHttpAsync(mountUrl, null, McpTransport.Http, TimeSpan.FromSeconds(10), default)).Ok);
         await a.UiAsync("devices", "dismiss");
 
@@ -254,15 +254,18 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await WaitAsync(() => File.ReadAllText(codexPath).Contains("[mcp_servers.added-http]"), "勾选 Codex 列写入 Codex", a);
         await WaitAsync(() => Checked(a.Row("l:added-http"), "codex") == true, "勾选列显示已写入 Codex", a);
         Assert.Null(Checked(a.Row("c:node"), "codex")); // 命令行工具没有勾选列
+        // HTTP 服务的“⋯”菜单里有登录
+        Assert.Contains(a.Row("l:added-http")!.Value.GetProperty("menus").GetProperty("more").EnumerateArray(),
+            m => m.TryGetProperty("id", out var mid) && mid.GetString() == "login");
         // 已经是勾选状态：再次勾选不重复写入
         string before = File.ReadAllText(codexPath);
         await a.UiAsync("rows", "check", new { column = "codex", @checked = true }, "l:added-http");
         await Task.Delay(300);
         Assert.Equal(before, File.ReadAllText(codexPath));
         // 设置里取消显示 Codex：勾选列不再有 Codex；再打开恢复
-        await a.UiAsync("st_app:codex", "change", false);
+        await a.UiAsync("st_apps", "change", new[] { "claude", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop" });
         await WaitAsync(() => Checked(a.Row("l:added-http"), "codex") is null && Checked(a.Row("l:added-http"), "claude") is not null, "设置中隐藏 Codex 勾选列", a);
-        await a.UiAsync("st_app:codex", "change", true);
+        await a.UiAsync("st_apps", "change", new[] { "claude", "codex", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop" });
         await WaitAsync(() => Checked(a.Row("l:added-http"), "codex") == true, "设置中恢复 Codex 勾选列", a);
         string codex = File.ReadAllText(codexPath);
         Assert.Contains("model = \"gpt-x\" # keep", codex);
@@ -289,7 +292,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await b.SetTrustedAsync(true);
         await b.UiAsync("btn_refresh");
         await b.UiAsync("btn_devices");
-        await WaitAsync(() => Str(DeviceRow(b, aid), "state") == "未共享 · 对方没有信任该网络", "B 自动共享被 A 静默拒绝", b);
+        await WaitAsync(() => Str(DeviceRow(b, aid), "status") == "未共享 · 对方没有信任该网络", "B 自动共享被 A 静默拒绝", b);
         Assert.False(a.HasSection("consent"));
         await b.UiAsync("devices", "dismiss");
         await a.SetTrustedAsync(true);
@@ -335,7 +338,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         if (!host.Values.TryGetValue("devices_table", out var rows) || rows.ValueKind != JsonValueKind.Array) return null;
         foreach (var r in rows.EnumerateArray())
         {
-            if (r.TryGetProperty("row_id", out var id) && id.GetString() == deviceId) return r.Clone();
+            if (r.TryGetProperty("id", out var id) && id.GetString() == deviceId) return r.Clone();
         }
         return null;
     }

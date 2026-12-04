@@ -29,6 +29,9 @@ public interface IGatewayHost
     CliTarget CliTargetFor(LocalService service);
 
     void OnCliCall(CliCallRecord record);
+
+    /// <summary>转发 HTTP 服务时附加的 Authorization（本机已登录该 MCP 时为 <c>Bearer …</c>，否则 null）。</summary>
+    string? UpstreamAuthorization(LocalService service) => null;
 }
 
 /// <summary>发布状态。</summary>
@@ -170,7 +173,13 @@ public sealed class Gateway : IAsyncDisposable
             {
                 case ServiceKind.Http:
                     _proxy = new HttpProxy(() => TargetOf(_service), (remote, head, ct) => host.AuthorizeAsync(_service, remote, head.Get(CatalogProtocol.KeyHeader), ct),
-                        decorate: head => head.Remove(CatalogProtocol.KeyHeader));
+                        decorate: head =>
+                        {
+                            head.Remove(CatalogProtocol.KeyHeader);
+                            // 本机登录过的 MCP：附上本机的令牌，组网设备不需要再登录
+                            if (host.UpstreamAuthorization(_service) is { } auth) head.Set("Authorization", auth);
+                        },
+                        tls: () => Uri.TryCreate(_service.Definition.Url, UriKind.Absolute, out var u) && u.Scheme == "https");
                     _listener = new TcpListenerSet(service.Port, _proxy.HandleAsync);
                     break;
                 case ServiceKind.Stdio:

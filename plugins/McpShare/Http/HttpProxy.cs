@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 
 namespace McpShare.Http;
@@ -25,18 +26,21 @@ public sealed class HttpProxy
     private readonly Func<IPEndPoint, HttpHead, CancellationToken, Task<AccessDecision>>? _authorize;
     private readonly Func<IPAddress?>? _localBind;
     private readonly Action<HttpHead>? _decorate;
+    private readonly Func<bool>? _tls;
 
     /// <param name="target">上游地址（每个请求读取，对方 IP 变化后自动生效；null 表示对方不在线）。</param>
     /// <param name="authorize">每个请求的访问检查；null 时全部允许。</param>
     /// <param name="localBind">连接上游时使用的本机地址（多个网络时选对应网络的虚拟 IP）；null 时由系统选择。</param>
-    /// <param name="decorate">转发前再改写请求头（挂载时附上配对密钥，发布时去掉它）。</param>
+    /// <param name="decorate">转发前再改写请求头（挂载时附上配对密钥，发布时去掉它并附上登录令牌）。</param>
+    /// <param name="tls">上游是否为 HTTPS（登录后共享的互联网 MCP）；null 为 HTTP。</param>
     public HttpProxy(Func<(string Host, int Port)?> target, Func<IPEndPoint, HttpHead, CancellationToken, Task<AccessDecision>>? authorize = null,
-        Func<IPAddress?>? localBind = null, Action<HttpHead>? decorate = null)
+        Func<IPAddress?>? localBind = null, Action<HttpHead>? decorate = null, Func<bool>? tls = null)
     {
         _target = target;
         _authorize = authorize;
         _localBind = localBind;
         _decorate = decorate;
+        _tls = tls;
     }
 
     /// <summary>转发的请求数（界面统计）。</summary>
@@ -51,6 +55,7 @@ public sealed class HttpProxy
         var clientStream = client.GetStream();
         var clientReader = new HttpReader(clientStream);
         TcpClient? upstream = null;
+        Stream? upstreamStream = null;
         HttpReader? upstreamReader = null;
         try
         {
@@ -92,7 +97,8 @@ public sealed class HttpProxy
                     if (!request.KeepAlive) return;
                     continue;
                 }
-                string authority = FormatAuthority(host, port);
+                bool tls = _tls?.Invoke() == true;
+                string authority = tls && port == 443 ? host : FormatAuthority(host, port);
                 bool clientKeepAlive = request.KeepAlive;
                 bool upgrade = request.HasToken("Connection", "upgrade") && request.Get("Upgrade") is not null;
                 RewriteRequest(request, authority);
@@ -100,25 +106,37 @@ public sealed class HttpProxy
 
                 if (upstream is null || !upstream.Connected)
                 {
+                    upstreamStream?.Dispose();
                     upstream?.Dispose();
                     try
                     {
                         upstream = await ConnectAsync(host, port, ct).ConfigureAwait(false);
+                        upstreamStream = upstream.GetStream();
+                        if (tls)
+                        {
+                            var ssl = new SslStream(upstreamStream, leaveInnerStreamOpen: false);
+                            upstreamStream = ssl;
+                            using var hs = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            hs.CancelAfter(ConnectTimeout);
+                            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, hs.Token).ConfigureAwait(false);
+                        }
                     }
                     catch (Exception ex)
                     {
                         LastError = ex.Message;
+                        upstreamStream?.Dispose();
+                        upstreamStream = null;
+                        upstream?.Dispose();
                         upstream = null;
                         await HttpBody.DrainAsync(clientReader, request, ct).ConfigureAwait(false);
                         await HttpResponses.WriteErrorAsync(clientStream, 502, $"无法连接 {authority}：{ex.Message}", ct, close: !clientKeepAlive).ConfigureAwait(false);
                         if (!clientKeepAlive) return;
                         continue;
                     }
-                    upstreamReader = new HttpReader(upstream.GetStream());
+                    upstreamReader = new HttpReader(upstreamStream!);
                 }
-                var upstreamStream = upstream.GetStream();
 
-                await upstreamStream.WriteAsync(request.Serialize(), ct).ConfigureAwait(false);
+                await upstreamStream!.WriteAsync(request.Serialize(), ct).ConfigureAwait(false);
                 await HttpBody.RelayAsync(clientReader, upstreamStream, request, request.Method, ct).ConfigureAwait(false);
 
                 HttpHead response;
@@ -148,6 +166,8 @@ public sealed class HttpProxy
                 if (!reusable) return; // 以关闭连接结束的响应：客户端也要靠关闭来判断结束
                 if (!upstreamKeepAlive)
                 {
+                    upstreamStream.Dispose();
+                    upstreamStream = null;
                     upstream.Dispose();
                     upstream = null;
                 }
@@ -160,6 +180,7 @@ public sealed class HttpProxy
         }
         finally
         {
+            upstreamStream?.Dispose();
             upstream?.Dispose();
         }
     }

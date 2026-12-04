@@ -51,6 +51,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private readonly SemaphoreSlim _remoteGate = new(1, 1);
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly PluginHost _host;
+    private bool _iconsUploaded;
     private readonly JsonFileStore _files;
     private readonly Settings _settings;
     private readonly string _deviceId;
@@ -134,6 +135,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     public async Task RunAsync()
     {
         await _host.ConnectAsync();
+        // 应用图标上传一次，勾选列头用 asset: 引用；主程序不支持资源时直接发 base64
+        _iconsUploaded = await _host.PutAssetsAsync(_adapters.Select(a => (Id: AppIcons.AssetId(a.Id), Data: AppIcons.Png(a.Id)))
+            .Where(x => x.Data is not null).Select(x => (x.Id, x.Data!)));
         List<HostNetworkStatus> networks = await _host.GetNetworksAsync();
         lock (_lock) _networks = networks;
 
@@ -170,6 +174,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                     if (tick % 60 == 0)
                     {
                         _gateway.RecheckDirect();
+                        Quietly.Fire(RefreshExpiringTokensAsync);
                         Quietly.Fire(LoadPeersAsync);
                     }
                     if (tick % 3 == 0) MarkDirty(); // 会话数等实时状态
@@ -432,6 +437,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 {
                     var headers = new Dictionary<string, string>(def.Headers, StringComparer.OrdinalIgnoreCase);
                     if (extraHeaders is not null) foreach (var kv in extraHeaders) headers[kv.Key] = kv.Value;
+                    if (extraHeaders is null && await FreshAuthorizationAsync(def, _cts.Token) is { } auth) headers["Authorization"] = auth;
                     _probes[key] = def.IsRemote
                         ? await McpClient.ProbeHttpAsync(def.Url ?? string.Empty, headers, def.Transport, TimeSpan.FromSeconds(15), _cts.Token)
                         : await McpClient.ProbeStdioAsync(def, TimeSpan.FromSeconds(45), _cts.Token);
@@ -478,7 +484,13 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }
         finally
         {
-            lock (_lock) _cliScanning = false;
+            List<CliInfo> scanned;
+            lock (_lock)
+            {
+                _cliScanning = false;
+                scanned = [.. _clis];
+            }
+            Quietly.Fire(() => CheckCliLoginsAsync(scanned));
             Interlocked.Increment(ref _rev);
             Quietly.Fire(() => _host.UpdateDiscoveryMetaAsync(DiscoveryMeta()));
             MarkDirty();
@@ -528,9 +540,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }
     }
 
-    /// <summary>能否在组网里提供：本机 http:// 地址或 stdio 命令。</summary>
-    private static bool IsServable(McpDefinition def) => def.IsRemote
-        ? Uri.TryCreate(def.Url, UriKind.Absolute, out var u) && u.Scheme == "http"
+    /// <summary>能否在组网里提供：本机 http:// 地址、本机已登录的 https:// 服务（转发时附上本机令牌）或 stdio 命令。</summary>
+    private bool IsServable(McpDefinition def) => def.IsRemote
+        ? Uri.TryCreate(def.Url, UriKind.Absolute, out var u) && (u.Scheme == "http" || (u.Scheme == "https" && !HasAuthorizationHeader(def) && HasToken(def.Url)))
         : !string.IsNullOrWhiteSpace(def.Command);
 
     private async Task SyncGatewayAsync()
