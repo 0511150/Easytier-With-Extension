@@ -85,6 +85,8 @@ public class ScreenShareWeakNetworkTests
         Assert.Single(a.CollectNacks());
         clock.Us += 21_000;
         Assert.Empty(a.CollectNacks()); // 重试次数用完
+        Assert.Empty(Drain(a)); // 最后一次请求的补发可能还在路上：再等两倍间隔
+        clock.Us += 20_000;
         var frames = Drain(a);
         Assert.Equal(2, frames.Count);
         Assert.True(frames[0].Lost);
@@ -191,6 +193,64 @@ public class ScreenShareWeakNetworkTests
         Assert.True(pacer.Dropped > 0);
         Assert.Equal(0, pacer.Resend("v", 1, null)); // 最早的帧已不在留存里
         Assert.Equal(80, pacer.Resend("v", MediaPacer.HistoryFrames + 10, null));
+    }
+
+    [Fact]
+    public void Assembler_SpacesNacksByMeasuredRtt_AndWaitsForGiveUp()
+    {
+        // 中继链路往返 150ms：旧实现 60ms 一次、5 次约 0.3 秒用完就判丢；现在按往返时间拉开间隔，等满 GiveUpUs
+        var clock = new Clock();
+        var a = new FrameAssembler(clock.Now) { GiveUpUs = 750_000 };
+        a.Add(1, 0, 2, 0, VideoCodec.H264, Slice(1, 0));
+        clock.Us += 16_000;
+        Assert.Single(a.CollectNacks());
+        clock.Us += 150_000; // 重传在 150ms 后到达
+        a.Add(1, 1, 2, 0, VideoCodec.H264, Slice(1, 1));
+        Assert.Equal(150_000, a.SmoothedRttUs);
+        Assert.Equal(245_000, a.EffectiveNackIntervalUs);
+        Assert.False(Assert.Single(Drain(a)).Lost);
+
+        // 帧 2 缺一片，前两次重传都丢了，第三次在约 0.55 秒时补到：仍交出完整帧
+        a.Add(2, 0, 2, 0, VideoCodec.H264, Slice(2, 0));
+        int nacks = 0;
+        for (int t = 0; t < 550; t += 10)
+        {
+            clock.Us += 10_000;
+            nacks += a.CollectNacks().Count;
+            Assert.Empty(Drain(a));
+        }
+        Assert.InRange(nacks, 2, 3); // 不会每 60ms 请求一次
+        a.Add(2, 1, 2, 0, VideoCodec.H264, Slice(2, 1));
+        Assert.False(Assert.Single(Drain(a)).Lost);
+
+        // 一直补不到：等满 GiveUpUs 才判丢
+        a.Add(3, 0, 2, 0, VideoCodec.H264, Slice(3, 0));
+        clock.Us += 700_000;
+        a.CollectNacks();
+        Assert.Empty(Drain(a));
+        clock.Us += 60_000;
+        Assert.True(Assert.Single(Drain(a)).Lost);
+    }
+
+    [Theory]
+    [InlineData(0, 600_000)]
+    [InlineData(1, 750_000)]
+    [InlineData(2, 1_750_000)]
+    public void ViewingGiveUp_UsesMostOfTheBuffer(int bufferSeconds, long expectedUs) =>
+        Assert.Equal(expectedUs, ScreenShareClient.ViewingGiveUpUsFor(TimeSpan.FromSeconds(bufferSeconds)));
+
+    [Fact]
+    public void Pacer_DoesNotQueueTheSameResendTwice()
+    {
+        var clock = new Clock();
+        using var pacer = new MediaPacer((_, _) => { }, clock.Now, startThread: false) { BitrateMbps = 1 };
+        pacer.AddViewer("v", new IPEndPoint(IPAddress.Loopback, 1));
+        pacer.SendFrame(1, Packets(4, 1200));
+        Assert.Equal(2, pacer.Resend("v", 1, [1, 2]));
+        Assert.Equal(0, pacer.Resend("v", 1, [1, 2])); // 还在队列里：不重复排入
+        Assert.Equal(1, pacer.Resend("v", 1, [1, 3]));
+        while (pacer.Pump()) clock.Us += 100_000;
+        Assert.Equal(2, pacer.Resend("v", 1, [1, 2])); // 发出去之后可以再次请求
     }
 
     [Fact]

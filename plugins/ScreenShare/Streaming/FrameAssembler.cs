@@ -36,11 +36,24 @@ public sealed class FrameAssembler
     /// <summary>一帧最后一个分片之后这么久没有新分片，就请求重传缺的分片。</summary>
     public long NackDelayUs { get; set; } = 15_000;
 
-    /// <summary>同一帧两次重传请求的间隔。</summary>
+    /// <summary>同一帧两次重传请求的最短间隔；测出重传往返时间后按 <see cref="EffectiveNackIntervalUs"/> 加长。</summary>
     public long NackIntervalUs { get; set; } = 60_000;
 
-    /// <summary>每帧最多请求重传的次数。</summary>
-    public int MaxNacks { get; set; } = 5;
+    /// <summary>重传请求间隔的上限。</summary>
+    public const long MaxNackIntervalUs = 500_000;
+
+    /// <summary>每帧最多请求重传的次数（判丢由 <see cref="GiveUpUs"/> 决定，次数只防止无限请求）。</summary>
+    public int MaxNacks { get; set; } = 10;
+
+    /// <summary>
+    /// 平滑后的重传往返时间（微秒，0 = 还没测到）：发出第一次 nack 到补发的分片到达。
+    /// 中继 / 弱网下往返常有 100~300ms，重传请求的间隔必须长于它，否则补发还在路上就又请求一次、次数很快用完。
+    /// </summary>
+    public long SmoothedRttUs { get; private set; }
+
+    /// <summary>实际的重传请求间隔：往返时间的 1.5 倍加 20ms，介于 <see cref="NackIntervalUs"/> 与 <see cref="MaxNackIntervalUs"/> 之间。</summary>
+    public long EffectiveNackIntervalUs =>
+        SmoothedRttUs <= 0 ? NackIntervalUs : Math.Clamp(SmoothedRttUs * 3 / 2 + 20_000, NackIntervalUs, MaxNackIntervalUs);
 
     /// <summary>一帧从第一次见到（或发现缺失）起最多等这么久，之后判为丢帧（远控时应调短，减少卡顿）。</summary>
     public long GiveUpUs { get; set; } = 600_000;
@@ -99,6 +112,13 @@ public sealed class FrameAssembler
         if (frame.Slices[sliceIndex] is not null) return;
         frame.Slices[sliceIndex] = payload;
         frame.Received++;
+        if (frame.Nacks == 1 && !frame.RttSampled)
+        {
+            // 只请求过一次：补到的分片一定是对这次请求的回应，往返时间可信
+            frame.RttSampled = true;
+            long sample = now - frame.LastNackUs;
+            if (sample > 0) SmoothedRttUs = SmoothedRttUs == 0 ? sample : (SmoothedRttUs * 7 + sample) / 8;
+        }
 
         if (_frames.Count > MaxPendingFrames)
         {
@@ -142,9 +162,10 @@ public sealed class FrameAssembler
         }
 
         long now = _nowUs();
+        // 只在等满 GiveUpUs（或重传次数用完且最后一次也已超过两倍间隔）后判丢：之前的版本 5 次请求在约 0.3 秒内用完就判丢，直播缓存用不上
         bool expired = pending.ForceLost ||
                        now - pending.FirstUs > GiveUpUs ||
-                       (pending.Nacks >= MaxNacks && now - pending.LastNackUs > NackIntervalUs);
+                       (pending.Nacks >= MaxNacks && now - pending.LastNackUs > 2 * EffectiveNackIntervalUs);
         if (!expired) return false;
 
         _frames.Remove(_next);
@@ -163,7 +184,7 @@ public sealed class FrameAssembler
         {
             if (frame.Complete || frame.ForceLost || frame.Nacks >= MaxNacks) continue;
             long wait = frame.Nacks == 0 ? now - frame.LastUs : now - frame.LastNackUs;
-            if (wait < (frame.Nacks == 0 ? NackDelayUs : NackIntervalUs)) continue;
+            if (wait < (frame.Nacks == 0 ? NackDelayUs : EffectiveNackIntervalUs)) continue;
 
             int[]? missing = null;
             if (frame.Slices is { } slices)
@@ -191,6 +212,7 @@ public sealed class FrameAssembler
         public long LastUs = nowUs;
         public long LastNackUs;
         public int Nacks;
+        public bool RttSampled;
         public long PtsUs;
         public VideoCodec Codec;
         public bool ForceLost;

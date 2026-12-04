@@ -67,11 +67,16 @@ public sealed class DiscoveryService : IAsyncDisposable
 
     public List<ServicePeerInfo> GetServicePeers(string pluginId, string? networkId = null)
     {
-        var peers = _peersProvider(networkId).ToDictionary(
-            p => $"{p.NetworkId}|{p.Ipv4}",
-            p => p,
-            StringComparer.Ordinal);
-        var networks = _networksProvider().ToDictionary(n => n.NetworkId, n => n.NetworkName, StringComparer.Ordinal);
+        // 节点表里同一网络同一 IP 可能出现多次（对方重连、旧节点尚未过期）：不能用 ToDictionary（重复键会让插件启动失败），
+        // 优先取 P2P 的那一条
+        var peers = new Dictionary<string, HostPeerInfo>(StringComparer.Ordinal);
+        foreach (var p in _peersProvider(networkId))
+        {
+            var key = $"{p.NetworkId}|{p.Ipv4}";
+            if (!peers.TryGetValue(key, out var existing) || IsRelay(existing.RouteType) && !IsRelay(p.RouteType)) peers[key] = p;
+        }
+        var networks = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var n in _networksProvider()) networks.TryAdd(n.NetworkId, n.NetworkName);
 
         var result = new List<ServicePeerInfo>();
         foreach (var entry in _remoteEntries.Values)
@@ -103,6 +108,8 @@ public sealed class DiscoveryService : IAsyncDisposable
         }
         return result;
     }
+
+    private static bool IsRelay(string? routeType) => string.IsNullOrEmpty(routeType) || routeType.Contains("relay", StringComparison.OrdinalIgnoreCase);
 
     public async Task BroadcastOnceAsync()
     {
@@ -170,9 +177,8 @@ public sealed class DiscoveryService : IAsyncDisposable
 
     private void SyncListeners()
     {
-        var active = _networksProvider()
-            .Where(n => n.Running && IPAddress.TryParse(n.Ipv4, out _))
-            .ToDictionary(n => n.NetworkId, n => n);
+        var active = new Dictionary<string, HostNetworkStatus>(StringComparer.Ordinal);
+        foreach (var n in _networksProvider().Where(n => n.Running && IPAddress.TryParse(n.Ipv4, out _))) active.TryAdd(n.NetworkId, n);
 
         foreach (var key in _listeners.Keys.ToList())
         {

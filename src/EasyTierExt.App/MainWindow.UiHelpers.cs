@@ -1,3 +1,5 @@
+using EasyTierExt.Contracts.Ipc;
+using EasyTierExt.HostCore.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -164,7 +166,25 @@ public sealed partial class MainWindow
         };
     }
 
-    private Task ShowMessageAsync(string title, string content) => AppDialogs.ShowMessageAsync(this, title, content);
+    /// <summary>
+    /// 提示与报错不弹窗：完整内容写入主程序日志（<see cref="ClientLog"/>），顶栏通知只显示一行精简版。
+    /// </summary>
+    private Task ShowMessageAsync(string title, string content, string severity = UiNotifySeverities.Error)
+    {
+        ClientLog.Write($"{title}：{content}");
+        ShowNotification(NoticeText(title, ClientLog.Brief(content)), severity);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>操作失败：异常（含堆栈）写入日志，通知显示精简原因。</summary>
+    private Task ShowErrorAsync(string title, Exception ex)
+    {
+        ClientLog.Write($"{title}：{ex}");
+        ShowNotification(NoticeText(title, ClientLog.Brief(ex)), UiNotifySeverities.Error);
+        return Task.CompletedTask;
+    }
+
+    private static string NoticeText(string title, string brief) => string.IsNullOrWhiteSpace(brief) ? title : $"{title}：{brief}";
 
     #endregion
 }

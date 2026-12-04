@@ -303,7 +303,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
             using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
             handshake.CancelAfter(HandshakeTimeout);
-            _tcp = new TcpClient();
+            // 关掉 Nagle：nack / pli 等小消息立即发出，不等对方的延迟确认（否则每次重传请求可能多等约 200ms）
+            _tcp = new TcpClient { NoDelay = true };
             await _tcp.ConnectAsync(targetVirtualIp, port, handshake.Token);
             // 媒体 UDP 只接受来自共享端（TCP 对端）地址的包
             sharerAddress = NormalizeAddress(((IPEndPoint)_tcp.Client.RemoteEndPoint!).Address);
@@ -579,6 +580,12 @@ public sealed class ScreenShareClient : IAsyncDisposable
                         return;
                 }
             }
+            if (!ct.IsCancellationRequested) ShareLog.Write("观看连接被对方关闭（TCP 收到结束）");
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            // 记下真实原因（弱网下多为连接被重置 / 超时），便于区分对方停止共享与网络中断
+            ShareLog.Write($"观看连接中断：{ex.GetType().Name} {ex.Message}");
         }
         catch
         {
@@ -620,8 +627,15 @@ public sealed class ScreenShareClient : IAsyncDisposable
     /// <summary>远控时判丢帧前最多等待的时长（不缓存，等太久画面会卡）。</summary>
     private const long ControllingGiveUpUs = 200_000;
 
-    /// <summary>不远控时判丢帧前最多等待的时长（有直播缓存，可以多等几次重传）。</summary>
+    /// <summary>不远控时判丢帧前最少等待的时长；有直播缓存时按缓存时长等（见 <see cref="ViewingGiveUpUsFor"/>）。</summary>
     private const long ViewingGiveUpUs = 600_000;
+
+    /// <summary>
+    /// 不远控时判丢帧前最多等待的时长：直播缓存减去留给解码与显示的余量（250ms），至少 <see cref="ViewingGiveUpUs"/>。
+    /// 缓存 1 秒时等 750ms、2 秒时等 1.75 秒：缓存时间都用来等重传，而不是早早判丢后跳到下一个关键帧（画面卡住）。
+    /// </summary>
+    public static long ViewingGiveUpUsFor(TimeSpan bufferDelay) =>
+        Math.Max(ViewingGiveUpUs, (long)bufferDelay.TotalMicroseconds - 250_000);
 
     /// <summary>丢帧后到下一个关键帧之前跳过的帧数（诊断用）。</summary>
     private long _skippedAfterLoss;
@@ -647,7 +661,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
             List<(uint FrameId, int[]? Slices)> nacks;
             lock (assembler)
             {
-                assembler.GiveUpUs = _isControlling ? ControllingGiveUpUs : ViewingGiveUpUs;
+                assembler.GiveUpUs = _isControlling ? ControllingGiveUpUs : ViewingGiveUpUsFor(EffectiveBufferDelay);
                 nacks = assembler.CollectNacks();
                 DrainAssembledLocked(assembler, session);
             }
@@ -658,15 +672,16 @@ public sealed class ScreenShareClient : IAsyncDisposable
             if (Stopwatch.GetElapsedTime(lastLog) > TimeSpan.FromSeconds(10))
             {
                 lastLog = Stopwatch.GetTimestamp();
-                long nacked, lost;
+                long nacked, lost, rttMs;
                 lock (assembler)
                 {
                     nacked = assembler.NackedSlices;
                     lost = assembler.LostFrames;
+                    rttMs = assembler.SmoothedRttUs / 1000;
                 }
                 if (nacked > 0 || lost > 0)
                 {
-                    ShareLog.Write($"观看端恢复：累计请求重传 {nacked} 个分片，丢帧 {lost}，丢帧后跳过 {Interlocked.Read(ref _skippedAfterLoss)} 帧");
+                    ShareLog.Write($"观看端恢复：累计请求重传 {nacked} 个分片，丢帧 {lost}，丢帧后跳过 {Interlocked.Read(ref _skippedAfterLoss)} 帧，重传往返约 {rttMs}ms");
                 }
             }
         }

@@ -145,7 +145,7 @@ public sealed class MediaPacer : IDisposable
             {
                 foreach (var p in packets)
                 {
-                    lane.Enqueue(p, priority: true);
+                    if (!lane.EnqueueResend(p)) continue;
                     count++;
                 }
             }
@@ -154,7 +154,7 @@ public sealed class MediaPacer : IDisposable
                 foreach (int i in slices.Distinct())
                 {
                     if (i < 0 || i >= packets.Length) continue;
-                    lane.Enqueue(packets[i], priority: true);
+                    if (!lane.EnqueueResend(packets[i])) continue;
                     count++;
                 }
             }
@@ -258,6 +258,16 @@ public sealed class MediaPacer : IDisposable
     {
         private readonly Queue<byte[]> _priority = new();
         private readonly Queue<byte[]> _normal = new();
+        /// <summary>已在重传队列里的分片（同一分片被多次 nack 时只发一次，弱网下不再重复占用带宽）。</summary>
+        private readonly HashSet<byte[]> _queuedResends = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>排入重传队列；该分片已在队列里时返回 false。</summary>
+        public bool EnqueueResend(byte[] packet)
+        {
+            if (!_queuedResends.Add(packet)) return false;
+            Enqueue(packet, priority: true);
+            return true;
+        }
 
         public IPEndPoint EndPoint { get; } = endPoint;
         public long LastRefillUs { get; set; } = nowUs;
@@ -279,6 +289,7 @@ public sealed class MediaPacer : IDisposable
         public void Dequeue()
         {
             var packet = _priority.Count > 0 ? _priority.Dequeue() : _normal.Dequeue();
+            _queuedResends.Remove(packet);
             Bytes -= packet.Length;
         }
 
@@ -286,7 +297,9 @@ public sealed class MediaPacer : IDisposable
         {
             var queue = _normal.Count > 0 ? _normal : _priority;
             if (queue.Count == 0) return false;
-            Bytes -= queue.Dequeue().Length;
+            var packet = queue.Dequeue();
+            _queuedResends.Remove(packet);
+            Bytes -= packet.Length;
             return true;
         }
     }

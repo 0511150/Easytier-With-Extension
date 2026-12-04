@@ -71,6 +71,9 @@ public static class ScreenShareProtocol
     /// <summary>远端关闭连接（停止共享、退出或网络中断）时的提示。</summary>
     public const string RemoteClosedMessage = "与对方的连接已断开（对方可能已停止共享）。";
 
+    /// <summary>共享端停止共享时发给观众的 error（插件 2.0.20 起）：观看端直接退出，不重连。</summary>
+    public const string SharerStoppedMessage = "对方已停止共享。";
+
     /// <summary>连不上对方时的提示。</summary>
     public const string ConnectFailedMessage = "无法连接到对方的屏幕共享，请确认对方仍在共享且网络畅通后重试。";
 

@@ -90,10 +90,12 @@ public sealed class PluginWindowTests : IDisposable
             Assert.True(window.Notification.IsShowing);
             Assert.False(main.Notification.IsShowing);
 
-            // 侧栏点击已分离的页面：切到它的窗口，主窗口仍在概览
+            // 侧栏点击已分离的页面：不打开它的窗口，只在主窗口顶栏提示，主窗口仍在概览
             main.NavigateTo("plugin:demo:main");
             Settle();
             Assert.False(HasText(main, "共享中的节点"));
+            Assert.True(main.Notification.IsShowing);
+            Assert.True(HasText(main, MainWindow.DetachedPageNotice));
 
             // 再次“在新窗口中打开”不会多开
             Assert.Same(window, main.OpenPluginWindow("demo", "main"));

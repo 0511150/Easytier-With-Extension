@@ -230,7 +230,7 @@ public sealed partial class MainWindow
             }
             catch (Exception ex)
             {
-                await ShowMessageAsync("启动失败", ex.Message);
+                await ShowErrorAsync("启动失败", ex);
             }
         }
 

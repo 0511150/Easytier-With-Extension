@@ -8,6 +8,20 @@ namespace EasyTierExt.Tests;
 public class DiscoveryServiceTests
 {
     [Fact]
+    public async Task GetServicePeers_ToleratesDuplicatePeerRows()
+    {
+        // 节点表里同一网络同一 IP 出现两次（对方重连、旧节点未过期）时不能抛出“重复键”（插件启动时会因此退出）
+        var peers = new List<HostPeerInfo>
+        {
+            new() { NetworkId = "n1", Ipv4 = "10.10.10.10", Hostname = "old", RouteType = "relay" },
+            new() { NetworkId = "n1", Ipv4 = "10.10.10.10", Hostname = "pc", RouteType = "p2p" }
+        };
+        var nets = new List<HostNetworkStatus> { new() { NetworkId = "n1", NetworkName = "net" }, new() { NetworkId = "n1", NetworkName = "net" } };
+        await using var disc = new DiscoveryService(() => nets, _ => peers, listenPort: 0);
+        Assert.Empty(disc.GetServicePeers("screen-share"));
+    }
+
+    [Fact]
     public async Task TwoNodes_DiscoverEachOther_And_PropagateMeta()
     {
         int portA = 41521;

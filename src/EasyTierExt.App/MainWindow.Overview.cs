@@ -97,7 +97,7 @@ public sealed partial class MainWindow
                 }
                 catch (Exception ex)
                 {
-                    await ShowMessageAsync("操作失败", ex.Message);
+                    await ShowErrorAsync("操作失败", ex);
                 }
                 finally
                 {
