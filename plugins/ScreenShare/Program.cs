@@ -315,7 +315,8 @@ internal static partial class Program
                     if (!_caps.CanShareAudio) break;
                     Settings.ShareAudio = ev.Value?.ValueKind == JsonValueKind.True;
                     SaveSettings();
-                    if (_sharingEnabled) StartServerOnAllNetworks();
+                    // 共享中切换声音只启停采集，不重开共享（观众不断开）
+                    _server?.UpdateAudio();
                     await PushMetaUpdateAsync();
                     break;
                 case "allow_control":
@@ -347,16 +348,27 @@ internal static partial class Program
             switch (ev.Key)
             {
                 case "btn_mute" when _client is not null:
+                    // 顶栏图标开关的值为“声音开启”；旧工具栏为按钮（点击切换）
+                    if (ev.Value is { ValueKind: JsonValueKind.True or JsonValueKind.False } soundOn)
+                    {
+                        if (_client.IsMuted == soundOn.GetBoolean()) await _client.ToggleMuteAsync();
+                        await RefreshViewerToolbarAsync();
+                        break;
+                    }
                     await _client.ToggleMuteAsync();
                     break;
                 case "btn_control" when _client is not null:
-                    // 按钮始终可点（黑色普通按钮）：对方没开放被控时只提示
-                    if (!_client.RemoteAllowsControl && !_client.IsControlling)
+                    bool wantControl = ev.Value is { ValueKind: JsonValueKind.True or JsonValueKind.False } c ? c.GetBoolean() : !_client.IsControlling;
+                    // 始终可点：对方没开放被控时只提示（图标开关恢复为关闭）
+                    if (wantControl && !_client.RemoteAllowsControl && !_client.IsControlling)
                     {
                         _notices?.Show("对方未开启被控", UiNotifySeverities.Warning);
+                        await RefreshViewerToolbarAsync();
                         break;
                     }
-                    await _client.ToggleControlAsync();
+                    if (wantControl != _client.IsControlling) await _client.ToggleControlAsync(wantControl);
+                    if (wantControl && UseViewerTitleBar) _notices?.Show("已开启远控，按 Ctrl+Alt+Esc 释放");
+                    await RefreshViewerToolbarAsync();
                     break;
                 case "bitrate" when _client is not null:
                     // 不乐观改值：等共享端广播 bitrate_state 后工具栏才更新
@@ -1210,23 +1222,15 @@ internal static partial class Program
     private static JsonElement BuildShareDetailsValue()
     {
         var (status, caps) = BuildChipGroups();
-        return JsonSerializer.SerializeToElement(ScreenShareUi.SplitForPanel(status, UseTitleChips ? [] : caps).Details);
+        return JsonSerializer.SerializeToElement(ScreenShareUi.SplitForPanel(status, caps).Details);
     }
 
     /// <summary>
-    /// 主程序 2.1.0 起：状态与本机能力（如 H.264 SW）放在主窗口顶栏（<c>layout: "title"</c> 分组），“共享屏幕”按钮放到节点列表标题行，
-    /// 页面不再有单独的状态栏。
+    /// 主程序 2.2.1 起：观看页的工具栏（观看对象、分辨率、解码方式、码率、缓存、声音、远控、离开）放进主窗口顶栏，画面占满页面。
+    /// 声音、远控为图标开关（关闭时带叉号）。
     /// </summary>
-    private static bool UseTitleChips =>
-        ModernLayout && _host is { } h && h.HasUiFeature(UiFeatures.TitleChips) && h.HasUiFeature(UiFeatures.SectionHeader);
-
-    /// <summary>主程序 2.1.0 起：帧率、共享声音、允许远控精简为一行（FPS 15/30/60 + 扬声器 / 鼠标图标开关）。</summary>
-    private static bool UseIconToggles => _host?.HasUiFeature(UiFeatures.IconToggle) == true;
-
-    private const string ShareCapsKey = "share_caps";
-
-    /// <summary>顶栏的本机能力标签（共享 / 观看各一个，如“H.264 SW”，说明在悬停提示里）。</summary>
-    private static JsonElement BuildCapabilityChipsValue() => JsonSerializer.SerializeToElement(BuildChipGroups().Capabilities);
+    private static bool UseViewerTitleBar =>
+        _host is { } h && h.HasUiFeature(UiFeatures.TitleControls) && h.HasUiFeature(UiFeatures.TitleChips) && h.HasUiFeature(UiFeatures.IconToggle);
 
     private static (List<ScreenShareUi.Chip> Status, List<ScreenShareUi.Chip> Capabilities) BuildChipGroups()
     {
@@ -1290,7 +1294,6 @@ internal static partial class Program
             ["btn_toggle_share"] = JsonSerializer.SerializeToElement(button)
         };
         if (ModernLayout && UseChips && _sharePanelOpen) values["share_details"] = BuildShareDetailsValue();
-        if (UseTitleChips) values[ShareCapsKey] = BuildCapabilityChipsValue();
         await _ipc.SendRequestAsync<object>(IpcMethods.UiUpdateValues, new UiUpdateValuesParams
         {
             MenuId = MainMenuId,
@@ -1382,7 +1385,17 @@ internal static partial class Program
         }
         string ctrlLabel = _client.IsControlling ? "释放远控 (Ctrl+Alt+Esc)" : "远控";
 
-        var values = new Dictionary<string, JsonElement>
+        var values = UseViewerTitleBar
+            ? new Dictionary<string, JsonElement>
+            {
+                ["viewer_status"] = JsonSerializer.SerializeToElement(_client.TitleStatusChips),
+                ["viewer_codec"] = JsonSerializer.SerializeToElement(_client.TitleCodecChips),
+                ["bitrate"] = JsonSerializer.SerializeToElement(_client.BitrateMbps),
+                ["buffer"] = JsonSerializer.SerializeToElement(Settings.PlayoutBufferSeconds),
+                ["btn_mute"] = JsonSerializer.SerializeToElement(!_client.IsMuted),
+                ["btn_control"] = JsonSerializer.SerializeToElement(_client.IsControlling)
+            }
+            : new Dictionary<string, JsonElement>
         {
             ["viewer_status"] = JsonSerializer.SerializeToElement(_client.RemoteLabel),
             ["bitrate"] = JsonSerializer.SerializeToElement(_client.BitrateMbps),
@@ -1436,21 +1449,19 @@ internal static partial class Program
             });
         }
 
-        // 主程序支持图标开关时精简为一行：FPS 15/30/60 在左，扬声器（共享声音）、鼠标（远控）图标开关在右，关闭时图标带叉号
-        bool compact = UseIconToggles;
         rightItems.Add(new UiItem
         {
             Key = "fps",
             Type = "segmented",
             Column = "right",
-            Stacked = !compact,
-            Label = compact ? "FPS" : "帧率",
+            Stacked = true,
+            Label = "帧率",
             Value = JsonSerializer.SerializeToElement(ShareSettings.NormalizeFps(Settings.Fps)),
             Options =
             [
-                new() { Label = compact ? "15" : "15 FPS", Value = JsonSerializer.SerializeToElement(15) },
-                new() { Label = compact ? "30" : "30 FPS", Value = JsonSerializer.SerializeToElement(30) },
-                new() { Label = compact ? "60" : "60 FPS", Value = JsonSerializer.SerializeToElement(60) }
+                new() { Label = "15 FPS", Value = JsonSerializer.SerializeToElement(15) },
+                new() { Label = "30 FPS", Value = JsonSerializer.SerializeToElement(30) },
+                new() { Label = "60 FPS", Value = JsonSerializer.SerializeToElement(60) }
             ]
         });
 
@@ -1459,7 +1470,6 @@ internal static partial class Program
             Key = "share_audio",
             Type = "switch",
             Column = "right",
-            Icon = compact ? UiIconNames.Volume : null,
             Label = "共享声音",
             Subtitle = _caps.CanShareAudio ? null : _caps.AudioHint,
             Disabled = !_caps.CanShareAudio,
@@ -1471,9 +1481,7 @@ internal static partial class Program
             Key = "allow_control",
             Type = "switch",
             Column = "right",
-            Icon = compact ? UiIconNames.Mouse : null,
-            // 图标开关的悬停提示为“开启远控 / 关闭远控”
-            Label = compact ? "远控" : "允许远控",
+            Label = "允许远控",
             Subtitle = _caps.CanBeControlled ? null : _caps.RemoteControlHint,
             Disabled = !_caps.CanBeControlled,
             Value = JsonSerializer.SerializeToElement(Settings.AllowRemoteControl)
@@ -1591,34 +1599,17 @@ internal static partial class Program
         if (ModernLayout)
         {
             var sharePanelButton = new UiItem { Key = "btn_share_panel", Type = "button", Label = "共享屏幕", Icon = UiIconNames.Monitor, Style = UiItemStyles.Accent };
-            if (UseTitleChips)
+            // 上：状态标签 + “共享屏幕”按钮（打开浮层）；下：正在共享的节点缩略图网格占满剩余高度
+            sections.Insert(0, new UiSection
             {
-                // 主程序 2.1.0 起：状态与本机能力（如 H.264 SW）显示在主窗口顶栏，细竖线分隔
-                sections.Insert(0, new UiSection
-                {
-                    Id = "title",
-                    Layout = "title",
-                    Items =
-                    [
-                        new UiItem { Key = "share_status", Type = "chips", Value = BuildShareStatusValue() },
-                        new UiItem { Key = ShareCapsKey, Type = "chips", Value = BuildCapabilityChipsValue() }
-                    ]
-                });
-            }
-            else
-            {
-                // 上：状态标签 + “共享屏幕”按钮（打开浮层）；下：正在共享的节点缩略图网格占满剩余高度
-                sections.Insert(0, new UiSection
-                {
-                    Id = "top",
-                    Compact = true,
-                    Items =
-                    [
-                        new UiItem { Key = "share_status", Type = "chips", Value = BuildShareStatusValue() },
-                        sharePanelButton
-                    ]
-                });
-            }
+                Id = "top",
+                Compact = true,
+                Items =
+                [
+                    new UiItem { Key = "share_status", Type = "chips", Value = BuildShareStatusValue() },
+                    sharePanelButton
+                ]
+            });
             if (_sharingEnabled)
             {
                 // 共享中：帧率、共享声音、允许远控直接放在页面上（不用打开浮层），浮层里不再重复
@@ -1640,8 +1631,6 @@ internal static partial class Program
                 Id = "peers",
                 Title = "正在共享的节点",
                 Fill = true,
-                // 顶栏放状态时“共享屏幕”按钮在本分组标题行右侧（浮层锚在它下方）
-                HeaderItems = UseTitleChips ? [sharePanelButton] : null,
                 Items =
                 [
                     new UiItem { Key = "peers_grid", Type = "tile_grid", Placeholder = "暂无节点在共享屏幕", Value = JsonSerializer.SerializeToElement(Array.Empty<object>()) }
@@ -1737,7 +1726,9 @@ internal static partial class Program
     }
 
     private static UiPageSchema BuildViewerSchema() =>
-        ScreenShareUi.BuildViewerSchema(supportsPopout: false, _client?.BitrateMbps ?? VideoBitrates.Default, UseViewportMessage, Settings.PlayoutBufferSeconds);
+        UseViewerTitleBar
+            ? ScreenShareUi.BuildViewerTitleBarSchema(_client?.BitrateMbps ?? VideoBitrates.Default, Settings.PlayoutBufferSeconds)
+            : ScreenShareUi.BuildViewerSchema(supportsPopout: false, _client?.BitrateMbps ?? VideoBitrates.Default, UseViewportMessage, Settings.PlayoutBufferSeconds);
 
     /// <summary>宿主支持画面区域居中提示（主程序 2.0.12 起）：提示放到画面中间，工具栏精简为一行。</summary>
     private static bool UseViewportMessage => _host?.HasUiFeature(UiFeatures.ViewportMessage) == true;

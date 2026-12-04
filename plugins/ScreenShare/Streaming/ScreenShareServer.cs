@@ -266,6 +266,10 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     private readonly ConcurrentDictionary<string, TcpListener> _listeners = new();
     private readonly ConcurrentDictionary<string, ViewerSession> _viewers = new();
     private readonly UdpClient _udpSender = new();
+    private readonly MediaPacer _pacer;
+    // 关键帧请求节流：多位观众同时丢包 / 重复请求时不连续产生关键帧（关键帧大，连发会让链路更堵）
+    private long _lastPliTicks;
+    private static readonly long PliMinIntervalTicks = Stopwatch.Frequency * 300 / 1000;
     private readonly object _controlLock = new();
     private readonly object _bitrateLock = new();
     private readonly ConcurrentDictionary<IPAddress, int> _pendingPerIp = new();
@@ -393,6 +397,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         _settings = settings;
         _platform = platform;
         _controlPort = controlPort;
+        _pacer = new MediaPacer(SendMediaPacket);
     }
 
     public void Start(IEnumerable<string> bindVirtualIps)
@@ -443,19 +448,42 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         _cursorThread = new Thread(() => CursorLoop(wake, generation, ct)) { IsBackground = true, Name = "屏幕共享 · 光标采样" };
         _cursorThread.Start();
 
-        if (_settings.ShareAudio)
+        UpdateAudio();
+        StateChanged?.Invoke();
+    }
+
+    private readonly object _audioLock = new();
+
+    /// <summary>
+    /// 按 <see cref="ShareSettings.ShareAudio"/> 启停系统声音采集（共享中切换“声音”时调用，不重开共享、观众不断开）。
+    /// 关闭后观众只是收不到音频包；重新打开时音频序号继续递增。
+    /// </summary>
+    public void UpdateAudio()
+    {
+        ISystemAudioCapturer? stale = null;
+        lock (_audioLock)
         {
-            try
+            bool want = _settings.ShareAudio && IsRunning;
+            if (want && _audioCapturer is null)
             {
-                _audioCapturer = _platform.CreateAudioCapturer(OnOpusAudioPacket);
-                _audioCapturer?.Start();
+                try
+                {
+                    _audioCapturer = _platform.CreateAudioCapturer(OnOpusAudioPacket);
+                    _audioCapturer?.Start();
+                }
+                catch
+                {
+                    stale = _audioCapturer;
+                    _audioCapturer = null;
+                }
             }
-            catch
+            else if (!want && _audioCapturer is not null)
             {
+                stale = _audioCapturer;
                 _audioCapturer = null;
             }
         }
-        StateChanged?.Invoke();
+        try { stale?.Dispose(); } catch { }
     }
 
     public async Task UpdateControlPolicyAsync()
@@ -496,8 +524,13 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     {
         _cts?.Cancel();
         try { _cursorWake?.Set(); } catch { }
-        _audioCapturer?.Dispose();
-        _audioCapturer = null;
+        ISystemAudioCapturer? audio;
+        lock (_audioLock)
+        {
+            audio = _audioCapturer;
+            _audioCapturer = null;
+        }
+        try { audio?.Dispose(); } catch { }
 
         foreach (var l in _listeners.Values)
         {
@@ -683,6 +716,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 else
                 {
                     _viewers[sessionId] = session;
+                    _pacer.AddViewer(sessionId, session.UdpEndPoint);
                     registered = true;
                     if (chosen != _sessionCodec) SwitchCodecLocked(chosen, encodable, encoderFailed: false);
                 }
@@ -747,7 +781,17 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 switch (msg.Type)
                 {
                     case ScreenShareProtocol.Types.Pli:
-                        _streamer?.RequestKeyFrame();
+                    {
+                        long pliNow = Stopwatch.GetTimestamp();
+                        long last = Interlocked.Read(ref _lastPliTicks);
+                        if (pliNow - last >= PliMinIntervalTicks && Interlocked.CompareExchange(ref _lastPliTicks, pliNow, last) == last)
+                        {
+                            _streamer?.RequestKeyFrame();
+                        }
+                        break;
+                    }
+                    case ScreenShareProtocol.Types.Nack when msg.FrameId is { } nackFrame:
+                        _pacer.Resend(sessionId, nackFrame, msg.Slices);
                         break;
                     case ScreenShareProtocol.Types.Mute:
                         session.AudioMuted = msg.Muted;
@@ -799,6 +843,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             if (registered)
             {
                 _viewers.TryRemove(sessionId, out _);
+                _pacer.RemoveViewer(sessionId);
                 // 不能解首选格式的观众离开后，若剩下的观众都能解，恢复首选格式
                 lock (_codecLock)
                 {
@@ -1230,43 +1275,53 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         long total = Interlocked.Exchange(ref _statBytes, 0);
         long errors = Interlocked.Exchange(ref _statSendErrors, 0);
         string targets = string.Join(", ", _viewers.Values.Select(v => v.UdpEndPoint.ToString()));
-        ShareLog.Write($"已发送 {frames} 帧 {total / 1024} KB（{VideoCodecs.WireName(codec)}，{(now - since) / 1000} 秒）→ {targets}；发送失败 {errors} 次");
+        ShareLog.Write($"已发送 {frames} 帧 {total / 1024} KB（{VideoCodecs.WireName(codec)}，{(now - since) / 1000} 秒）→ {targets}；发送失败 {errors} 次；限速 {_pacer.PacingMbps:F0} Mbps，累计重传 {_pacer.Retransmitted}、积压丢弃 {_pacer.Dropped}");
     }
 
     private void FanoutVideoFrame(byte[] annexB, long ptsUs, VideoCodec codec)
     {
         LogSendStats(annexB.Length, codec);
         uint frameId = Interlocked.Increment(ref _frameCounter);
+        var packets = BuildVideoPackets(annexB, ptsUs, codec, frameId);
+        if (packets.Length == 0) return;
+        // 经限速队列发出（平滑关键帧突发），并留存供 nack 重传
+        _pacer.BitrateMbps = BitrateMbps;
+        _pacer.SendFrame(frameId, packets);
+    }
+
+    /// <summary>一帧切成 UDP 分片：头 19 字节（'E' 'T'、包类型、帧号、分片序号、分片数、时间戳）+ 最多 <see cref="MaxSlicePayload"/> 字节数据。</summary>
+    internal static byte[][] BuildVideoPackets(byte[] annexB, long ptsUs, VideoCodec codec, uint frameId)
+    {
         int sliceCount = (annexB.Length + MaxSlicePayload - 1) / MaxSlicePayload;
-        if (sliceCount <= 0) return;
-
-        var packet = new byte[19 + MaxSlicePayload];
-        packet[0] = 0x45; // 'E'
-        packet[1] = 0x54; // 'T'
-        packet[2] = VideoCodecs.PacketType(codec);
-
+        if (sliceCount <= 0 || sliceCount > ushort.MaxValue) return [];
+        var packets = new byte[sliceCount][];
         for (int i = 0; i < sliceCount; i++)
         {
             int offset = i * MaxSlicePayload;
             int len = Math.Min(MaxSlicePayload, annexB.Length - offset);
+            var packet = new byte[19 + len];
+            packet[0] = 0x45; // 'E'
+            packet[1] = 0x54; // 'T'
+            packet[2] = VideoCodecs.PacketType(codec);
             BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(3, 4), frameId);
             BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(7, 2), (ushort)i);
             BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(9, 2), (ushort)sliceCount);
             BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(11, 8), ptsUs);
             Buffer.BlockCopy(annexB, offset, packet, 19, len);
+            packets[i] = packet;
+        }
+        return packets;
+    }
 
-            int totalLen = 19 + len;
-            foreach (var v in _viewers.Values)
-            {
-                try
-                {
-                    _udpSender.Send(packet, totalLen, v.UdpEndPoint);
-                }
-                catch (Exception ex)
-                {
-                    if (Interlocked.Increment(ref _statSendErrors) == 1) ShareLog.Write($"媒体 UDP 发送失败 → {v.UdpEndPoint}：{ex.Message}");
-                }
-            }
+    private void SendMediaPacket(byte[] packet, IPEndPoint to)
+    {
+        try
+        {
+            _udpSender.Send(packet, packet.Length, to);
+        }
+        catch (Exception ex)
+        {
+            if (Interlocked.Increment(ref _statSendErrors) == 1) ShareLog.Write($"媒体 UDP 发送失败 → {to}：{ex.Message}");
         }
     }
 
@@ -1321,6 +1376,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     {
         var cursorThread = _cursorThread;
         Stop();
+        _pacer.Dispose();
         _udpSender.Dispose();
         if (_captureTask is not null)
         {

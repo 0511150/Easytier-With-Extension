@@ -11,8 +11,9 @@ namespace EasyTierExt.App.Controls;
 /// <summary>
 /// 顶栏小标签（<see cref="UiFeatures.TitleChips"/>）与图标开关（<see cref="UiFeatures.IconToggle"/>）。
 /// <list type="bullet">
-/// <item><c>layout: "title"</c> 的分组只取其中的 <c>chips</c>：主窗口（<see cref="TitleBarSupported"/>）把它们放到顶栏页面标题右侧（<see cref="TitleBarContent"/>），
-/// 多组之间用细竖线分隔；其他宿主窗口按一行小标签显示在页面顶部。</item>
+/// <item><c>layout: "title"</c> 的分组：主窗口（<see cref="TitleBarSupported"/>）把其中的 <c>chips</c> 与小控件（<see cref="UiFeatures.TitleControls"/>：
+/// 图标开关、<c>icon_button</c>、<c>button</c>、<c>select</c>）按顺序放到顶栏页面标题右侧（<see cref="TitleBarContent"/>），
+/// 每组 <c>chips</c>、每段相邻的控件之间用细竖线分隔；其他宿主窗口按同样的一行显示在页面顶部。</item>
 /// <item>带 <c>icon</c> 的 <c>switch</c> / <c>checkbox</c> 显示为图标按钮，关闭时右下角带叉号；相邻的图标开关与紧挨在前面的 <c>segmented</c> 排成一行。</item>
 /// </list>
 /// </summary>
@@ -36,7 +37,16 @@ public sealed partial class DeclarativePluginRenderer
     private static bool IsTitleSection(UiSection s) =>
         string.Equals(s.Layout, "title", StringComparison.OrdinalIgnoreCase) && s.Overlay is null && s.Items.All(i => i.Type != "viewport");
 
-    /// <summary>所有 <c>title</c> 分组里的 <c>chips</c> 排成一行，组之间（以及与宿主状态胶囊之间）用细竖线分隔；空的一组连同竖线一起隐藏。</summary>
+    /// <summary>顶栏里的控件高度（顶栏高 46）。</summary>
+    internal const double TitleControlHeight = 30;
+
+    /// <summary>可以放进顶栏的控件（<see cref="UiFeatures.TitleControls"/>）。</summary>
+    private static bool IsTitleControl(UiItem item) => IsIconToggle(item) || item.Type is "icon_button" or "button" or "select";
+
+    /// <summary>
+    /// 所有 <c>title</c> 分组里的 <c>chips</c> 与小控件按顺序排成一行：每组 <c>chips</c>、每段相邻的控件为一组，组之间（以及与宿主状态胶囊之间）用细竖线分隔；
+    /// 空的一组连同竖线一起隐藏。其他类型的控件忽略。
+    /// </summary>
     private Control CreateTitleChips(string pluginId, string menuId, IEnumerable<UiSection> sections, Dictionary<string, JsonElement>? cachedValues, bool leadingSeparator)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -54,8 +64,34 @@ public sealed partial class DeclarativePluginRenderer
             }
         }
 
-        foreach (var item in sections.SelectMany(s => s.Items).Where(i => i.Type == "chips"))
+        Border NewSeparator() => new()
         {
+            Width = 1,
+            Height = 14,
+            Margin = new Thickness(10, 0, 10, 0),
+            Background = Brush(Color.FromArgb(255, 58, 58, 66)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Tag = TitleSeparatorTag
+        };
+
+        StackPanel? controls = null;
+        foreach (var item in sections.SelectMany(s => s.Items))
+        {
+            if (item.Type != "chips")
+            {
+                if (!IsTitleControl(item)) continue;
+                if (controls is null)
+                {
+                    controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+                    var controlSep = NewSeparator();
+                    groups.Add((controlSep, controls));
+                    row.Children.Add(controlSep);
+                    row.Children.Add(controls);
+                }
+                controls.Children.Add(CreateTitleControl(pluginId, menuId, item, ResolveValue(item, cachedValues)));
+                continue;
+            }
+            controls = null;
             var sep = new Border
             {
                 Width = 1,
@@ -93,6 +129,54 @@ public sealed partial class DeclarativePluginRenderer
         }
         Refresh();
         return row;
+    }
+
+    /// <summary>顶栏里的小控件：高 30，<c>select</c> 不显示标签（<c>label</c> 作悬停提示），按钮文字紧凑。</summary>
+    private Control CreateTitleControl(string pluginId, string menuId, UiItem item, JsonElement? initial)
+    {
+        Control control;
+        switch (item.Type)
+        {
+            case "select":
+                var combo = CreateSelect(pluginId, menuId, item, initial);
+                combo.MinWidth = 0;
+                combo.MinHeight = 0;
+                combo.Height = TitleControlHeight;
+                combo.FontSize = 12.5;
+                combo.Padding = new Thickness(10, 0, 6, 0);
+                combo.VerticalContentAlignment = VerticalAlignment.Center;
+                string? tip = !string.IsNullOrWhiteSpace(item.Label) ? item.Label : item.Placeholder;
+                if (!string.IsNullOrWhiteSpace(tip))
+                {
+                    ToolTip.SetTip(combo, tip);
+                    Avalonia.Automation.AutomationProperties.SetName(combo, tip);
+                }
+                control = combo;
+                break;
+            case "icon_button":
+                var iconButton = CreateIconButton(pluginId, menuId, item, initial);
+                iconButton.Width = iconButton.Height = TitleControlHeight;
+                control = iconButton;
+                break;
+            case "button":
+                var button = CreateButton(pluginId, menuId, item, initial);
+                button.Height = TitleControlHeight;
+                button.MinHeight = 0;
+                button.Padding = new Thickness(12, 0);
+                button.FontSize = 12.5;
+                button.VerticalContentAlignment = VerticalAlignment.Center;
+                control = button;
+                break;
+            default:
+                var toggle = CreateIconToggle(pluginId, menuId, item, initial);
+                toggle.Width = toggle.Height = TitleControlHeight;
+                control = toggle;
+                break;
+        }
+        control.VerticalAlignment = VerticalAlignment.Center;
+        var wrapped = WrapItem(item, control);
+        RegisterAnchor(item.Key, wrapped);
+        return wrapped;
     }
 
     // ---------------- 图标开关 ----------------

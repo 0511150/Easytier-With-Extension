@@ -581,9 +581,10 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         }
     }
 
-    private async Task ApplyClientUpdateAndRestartAsync()
+    /// <summary>下载 <paramref name="release"/>（可以是旧版本，见版本历史）并重启到该版本。</summary>
+    private async Task ApplyClientUpdateAndRestartAsync(ClientUpdateCheckResult release)
     {
-        if (_applyingUpdate || _latestUpdate is null || !_latestUpdate.HasUpdate) return;
+        if (_applyingUpdate || string.IsNullOrWhiteSpace(release.DownloadUrl)) return;
         _applyingUpdate = true;
         SetUpdateLinkProgress("准备下载");
 
@@ -593,7 +594,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         try
         {
             var staged = await _updateService.DownloadAndStageUpdateAsync(
-                _latestUpdate,
+                release,
                 _config.GithubMirrorPrefix,
                 progress);
 

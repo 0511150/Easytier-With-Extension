@@ -363,7 +363,10 @@ public sealed class ScreenShareClient : IAsyncDisposable
         _foreignSource = null;
         _noVideoHint = false;
         _ = Task.Run(() => TcpReadLoopAsync(reader, session, ct));
-        _ = Task.Run(() => UdpReceiveLoopAsync(session, sharerAddress, ct));
+        _skipUntilKeyFrame = false;
+        var assembler = new FrameAssembler();
+        _ = Task.Run(() => UdpReceiveLoopAsync(session, sharerAddress, assembler, ct));
+        _ = Task.Run(() => RecoveryLoopAsync(session, assembler, ct));
         _ = Task.Run(() => FirstFrameWatchdogAsync(session, ct));
 
         if (autoRequestControl && RemoteAllowsControl)
@@ -604,18 +607,104 @@ public sealed class ScreenShareClient : IAsyncDisposable
     public static bool IsFromSharer(IPEndPoint? source, IPAddress sharerAddress) =>
         source is not null && NormalizeAddress(source.Address).Equals(NormalizeAddress(sharerAddress));
 
-    private async Task UdpReceiveLoopAsync(int session, IPAddress sharerAddress, CancellationToken ct)
+    /// <summary>远控时判丢帧前最多等待的时长（不缓存，等太久画面会卡）。</summary>
+    private const long ControllingGiveUpUs = 200_000;
+
+    /// <summary>不远控时判丢帧前最多等待的时长（有直播缓存，可以多等几次重传）。</summary>
+    private const long ViewingGiveUpUs = 600_000;
+
+    /// <summary>丢帧后到下一个关键帧之前跳过的帧数（诊断用）。</summary>
+    private long _skippedAfterLoss;
+    private bool _skipUntilKeyFrame;
+    private long _lastLossPliTicks;
+
+    /// <summary>
+    /// 每 10ms：按需请求重传缺的分片（nack），并交出超时判丢的帧（之后的帧才能按顺序继续）。
+    /// </summary>
+    private async Task RecoveryLoopAsync(int session, FrameAssembler assembler, CancellationToken ct)
+    {
+        long lastLog = Stopwatch.GetTimestamp();
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(10, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            List<(uint FrameId, int[]? Slices)> nacks;
+            lock (assembler)
+            {
+                assembler.GiveUpUs = _isControlling ? ControllingGiveUpUs : ViewingGiveUpUs;
+                nacks = assembler.CollectNacks();
+                DrainAssembledLocked(assembler, session);
+            }
+            foreach (var (frameId, slices) in nacks)
+            {
+                _ = SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.Nack, FrameId = frameId, Slices = slices });
+            }
+            if (Stopwatch.GetElapsedTime(lastLog) > TimeSpan.FromSeconds(10))
+            {
+                lastLog = Stopwatch.GetTimestamp();
+                long nacked, lost;
+                lock (assembler)
+                {
+                    nacked = assembler.NackedSlices;
+                    lost = assembler.LostFrames;
+                }
+                if (nacked > 0 || lost > 0)
+                {
+                    ShareLog.Write($"观看端恢复：累计请求重传 {nacked} 个分片，丢帧 {lost}，丢帧后跳过 {Interlocked.Read(ref _skippedAfterLoss)} 帧");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 交出已按顺序拼好的帧（持有 assembler 锁）。丢帧之后的非关键帧缺参考帧、解出来会花屏：跳过直到下一个关键帧，并请求关键帧（节流 300ms）。
+    /// </summary>
+    private void DrainAssembledLocked(FrameAssembler assembler, int session)
+    {
+        while (assembler.TryTake(out var frame))
+        {
+            if (frame.Lost)
+            {
+                _skipUntilKeyFrame = true;
+                RequestKeyFrameAfterLoss();
+                continue;
+            }
+            bool key = VideoCodecs.ContainsKeyFrame(frame.Codec, frame.Data!);
+            if (_skipUntilKeyFrame)
+            {
+                if (!key)
+                {
+                    Interlocked.Increment(ref _skippedAfterLoss);
+                    RequestKeyFrameAfterLoss();
+                    continue;
+                }
+                _skipUntilKeyFrame = false;
+            }
+            if (key) Volatile.Write(ref _keyFrameQueuedTicks, Stopwatch.GetTimestamp());
+            _videoBuffer.Enqueue(new BufferedFrame(frame.Data!, frame.PtsUs * 10, session, frame.Codec), frame.PtsUs);
+        }
+    }
+
+    private void RequestKeyFrameAfterLoss()
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (now - _lastLossPliTicks < Stopwatch.Frequency * 300 / 1000) return;
+        _lastLossPliTicks = now;
+        _ = SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.Pli });
+    }
+
+    private async Task UdpReceiveLoopAsync(int session, IPAddress sharerAddress, FrameAssembler assembler, CancellationToken ct)
     {
         var udp = _udp;
         if (udp is null) return;
 
-        uint currentFrameId = 0;
         bool loggedForeign = false;
-        VideoCodec frameCodec = VideoCodec.Hevc;
-        int expectedSlices = 0;
-        byte[]?[]? slices = null;
-        int receivedCount = 0;
-        DateTime lastPli = DateTime.MinValue;
 
         while (!ct.IsCancellationRequested)
         {
@@ -663,46 +752,13 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
                 if (sliceCnt == 0 || sliceIdx >= sliceCnt) continue;
 
-                if (frameId > currentFrameId)
-                {
-                    if (slices is not null && receivedCount < expectedSlices &&
-                        (DateTime.UtcNow - lastPli).TotalMilliseconds > 250)
-                    {
-                        lastPli = DateTime.UtcNow;
-                        _ = SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.Pli });
-                    }
-                    currentFrameId = frameId;
-                    frameCodec = packetCodec;
-                    expectedSlices = sliceCnt;
-                    slices = new byte[]?[sliceCnt];
-                    receivedCount = 0;
-                }
-                else if (frameId < currentFrameId || slices is null)
-                {
-                    continue;
-                }
-
-                if (sliceIdx >= slices.Length || slices[sliceIdx] is not null) continue;
-
                 var payload = new byte[buf.Length - 19];
                 Buffer.BlockCopy(buf, 19, payload, 0, payload.Length);
-                slices[sliceIdx] = payload;
-                receivedCount++;
-
-                if (receivedCount == expectedSlices)
+                // 多帧同时重组、容忍乱序，按帧号顺序交出；缺分片由 RecoveryLoopAsync 请求重传
+                lock (assembler)
                 {
-                    int total = 0;
-                    for (int i = 0; i < expectedSlices; i++) total += slices[i]!.Length;
-                    var frameData = new byte[total];
-                    int pos = 0;
-                    for (int i = 0; i < expectedSlices; i++)
-                    {
-                        Buffer.BlockCopy(slices[i]!, 0, frameData, pos, slices[i]!.Length);
-                        pos += slices[i]!.Length;
-                    }
-                    slices = null;
-                    if (VideoCodecs.ContainsKeyFrame(frameCodec, frameData)) Volatile.Write(ref _keyFrameQueuedTicks, Stopwatch.GetTimestamp());
-                    _videoBuffer.Enqueue(new BufferedFrame(frameData, ptsUs * 10, session, frameCodec), ptsUs);
+                    assembler.Add(frameId, sliceIdx, sliceCnt, ptsUs, packetCodec, payload);
+                    DrainAssembledLocked(assembler, session);
                 }
             }
             catch (OperationCanceledException)
@@ -731,6 +787,31 @@ public sealed class ScreenShareClient : IAsyncDisposable
         }
         UpdateRemoteLabel();
     }
+
+    /// <summary>顶栏小标签：观看对象、分辨率@帧率（丢包等关键帧时加一个警告标签）。</summary>
+    public IReadOnlyList<ScreenShareUi.Chip> TitleStatusChips
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(_displayLabel)) return [new ScreenShareUi.Chip("正在连接...")];
+            var chips = new List<ScreenShareUi.Chip>
+            {
+                new(_displayLabel, "正在观看", EasyTierExt.Contracts.Models.UiIconNames.Monitor),
+                new($"{_streamWidth}x{_streamHeight}" + (_streamFps > 0 ? $"@{_streamFps}" : string.Empty), "分辨率与帧率")
+            };
+            if (_decoding && _waitingForKeyFrame)
+            {
+                chips.Add(new ScreenShareUi.Chip("丢包", ScreenShareProtocol.WaitingForKeyFrameHint, EasyTierExt.Contracts.Models.UiIconNames.Warning, "warning"));
+            }
+            return chips;
+        }
+    }
+
+    /// <summary>顶栏的解码方式标签（如“H.265 硬解”，软件解码为黄色）；还没出画面时为空。</summary>
+    public IReadOnlyList<ScreenShareUi.Chip> TitleCodecChips => _decoding
+        ? [new ScreenShareUi.Chip($"{VideoCodecs.DisplayName(_streamCodec)} {(_decoderSoftware ? "软解" : "硬解")}",
+            VideoCodecs.DecoderDescriptionOf(_streamCodec, _decoderSoftware), null, _decoderSoftware ? "warning" : null)]
+        : [];
 
     private void UpdateRemoteLabel()
     {

@@ -527,10 +527,17 @@ public static class UiFeatures
     /// </summary>
     public const string IconToggle = "icon_toggle";
 
+    /// <summary>
+    /// 顶栏小控件（主程序 2.2.1 起）：<c>layout: "title"</c> 分组里除 <c>chips</c> 外还可放图标开关、<c>icon_button</c>、<c>button</c>、<c>select</c>，
+    /// 按顺序显示在顶栏（高 30，<c>select</c> 不显示标签、<c>label</c> 作悬停提示），相邻控件为一段，与 <c>chips</c> 之间用细竖线分隔。
+    /// 用于观看画面等需要占满页面的工具栏。旧主程序忽略这些控件：插件应按能力退回页面内的工具栏。
+    /// </summary>
+    public const string TitleControls = "title_controls";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
         Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage,
-        SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle];
+        SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle, TitleControls];
 }
 
 public sealed class UiSelectOption
