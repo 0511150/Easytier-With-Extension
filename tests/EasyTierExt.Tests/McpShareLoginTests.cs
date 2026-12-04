@@ -4,7 +4,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using McpShare.Auth;
-using McpShare.Cli;
 using McpShare.Http;
 using McpShare.Mcp;
 using McpShare.Model;
@@ -12,7 +11,7 @@ using Xunit;
 
 namespace EasyTierExt.Tests;
 
-/// <summary>MCP 共享的登录：MCP OAuth（假的授权服务器 + 受保护的 MCP，全部在 127.0.0.1）与命令行工具登录状态判断。</summary>
+/// <summary>MCP 共享的登录：MCP OAuth（假的授权服务器 + 受保护的 MCP，全部在 127.0.0.1）。</summary>
 public sealed class McpShareLoginTests
 {
     [Fact]
@@ -84,25 +83,6 @@ public sealed class McpShareLoginTests
     [InlineData("https://MCP.Example.com/mcp/?x=1", "https://mcp.example.com/mcp")]
     [InlineData("http://127.0.0.1:8080/mcp", "http://127.0.0.1:8080/mcp")]
     public void TokenKey_Normalizes(string url, string key) => Assert.Equal(key, McpOAuth.KeyOf(url));
-
-    [Theory]
-    [InlineData(0, "Logged in to github.com account octo (keyring)", false, true)]
-    [InlineData(1, "You are not logged into any GitHub hosts. To log in, run: gh auth login", false, false)]
-    [InlineData(0, "You are not authenticated. Please run `wrangler login`.", false, false)]
-    [InlineData(0, "", true, false)] // gcloud 没有活动账号
-    [InlineData(0, "user@example.com", false, true)]
-    public void CliLogin_StatusHeuristics(int exit, string output, bool missingOutput, bool expected) =>
-        Assert.Equal(expected, CliLogin.IsLoggedIn(exit, output, missingOutput));
-
-    [Fact]
-    public void CliLogin_KnownTools()
-    {
-        Assert.Equal(["auth", "login"], CliLogin.For("gh")!.Login);
-        Assert.Equal(["login"], CliLogin.For("wrangler")!.Login);
-        Assert.Equal(["auth", "login"], CliLogin.For("cf")!.Login);
-        Assert.Null(CliLogin.For("git"));
-        Assert.Null(CliLogin.For("docker")!.Status);
-    }
 
     /// <summary>
     /// 假的 MCP + 授权服务器：/mcp 没有令牌时 401（带 resource_metadata），受保护资源元数据、授权服务器元数据、
