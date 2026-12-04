@@ -1,0 +1,411 @@
+using System.Text.Json.Nodes;
+using McpShare.Apps;
+using McpShare.Model;
+using Xunit;
+
+namespace EasyTierExt.Tests;
+
+public sealed class McpShareAppAdapterTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "mcpshare-apps-" + Guid.NewGuid().ToString("N"));
+    private readonly AppEnvironment _env;
+
+    public McpShareAppAdapterTests()
+    {
+        _env = new AppEnvironment(Path.Combine(_root, "home"), Path.Combine(_root, "appdata"), Path.Combine(_root, "xdg"), null);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, true); } catch (IOException) { }
+    }
+
+    private IAppAdapter Get(string id) => AppAdapters.CreateAll(_env).Single(a => a.Id == id);
+
+    private static string KeyOf(string id) => id switch { "vscode" => "servers", "opencode" => "mcp", _ => "mcpServers" };
+
+    private static McpDefinition Stdio(bool cwd = false)
+    {
+        var d = McpDefinition.ForCommand("npx", ["-y", "@scope/pkg", "--flag=中文"]);
+        d.Env["API_KEY"] = "k\"1\\";
+        if (cwd) d.Cwd = Path.Combine("work", "dir");
+        return d;
+    }
+
+    private static McpDefinition Http()
+    {
+        var d = McpDefinition.ForUrl("http://10.0.0.2:8080/mcp");
+        d.Headers["Authorization"] = "Bearer t";
+        return d;
+    }
+
+    private static readonly string[] JsonIds = ["claude", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop"];
+    public static TheoryData<string> AllIds => new("claude", "codex", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop");
+    public static TheoryData<string> Json => new(JsonIds);
+
+    [Fact]
+    public void CreateAllOrderAndFlags()
+    {
+        var all = AppAdapters.CreateAll(_env);
+        Assert.Equal(["claude", "codex", "gemini", "cursor", "vscode", "windsurf", "opencode", "claude-desktop"], all.Select(a => a.Id));
+        Assert.False(Get("claude-desktop").SupportsRemote);
+        Assert.All(all.Where(a => a.Id != "claude-desktop"), a => Assert.True(a.SupportsRemote));
+    }
+
+    [Theory, MemberData(nameof(AllIds))]
+    public void MissingFileReadsEmpty(string id)
+    {
+        Assert.Empty(Get(id).Read());
+        Assert.False(Get(id).Remove("x"));
+        Assert.False(Get(id).IsInstalled());
+    }
+
+    [Theory, MemberData(nameof(AllIds))]
+    public void RoundTripStdioAndHttp(string id)
+    {
+        var a = Get(id);
+        var stdio = Stdio();
+        a.Upsert("local", stdio);
+        if (a.SupportsRemote) a.Upsert("remote", Http());
+
+        var read = Get(id).Read();
+        Assert.Equal(a.SupportsRemote ? 2 : 1, read.Count);
+        Assert.Equal(stdio.Fingerprint(), read.Single(e => e.Name == "local").Definition.Fingerprint());
+        Assert.All(read, e => Assert.Equal(id, e.AppId));
+        if (a.SupportsRemote) Assert.Equal(Http().Fingerprint(), read.Single(e => e.Name == "remote").Definition.Fingerprint());
+        Assert.True(a.IsInstalled());
+    }
+
+    [Theory]
+    [InlineData("gemini")]
+    [InlineData("vscode")]
+    [InlineData("codex")]
+    public void RoundTripCwd(string id)
+    {
+        var d = Stdio(cwd: true);
+        Get(id).Upsert("s", d);
+        Assert.Equal(d.Fingerprint(), Get(id).Read().Single().Definition.Fingerprint());
+    }
+
+    [Fact]
+    public void SseTransportRoundTripsWhereSupported()
+    {
+        foreach (var id in new[] { "claude", "vscode", "gemini" })
+        {
+            var d = McpDefinition.ForUrl("http://h/sse", McpTransport.Sse);
+            Get(id).Upsert("s", d);
+            Assert.Equal(McpTransport.Sse, Get(id).Read().Single().Definition.Transport);
+        }
+    }
+
+    [Fact]
+    public void ClaudeDesktopRejectsRemote()
+    {
+        var a = Get("claude-desktop");
+        Assert.Throws<NotSupportedException>(() => a.Upsert("r", Http()));
+        Assert.False(File.Exists(a.ConfigPath));
+    }
+
+    [Fact]
+    public void ClaudeDesktopReadsUrlEntryReadOnly()
+    {
+        var a = Get("claude-desktop");
+        Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
+        File.WriteAllText(a.ConfigPath, """{ "mcpServers": { "r": { "url": "http://x/mcp" } } }""");
+        var e = Assert.Single(a.Read());
+        Assert.Equal(McpTransport.Http, e.Definition.Transport);
+    }
+
+    [Theory, MemberData(nameof(Json))]
+    public void JsonPreservesOthersAndOrder(string id)
+    {
+        var a = Get(id);
+        var key = KeyOf(id);
+        Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
+        File.WriteAllText(a.ConfigPath, $$"""
+            {
+              // 注释
+              "theme": "dark",
+              "{{key}}": {
+                "a": { "command": "x", "keep": [1, 2] },
+                "b": { "command": "y", "weird": 1 },
+                "c": { "url": "http://h/", },
+              },
+              "tail": { "n": 1 },
+            }
+            """);
+        var before = JsonNode.Parse(File.ReadAllText(a.ConfigPath), null, new() { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true })!;
+
+        a.Upsert("b", Stdio());
+
+        var after = (JsonObject)JsonNode.Parse(File.ReadAllText(a.ConfigPath))!;
+        Assert.Equal(["theme", key, "tail"], after.Select(p => p.Key));
+        var servers = (JsonObject)after[key]!;
+        Assert.Equal(["a", "b", "c"], servers.Select(p => p.Key));
+        Assert.True(JsonNode.DeepEquals(before[key]!["a"], servers["a"]));
+        Assert.True(JsonNode.DeepEquals(before[key]!["c"], servers["c"]));
+        Assert.True(JsonNode.DeepEquals(before["tail"], after["tail"]));
+        Assert.Null(servers["b"]!["weird"]);
+
+        Assert.True(a.Remove("a"));
+        Assert.False(a.Remove("a"));
+        var names = ((JsonObject)((JsonObject)JsonNode.Parse(File.ReadAllText(a.ConfigPath))!)[key]!).Select(p => p.Key);
+        Assert.Equal(["b", "c"], names);
+    }
+
+    [Theory, MemberData(nameof(Json))]
+    public void JsonCreatesContainerInExistingFile(string id)
+    {
+        var a = Get(id);
+        Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
+        File.WriteAllText(a.ConfigPath, "  \n ");
+        a.Upsert("n", Stdio());
+        Assert.Single(a.Read());
+        File.WriteAllText(a.ConfigPath, """{ "other": true }""");
+        a.Upsert("n", Stdio());
+        var o = (JsonObject)JsonNode.Parse(File.ReadAllText(a.ConfigPath))!;
+        Assert.Equal(["other", KeyOf(id)], o.Select(p => p.Key));
+        var bytes = File.ReadAllBytes(a.ConfigPath);
+        Assert.False(bytes.Length >= 3 && bytes[0] == 0xEF);
+        Assert.False(File.Exists(a.ConfigPath + ".tmp"));
+    }
+
+    [Theory, MemberData(nameof(Json))]
+    public void InvalidJsonThrows(string id)
+    {
+        var a = Get(id);
+        Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
+        File.WriteAllText(a.ConfigPath, "{ not json");
+        var ex = Assert.Throws<InvalidDataException>(() => a.Read());
+        Assert.Contains(a.ConfigPath, ex.Message);
+        Assert.Throws<InvalidDataException>(() => a.Upsert("x", Stdio()));
+    }
+
+    [Theory, MemberData(nameof(AllIds))]
+    public void BackupCreatedOnceBeforeFirstModification(string id)
+    {
+        var a = Get(id);
+        Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
+        var original = id == "codex" ? "model = \"x\"\n" : "{ \"keep\": 1 }";
+        File.WriteAllText(a.ConfigPath, original);
+        a.Upsert("one", Stdio());
+        Assert.Equal(original, File.ReadAllText(a.ConfigPath + ".etbak"));
+        a.Upsert("two", Stdio());
+        Assert.Equal(original, File.ReadAllText(a.ConfigPath + ".etbak"));
+    }
+
+    // ---------------- Codex / TOML ----------------
+
+    private const string CodexSample = """"
+        model = "gpt-5"
+        approval_policy = "never"   # 行尾注释
+        notes = """
+        说明里有 [mcp_servers.fake]
+        command = "no"
+        """
+
+        # 项目
+        [projects.'C:\x']
+        trust_level = "trusted"
+
+        [mcp_servers.a]
+        command = "npx"
+        args = ["-y",
+          "pkg"]   # c
+
+        [mcp_servers.a.env]
+        K = "v"
+
+        [tui]
+        theme = "x"
+
+        """";
+
+    private static string Crlf(string s) => s.Replace("\r\n", "\n").Replace("\n", "\r\n");
+
+    private IAppAdapter CodexWith(string text)
+    {
+        var a = Get("codex");
+        Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
+        File.WriteAllText(a.ConfigPath, text);
+        return a;
+    }
+
+    [Fact]
+    public void CodexReadsRealisticFileIgnoringStringContents()
+    {
+        var a = CodexWith(CodexSample);
+        var e = Assert.Single(a.Read());
+        Assert.Equal("a", e.Name);
+        Assert.Equal("npx", e.Definition.Command);
+        Assert.Equal(["-y", "pkg"], e.Definition.Args);
+        Assert.Equal("v", e.Definition.Env["K"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CodexUpsertAndRemovePreserveEverythingElse(bool crlf)
+    {
+        string orig = crlf ? Crlf(CodexSample) : CodexSample.Replace("\r\n", "\n");
+        string nl = crlf ? "\r\n" : "\n";
+        var a = CodexWith(orig);
+        string withoutA = orig[..orig.IndexOf("[mcp_servers.a]", StringComparison.Ordinal)] + orig[orig.IndexOf("[tui]", StringComparison.Ordinal)..];
+
+        Assert.True(a.Remove("a"));
+        Assert.Equal(withoutA, File.ReadAllText(a.ConfigPath));
+        Assert.False(a.Remove("a"));
+
+        a.Upsert("b", McpDefinition.ForCommand("node", ["s.js"]));
+        var text = File.ReadAllText(a.ConfigPath);
+        Assert.StartsWith(withoutA, text);
+        Assert.EndsWith($"{nl}[mcp_servers.b]{nl}command = \"node\"{nl}args = [\"s.js\"]{nl}", text);
+        if (crlf) Assert.DoesNotContain("\n", text.Replace("\r\n", ""));
+
+        a.Upsert("a", Stdio());
+        Assert.Equal(["b", "a"], a.Read().Select(e => e.Name));
+        text = File.ReadAllText(a.ConfigPath);
+        Assert.StartsWith(withoutA, text);
+
+        Assert.True(a.Remove("a"));
+        Assert.True(a.Remove("b"));
+        Assert.Equal(withoutA, File.ReadAllText(a.ConfigPath));
+        Assert.Contains("[projects.'C:\\x']", File.ReadAllText(a.ConfigPath));
+    }
+
+    [Fact]
+    public void CodexReplaceExistingDropsOldSubTables()
+    {
+        var a = CodexWith(CodexSample);
+        var d = McpDefinition.ForCommand("py");
+        a.Upsert("a", d);
+        var text = File.ReadAllText(a.ConfigPath);
+        Assert.DoesNotContain("[mcp_servers.a.env]", text);
+        Assert.Contains("[tui]\ntheme = \"x\"", text);
+        Assert.Equal(d.Fingerprint(), Assert.Single(a.Read()).Definition.Fingerprint());
+    }
+
+    [Fact]
+    public void CodexReadsInlineAndSubTableEnvAndHeaders()
+    {
+        var a = CodexWith("""
+            [mcp_servers.inl]
+            command = "c"
+            env = { A = "1", "B-2" = 'two' }
+
+            [mcp_servers.sub]
+            command = "c"
+            [mcp_servers.sub.env]
+            X = "y"
+
+            [mcp_servers.web]
+            url = "http://h/mcp"
+            http_headers = { Authorization = "Bearer z" }
+            """);
+        var r = a.Read().ToDictionary(e => e.Name, e => e.Definition);
+        Assert.Equal("1", r["inl"].Env["A"]);
+        Assert.Equal("two", r["inl"].Env["B-2"]);
+        Assert.Equal("y", r["sub"].Env["X"]);
+        Assert.Equal(McpTransport.Http, r["web"].Transport);
+        Assert.Equal("Bearer z", r["web"].Headers["authorization"]);
+    }
+
+    [Fact]
+    public void CodexReadsDottedKeysUnderMcpServersAndRemovesThem()
+    {
+        var a = CodexWith("""
+            top = 1
+            [mcp_servers]
+            foo.command = "x"
+            foo.args = ["1"]
+            bar = { command = "y" }
+            [other]
+            k = 1
+            """);
+        Assert.Equal(["foo", "bar"], a.Read().Select(e => e.Name));
+        Assert.True(a.Remove("foo"));
+        var text = File.ReadAllText(a.ConfigPath);
+        Assert.DoesNotContain("foo", text);
+        Assert.Contains("bar = { command = \"y\" }", text);
+        Assert.Equal(["bar"], a.Read().Select(e => e.Name));
+    }
+
+    [Fact]
+    public void CodexQuotedNameWithSpace()
+    {
+        var a = CodexWith("a = 1\n");
+        a.Upsert("my server", McpDefinition.ForUrl("http://h/m"));
+        Assert.Contains("[mcp_servers.\"my server\"]", File.ReadAllText(a.ConfigPath));
+        Assert.Equal("my server", Assert.Single(a.Read()).Name);
+        a.Upsert("my server", McpDefinition.ForCommand("z"));
+        Assert.Equal("z", Assert.Single(a.Read()).Definition.Command);
+        Assert.True(a.Remove("my server"));
+        Assert.Equal("a = 1\n", File.ReadAllText(a.ConfigPath));
+    }
+
+    [Fact]
+    public void CodexReadsLegacyMcpServersTableButIgnoresArrayValues()
+    {
+        var a = CodexWith("[mcp.servers.old]\ncommand = \"o\"\n");
+        Assert.Equal("old", Assert.Single(a.Read()).Name);
+    }
+
+    [Fact]
+    public void CodexParseErrorMentionsLine()
+    {
+        var a = CodexWith("a = 1\nb = \"unterminated\n");
+        var ex = Assert.Throws<InvalidDataException>(() => a.Read());
+        Assert.Contains("第 2 行", ex.Message);
+        Assert.Throws<InvalidDataException>(() => a.Upsert("x", Stdio()));
+    }
+
+    [Fact]
+    public void CodexUsesCodexHomeWhenSet()
+    {
+        var env = _env with { CodexHome = Path.Combine(_root, "ch") };
+        var a = AppAdapters.CreateAll(env).Single(x => x.Id == "codex");
+        Assert.Equal(Path.Combine(_root, "ch", "config.toml"), a.ConfigPath);
+    }
+
+    [Fact]
+    public void MiniTomlParsesEscapesAndNesting()
+    {
+        var doc = MiniToml.Parse("a = \"x\\ty\\u00e9\\\"\"\nb = [[1, 2], [\"q\"]]\nc = { d = { e = 3 } }\nf = '''\nraw \\n'''\ng = \"\"\"\nl1 \\\n   l2\"\"\"\n");
+        var v = doc.Keys.ToDictionary(k => k.Path[0], k => k.Value);
+        Assert.Equal("x\tyé\"", v["a"].Text);
+        Assert.Equal(2, v["b"].Items.Count);
+        Assert.Equal("3", v["c"].Fields["d"].Fields["e"].Text);
+        Assert.Equal("raw \\n", v["f"].Text);
+        Assert.Equal("l1 l2", v["g"].Text);
+    }
+
+    // ---------------- 监视 ----------------
+
+    [Fact]
+    public async Task WatcherReportsFileWrites()
+    {
+        var a = Get("claude");
+        Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
+        var tcs = new TaskCompletionSource<string>();
+        using var w = new AppConfigWatcher([a], id => tcs.TrySetResult(id), TimeSpan.FromMilliseconds(100));
+        await Task.Delay(200);
+        a.Upsert("x", Stdio());
+        var done = await Task.WhenAny(tcs.Task, Task.Delay(3000));
+        Assert.Same(tcs.Task, done);
+        Assert.Equal("claude", await tcs.Task);
+    }
+
+    [Fact]
+    public async Task WatcherArmsWhenDirectoryAppearsLater()
+    {
+        var a = Get("cursor");
+        var tcs = new TaskCompletionSource<string>();
+        using var w = new AppConfigWatcher([a], id => tcs.TrySetResult(id), TimeSpan.FromMilliseconds(100));
+        await Task.Delay(100);
+        Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
+        await Task.Delay(5600);
+        a.Upsert("x", Stdio());
+        var done = await Task.WhenAny(tcs.Task, Task.Delay(3000));
+        Assert.Same(tcs.Task, done);
+    }
+}

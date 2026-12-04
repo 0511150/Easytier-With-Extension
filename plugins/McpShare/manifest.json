@@ -1,0 +1,13 @@
+{
+  "id": "mcp-share",
+  "name": "MCP 共享",
+  "version": "1.0.0",
+  "author": "EasyTier Extension",
+  "description": "统一管理本机各 AI 应用（Claude Code、Codex、Gemini、Cursor 等）的 MCP，把本机 MCP、stdio 命令与命令行工具发布到虚拟局域网，并把其他设备的 MCP 挂载到本机 127.0.0.1、一键写入 AI 应用",
+  "icon": "🧩",
+  "category": "效率工具",
+  "min_host_version": "2.0.6",
+  "entry": "McpShare.exe",
+  "platforms": ["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"],
+  "menus": [{ "id": "main", "title": "MCP 共享 - MCP" }]
+}

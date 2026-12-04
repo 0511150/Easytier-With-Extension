@@ -395,7 +395,8 @@ try {
             @{ Id = 'peer-speedtest'; Dir = 'PeerSpeedTest' },
             @{ Id = 'clipboard-share'; Dir = 'ClipboardShare' },
             @{ Id = 'mouse-share'; Dir = 'MouseShare' },
-            @{ Id = 'file-share'; Dir = 'FileShare' }
+            @{ Id = 'file-share'; Dir = 'FileShare' },
+            @{ Id = 'mcp-share'; Dir = 'McpShare' }
         )
         $PluginFailures = @()
         foreach ($Rid in $Rids) {
