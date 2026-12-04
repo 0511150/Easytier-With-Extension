@@ -173,4 +173,18 @@ public sealed class PlayoutBufferTests
         Assert.False(reloaded.MigratePlayoutBuffer());
         Assert.Equal(3, reloaded.PlayoutBufferSeconds);
     }
+
+    [Fact]
+    public void Settings_ViewerBitrateAndMute_ArePersisted()
+    {
+        // 旧设置没有这两项：沿用共享端码率、声音开启
+        var old = System.Text.Json.JsonSerializer.Deserialize<ShareSettings>("""{"playout_buffer_seconds":2}""")!;
+        Assert.Equal(0, old.ViewerBitrateMbps);
+        Assert.False(old.ViewerMuted);
+        old.ViewerBitrateMbps = 8;
+        old.ViewerMuted = true;
+        var reloaded = System.Text.Json.JsonSerializer.Deserialize<ShareSettings>(System.Text.Json.JsonSerializer.Serialize(old))!;
+        Assert.Equal(8, reloaded.ViewerBitrateMbps);
+        Assert.True(reloaded.ViewerMuted);
+    }
 }

@@ -854,7 +854,7 @@ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
         return p;
     }
 
-    private static async Task DownloadWithOptionalMirrorAsync(
+    internal static async Task DownloadWithOptionalMirrorAsync(
         string rawUrl,
         string destinationPath,
         string? mirrorPrefix,

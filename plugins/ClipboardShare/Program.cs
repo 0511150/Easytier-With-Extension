@@ -968,8 +968,9 @@ internal static partial class Program
                     Placeholder = "暂无记录，复制文字或图片后会显示在这里",
                     RowActions =
                     [
-                        new() { Id = "copy", Label = "复制" },
-                        new() { Id = "delete", Label = "删除" }
+                        // 主程序 2.2.8 起只显示图标（文字作悬停提示），旧主程序显示文字
+                        new() { Id = "copy", Label = "复制", Icon = UiIconNames.Copy, Style = UiItemStyles.Icon },
+                        new() { Id = "delete", Label = "删除", Icon = UiIconNames.Trash, Style = UiItemStyles.Icon }
                     ],
                     Value = J(new { legend = Array.Empty<object>(), cards = Array.Empty<object>() })
                 },

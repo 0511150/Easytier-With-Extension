@@ -92,6 +92,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         InitializeWindowChrome();
 
         var appDataDir = options.DataRootDirectory ?? ClientConfigStore.GetDefaultAppDataRoot();
+        _dataRootDir = appDataDir;
         _configStore = new ClientConfigStore(appDataDir, _baseDir);
         _updateFailureFile = Path.Combine(appDataDir, "config", ClientUpdateService.UpdateFailureFileName);
         _firewall = new WindowsFirewall(appDataDir);
@@ -267,6 +268,8 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             _trayIcon?.UpdateAutoStartState();
         }
 
+        // 主程序在线更新会换回随包的核心：按“客户端设置”里手动安装的版本恢复（在授权与启动网络之前）
+        await RestoreCoreVersionAtStartupAsync();
         await SyncPersistentPrivilegeAtStartupAsync();
         await PrepareFirewallAsync();
 

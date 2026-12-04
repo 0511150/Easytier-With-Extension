@@ -153,6 +153,12 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
     public bool IsConnected => _tcp is not null && _tcp.Connected;
     public bool IsMuted { get; private set; }
+
+    /// <summary>连上时是否关闭声音（观看端保存的选择）。</summary>
+    public bool StartMuted { get; set; }
+
+    /// <summary>连上后请共享端改用的码率（观看端保存的选择）；0 或无效值表示沿用共享端当前码率。</summary>
+    public int PreferredBitrateMbps { get; set; }
     public bool IsControlling
     {
         get => _isControlling;
@@ -347,8 +353,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
             : welcome.CodecNote ?? $"对方使用 {VideoCodecs.DisplayName(welcomeCodec)}（同码率下画质略低）。";
         ApplyStreamConfig(welcome.Width, welcome.Height, welcome.Fps);
         BitrateMbps = welcome.BitrateMbps is { } mbps && VideoBitrates.IsValid(mbps) ? mbps : VideoBitrates.Default;
-        IsMuted = false;
-        _audioPlayer.Muted = false;
+        IsMuted = StartMuted;
+        _audioPlayer.Muted = IsMuted;
         RemoteAllowsControl = welcome.AllowControl;
         IsControlling = false;
         _viewer.ControlEnabled = false;
@@ -368,6 +374,10 @@ public sealed class ScreenShareClient : IAsyncDisposable
         _ = Task.Run(() => UdpReceiveLoopAsync(session, sharerAddress, assembler, ct));
         _ = Task.Run(() => RecoveryLoopAsync(session, assembler, ct));
         _ = Task.Run(() => FirstFrameWatchdogAsync(session, ct));
+
+        // 沿用观看端上次的选择：关闭声音、码率
+        if (IsMuted) await SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.Mute, Muted = true });
+        if (VideoBitrates.IsValid(PreferredBitrateMbps) && PreferredBitrateMbps != BitrateMbps) await SetBitrateAsync(PreferredBitrateMbps);
 
         if (autoRequestControl && RemoteAllowsControl)
         {

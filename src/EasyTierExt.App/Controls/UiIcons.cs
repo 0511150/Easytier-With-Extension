@@ -43,6 +43,7 @@ internal static class UiIcons
         [UiIconNames.Warning] = "M12 3l10 18H2z M12 10v4 M12 17.5h0.01",
         [UiIconNames.FilePlus] = "M13 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5 M13 3l6 6 M13 3v6h6 M19 13v8 M15 17h8",
         [UiIconNames.Settings] = "M4 7h9 M17 7h3 M15 5v4 M4 17h3 M11 17h9 M9 15v4",
+        [UiIconNames.Copy] = "M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
         [UiIconNames.Trash] = "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v5 M14 11v5",
         [UiIconNames.Edit] = "M4 20h4L19 9l-4-4L4 16z M13 7l4 4",
         [UiIconNames.Monitor] = "M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M8 20h8 M12 16v4",

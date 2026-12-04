@@ -450,10 +450,12 @@ internal static partial class Program
                     if (ev.Value is { ValueKind: JsonValueKind.True or JsonValueKind.False } soundOn)
                     {
                         if (_client.IsMuted == soundOn.GetBoolean()) await _client.ToggleMuteAsync();
+                        SaveViewerMuted();
                         await RefreshViewerToolbarAsync();
                         break;
                     }
                     await _client.ToggleMuteAsync();
+                    SaveViewerMuted();
                     break;
                 case "btn_control" when _client is not null:
                     bool wantControl = ev.Value is { ValueKind: JsonValueKind.True or JsonValueKind.False } c ? c.GetBoolean() : !_client.IsControlling;
@@ -470,8 +472,11 @@ internal static partial class Program
                     break;
                 case "bitrate" when _client is not null:
                     // 不乐观改值：等共享端广播 bitrate_state 后工具栏才更新
-                    if (TryGetInt(ev.Value, out int mbps))
+                    if (TryGetInt(ev.Value, out int mbps) && VideoBitrates.IsValid(mbps))
                     {
+                        // 观看端的选择保存下来，下次连上后沿用
+                        Settings.ViewerBitrateMbps = mbps;
+                        SaveSettings();
                         await _client.SetBitrateAsync(mbps);
                     }
                     break;
@@ -548,6 +553,8 @@ internal static partial class Program
         var localIp = _networks.FirstOrDefault(n => n.NetworkId == target.NetworkId)?.Ipv4;
         try
         {
+            _client.StartMuted = Settings.ViewerMuted;
+            _client.PreferredBitrateMbps = Settings.ViewerBitrateMbps;
             await _client.ConnectAsync(
                 target.Ipv4,
                 target.Port > 0 ? target.Port : ScreenShareServer.ControlPort,
@@ -1870,6 +1877,14 @@ internal static partial class Program
             Settings = loaded;
             if (migrated) SaveSettings();
         }
+    }
+
+    /// <summary>观看端的声音开关保存下来，下次观看沿用。</summary>
+    private static void SaveViewerMuted()
+    {
+        if (_client is null || Settings.ViewerMuted == _client.IsMuted) return;
+        Settings.ViewerMuted = _client.IsMuted;
+        SaveSettings();
     }
 
     private static void SaveSettings() => _store?.Save("settings.json", Settings);
