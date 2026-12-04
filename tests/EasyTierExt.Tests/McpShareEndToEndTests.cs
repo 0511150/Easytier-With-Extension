@@ -50,6 +50,12 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         throw new Xunit.Sdk.XunitException(msg);
     }
 
+    /// <summary>行的勾选列：null 为该应用没有显示勾选列。</summary>
+    private static bool? Checked(JsonElement? row, string app) =>
+        row is { } r && r.TryGetProperty("checks", out var c) && c.ValueKind == JsonValueKind.Object && c.TryGetProperty(app, out var v)
+            ? v.ValueKind == JsonValueKind.True
+            : null;
+
     private static string Str(JsonElement? row, string prop) =>
         row is { } r && r.TryGetProperty(prop, out var v) ? (v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.ToString()) : "";
 
@@ -106,9 +112,9 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
 
         // ---- 本机读取：MCP 与命令行工具都直接可用（没有单独的发布）；启动时读取工具，显示在行里 ----
         await WaitAsync(() => a.Row("l:echo-stdio") is not null, "A 读到 echo-stdio（Claude Code、Codex 合并）", a);
-        await WaitAsync(() => Str(a.Row("l:local-http"), "subtitle") == "2 个工具：run、help", "A 启动时读取 local-http 的工具", a);
-        await WaitAsync(() => Str(a.Row("l:echo-stdio"), "subtitle") == "1 个工具：echo", "A 启动时读取 echo-stdio（stdio）的工具", a);
-        await WaitAsync(() => Str(a.Row("c:node"), "subtitle") == "2 个工具：run、help", "A 检测到 node（与 MCP 在同一列表）", a, 40);
+        await WaitAsync(() => Str(a.Row("l:local-http"), "subtitle") == "2 个工具", "A 启动时读取 local-http 的工具", a);
+        await WaitAsync(() => Str(a.Row("l:echo-stdio"), "subtitle") == "1 个工具", "A 启动时读取 echo-stdio（stdio）的工具", a);
+        await WaitAsync(() => Str(a.Row("c:node"), "subtitle") == "2 个工具", "A 检测到 node（与 MCP 在同一列表）", a, 40);
         Assert.Null(a.Row("l:node_repl")); // Codex 内置项不列出
         Assert.Equal("success", Str(a.Row("l:echo-stdio"), "dot"));
         Assert.Equal("", Status(a.Row("l:local-http")));
@@ -116,7 +122,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         // 手动刷新工具：结果只显示在行里，不弹通知
         int notices = a.Notifications.Count;
         await a.UiAsync("rows", "more", "refresh", "l:echo-stdio");
-        await WaitAsync(() => Str(a.Row("l:echo-stdio"), "subtitle") == "1 个工具：echo", "A 手动刷新 echo-stdio 的工具", a);
+        await WaitAsync(() => Str(a.Row("l:echo-stdio"), "subtitle") == "1 个工具", "A 手动刷新 echo-stdio 的工具", a);
         Assert.Equal(notices, a.Notifications.Count);
         a.Snapshot(ShotDir, "a-local");
         // 默认筛选“全部”；工具栏不随筛选变化（没有调用记录按钮，“添加”始终在）
@@ -148,7 +154,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await WaitAsync(() => Str(DeviceRow(b, aid), "state") == "双向共享", "B 设备表显示双向共享", b);
         await b.UiAsync("devices", "dismiss");
         await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "ra") == "apps" && b.Row($"r:{aid}/node") is not null
-                              && Str(b.Row($"r:{aid}/echo-stdio"), "subtitle") == "devA · 1 个工具：echo", "B 看到 A 的全部服务与工具", b);
+                              && Str(b.Row($"r:{aid}/echo-stdio"), "subtitle") == "devA · 1 个工具", "B 看到 A 的全部服务与工具", b);
         b.Snapshot(ShotDir, "b-network");
         int httpPort = MountPortOf(b.Row($"r:{aid}/local-http"));
         Assert.InRange(httpPort, 65001, 65535); // 原端口不在组网端口段内：在段内分配
@@ -156,7 +162,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         Assert.InRange(echoPort, 65001, 65535);
 
         // ---- 写入 B 的 Claude Code：挂载到 127.0.0.1，经挂载访问时自动带上配对密钥 ----
-        await b.UiAsync("rows", "apps", "app:claude", $"r:{aid}/local-http");
+        await b.UiAsync("rows", "check", new { column = "claude", @checked = true }, $"r:{aid}/local-http");
         await WaitAsync(() => b.Notified("已写入 Claude Code：local-http-deva"), "B 写入 Claude Code", b);
         var bClaude = JsonNode.Parse(File.ReadAllText(Path.Combine(b.AppHome, ".claude.json")))!;
         Assert.Equal(3, (int)bClaude["numStartups"]!);
@@ -227,7 +233,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
 
         // ---- B 刷新 A 的服务的工具：经组网直接连接（带配对密钥）读取，显示在行里 ----
         await b.UiAsync("rows", "more", "refresh", $"r:{aid}/local-http");
-        await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "subtitle") == "devA · 2 个工具：run、help", "B 刷新 A 的 local-http 的工具", b);
+        await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "subtitle") == "devA · 2 个工具", "B 刷新 A 的 local-http 的工具", b);
 
         // ---- 添加：任何筛选下都能添加，切换筛选不关闭；不选择应用（共享的设备照样可以使用），需要时再用“应用”菜单写入 ----
         await a.UiAsync("tab", "change", "network");
@@ -241,11 +247,23 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await Task.Delay(300);
         await a.UiAsync("ed_save");
         await WaitAsync(() => a.Notified("已保存 added-http"), "A 保存 added-http", a);
-        await WaitAsync(() => Str(a.Row("l:added-http"), "subtitle") == "2 个工具：run、help", "A 列出 added-http（未写入应用）并读取工具", a);
+        await WaitAsync(() => Str(a.Row("l:added-http"), "subtitle") == "2 个工具", "A 列出 added-http（未写入应用）并读取工具", a);
         await WaitAsync(() => b.Row($"r:{aid}/added-http") is not null, "B 直接看到 A 新添加的 added-http", b);
         Assert.DoesNotContain("added-http", File.ReadAllText(codexPath));
-        await a.UiAsync("rows", "apps", "app:codex", "l:added-http");
-        await WaitAsync(() => File.ReadAllText(codexPath).Contains("[mcp_servers.added-http]"), "用“应用”菜单写入 Codex", a);
+        await a.UiAsync("rows", "check", new { column = "codex", @checked = true }, "l:added-http");
+        await WaitAsync(() => File.ReadAllText(codexPath).Contains("[mcp_servers.added-http]"), "勾选 Codex 列写入 Codex", a);
+        await WaitAsync(() => Checked(a.Row("l:added-http"), "codex") == true, "勾选列显示已写入 Codex", a);
+        Assert.Null(Checked(a.Row("c:node"), "codex")); // 命令行工具没有勾选列
+        // 已经是勾选状态：再次勾选不重复写入
+        string before = File.ReadAllText(codexPath);
+        await a.UiAsync("rows", "check", new { column = "codex", @checked = true }, "l:added-http");
+        await Task.Delay(300);
+        Assert.Equal(before, File.ReadAllText(codexPath));
+        // 设置里取消显示 Codex：勾选列不再有 Codex；再打开恢复
+        await a.UiAsync("st_app:codex", "change", false);
+        await WaitAsync(() => Checked(a.Row("l:added-http"), "codex") is null && Checked(a.Row("l:added-http"), "claude") is not null, "设置中隐藏 Codex 勾选列", a);
+        await a.UiAsync("st_app:codex", "change", true);
+        await WaitAsync(() => Checked(a.Row("l:added-http"), "codex") == true, "设置中恢复 Codex 勾选列", a);
         string codex = File.ReadAllText(codexPath);
         Assert.Contains("model = \"gpt-x\" # keep", codex);
         Assert.Contains("[mcp_servers.echo-stdio]", codex);

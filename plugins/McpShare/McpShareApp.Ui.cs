@@ -2,6 +2,7 @@ using System.Text.Json;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.PluginKit;
+using McpShare.Apps;
 using McpShare.Cli;
 using McpShare.Mcp;
 using McpShare.Model;
@@ -87,15 +88,16 @@ internal sealed partial class McpShareApp
                     new UiItem { Key = "search", Type = "input", Placeholder = "搜索", Value = J(_search), Width = 160 },
                     new UiItem { Key = "btn_refresh", Type = "icon_button", Label = "刷新", Icon = UiIconNames.Refresh },
                     new UiItem { Key = "btn_settings", Type = "icon_button", Label = "设置（端口段）", Icon = UiIconNames.Settings },
-                    new UiItem { Key = "btn_devices", Type = "button", Label = "设备", Icon = UiIconNames.User },
-                    new UiItem { Key = "btn_add", Type = "button", Label = "添加", Icon = UiIconNames.Plus, Style = UiItemStyles.Accent }
+                    // 只用图标（文字作悬停提示），与插件规范的推荐图标一致：设备 monitor、添加 plus（主要操作蓝底）
+                    new UiItem { Key = "btn_devices", Type = "icon_button", Label = "共享设备", Icon = UiIconNames.Monitor },
+                    new UiItem { Key = "btn_add", Type = "icon_button", Label = "添加", Icon = UiIconNames.Plus, Style = UiItemStyles.Accent }
                 ]
             },
             new()
             {
                 Id = "list",
                 Fill = true,
-                Items = [new UiItem { Key = KeyRows, Type = "item_list", Style = UiItemStyles.Inline, Placeholder = Placeholder(), RowActions = RowActions() }]
+                Items = [new UiItem { Key = KeyRows, Type = "item_list", Style = UiItemStyles.Inline, Placeholder = Placeholder(), RowActions = RowActions(), Columns = UseChecks ? AppColumns() : null }]
             }
         };
         if (OverlaySection() is { } overlay) sections.Add(overlay);
@@ -112,12 +114,67 @@ internal sealed partial class McpShareApp
         return anyShared ? "共享的设备上还没有 MCP 或命令行工具" : "还没有与其他设备共享，点“设备”选择要共享的设备";
     }
 
-    /// <summary>行操作：“应用”菜单与“更多”菜单。</summary>
-    private static List<UiRowAction> RowActions() =>
-    [
-        new UiRowAction { Id = "apps", Label = "应用", WhenKey = "ra", WhenEquals = J("apps"), Menu = J(Array.Empty<object>()) },
-        new UiRowAction { Id = "more", Label = "更多", Icon = UiIconNames.More, Menu = J(Array.Empty<object>()) }
-    ];
+    /// <summary>
+    /// 行操作：主程序支持勾选列（2.2.5 起）时每个应用一列复选框（右对齐），只剩“更多”图标；旧主程序为“应用”菜单与“更多”。
+    /// </summary>
+    private List<UiRowAction> RowActions() => UseChecks
+        ?
+        [
+            new UiRowAction { Id = "more", Label = "更多", Icon = UiIconNames.More, Style = UiItemStyles.Icon, Menu = J(Array.Empty<object>()) }
+        ]
+        :
+        [
+            new UiRowAction { Id = "apps", Label = "应用", WhenKey = "ra", WhenEquals = J("apps"), Menu = J(Array.Empty<object>()) },
+            new UiRowAction { Id = "more", Label = "更多", Icon = UiIconNames.More, Style = UiItemStyles.Icon, Menu = J(Array.Empty<object>()) }
+        ];
+
+    private bool UseChecks => _host.HasUiFeature(UiFeatures.ItemListChecks);
+
+    /// <summary>各应用勾选列的徽标（缩写与底色）。</summary>
+    private static readonly Dictionary<string, (string Badge, string Color)> AppBadges = new(StringComparer.Ordinal)
+    {
+        ["claude"] = ("CC", "#D97757"),
+        ["codex"] = ("Cx", "#10A37F"),
+        ["gemini"] = ("Ge", "#4285F4"),
+        ["cursor"] = ("Cu", "#6B7280"),
+        ["vscode"] = ("VS", "#007ACC"),
+        ["windsurf"] = ("Ws", "#0EA5A4"),
+        ["opencode"] = ("OC", "#8B5CF6"),
+        ["claude-desktop"] = ("CD", "#B45309")
+    };
+
+    /// <summary>列表里显示勾选列的应用：设置中选择的，或（没有选择过时）已安装、已有 MCP 的应用。</summary>
+    private List<IAppAdapter> VisibleAdapters()
+    {
+        lock (_lock)
+        {
+            if (_settings.VisibleApps is { } chosen) return _adapters.Where(a => chosen.Contains(a.Id)).ToList();
+            return _adapters.Where(a => _apps.TryGetValue(a.Id, out var st) && (st.Installed || st.Entries.Count > 0)).ToList();
+        }
+    }
+
+    private List<UiTableColumn> AppColumns() => VisibleAdapters().Select(a => new UiTableColumn
+    {
+        Key = a.Id,
+        Label = a.Name,
+        Badge = AppBadges.TryGetValue(a.Id, out var b) ? b.Badge : null,
+        Color = AppBadges.TryGetValue(a.Id, out var c) ? c.Color : null
+    }).ToList();
+
+    /// <summary>一行在各显示的应用里是否已写入（勾选列），以及配置读取失败、不能修改的应用。</summary>
+    private (Dictionary<string, bool> Checks, List<string> Disabled) ChecksFor(IReadOnlySet<string> present)
+    {
+        var checks = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var disabled = new List<string>();
+        foreach (var a in VisibleAdapters())
+        {
+            checks[a.Id] = present.Contains(a.Id);
+            AppState? st;
+            lock (_lock) _apps.TryGetValue(a.Id, out st);
+            if (st?.Error is not null) disabled.Add(a.Id);
+        }
+        return (checks, disabled);
+    }
 
     private UiSection? OverlaySection() => _overlay switch
     {
@@ -190,6 +247,24 @@ internal sealed partial class McpShareApp
         ]
     };
 
+    /// <summary>设置里每个应用一个勾选框：是否在列表中显示它的勾选列。</summary>
+    private List<UiItem> AppToggles()
+    {
+        var visible = VisibleAdapters().Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
+        return _adapters.Select(a =>
+        {
+            AppState? st;
+            lock (_lock) _apps.TryGetValue(a.Id, out st);
+            return new UiItem
+            {
+                Key = "st_app:" + a.Id,
+                Type = "checkbox",
+                Label = a.Name + (st is { Installed: false } ? "（未安装）" : string.Empty),
+                Value = J(visible.Contains(a.Id))
+            };
+        }).ToList();
+    }
+
     private UiSection SettingsSection()
     {
         int start, end;
@@ -207,6 +282,8 @@ internal sealed partial class McpShareApp
             [
                 new UiItem { Key = "st_port_start", Type = "number", Label = "组网端口段起始", Value = J(start), Min = 1024, Max = 65535, Step = 1 },
                 new UiItem { Key = "st_port_end", Type = "number", Label = "组网端口段结束", Value = J(end), Min = 1024, Max = 65535, Step = 1 },
+                new UiItem { Key = "st_apps_title", Type = "text", Value = J("列表中显示的应用：") },
+                .. AppToggles(),
                 new UiItem { Key = "st_info", Type = "key_value" }
             ]
         };
@@ -282,7 +359,7 @@ internal sealed partial class McpShareApp
         if (tools.Count == 0) return ("没有工具", string.Empty, dot);
         var tip = string.Join('\n', tools.Take(40).Select(t => t.Description is { Length: > 0 } d ? $"{t.Name} — {Shorten(OneLine(d), 80)}" : t.Name));
         if (tools.Count > 40) tip += $"\n…共 {tools.Count} 个";
-        return ($"{tools.Count} 个工具：{string.Join("、", tools.Select(t => t.Name))}", tip, dot);
+        return ($"{tools.Count} 个工具", tip, dot);
     }
 
     private static string OneLine(string s) => string.Join(' ', s.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(l => l.Trim()));
@@ -317,6 +394,8 @@ internal sealed partial class McpShareApp
                 ["subtitle"] = text,
                 ["tip"] = tip.Length > 0 ? tip : null,
                 ["dot"] = dot,
+                ["checks"] = ChecksFor(row.Apps).Checks,
+                ["checks_disabled"] = ChecksFor(row.Apps).Disabled,
                 ["ra"] = "apps",
                 ["menus"] = new Dictionary<string, object>
                 {
@@ -442,6 +521,8 @@ internal sealed partial class McpShareApp
                     ["subtitle"] = $"{d.Name} · {text}",
                     ["tip"] = tip.Length > 0 ? tip : null,
                     ["dot"] = dot,
+                    ["checks"] = ChecksFor(inApps).Checks,
+                    ["checks_disabled"] = ChecksFor(inApps).Disabled,
                     ["ra"] = "apps",
                     ["menus"] = new Dictionary<string, object>
                     {
@@ -619,9 +700,24 @@ internal sealed partial class McpShareApp
                 _edit = _overlay == "edit" ? null : new EditState { IsNew = true, Kind = "http" };
                 await ToggleOverlayAsync("edit");
                 return;
+            case KeyRows when ev.Action == "check" && ev.RowId is { } checkRow
+                              && ev.Value is { ValueKind: JsonValueKind.Object } cv && cv.TryGetProperty("column", out var colEl) && colEl.GetString() is { } col:
+                await SetAppCheckedAsync(checkRow, col, cv.TryGetProperty("checked", out var ch) && ch.ValueKind == JsonValueKind.True);
+                return;
             case KeyRows when ev.RowId is { } rowId:
                 await HandleRowAsync(ev.Action, rowId, Str(ev.Value));
                 return;
+            case { } appKey when appKey.StartsWith("st_app:", StringComparison.Ordinal):
+            {
+                bool on = ev.Value is { ValueKind: JsonValueKind.True };
+                var visible = VisibleAdapters().Select(a => a.Id).ToList();
+                visible.Remove(appKey[7..]);
+                if (on) visible.Add(appKey[7..]);
+                lock (_lock) _settings.VisibleApps = _adapters.Select(a => a.Id).Where(visible.Contains).ToList();
+                SaveSettings();
+                await RebuildSchemaAsync();
+                return;
+            }
             case KeyDevices when ev.RowId is { } deviceId:
                 await HandleDeviceAsync(ev.Action, deviceId);
                 return;
@@ -652,6 +748,30 @@ internal sealed partial class McpShareApp
                 break;
         }
         MarkDirty();
+    }
+
+    /// <summary>勾选列：把一行写入 / 移出某个应用（已经是想要的状态时不做任何事）。</summary>
+    private async Task SetAppCheckedAsync(string rowId, string appId, bool wanted)
+    {
+        bool present;
+        if (rowId.StartsWith("l:", StringComparison.Ordinal))
+        {
+            var row = LocalRows().FirstOrDefault(r => r.Name == rowId[2..]);
+            if (row is null) return;
+            present = row.Apps.Contains(appId);
+        }
+        else if (rowId.StartsWith("r:", StringComparison.Ordinal) && rowId[2..].Split('/', 2) is [var deviceId, var serviceId])
+        {
+            CatalogService? service;
+            RemoteDevice? device;
+            lock (_lock) _remotes.TryGetValue(deviceId, out device);
+            service = device?.Catalog?.Services.FirstOrDefault(s => s.Id == serviceId);
+            if (device is null || service is null) return;
+            present = AppsContaining(RemoteEntryName(device, service)).Contains(appId);
+        }
+        else return;
+        if (present != wanted) await HandleRowAsync("apps", rowId, "app:" + appId);
+        await RefreshValuesAsync(force: true);
     }
 
     private async Task HandleRowAsync(string action, string rowId, string? menuItem)

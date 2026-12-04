@@ -188,6 +188,7 @@ public sealed partial class DeclarativePluginRenderer
 
     /// <summary>
     /// 只有图标的按钮（如“刷新”）：<c>label</c> 作为悬停提示，<c>severity</c>（success / warning / error / info）给图标着色；
+    /// <c>style: "accent"</c> 时为蓝底白色图标（主要操作，如“添加”，主程序 2.2.5 起）；
     /// 点击回传 <c>click</c>，刷新值为 <c>{ disabled, icon, label, severity }</c>（任选，原地更新，不重建页面）。
     /// </summary>
     private Button CreateIconButton(string pluginId, string menuId, UiItem item, JsonElement? initial)
@@ -209,7 +210,9 @@ public sealed partial class DeclarativePluginRenderer
         string? label = item.Label;
         void SetIcon(string? icon) => btn.Content = UiIcons.CreateFollowingForeground(icon, 18, btn)
                                                     ?? new TextBlock { Text = string.IsNullOrEmpty(label) ? "?" : label[..1] };
-        void SetSeverity(string? severity) => btn.Foreground = Brush(string.IsNullOrEmpty(severity) ? TextBody : SeverityColor(severity));
+        bool accent = string.Equals(item.Style, UiItemStyles.Accent, StringComparison.OrdinalIgnoreCase);
+        if (accent && ButtonFill(false, UiItemStyles.Accent, false) is { } fill) btn.Background = Brush(fill);
+        void SetSeverity(string? severity) => btn.Foreground = accent ? Brush(Colors.White) : Brush(string.IsNullOrEmpty(severity) ? TextBody : SeverityColor(severity));
         void SetLabel(string? text)
         {
             label = text;

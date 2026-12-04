@@ -54,8 +54,18 @@ public sealed partial class DeclarativePluginRenderer
     /// </summary>
     private static Button CreateRowActionButton(UiRowAction act, string? style, JsonElement? menu, Action<JsonElement?> raise)
     {
-        var btn = CreateActionButton(act.Label, style, act.Icon);
+        bool iconOnly = string.Equals(style, UiItemStyles.Icon, StringComparison.OrdinalIgnoreCase) && UiIcons.IsKnown(act.Icon);
+        var btn = CreateActionButton(act.Label, iconOnly ? null : style, act.Icon);
         btn.Tag = act.Id;
+        if (iconOnly)
+        {
+            // 只显示图标：文字作悬停提示
+            btn.Content = UiIcons.CreateFollowingForeground(act.Icon, 16, btn);
+            btn.Width = 32;
+            btn.Padding = new Thickness(0);
+            ToolTip.SetTip(btn, act.Label);
+            Avalonia.Automation.AutomationProperties.SetName(btn, act.Label);
+        }
         if (string.Equals(style, UiItemStyles.Link, StringComparison.OrdinalIgnoreCase))
         {
             // 列表里的文字链接用强调色、不加下划线（如“重新测速”）
@@ -96,6 +106,9 @@ public sealed partial class DeclarativePluginRenderer
 
     // ---------------- 紧凑列表（item_list） ----------------
 
+    /// <summary>勾选列列头的 Tag（测试用）。</summary>
+    internal const string ItemListChecksHeaderTag = "item-list-checks-header";
+
     /// <summary>
     /// 紧凑列表：每行一个圆角块，左侧状态圆点 + 标题，下方说明，右侧状态文字与行操作（<c>row_actions</c>，按 <c>when_key</c> 过滤）。
     /// value 为行数组 <c>[{ id, title, subtitle?, tip?, dot?, status?, menus?, ...条件字段 }]</c>（<c>tip</c>：说明的悬停提示，省略时为说明全文）；没有行时显示 <c>placeholder</c>（省略时什么都不显示）。
@@ -110,6 +123,48 @@ public sealed partial class DeclarativePluginRenderer
         root.Children.Add(listPanel);
         var cache = new Dictionary<string, (string Signature, Control Element)>(StringComparer.Ordinal);
         bool inline = string.Equals(item.Style, UiItemStyles.Inline, StringComparison.OrdinalIgnoreCase);
+
+        // 勾选列（item_list_checks）：列头一行（徽标 + 勾选数量），各行最右侧按固定宽度显示复选框（在行操作之后），各行与列头天然对齐
+        var checkColumns = item.Columns?.Where(c => !string.IsNullOrWhiteSpace(c.Key)).ToList() ?? [];
+        const double CheckWidth = 36;
+        var countTexts = new Dictionary<string, TextBlock>(StringComparer.Ordinal);
+        if (checkColumns.Count > 0)
+        {
+            var badges = new StackPanel { Orientation = Orientation.Horizontal };
+            foreach (var col in checkColumns)
+            {
+                string badgeText = string.IsNullOrWhiteSpace(col.Badge) ? (col.Label.Length > 0 ? col.Label[..1] : col.Key[..1]) : col.Badge!;
+                Color bg = Color.TryParse(col.Color, out var parsed) ? parsed : Color.FromArgb(255, 75, 85, 99);
+                var badge = new Border
+                {
+                    Width = 24, Height = 20, CornerRadius = new CornerRadius(5), Background = new SolidColorBrush(bg),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Child = new TextBlock { Text = badgeText, FontSize = badgeText.Length > 2 ? 9 : 10.5, FontWeight = FontWeight.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+                };
+                var count = new TextBlock { Text = "0", FontSize = 11, Foreground = Brush(TextSecondary), HorizontalAlignment = HorizontalAlignment.Center };
+                countTexts[col.Key] = count;
+                var cell = new StackPanel { Width = CheckWidth, Spacing = 2, Background = Brushes.Transparent };
+                cell.Children.Add(badge);
+                cell.Children.Add(count);
+                ToolTip.SetTip(cell, col.Label);
+                badges.Children.Add(cell);
+            }
+            var headerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            if (!string.IsNullOrWhiteSpace(item.Label))
+            {
+                headerGrid.Children.Add(new TextBlock { Text = item.Label, FontSize = 12.5, Foreground = Brush(TextSecondary), VerticalAlignment = VerticalAlignment.Center });
+            }
+            Grid.SetColumn(badges, 1);
+            headerGrid.Children.Add(badges);
+            // 与行的边框、内边距一致，列头才能与复选框对齐
+            root.Children.Insert(0, new Border
+            {
+                BorderThickness = new Thickness(1), BorderBrush = Brushes.Transparent,
+                Padding = new Thickness(14, 0, 12, 0),
+                Child = headerGrid,
+                Tag = ItemListChecksHeaderTag
+            });
+        }
 
         Control BuildRow(JsonElement row, string id)
         {
@@ -206,13 +261,58 @@ public sealed partial class DeclarativePluginRenderer
                     MaxWidth = 260
                 });
             }
+            Panel actionsPanel = right;
+            if (checkColumns.Count > 0)
+            {
+                // 状态文字（可选）｜行操作｜各勾选列（最右侧，固定宽度）
+                var checkGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto"), VerticalAlignment = VerticalAlignment.Center };
+                if (right.Children.Count > 0)
+                {
+                    var status = right.Children[0];
+                    right.Children.Clear();
+                    if (status is Control sc) { sc.Margin = new Thickness(0, 0, 10, 0); checkGrid.Children.Add(sc); }
+                }
+                var checks = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 0, 0, 0) };
+                var rowChecks = Get("checks");
+                var disabledChecks = Get("checks_disabled") is { ValueKind: JsonValueKind.Array } da
+                    ? da.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToHashSet(StringComparer.Ordinal)
+                    : [];
+                foreach (var col in checkColumns)
+                {
+                    var cell = new Panel { Width = CheckWidth };
+                    if (rowChecks is { ValueKind: JsonValueKind.Object } rc && rc.TryGetProperty(col.Key, out var cv) && cv.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    {
+                        var box = new CheckBox
+                        {
+                            IsChecked = cv.ValueKind == JsonValueKind.True,
+                            IsEnabled = !disabledChecks.Contains(col.Key),
+                            MinWidth = 0, Padding = new Thickness(0),
+                            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                            Tag = col.Key
+                        };
+                        ToolTip.SetTip(box, col.Label);
+                        string colKey = col.Key;
+                        box.IsCheckedChanged += (_, _) =>
+                            RaiseRow(pluginId, menuId, item.Key, "check", id, JsonSerializer.SerializeToElement(new { column = colKey, @checked = box.IsChecked == true }));
+                        cell.Children.Add(box);
+                    }
+                    checks.Children.Add(cell);
+                }
+                Grid.SetColumn(checks, 2);
+                checkGrid.Children.Add(checks);
+                var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+                Grid.SetColumn(acts, 1);
+                checkGrid.Children.Add(acts);
+                right.Children.Add(checkGrid);
+                actionsPanel = acts;
+            }
             foreach (var act in actions)
             {
                 if (!RowActionVisible(act, Get)) continue;
                 var btn = CreateRowActionButton(act, act.Style, RowMenu(act, Get),
                     value => RaiseRow(pluginId, menuId, item.Key, act.Id, id, value));
-                if (!string.Equals(act.Style, UiItemStyles.Link, StringComparison.OrdinalIgnoreCase)) btn.MinWidth = 72;
-                right.Children.Add(btn);
+                if (!string.Equals(act.Style, UiItemStyles.Link, StringComparison.OrdinalIgnoreCase) && !string.Equals(act.Style, UiItemStyles.Icon, StringComparison.OrdinalIgnoreCase)) btn.MinWidth = 72;
+                actionsPanel.Children.Add(btn);
             }
 
             return new Border
@@ -265,6 +365,14 @@ public sealed partial class DeclarativePluginRenderer
             }
             listPanel.IsVisible = wanted.Count > 0;
             placeholder.IsVisible = wanted.Count == 0 && !string.IsNullOrWhiteSpace(item.Placeholder);
+
+            // 列头的勾选数量
+            foreach (var (key, text) in countTexts)
+            {
+                int n = rows.EnumerateArray().Count(r => r.ValueKind == JsonValueKind.Object && r.TryGetProperty("checks", out var c)
+                                                         && c.ValueKind == JsonValueKind.Object && c.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True);
+                text.Text = n.ToString();
+            }
         }
 
         listPanel.IsVisible = false;

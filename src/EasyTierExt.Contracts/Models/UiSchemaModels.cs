@@ -320,6 +320,12 @@ public static class UiItemStyles
 
     /// <summary>下划线文字链接（<c>path</c> 的操作，<see cref="UiFeatures.PathBar"/>）。</summary>
     public const string Link = "link";
+
+    /// <summary>
+    /// 只显示图标（主程序 2.2.5 起）：<c>item_list</c> 的行操作显示为 32×32 图标按钮，<c>label</c> 作悬停提示（须带 <c>icon</c>）；
+    /// <c>icon_button</c> 带 <see cref="Accent"/> 时为蓝底白色图标。旧主程序按带图标的文字按钮显示。
+    /// </summary>
+    public const string Icon = "icon";
 }
 
 /// <summary>
@@ -557,10 +563,18 @@ public static class UiFeatures
     /// </summary>
     public const string ViewportOverlay = "viewport_overlay";
 
+    /// <summary>
+    /// 紧凑列表的勾选列（主程序 2.2.5 起）：<c>item_list</c> 带 <c>columns</c> 时，每列在行右侧（行操作之前）显示一个复选框，
+    /// 列表上方有一行列头（徽标 <c>badge</c> / <c>color</c> 与勾选数量，<c>label</c> 作悬停提示）。行数据 <c>checks: { "&lt;列 key&gt;": true/false }</c>，
+    /// 省略的列不显示复选框，<c>checks_disabled: ["&lt;列 key&gt;"]</c> 的列禁用。点击回传 <c>action: "check"</c>、<c>row_id</c> 与
+    /// <c>value: { column, checked }</c>（宿主先更新显示）。用于“每行写入哪些应用”这类多选，不用逐行打开菜单。旧主程序不显示：插件应退回行操作菜单。
+    /// </summary>
+    public const string ItemListChecks = "item_list_checks";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
         Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage,
-        SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle, TitleControls, ViewportOverlay];
+        SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle, TitleControls, ViewportOverlay, ItemListChecks];
 }
 
 public sealed class UiSelectOption
@@ -583,6 +597,17 @@ public sealed class UiTableColumn
 
     [JsonPropertyName("label")]
     public string Label { get; set; } = string.Empty;
+
+    /// <summary>
+    /// <c>item_list</c> 勾选列（<see cref="UiFeatures.ItemListChecks"/>）的列头小徽标：1~3 个字符（如应用名称的缩写），<see cref="Label"/> 作悬停提示。
+    /// 省略时取 label 的第一个字符。
+    /// </summary>
+    [JsonPropertyName("badge")]
+    public string? Badge { get; set; }
+
+    /// <summary>勾选列列头徽标的底色（#RRGGBB）；省略时为灰色。</summary>
+    [JsonPropertyName("color")]
+    public string? Color { get; set; }
 }
 
 public sealed class UiRowAction

@@ -192,6 +192,93 @@ public sealed class SpeedTestUiHeadlessTests
     }
 
     [AvaloniaFact]
+    public void ItemList_CheckColumns_HeaderCounts_AlignedChecks_AndIconActions()
+    {
+        var actions = new List<EventUiActionParams>();
+        var (window, viewport, renderer) = Create(actions, 900, 1200);
+        using var _ = viewport;
+        var schema = new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "s", Title = "MCP",
+                    Items =
+                    [
+                        new UiItem { Key = "add", Type = "icon_button", Label = "添加", Icon = UiIconNames.Plus, Style = UiItemStyles.Accent },
+                        new UiItem
+                        {
+                            Key = "rows", Type = "item_list", Style = UiItemStyles.Inline,
+                            Columns = [new UiTableColumn { Key = "a", Label = "应用甲", Badge = "A", Color = "#D97757" }, new UiTableColumn { Key = "b", Label = "应用乙" }],
+                            RowActions =
+                            [
+                                new UiRowAction { Id = "go", Label = "执行", WhenKey = "go", WhenEquals = J(true) },
+                                new UiRowAction { Id = "more", Label = "更多", Icon = UiIconNames.More, Style = UiItemStyles.Icon, Menu = J(new object[] { new { id = "x", label = "删除" } }) }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        };
+        var root = renderer.Render(PluginId, MenuId, schema, null);
+        window.Content = root;
+        window.Show();
+        try
+        {
+            renderer.ApplyValues(new()
+            {
+                ["rows"] = J(new object[]
+                {
+                    new { id = "r1", title = "一", checks = new { a = true, b = false }, go = true },
+                    new { id = "r2", title = "二", checks = new { a = true, b = true }, checks_disabled = new[] { "b" } },
+                    new { id = "r3", title = "三" }
+                })
+            });
+            Layout(window);
+            // 列头：徽标与勾选数量
+            var header = Descendants<Border>(root).Single(b => Equals(b.Tag, DeclarativePluginRenderer.ItemListChecksHeaderTag));
+            Assert.Equal(["A", "2", "应", "1"], Texts(header).ToArray());
+
+            var row1 = Descendants<Border>(root).Single(b => Equals(b.Tag, "r1"));
+            var row2 = Descendants<Border>(root).Single(b => Equals(b.Tag, "r2"));
+            var row3 = Descendants<Border>(root).Single(b => Equals(b.Tag, "r3"));
+            Assert.Equal(2, Descendants<CheckBox>(row1).Count());
+            Assert.Empty(Descendants<CheckBox>(row3)); // 没有 checks 的行不显示复选框
+            Assert.False(Descendants<CheckBox>(row2).Single(c => Equals(c.Tag, "b")).IsEnabled);
+
+            // 列对齐：勾选列在最右侧，不同行（行操作个数不同）的同一列复选框、与列头徽标水平位置相同；行操作在勾选列左侧
+            double X(Visual v) => v.TranslatePoint(new Point(v.Bounds.Width / 2, 0), root)!.Value.X;
+            var a1 = Descendants<CheckBox>(row1).Single(c => Equals(c.Tag, "a"));
+            var a2 = Descendants<CheckBox>(row2).Single(c => Equals(c.Tag, "a"));
+            var badgeA = Descendants<TextBlock>(header).First(t => t.Text == "A");
+            Assert.InRange(Math.Abs(X(a1) - X(a2)), 0, 1);
+            Assert.InRange(Math.Abs(X(a1) - X(badgeA)), 0, 1);
+            Assert.True(X(Descendants<Button>(row1).Single(b => Equals(b.Tag, "more"))) < X(a1));
+
+            // 勾选回传 check 事件
+            Descendants<CheckBox>(row1).Single(c => Equals(c.Tag, "b")).IsChecked = true;
+            var ev = Assert.Single(actions);
+            Assert.Equal(("rows", "check", "r1"), (ev.Key, ev.Action, ev.RowId));
+            Assert.Equal("b", ev.Value!.Value.GetProperty("column").GetString());
+            Assert.True(ev.Value!.Value.GetProperty("checked").GetBoolean());
+
+            // icon 样式的行操作只显示图标，文字在悬停提示里
+            var more = Descendants<Button>(row1).Single(b => Equals(b.Tag, "more"));
+            Assert.DoesNotContain("更多", Texts(more));
+            Assert.Equal("更多", ToolTip.GetTip(more));
+            // 强调色的图标按钮
+            var add = Descendants<Button>(root).Single(b => Equals(ToolTip.GetTip(b), "添加"));
+            Assert.DoesNotContain("添加", Texts(add));
+            Assert.NotNull(add.Background);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void Activity_And_Metrics_UpdateInPlace_AndRaiseActions()
     {
         var actions = new List<EventUiActionParams>();
