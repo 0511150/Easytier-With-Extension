@@ -214,6 +214,7 @@ public sealed class SpeedTestUiHeadlessTests
                             RowActions =
                             [
                                 new UiRowAction { Id = "go", Label = "执行", WhenKey = "go", WhenEquals = J(true) },
+                                new UiRowAction { Id = "login", Label = "登录", Style = UiItemStyles.Link, WhenKey = "login", WhenEquals = J(true) },
                                 new UiRowAction { Id = "more", Label = "更多", Icon = UiIconNames.More, Style = UiItemStyles.Icon, Menu = J(new object[] { new { id = "x", label = "删除" } }) }
                             ]
                         }
@@ -231,7 +232,7 @@ public sealed class SpeedTestUiHeadlessTests
                 ["rows"] = J(new object[]
                 {
                     new { id = "r1", title = "一", checks = new { a = true, b = false }, go = true },
-                    new { id = "r2", title = "二", checks = new { a = true, b = true }, checks_disabled = new[] { "b" } },
+                    new { id = "r2", title = "二", checks = new { a = true, b = true }, checks_disabled = new[] { "b" }, login = true },
                     new { id = "r3", title = "三" }
                 })
             });
@@ -258,6 +259,10 @@ public sealed class SpeedTestUiHeadlessTests
             var more2 = Descendants<Button>(row2).Single(b => Equals(b.Tag, "more"));
             Assert.True(X(more1) > X(Descendants<CheckBox>(row1).Single(c => Equals(c.Tag, "b"))));
             Assert.InRange(Math.Abs(X(more1) - X(more2)), 0, 1);
+            // 文字链接（如“登录”）在复选框左侧，不影响各行复选框与“⋯”的对齐
+            var login2 = Descendants<Button>(row2).Single(b => Equals(b.Tag, "login"));
+            Assert.True(X(login2) < X(a2));
+            Assert.Empty(Descendants<Button>(row1).Where(b => Equals(b.Tag, "login")));
 
             // 勾选回传 check 事件
             Descendants<CheckBox>(row1).Single(c => Equals(c.Tag, "b")).IsChecked = true;

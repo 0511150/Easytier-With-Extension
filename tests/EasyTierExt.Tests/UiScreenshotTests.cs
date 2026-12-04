@@ -444,14 +444,15 @@ public class UiScreenshotTests
         var columns = apps.Select(a => new UiTableColumn { Key = a.Id, Label = a.Name, Badge = a.Badge, Image = Icon(a.Id) }).ToList();
         object Checks(params string[] on) => apps.ToDictionary(a => a.Id, a => on.Contains(a.Id));
         var more = new UiRowAction { Id = "more", Label = "更多", Icon = UiIconNames.More, Style = UiItemStyles.Icon, Menu = J(Array.Empty<object>()) };
+        var login = new UiRowAction { Id = "login", Label = "登录", Style = UiItemStyles.Link, WhenKey = "login", WhenEquals = J(true) };
         var rows = new object[]
         {
             new { id = "l:unity", title = "unity", subtitle = "12 个工具", dot = UiTones.Success, checks = Checks("claude", "codex") },
             new { id = "l:fs", title = "filesystem", subtitle = "14 个工具", dot = UiTones.Success, checks = Checks("claude", "codex", "gemini", "vscode") },
-            new { id = "l:notion", title = "notion", subtitle = "需要登录，在“⋯”中登录", dot = UiTones.Warning, checks = Checks("claude") },
+            new { id = "l:notion", title = "notion", subtitle = "", dot = UiTones.Warning, checks = Checks("claude"), login = true },
             new { id = "r:gaming", title = "blender", subtitle = "GAMING · 8 个工具", dot = UiTones.Accent, checks = Checks() },
-            new { id = "c:gh", title = "GitHub CLI 2.62.0", subtitle = "2 个工具 · 已登录", dot = UiTones.Success },
-            new { id = "c:wrangler", title = "Wrangler 4.20.0", subtitle = "2 个工具 · 未登录", dot = UiTones.Warning }
+            new { id = "c:gh", title = "GitHub CLI 2.62.0", subtitle = "2 个工具", dot = UiTones.Success },
+            new { id = "c:wrangler", title = "Wrangler 4.20.0", subtitle = "2 个工具", dot = UiTones.Success, login = true }
         };
         Shot("mcp-share-list", new UiPageSchema
         {
@@ -460,7 +461,7 @@ public class UiScreenshotTests
                 new UiSection
                 {
                     Id = "list", Fill = true,
-                    Items = [new UiItem { Key = "rows", Type = "item_list", Style = UiItemStyles.Inline, Columns = columns, RowActions = [more], Value = J(rows) }]
+                    Items = [new UiItem { Key = "rows", Type = "item_list", Style = UiItemStyles.Inline, Columns = columns, RowActions = [login, more], Value = J(rows) }]
                 }
             ]
         }, 1100, 420);

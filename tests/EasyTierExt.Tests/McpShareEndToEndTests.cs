@@ -250,8 +250,9 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await WaitAsync(() => File.ReadAllText(codexPath).Contains("[mcp_servers.added-http]"), "勾选 Codex 列写入 Codex", a);
         await WaitAsync(() => Checked(a.Row("l:added-http"), "codex") == true, "勾选列显示已写入 Codex", a);
         Assert.Null(Checked(a.Row("c:node"), "codex")); // 命令行工具没有勾选列
-        // HTTP 服务的“⋯”菜单里有登录
-        Assert.Contains(a.Row("l:added-http")!.Value.GetProperty("menus").GetProperty("more").EnumerateArray(),
+        // 登录改为行内“登录”链接（不需要登录的服务不显示），“⋯”菜单里没有登录
+        Assert.False(a.Row("l:added-http")!.Value.GetProperty("login").GetBoolean());
+        Assert.DoesNotContain(a.Row("l:added-http")!.Value.GetProperty("menus").GetProperty("more").EnumerateArray(),
             m => m.TryGetProperty("id", out var mid) && mid.GetString() == "login");
         // 已经是勾选状态：再次勾选不重复写入
         string before = File.ReadAllText(codexPath);

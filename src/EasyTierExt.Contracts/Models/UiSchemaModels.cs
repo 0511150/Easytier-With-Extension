@@ -573,10 +573,16 @@ public static class UiFeatures
     /// </summary>
     public const string ItemListChecks = "item_list_checks";
 
+    /// <summary>
+    /// 勾选列的文字链接（主程序 2.2.9 起）：<c>item_list</c> 带 <c>columns</c> 时，<c>style: "link"</c> 的行操作（如“登录”）排在复选框左侧、靠右显示，
+    /// 不占最右侧行操作槽的宽度；其余行操作仍在最右侧。旧主程序把它排在复选框右侧的行操作槽里：插件应退回“⋯”菜单项。
+    /// </summary>
+    public const string ItemListCheckLinks = "item_list_check_links";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
         Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage,
-        SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle, TitleControls, ViewportOverlay, ItemListChecks];
+        SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle, TitleControls, ViewportOverlay, ItemListChecks, ItemListCheckLinks];
 }
 
 public sealed class UiSelectOption
