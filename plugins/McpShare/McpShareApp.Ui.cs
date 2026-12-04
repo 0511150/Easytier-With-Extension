@@ -121,6 +121,8 @@ internal sealed partial class McpShareApp
     private List<UiRowAction> RowActions() => UseChecks
         ?
         [
+            // 需要登录时行内显示“登录”链接（主程序 2.2.9 起在复选框左侧；更早的主程序改用“⋯”菜单里的登录）
+            .. UseLoginLink ? [new UiRowAction { Id = "login", Label = "登录", Style = UiItemStyles.Link, WhenKey = "login", WhenEquals = J(true) }] : Array.Empty<UiRowAction>(),
             new UiRowAction { Id = "more", Label = "更多", Icon = UiIconNames.More, Style = UiItemStyles.Icon, Menu = J(Array.Empty<object>()) }
         ]
         :
@@ -130,6 +132,9 @@ internal sealed partial class McpShareApp
         ];
 
     private bool UseChecks => _host.HasUiFeature(UiFeatures.ItemListChecks);
+
+    /// <summary>登录用行内“登录”链接（已登录不显示），不再放在“⋯”菜单里，也不在说明里写登录状态。</summary>
+    private bool UseLoginLink => UseChecks && _host.HasUiFeature(UiFeatures.ItemListCheckLinks);
 
     /// <summary>各应用勾选列的徽标（缩写与底色）。</summary>
     private static readonly Dictionary<string, (string Badge, string Color)> AppBadges = new(StringComparer.Ordinal)
@@ -376,13 +381,17 @@ internal sealed partial class McpShareApp
                 text = serveError;
                 dot = "error";
             }
+            bool needsLogin = false;
             if (IsLoggingIn(key))
             {
                 (text, dot) = ("正在登录…（在浏览器中完成授权）", "muted");
             }
             else if (CanLogin(def) && _probes.TryGetValue(key, out var probe) && !probe.Ok && probe.Error?.Contains("401", StringComparison.Ordinal) == true)
             {
-                (text, dot) = (HasToken(def.Url) ? "登录已失效，在“⋯”中重新登录" : "需要登录，在“⋯”中登录", "warning");
+                needsLogin = true;
+                (text, dot) = UseLoginLink
+                    ? (string.Empty, "warning")
+                    : (HasToken(def.Url) ? "登录已失效，在“⋯”中重新登录" : "需要登录，在“⋯”中登录", "warning");
             }
             else if (CanLogin(def) && HasToken(def.Url))
             {
@@ -399,6 +408,7 @@ internal sealed partial class McpShareApp
                 ["checks"] = ChecksFor(row.Apps).Checks,
                 ["checks_disabled"] = ChecksFor(row.Apps).Disabled,
                 ["ra"] = "apps",
+                ["login"] = needsLogin,
                 ["menus"] = new Dictionary<string, object>
                 {
                     ["apps"] = AppsMenu(row.Apps),
@@ -426,7 +436,7 @@ internal sealed partial class McpShareApp
     private object[] LocalMoreMenu(LocalRow row)
     {
         var items = new List<object> { new { id = "refresh", label = "刷新工具" } };
-        if (CanLogin(row.Definition))
+        if (CanLogin(row.Definition) && !UseLoginLink)
         {
             bool busy = IsLoggingIn("l:" + row.Name);
             if (HasToken(row.Definition.Url))
@@ -470,7 +480,9 @@ internal sealed partial class McpShareApp
                 dot = "error";
             }
             var login = CliLogin.For(c.Name) is not null && !c.Custom ? CliLoginOf(c) : (CliLoginState?)null;
-            if (IsLoggingIn("c:" + c.Name)) text += " · 正在登录…";
+            bool loggingIn = IsLoggingIn("c:" + c.Name);
+            if (loggingIn) text += " · 正在登录…";
+            else if (UseLoginLink) { }
             else if (login == CliLoginState.LoggedIn) text += " · 已登录";
             else if (login == CliLoginState.LoggedOut)
             {
@@ -478,7 +490,7 @@ internal sealed partial class McpShareApp
                 if (dot == "success") dot = "warning";
             }
             var more = new List<object>();
-            if (login is not null)
+            if (login is not null && !UseLoginLink)
             {
                 more.Add(new { id = "login", label = login == CliLoginState.LoggedIn ? "重新登录" : "登录", disabled = IsLoggingIn("c:" + c.Name) });
                 more.Add(new { id = "checklogin", label = "检测登录状态" });
@@ -493,6 +505,7 @@ internal sealed partial class McpShareApp
                 ["tip"] = c.Path + (tip.Length > 0 ? "\n\n" + tip : string.Empty),
                 ["dot"] = dot,
                 ["ra"] = "none",
+                ["login"] = login == CliLoginState.LoggedOut && !loggingIn,
                 ["menus"] = new Dictionary<string, object>
                 {
                     ["more"] = more.ToArray()
@@ -827,6 +840,9 @@ internal sealed partial class McpShareApp
     {
         switch (action)
         {
+            case "login" when CanLogin(row.Definition):
+                Quietly.Fire(() => LoginMcpAsync(row));
+                return;
             case "apps" when menuItem is not null && menuItem.StartsWith("app:", StringComparison.Ordinal):
                 var appId = menuItem[4..];
                 var appName = _adapters.FirstOrDefault(a => a.Id == appId)?.Name ?? appId;
@@ -1032,6 +1048,9 @@ internal sealed partial class McpShareApp
         lock (_lock) s = _settings.Services.FirstOrDefault(x => x.Kind == ServiceKind.Cli && PathEquals(x.CliPath, cli.Path));
         switch (action)
         {
+            case "login":
+                Quietly.Fire(() => LoginCliAsync(cli));
+                return;
             case "more":
                 switch (menuItem)
                 {

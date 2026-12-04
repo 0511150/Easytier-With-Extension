@@ -128,9 +128,12 @@ public sealed partial class DeclarativePluginRenderer
         var checkColumns = item.Columns?.Where(c => !string.IsNullOrWhiteSpace(c.Key)).ToList() ?? [];
         const double CheckWidth = 36;
         const double ActionSpacing = 8;
+        // 文字链接（style: "link"，如“登录”）排在复选框左侧，其余行操作在最右侧的固定宽度槽里
+        static bool IsLink(UiRowAction a) => string.Equals(a.Style, UiItemStyles.Link, StringComparison.OrdinalIgnoreCase);
+        var slotActions = checkColumns.Count > 0 ? actions.Where(a => !IsLink(a)).ToList() : actions;
         // 行操作槽的宽度：图标按钮 32，文字按钮至少 72；各行与列头右侧都留这么宽，复选框才能对齐
-        double actionSlot = actions.Count == 0 ? 0 : actions.Sum(a =>
-            string.Equals(a.Style, UiItemStyles.Icon, StringComparison.OrdinalIgnoreCase) && UiIcons.IsKnown(a.Icon) ? 32.0 : 72.0) + (actions.Count - 1) * ActionSpacing;
+        double actionSlot = slotActions.Count == 0 ? 0 : slotActions.Sum(a =>
+            string.Equals(a.Style, UiItemStyles.Icon, StringComparison.OrdinalIgnoreCase) && UiIcons.IsKnown(a.Icon) ? 32.0 : 72.0) + (slotActions.Count - 1) * ActionSpacing;
         var countTexts = new Dictionary<string, TextBlock>(StringComparer.Ordinal);
         if (checkColumns.Count > 0)
         {
@@ -280,16 +283,20 @@ public sealed partial class DeclarativePluginRenderer
                 });
             }
             Panel actionsPanel = right;
+            Panel? linksPanel = null;
             if (checkColumns.Count > 0)
             {
-                // 状态文字（可选）｜各勾选列（固定宽度）｜行操作（最右侧，固定宽度）
+                // 状态文字与文字链接（可选，靠右）｜各勾选列（固定宽度）｜行操作（最右侧，固定宽度）
                 var checkGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto"), VerticalAlignment = VerticalAlignment.Center };
+                var lead = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
                 if (right.Children.Count > 0)
                 {
                     var status = right.Children[0];
                     right.Children.Clear();
-                    if (status is Control sc) { sc.Margin = new Thickness(0, 0, 10, 0); checkGrid.Children.Add(sc); }
+                    lead.Children.Add(status);
                 }
+                checkGrid.Children.Add(lead);
+                linksPanel = lead;
                 var checks = new StackPanel { Orientation = Orientation.Horizontal };
                 var rowChecks = Get("checks");
                 var disabledChecks = Get("checks_disabled") is { ValueKind: JsonValueKind.Array } da
@@ -337,8 +344,8 @@ public sealed partial class DeclarativePluginRenderer
                 if (!RowActionVisible(act, Get)) continue;
                 var btn = CreateRowActionButton(act, act.Style, RowMenu(act, Get),
                     value => RaiseRow(pluginId, menuId, item.Key, act.Id, id, value));
-                if (!string.Equals(act.Style, UiItemStyles.Link, StringComparison.OrdinalIgnoreCase) && !string.Equals(act.Style, UiItemStyles.Icon, StringComparison.OrdinalIgnoreCase)) btn.MinWidth = 72;
-                actionsPanel.Children.Add(btn);
+                if (!IsLink(act) && !string.Equals(act.Style, UiItemStyles.Icon, StringComparison.OrdinalIgnoreCase)) btn.MinWidth = 72;
+                (linksPanel is not null && IsLink(act) ? linksPanel : actionsPanel).Children.Add(btn);
             }
 
             return new Border
