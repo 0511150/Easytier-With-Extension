@@ -118,7 +118,9 @@ public sealed class EasyTierManager : IAsyncDisposable
         {
             if (_instances.TryGetValue(profile.NetworkId, out var inst) && inst.IsRunning)
             {
-                list.Add(inst.ToStatus());
+                var status = inst.ToStatus();
+                status.Trusted = profile.TrustNetwork;
+                list.Add(status);
             }
             else
             {
@@ -128,12 +130,17 @@ public sealed class EasyTierManager : IAsyncDisposable
                     NetworkName = profile.NetworkName,
                     DisplayName = profile.DisplayName,
                     Running = false,
-                    Hostname = profile.Hostname
+                    Hostname = profile.Hostname,
+                    Trusted = profile.TrustNetwork
                 });
             }
         }
         return list;
     }
+
+    /// <summary>网络设置（如“完全信任该网络”）变化后立即向订阅者推送最新的网络列表。</summary>
+    public void NotifyNetworksChanged(IEnumerable<NetworkProfile> profiles) =>
+        NetworksChanged?.Invoke(GetNetworkStatuses(profiles));
 
     public List<HostPeerInfo> GetPeers(string? networkId = null, bool includeSelf = false)
     {

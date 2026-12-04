@@ -43,6 +43,17 @@ public sealed partial class MainWindow
         }
     }
 
+    internal const string TrustNetworkLabel = "完全信任该网络（所有插件都无需配对，无需申请同意）";
+
+    /// <summary>切换“完全信任该网络”：保存到该网络的档案，并立即把最新网络列表推送给插件。</summary>
+    internal void SetTrustNetwork(NetworkProfile profile, bool trusted)
+    {
+        if (profile.TrustNetwork == trusted) return;
+        profile.TrustNetwork = trusted;
+        _configStore.Save(_config);
+        _etManager.NotifyNetworksChanged(_config.Networks);
+    }
+
     internal const string AclSectionTitle = "访问控制";
     internal const string PortForwardSectionTitle = "端口转发";
     // ================= 高级设置 =================
@@ -50,6 +61,12 @@ public sealed partial class MainWindow
     private Control BuildAdvancedSettings(Func<string> get, Action<string> set)
     {
         var stack = new StackPanel { Spacing = 10 };
+
+        // 完全信任该网络：本程序自己的设置（不写入 TOML），切换后立即保存并通知插件
+        var profile = GetSelectedProfile();
+        var trustBox = new CheckBox { Content = TrustNetworkLabel, IsChecked = profile.TrustNetwork, MinWidth = 0 };
+        trustBox.IsCheckedChanged += (_, _) => SetTrustNetwork(profile, trustBox.IsChecked == true);
+        stack.Children.Add(trustBox);
 
         // 功能开关：三列勾选框，悬停显示说明
         stack.Children.Add(SubTitle("功能开关"));

@@ -184,6 +184,13 @@ public sealed class UiItem
     [JsonPropertyName("placeholder")]
     public string? Placeholder { get; set; }
 
+    /// <summary>
+    /// 固定宽度（像素，主程序 2.2.3 起）：<c>select</c> / <c>input</c> 使用；紧凑工具栏里不带标签的 <c>input</c> 也因此与按钮排在同一行。
+    /// 省略时按默认宽度；旧主程序忽略。
+    /// </summary>
+    [JsonPropertyName("width")]
+    public double? Width { get; set; }
+
     [JsonPropertyName("min")]
     public double? Min { get; set; }
 
@@ -301,6 +308,9 @@ public static class UiItemStyles
 
     /// <summary>描边按钮（透明底 + 边框，<c>file_list</c> 行按钮，<see cref="UiFeatures.FileList"/>）。</summary>
     public const string Outline = "outline";
+
+    /// <summary><c>item_list</c> 单行显示：说明（subtitle）接在标题后面同一行，放不下时截断（主程序 2.2.3 起；旧主程序仍分两行）。</summary>
+    public const string Inline = "inline";
 
     /// <summary>下划线文字链接（<c>path</c> 的操作，<see cref="UiFeatures.PathBar"/>）。</summary>
     public const string Link = "link";
@@ -547,6 +557,10 @@ public sealed class UiSelectOption
 
     [JsonPropertyName("value")]
     public JsonElement Value { get; set; }
+
+    /// <summary>选项文字颜色（<see cref="UiTones"/>，主程序 2.2.3 起 <c>select</c> 使用：下拉项与选中后的文字都用这个颜色）；旧主程序忽略。</summary>
+    [JsonPropertyName("tone")]
+    public string? Tone { get; set; }
 }
 
 public sealed class UiTableColumn

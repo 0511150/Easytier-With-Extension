@@ -1313,14 +1313,20 @@ public sealed class McpShareGatewayTests
         public volatile bool Allow = true;
         public readonly List<(string? Id, string Name)> CatalogClaims = [];
         public readonly List<CliCallRecord> Calls = [];
+        public volatile string? LastKey;
+        public volatile string? LastAuthorizeKey;
 
-        public Task<AccessDecision> AuthorizeAsync(LocalService service, IPEndPoint remote, CancellationToken ct) =>
-            Task.FromResult(Allow ? AccessDecision.Allow : AccessDecision.Deny("host denied"));
+        public Task<AccessDecision> AuthorizeAsync(LocalService service, IPEndPoint remote, string? key, CancellationToken ct)
+        {
+            LastAuthorizeKey = key;
+            return Task.FromResult(Allow ? AccessDecision.Allow : AccessDecision.Deny("host denied"));
+        }
 
         public McpCaller DescribeCaller(IPEndPoint remote) => new("ip:" + remote.Address, "gw-tester", remote.Address.ToString());
 
-        public CatalogDocument BuildCatalog(IPEndPoint remote, string? claimedId, string claimedName)
+        public CatalogDocument BuildCatalog(IPEndPoint remote, string? claimedId, string claimedName, string? key)
         {
+            LastKey = key;
             lock (CatalogClaims) CatalogClaims.Add((claimedId, claimedName));
             return new CatalogDocument
             {
@@ -1328,16 +1334,19 @@ public sealed class McpShareGatewayTests
                 Name = "fake-device",
                 Os = "testos",
                 CanManage = true,
-                Services = [new CatalogService { Id = "s1", Name = "服务一", Kind = "cli", Port = 1234, Running = true, Access = CatalogAccess.Granted, ToolCount = 2, Tools = [new CatalogTool { Name = "run", Description = "d" }] }],
+                State = CatalogShareState.Shared,
+                Services = [new CatalogService { Id = "s1", Name = "服务一", Kind = "cli", Port = 1234, Running = true, ToolCount = 2, Tools = [new CatalogTool { Name = "run", Description = "d" }] }],
                 Clis = [new CatalogCli { Name = "git", DisplayName = "Git", Version = "2.0", Published = true }]
             };
         }
 
-        public Task<CatalogReply> RequestAccessAsync(IPEndPoint remote, string? claimedId, string claimedName, string serviceId, CancellationToken ct) =>
-            Task.FromResult(new CatalogReply { Ok = true, Message = "granted:" + serviceId });
+        public Task<CatalogReply> PairAsync(IPEndPoint remote, string? claimedId, string claimedName, CatalogPairBody body, CancellationToken ct) =>
+            Task.FromResult(new CatalogReply { Ok = !body.Auto, Message = $"pair:{body.Key.Length}:{body.Auto}" });
 
-        public Task<CatalogReply> ManageAsync(IPEndPoint remote, string? claimedId, string claimedName, CatalogManageBody body, CancellationToken ct) =>
-            Task.FromResult(new CatalogReply { Ok = body.Op == "publish", Message = $"{body.Op}:{body.Target}" });
+        public CatalogReply Unpair(IPEndPoint remote, string? claimedId, string? key) => new() { Ok = key is not null, Message = "unpair:" + key };
+
+        public Task<CatalogReply> ManageAsync(IPEndPoint remote, string? claimedId, string claimedName, string? key, CatalogManageBody body, CancellationToken ct) =>
+            Task.FromResult(new CatalogReply { Ok = body.Op == "publish", Message = $"{body.Op}:{body.Target}:{key}" });
 
         public CliTarget CliTargetFor(LocalService service) => ShellTarget();
 
@@ -1354,8 +1363,7 @@ public sealed class McpShareGatewayTests
         Kind = ServiceKind.Cli,
         CliPath = ShellPath(),
         Published = true,
-        Port = port,
-        Access = AccessModes.All
+        Port = port
     };
 
     private static StringContent JsonBody(object body) => new(JsonSerializer.Serialize(body, Snake), Encoding.UTF8, "application/json");
@@ -1384,7 +1392,7 @@ public sealed class McpShareGatewayTests
             Assert.True(doc.CanManage);
             var svc = Assert.Single(doc.Services);
             Assert.Equal(("s1", "cli", 1234, true), (svc.Id, svc.Kind, svc.Port, svc.Running));
-            Assert.Equal("granted", svc.Access);
+            Assert.Equal(CatalogShareState.Shared, doc.State);
             Assert.Equal("run", Assert.Single(svc.Tools!).Name);
             Assert.True(Assert.Single(doc.Clis).Published);
         }
@@ -1399,17 +1407,41 @@ public sealed class McpShareGatewayTests
         }
         lock (host.CatalogClaims) Assert.Null(host.CatalogClaims[^1].Id);
 
-        using (var resp = await http.PostAsync(baseUrl + "/v1/request", JsonBody(new CatalogRequestBody { Service = "s1" }), cts.Token))
+        // 配对密钥头传给宿主
+        using (var req = new HttpRequestMessage(HttpMethod.Get, baseUrl + "/v1/catalog"))
         {
-            var reply = JsonSerializer.Deserialize<CatalogReply>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!;
-            Assert.True(reply.Ok);
-            Assert.Equal("granted:s1", reply.Message);
+            req.Headers.TryAddWithoutValidation(CatalogProtocol.KeyHeader, "k1");
+            using var resp = await http.SendAsync(req, cts.Token);
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
         }
-        using (var resp = await http.PostAsync(baseUrl + "/v1/manage", JsonBody(new CatalogManageBody { Op = "publish", Target = "cli:git" }), cts.Token))
+        Assert.Equal("k1", host.LastKey);
+
+        string key = PairedDevice.NewKey();
+        Assert.True(PairedDevice.IsValidKey(key));
+        Assert.False(PairedDevice.IsValidKey("xyz"));
+        using (var resp = await http.PostAsync(baseUrl + "/v1/pair", JsonBody(new CatalogPairBody { Key = key }), cts.Token))
         {
             var reply = JsonSerializer.Deserialize<CatalogReply>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!;
             Assert.True(reply.Ok);
-            Assert.Equal("publish:cli:git", reply.Message);
+            Assert.Equal("pair:64:False", reply.Message);
+        }
+        using (var resp = await http.PostAsync(baseUrl + "/v1/pair", JsonBody(new CatalogPairBody { Key = key, Auto = true }), cts.Token))
+        {
+            Assert.False(JsonSerializer.Deserialize<CatalogReply>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!.Ok);
+        }
+        using (var req = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/v1/unpair") { Content = JsonBody(new { }) })
+        {
+            req.Headers.TryAddWithoutValidation(CatalogProtocol.KeyHeader, "k2");
+            using var resp = await http.SendAsync(req, cts.Token);
+            Assert.Equal("unpair:k2", JsonSerializer.Deserialize<CatalogReply>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!.Message);
+        }
+        using (var req = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/v1/manage") { Content = JsonBody(new CatalogManageBody { Op = "publish", Target = "cli:git" }) })
+        {
+            req.Headers.TryAddWithoutValidation(CatalogProtocol.KeyHeader, "k3");
+            using var resp = await http.SendAsync(req, cts.Token);
+            var reply = JsonSerializer.Deserialize<CatalogReply>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!;
+            Assert.True(reply.Ok);
+            Assert.Equal("publish:cli:git:k3", reply.Message);
         }
         using (var resp = await http.PostAsync(baseUrl + "/v1/manage", new StringContent("{broken", Encoding.UTF8, "application/json"), cts.Token))
         {
@@ -1426,13 +1458,13 @@ public sealed class McpShareGatewayTests
     [Fact]
     public async Task Gateway_CatalogClient_RoundTrip_ViaCatalogPortOverride()
     {
-        // CatalogClient 固定使用 39740 端口，这里只验证序列化协议：用 HttpClient 以 CatalogClient 同样的 JSON 选项访问
+        // CatalogClient 固定使用目录端口 65000，这里只验证序列化协议：用 HttpClient 以 CatalogClient 同样的 JSON 选项访问
         using var cts = Timeout();
         await using var gw = new Gateway(new FakeHost(), 0);
         gw.SetAddresses([IPAddress.Loopback]);
-        using var resp = await McpClient.Http.PostAsync($"http://127.0.0.1:{gw.CatalogPort}/v1/request", System.Net.Http.Json.JsonContent.Create(new CatalogRequestBody { Service = "zz" }, options: Snake), cts.Token);
+        using var resp = await McpClient.Http.PostAsync($"http://127.0.0.1:{gw.CatalogPort}/v1/pair", System.Net.Http.Json.JsonContent.Create(new CatalogPairBody { Key = "ab" }, options: Snake), cts.Token);
         var reply = await System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<CatalogReply>(resp.Content, Snake, cts.Token);
-        Assert.Equal("granted:zz", reply!.Message);
+        Assert.Equal("pair:2:False", reply!.Message);
     }
 
     [Fact]
@@ -1515,7 +1547,7 @@ public sealed class McpShareGatewayTests
         gw.SetAddresses([IPAddress.Loopback]);
         int local = FreePort();
         var mount = new Mount { DeviceId = "dev1", ServiceId = "svc", RemotePort = up.Port, RemotePath = "/x", LocalPort = local };
-        await gw.SyncMountsAsync([mount], _ => ("127.0.0.1", up.Port), _ => null);
+        await gw.SyncMountsAsync([mount], _ => ("127.0.0.1", up.Port), _ => null, _ => "mount-key");
 
         var status = gw.MountStatusOf(mount.Key)!;
         Assert.True(status.Listening, status.Error);
@@ -1529,15 +1561,16 @@ public sealed class McpShareGatewayTests
         }
         var seen = Assert.Single(up.Requests);
         Assert.Equal("127.0.0.1:" + up.Port, seen.Get("Host"));
+        Assert.Equal("mount-key", seen.Get(CatalogProtocol.KeyHeader)); // 挂载附上配对密钥
 
         // 对方不在线 → 503
-        await gw.SyncMountsAsync([mount], _ => null, _ => null);
+        await gw.SyncMountsAsync([mount], _ => null, _ => null, _ => null);
         using (var resp = await McpClient.Http.GetAsync(mount.LocalUrl, cts.Token))
         {
             Assert.Equal(HttpStatusCode.ServiceUnavailable, resp.StatusCode);
         }
 
-        await gw.SyncMountsAsync([], _ => null, _ => null);
+        await gw.SyncMountsAsync([], _ => null, _ => null, _ => null);
         Assert.Null(gw.MountStatusOf(mount.Key));
         using var c = new TcpClient();
         await Assert.ThrowsAnyAsync<SocketException>(async () => await c.ConnectAsync(IPAddress.Loopback, local, cts.Token));

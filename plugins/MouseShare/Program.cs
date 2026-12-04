@@ -36,6 +36,8 @@ internal static partial class Program
     private static List<HostNetworkStatus> _networks = [];
     private static List<ServicePeerInfo> _servicePeers = [];
     private static readonly HashSet<string> Pairing = new(StringComparer.Ordinal);
+    /// <summary>本次运行已自动发起过添加请求的设备（受 StateLock 保护）。</summary>
+    private static readonly HashSet<string> AutoPaired = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, long> OnlineSince = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, int> DialAttempts = new(StringComparer.Ordinal);
 
@@ -83,6 +85,7 @@ internal static partial class Program
             {
                 _networks = ev.Networks;
                 ApplyBindings();
+                AutoPairTrusted();
                 MarkDirty(DirtyStatus);
                 return Task.CompletedTask;
             },
@@ -90,6 +93,7 @@ internal static partial class Program
             {
                 _servicePeers = ev.ServicePeers;
                 ConnectPeers();
+                AutoPairTrusted();
                 MarkDirty(DirtyDevices | DirtyStatus);
                 return Task.CompletedTask;
             },
@@ -104,6 +108,7 @@ internal static partial class Program
         _hub = new PeerHub(LocalId, LocalName, GetKey)
         {
             ConsentAsync = (request, ct) => Consent.AskAsync(request, TimeSpan.FromMilliseconds(Protocol.ConsentTimeoutMs), ct),
+            PairDecider = (remote, auto) => TrustedPairing.Decide(_networks, remote, auto),
             Paired = OnPairedByRemote,
             RemoteUnpaired = id => RemovePeer(id, notify: false)
         };
@@ -121,6 +126,7 @@ internal static partial class Program
         await _host.SetSchemaAsync(MainMenuId, BuildSchema());
         await _host.RegisterDiscoveryAsync(Protocol.DefaultPort, new { v = Protocol.Version, id = LocalId });
         _servicePeers = await _host.GetServicePeersAsync();
+        AutoPairTrusted();
 
         MarkDirty(DirtyStatus | DirtyLayout | DirtyDevices | DirtyMonitor);
         _ = Task.Run(UiLoopAsync);
@@ -223,7 +229,28 @@ internal static partial class Program
 
     // ---------------- 配对 ----------------
 
-    private static void StartPairing(string deviceId)
+    /// <summary>信任网络中尚未添加的同插件设备：自动发起一次添加请求（每台设备每次运行最多一次，失败不提示）。</summary>
+    private static void AutoPairTrusted()
+    {
+        if (_hub is null) return;
+        foreach (var sp in _servicePeers)
+        {
+            if (MetaId(sp) is not { } id || id == LocalId || MetaVersion(sp) != Protocol.Version) continue;
+            bool paired, inProgress, attempted;
+            lock (StateLock)
+            {
+                paired = _peers.Any(p => p.Id == id);
+                inProgress = Pairing.Contains(id);
+                attempted = AutoPaired.Contains(id);
+            }
+            IPAddress.TryParse(sp.Ipv4, out var remote);
+            if (!TrustedPairing.ShouldAutoPair(_networks, remote, online: true, paired, inProgress, attempted)) continue;
+            lock (StateLock) AutoPaired.Add(id);
+            StartPairing(id, auto: true);
+        }
+    }
+
+    private static void StartPairing(string deviceId, bool auto = false)
     {
         var target = FindServicePeer(deviceId);
         if (target is null || !IPAddress.TryParse(target.Ipv4, out var ip)) return;
@@ -237,7 +264,7 @@ internal static partial class Program
         var endpoint = new IPEndPoint(ip, target.Port > 0 ? target.Port : Protocol.DefaultPort);
         _ = Task.Run(async () =>
         {
-            var (outcome, name) = await _hub!.RequestPairAsync(deviceId, endpoint, key, CancellationToken.None);
+            var (outcome, name) = await _hub!.RequestPairAsync(deviceId, endpoint, key, CancellationToken.None, auto);
             string displayName = string.IsNullOrWhiteSpace(name) ? target.Hostname : name;
             lock (StateLock) Pairing.Remove(deviceId);
             switch (outcome)
@@ -246,6 +273,9 @@ internal static partial class Program
                     AddPeer(deviceId, displayName, key, needsPlacement: true);
                     _hub.Connect(deviceId, endpoint);
                     break;
+                case PairOutcome.Rejected when auto:
+                case PairOutcome.Failed when auto:
+                    break; // 自动发起的请求失败时不打扰用户
                 case PairOutcome.Rejected:
                     SetNotice($"{displayName} 拒绝了添加请求", UiNotifySeverities.Warning);
                     break;

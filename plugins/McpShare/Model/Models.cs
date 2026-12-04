@@ -94,19 +94,6 @@ public enum ServiceKind
     Cli
 }
 
-/// <summary>访问方式。</summary>
-public static class AccessModes
-{
-    /// <summary>组网内所有设备可直接使用。</summary>
-    public const string All = "all";
-    /// <summary>每台设备第一次使用时需本机同意（默认）。</summary>
-    public const string Ask = "ask";
-    /// <summary>只允许列出的设备。</summary>
-    public const string List = "list";
-
-    public static string Normalize(string? mode) => mode is All or List ? mode : Ask;
-}
-
 /// <summary>本机发布到组网的服务。</summary>
 public sealed class LocalService
 {
@@ -125,12 +112,10 @@ public sealed class LocalService
     /// <summary>Cli：默认工作目录（缺省为用户主目录）。</summary>
     public string? CliCwd { get; set; }
 
+    /// <summary>发布到组网（默认不发布，用户在“更多”里发布）。</summary>
     public bool Published { get; set; }
     /// <summary>在虚拟 IP 上监听的端口；Http 默认与本机端口相同。</summary>
     public int Port { get; set; }
-    public string Access { get; set; } = AccessModes.Ask;
-    /// <summary><see cref="AccessModes.List"/> 时允许的设备键（见 <see cref="DeviceKeys"/>）。</summary>
-    public List<string> AllowedDevices { get; set; } = [];
 
     /// <summary>对外路径：Http 为原 URL 的路径，其余为 /mcp。</summary>
     [JsonIgnore]
@@ -139,13 +124,20 @@ public sealed class LocalService
         : "/mcp";
 }
 
-/// <summary>授权：某台设备可以使用本机某个服务。</summary>
-public sealed class Grant
+/// <summary>已配对（共享）的设备：双方都保存同一个密钥，之后互相使用对方发布的全部服务，长期有效。</summary>
+public sealed class PairedDevice
 {
-    public string ServiceId { get; set; } = string.Empty;
-    public string DeviceKey { get; set; } = string.Empty;
-    public string DeviceName { get; set; } = string.Empty;
-    public DateTime GrantedAt { get; set; }
+    public string DeviceId { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    /// <summary>配对密钥（64 位十六进制），请求对方时放在 <c>X-EtMcp-Key</c> 头里。</summary>
+    public string Key { get; set; } = string.Empty;
+    public DateTime PairedAt { get; set; }
+    /// <summary>本机暂停了与该设备的共享：对方暂时不能使用本机的服务（本机仍可使用对方的）。</summary>
+    public bool Paused { get; set; }
+
+    public static string NewKey() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+
+    public static bool IsValidKey(string? key) => key is { Length: 64 } && key.All(Uri.IsHexDigit);
 }
 
 /// <summary>挂载：把其他设备发布的服务映射到本机 127.0.0.1。</summary>
@@ -185,34 +177,41 @@ public sealed class AppBinding
 public sealed class Settings
 {
     public List<LocalService> Services { get; set; } = [];
-    public List<Grant> Grants { get; set; } = [];
+    public List<PairedDevice> Paired { get; set; } = [];
     public List<Mount> Mounts { get; set; } = [];
     public List<AppBinding> Bindings { get; set; } = [];
-    /// <summary>允许管理本机（启停发布）的设备键。</summary>
-    public List<string> Managers { get; set; } = [];
     /// <summary>用户手动添加的命令行工具（完整路径）。</summary>
     public List<string> CustomClis { get; set; } = [];
     /// <summary>不想看到的 CLI 名称（检测到也不列出）。</summary>
     public List<string> HiddenClis { get; set; } = [];
+    /// <summary>发布端口段（含两端）：所有发布的服务都在这一段里分配端口；HTTP 服务的原端口在段内时沿用原端口。</summary>
+    public int PortStart { get; set; } = Net.CatalogProtocol.DefaultFirstServicePort;
+    public int PortEnd { get; set; } = Net.CatalogProtocol.DefaultLastServicePort;
+
+    /// <summary>端口是否在发布端口段内（目录端口 65000 除外）。</summary>
+    public bool InPortRange(int port) => port >= PortStart && port <= PortEnd && port != Net.CatalogProtocol.Port;
 
     public void Normalize()
     {
         Services ??= [];
-        Grants ??= [];
+        Paired ??= [];
         Mounts ??= [];
         Bindings ??= [];
-        Managers ??= [];
         CustomClis ??= [];
         HiddenClis ??= [];
+        if (PortStart is < 1024 or > 65535 || PortEnd is < 1024 or > 65535 || PortStart > PortEnd)
+        {
+            PortStart = Net.CatalogProtocol.DefaultFirstServicePort;
+            PortEnd = Net.CatalogProtocol.DefaultLastServicePort;
+        }
         foreach (var s in Services)
         {
             s.Definition ??= new McpDefinition();
             s.Definition.Args ??= [];
             s.Definition.Env ??= new(StringComparer.Ordinal);
             s.Definition.Headers ??= new(StringComparer.OrdinalIgnoreCase);
-            s.AllowedDevices ??= [];
-            s.Access = AccessModes.Normalize(s.Access);
         }
+        Paired = Paired.Where(p => p.DeviceId.Length > 0 && PairedDevice.IsValidKey(p.Key)).GroupBy(p => p.DeviceId).Select(g => g.Last()).ToList();
         Services = Services.Where(s => ServiceIds.IsValid(s.Id)).GroupBy(s => s.Id).Select(g => g.First()).ToList();
     }
 }

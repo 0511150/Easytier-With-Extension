@@ -161,6 +161,13 @@ public sealed class NetworkProfile
     [JsonPropertyName("auto_start")]
     public bool AutoStart { get; set; }
 
+    /// <summary>
+    /// 完全信任该网络（高级设置）：该网络内的设备使用插件无需配对、无需本机同意。
+    /// 本程序自己的设置，不写入 ConfigToml，也不传给 easytier-core。
+    /// </summary>
+    [JsonPropertyName("trust_network")]
+    public bool TrustNetwork { get; set; }
+
     /// <summary>EasyTier TOML 配置，网络参数的唯一数据源。</summary>
     [JsonPropertyName("config_toml")]
     public string ConfigToml { get; set; } = string.Empty;

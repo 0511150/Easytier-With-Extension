@@ -1,3 +1,4 @@
+using EasyTierExt.PluginKit;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
@@ -93,6 +94,11 @@ public sealed class ClipSyncNode : IAsyncDisposable
         _consent = consent;
         _port = port;
     }
+
+    /// <summary>
+    /// 按请求来源地址与是否自动发起判定配对请求的处理方式（“完全信任该网络”）；未设置时一律询问用户。
+    /// </summary>
+    public Func<IPAddress, bool, PairRequestDecision>? PairDecider { get; set; }
 
     public string DeviceId => _deviceId;
 
@@ -228,7 +234,8 @@ public sealed class ClipSyncNode : IAsyncDisposable
     }
 
     /// <summary>向未配对的设备发起共享，对方在其界面同意后双方完成配对。</summary>
-    public async Task<PairResult> RequestPairAsync(string deviceId, CancellationToken ct = default)
+    /// <param name="auto">由“完全信任该网络”自动发起：请求里标明，对方不信任该网络时会静默拒绝。</param>
+    public async Task<PairResult> RequestPairAsync(string deviceId, CancellationToken ct = default, bool auto = false)
     {
         byte[] key = ClipProtocol.NewKey();
         List<PeerEndpoint> endpoints;
@@ -250,7 +257,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
                 {
                     using var socket = await ConnectAsync(ep, ct);
                     await using var stream = new NetworkStream(socket, ownsSocket: false);
-                    var hs = await HandshakeAsync(stream, deviceId, proofKey: null, pairKey: key, unpair: false, ct);
+                    var hs = await HandshakeAsync(stream, deviceId, proofKey: null, pairKey: key, unpair: false, ct, auto);
                     ConfirmPairing(deviceId, ClipProtocol.SanitizeName(hs.Challenge.Name, ep.Name), key);
                     return PairResult.Accepted;
                 }
@@ -552,7 +559,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
     private sealed record HandshakeResult(ClipMessage Challenge, ClipMessage Reply, long ServerOffsetMs);
 
     /// <summary>发送方握手：读 challenge，发 hello，等 welcome / ok；对方返回 error 时抛出带错误码的 ClipSyncException。</summary>
-    private async Task<HandshakeResult> HandshakeAsync(Stream stream, string expectedId, byte[]? proofKey, byte[]? pairKey, bool unpair, CancellationToken ct)
+    private async Task<HandshakeResult> HandshakeAsync(Stream stream, string expectedId, byte[]? proofKey, byte[]? pairKey, bool unpair, CancellationToken ct, bool auto = false)
     {
         using var hsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         hsCts.CancelAfter(ClipProtocol.HandshakeTimeoutMs);
@@ -578,7 +585,8 @@ public sealed class ClipSyncNode : IAsyncDisposable
             Target = expectedId,
             Proof = proofKey is null ? null : ClipProtocol.ComputeProof(proofKey, nonce, _deviceId, expectedId),
             PairKey = pairKey is null ? null : Convert.ToBase64String(pairKey),
-            Unpair = unpair ? true : null
+            Unpair = unpair ? true : null,
+            Auto = auto ? true : null
         }, hsCts.Token);
 
         // 首次共享要等对方点“同意”
@@ -764,7 +772,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
                     return;
                 }
                 pendingRead = ClipProtocol.ReadAsync(stream, connCts.Token);
-                string? error = await HandlePairRequestAsync(senderId, name, remoteIp, key, pendingRead, connCts);
+                string? error = await HandlePairRequestAsync(senderId, name, remoteIp, key, pendingRead, connCts, hello.Auto == true);
                 if (error is not null)
                 {
                     if (!pendingRead.IsCompleted) await ReplyErrorAsync(stream, error, connCts.Token);
@@ -869,16 +877,22 @@ public sealed class ClipSyncNode : IAsyncDisposable
     }
 
     /// <returns>null 表示同意；否则为回复给对方的错误码。</returns>
-    private async Task<string?> HandlePairRequestAsync(string senderId, string name, IPAddress remoteIp, byte[] key, Task pendingRead, CancellationTokenSource connCts)
+    private async Task<string?> HandlePairRequestAsync(string senderId, string name, IPAddress remoteIp, byte[] key, Task pendingRead, CancellationTokenSource connCts, bool auto = false)
     {
-        bool autoAccept = false;
+        var decision = PairDecider?.Invoke(remoteIp, auto) ?? PairRequestDecision.Ask;
+        if (decision == PairRequestDecision.SilentReject) return ClipProtocol.ErrorRejected;
+        bool autoAccept = decision == PairRequestDecision.AutoAccept;
         lock (_lock)
         {
             if (_pendingPairKeys.ContainsKey(senderId))
             {
                 // 双方同时向对方发起共享：设备 ID 较大的一方直接接受对方的请求，另一方回复冲突，最终双方使用同一把密钥
-                if (string.CompareOrdinal(_deviceId, senderId) > 0) autoAccept = true;
-                else return ClipProtocol.ErrorConflict;
+                autoAccept = string.CompareOrdinal(_deviceId, senderId) > 0;
+                if (!autoAccept) return ClipProtocol.ErrorConflict;
+            }
+            else if (autoAccept)
+            {
+                // 信任网络内的请求直接同意，不占用确认提示
             }
             else if (_consentPending)
             {

@@ -13,15 +13,19 @@ namespace McpShare.Net;
 public interface IGatewayHost
 {
     /// <summary>某个请求能否使用某个发布服务（可能等待本机用户同意）。</summary>
-    Task<AccessDecision> AuthorizeAsync(LocalService service, IPEndPoint remote, CancellationToken ct);
+    Task<AccessDecision> AuthorizeAsync(LocalService service, IPEndPoint remote, string? key, CancellationToken ct);
 
     McpCaller DescribeCaller(IPEndPoint remote);
 
-    CatalogDocument BuildCatalog(IPEndPoint remote, string? claimedId, string claimedName);
+    CatalogDocument BuildCatalog(IPEndPoint remote, string? claimedId, string claimedName, string? key);
 
-    Task<CatalogReply> RequestAccessAsync(IPEndPoint remote, string? claimedId, string claimedName, string serviceId, CancellationToken ct);
+    /// <summary>对方请求配对（可能等待本机用户同意）。</summary>
+    Task<CatalogReply> PairAsync(IPEndPoint remote, string? claimedId, string claimedName, CatalogPairBody body, CancellationToken ct);
 
-    Task<CatalogReply> ManageAsync(IPEndPoint remote, string? claimedId, string claimedName, CatalogManageBody body, CancellationToken ct);
+    /// <summary>对方取消配对。</summary>
+    CatalogReply Unpair(IPEndPoint remote, string? claimedId, string? key);
+
+    Task<CatalogReply> ManageAsync(IPEndPoint remote, string? claimedId, string claimedName, string? key, CatalogManageBody body, CancellationToken ct);
 
     /// <summary>CLI 服务对应的工具（每次会话启动时读取）。</summary>
     CliTarget CliTargetFor(LocalService service);
@@ -167,7 +171,8 @@ public sealed class Gateway : IAsyncDisposable
             switch (service.Kind)
             {
                 case ServiceKind.Http:
-                    _proxy = new HttpProxy(() => TargetOf(_service), (remote, _, ct) => host.AuthorizeAsync(_service, remote, ct));
+                    _proxy = new HttpProxy(() => TargetOf(_service), (remote, head, ct) => host.AuthorizeAsync(_service, remote, head.Get(CatalogProtocol.KeyHeader), ct),
+                        decorate: head => head.Remove(CatalogProtocol.KeyHeader));
                     _listener = new TcpListenerSet(service.Port, _proxy.HandleAsync);
                     break;
                 case ServiceKind.Stdio:
@@ -187,7 +192,7 @@ public sealed class Gateway : IAsyncDisposable
         public void UpdateService(LocalService s) => _service = s;
 
         private async Task<(AccessDecision, McpCaller)> AuthorizeMcpAsync(IPEndPoint remote, HttpHead head, CancellationToken ct) =>
-            (await _owner._host.AuthorizeAsync(_service, remote, ct).ConfigureAwait(false), _owner._host.DescribeCaller(remote));
+            (await _owner._host.AuthorizeAsync(_service, remote, head.Get(CatalogProtocol.KeyHeader), ct).ConfigureAwait(false), _owner._host.DescribeCaller(remote));
 
         public static (string, int)? TargetOf(LocalService s) =>
             Uri.TryCreate(s.Definition.Url, UriKind.Absolute, out var u) ? (u.Host, u.Port) : null;
@@ -224,7 +229,8 @@ public sealed class Gateway : IAsyncDisposable
     // ---------------- 挂载 ----------------
 
     /// <summary>同步挂载：每个挂载在 127.0.0.1:本机端口 上监听，转发到对方设备的服务。</summary>
-    public async Task SyncMountsAsync(IEnumerable<Mount> mounts, Func<Mount, (string Host, int Port)?> target, Func<Mount, IPAddress?> localBind)
+    /// <param name="keyOf">访问对方时附带的配对密钥（对方完全信任本网络时可以没有）。</param>
+    public async Task SyncMountsAsync(IEnumerable<Mount> mounts, Func<Mount, (string Host, int Port)?> target, Func<Mount, IPAddress?> localBind, Func<Mount, string?> keyOf)
     {
         var stale = new List<MountRelay>();
         lock (_lock)
@@ -241,10 +247,10 @@ public sealed class Gateway : IAsyncDisposable
             foreach (var m in wanted.Values.Where(m => !_mounts.ContainsKey(m.Key)))
             {
                 var key = m.Key;
-                var relay = new MountRelay(m.LocalPort, () => wanted.TryGetValue(key, out var cur) ? target(cur) : null, () => localBind(m));
+                var relay = new MountRelay(m.LocalPort, () => wanted.TryGetValue(key, out var cur) ? target(cur) : null, () => localBind(m), () => keyOf(m));
                 _mounts[key] = relay;
             }
-            foreach (var (key, relay) in _mounts) relay.Update(() => target(wanted[key]), () => localBind(wanted[key]));
+            foreach (var (k, relay) in _mounts) relay.Update(() => target(wanted[k]), () => localBind(wanted[k]), () => keyOf(wanted[k]));
         }
         foreach (var r in stale) await r.DisposeAsync().ConfigureAwait(false);
     }
@@ -259,23 +265,30 @@ public sealed class Gateway : IAsyncDisposable
         private readonly TcpListenerSet _listener;
         private Func<(string Host, int Port)?> _target;
         private Func<IPAddress?> _bind;
+        private Func<string?> _key;
 
-        public MountRelay(int localPort, Func<(string Host, int Port)?> target, Func<IPAddress?> bind)
+        public MountRelay(int localPort, Func<(string Host, int Port)?> target, Func<IPAddress?> bind, Func<string?> key)
         {
             LocalPort = localPort;
             _target = target;
             _bind = bind;
-            var proxy = new HttpProxy(() => _target(), null, () => _bind());
+            _key = key;
+            var proxy = new HttpProxy(() => _target(), null, () => _bind(), head =>
+            {
+                head.Remove(CatalogProtocol.KeyHeader);
+                if (_key() is { Length: > 0 } k) head.Set(CatalogProtocol.KeyHeader, k);
+            });
             _listener = new TcpListenerSet(localPort, proxy.HandleAsync);
             _listener.SetAddresses([IPAddress.Loopback]);
         }
 
         public int LocalPort { get; }
 
-        public void Update(Func<(string Host, int Port)?> target, Func<IPAddress?> bind)
+        public void Update(Func<(string Host, int Port)?> target, Func<IPAddress?> bind, Func<string?> key)
         {
             _target = target;
             _bind = bind;
+            _key = key;
         }
 
         public MountStatus Status() => new(_listener.Addresses.Count > 0, _listener.LastError, _listener.ConnectionCount);
@@ -309,16 +322,18 @@ public sealed class Gateway : IAsyncDisposable
             }
             string? claimedId = request.Get(CatalogProtocol.DeviceIdHeader) is { } id && CatalogProtocol.IsValidDeviceId(id) ? id : null;
             string claimedName = CatalogClient.DecodeName(request.Get(CatalogProtocol.DeviceNameHeader));
+            string? key = request.Get(CatalogProtocol.KeyHeader);
             object? reply;
             int status = 200;
             try
             {
                 reply = (request.Method, request.Path) switch
                 {
-                    ("GET", "/v1/catalog") => _host.BuildCatalog(remote, claimedId, claimedName),
-                    ("POST", "/v1/request") => await _host.RequestAccessAsync(remote, claimedId, claimedName,
-                        JsonSerializer.Deserialize<CatalogRequestBody>(body, McpJson.Options)?.Service ?? string.Empty, ct).ConfigureAwait(false),
-                    ("POST", "/v1/manage") => await _host.ManageAsync(remote, claimedId, claimedName,
+                    ("GET", "/v1/catalog") => _host.BuildCatalog(remote, claimedId, claimedName, key),
+                    ("POST", "/v1/pair") => await _host.PairAsync(remote, claimedId, claimedName,
+                        JsonSerializer.Deserialize<CatalogPairBody>(body, McpJson.Options) ?? new CatalogPairBody(), ct).ConfigureAwait(false),
+                    ("POST", "/v1/unpair") => _host.Unpair(remote, claimedId, key),
+                    ("POST", "/v1/manage") => await _host.ManageAsync(remote, claimedId, claimedName, key,
                         JsonSerializer.Deserialize<CatalogManageBody>(body, McpJson.Options) ?? new CatalogManageBody(), ct).ConfigureAwait(false),
                     _ => null
                 };

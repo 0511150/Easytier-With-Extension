@@ -54,7 +54,7 @@
 - **客户端全局设置**：
   - 提供**开机自启动**开关，与系统托盘右键菜单双向同步（`--autostart` 静默启动并驻留托盘，后台自动连接已勾选“软件启动后自动开启该网络”的网络）。Windows 通过任务计划程序（`EasyTierWithExtension_AutoStart`，`HighestAvailable` 权限）免 UAC 启动；Linux 写入 XDG autostart（`~/.config/autostart/easytier-with-extension.desktop`）；macOS 使用用户级 LaunchAgent。
   - 内置 **GitHub 在线更新**（`0511150/Easytier_Extension_v2`）：启动时后台检查最新 GitHub Release，按当前平台选择更新包（Windows / macOS 为 `.zip`，Linux 为 `.tar.gz`），支持一键下载更新（自动复用 GitHub 下载加速前缀并校验 `SHA256`）、覆盖替换并重启客户端（运行中的网络不断线）。入口在左上角 “with Extension · vX.Y.Z”（2.0.8 起）：有新版本时右侧出现 “Update”，点它下载并重启，进度显示在该处。点版本号打开版本历史（2.2.1 起，窗口内浮层）：列出最近的 Release，可安装任一版本（包括回退到旧版本），没有本平台包时打开该版本的 Release 页。
-- **高级设置**（含访问控制、端口转发）：参照 [配置生成器](https://easytier.cn/assistant/) 的表单，勾选功能开关、填写子网代理、监听地址、出口节点、MTU 等，并编辑端口转发与访问控制规则链；改完点“保存配置”。
+- **高级设置**（含访问控制、端口转发）：参照 [配置生成器](https://easytier.cn/assistant/) 的表单，勾选功能开关、填写子网代理、监听地址、出口节点、MTU 等，并编辑端口转发与访问控制规则链；改完点“保存配置”。其中“完全信任该网络”（按网络保存，勾选后立即生效，主程序 2.2.3 起）会让该网络内的设备使用剪贴板共享、共享鼠标、对端测速时无需配对、无需申请同意，只在确定网络内都是自己的设备时使用。
 - **文件编辑**：在独立窗口里直接编辑该网络的 EasyTier 配置文件（TOML），保存时由核心校验，页面按新文件显示。旧版的子网代理、监听地址、加密、MTU 等设置会自动迁移到配置文件中。
 - **TUN 网卡名称**：Windows 固定默认为 `EasyTier_With_Extension`；Linux 默认为 `easytier_ext`（总长度不超过 15 字节）；多个网络同时运行时，后启动的自动追加 `_2`、`_3`。macOS 不指定名称，由系统分配 `utunN`。
 - **默认不监听端口**：新建网络的 `listeners` 为空，多个网络可同时连接（各自都监听 11010 时只有第一个能启动）。本机仍可主动连接服务器并与其他节点打洞直连；如需让其他节点主动直连本机，可在高级设置的“监听地址”中添加，例如 `tcp://0.0.0.0:11020` 与 `udp://0.0.0.0:11020`，多个网络请使用不同端口。旧版自动写入的 11010 默认监听会在升级后自动关闭一次。
@@ -88,7 +88,7 @@
 | 剪贴板共享（`clipboard-share`） | 复制后立即同步到选择的设备（首次需对方同意），内存剪贴板历史按时间分色、掉线重连自动合并、到时自动清除 | [查看](plugins/ClipboardShare/README.md) |
 | 共享鼠标（`mouse-share`） | 一套键盘鼠标控制组网内多台电脑：拖动排列各台设备的显示器，光标移过相接的屏幕边缘即切换，可按缩放或屏幕尺寸换算 | [查看](plugins/MouseShare/README.md) |
 | 文件分享（`file-share`） | 把本机文件挂到虚拟局域网（只记录路径，文件留在原处就在线），分享给指定设备或所有人（含以后加入的设备），对方自己点下载才接收，断点续传与 SHA-256 校验（需主程序 2.0.1） | [查看](plugins/FileShare/README.md) |
-| MCP 共享（`mcp-share`） | 统一读写本机各 AI 应用（Claude Code、Codex、Gemini 等）的 MCP；把本机 MCP、stdio 命令与命令行工具发布到虚拟局域网，并把其他设备的 MCP 挂载到本机 127.0.0.1、一键写入 AI 应用（需主程序 2.0.6） | [查看](plugins/McpShare/README.md) |
+| MCP 共享（`mcp-share`） | 统一读写本机各 AI 应用（Claude Code、Codex、Gemini 等）的 MCP；把本机 MCP、stdio 命令与命令行工具发布到虚拟局域网，与配对的设备互用（一次同意长期有效），并把其他设备的 MCP 挂载到本机 127.0.0.1、一键写入 AI 应用（需主程序 2.0.6） | [查看](plugins/McpShare/README.md) |
 | *更多官方插件* | *敬请期待* | [官方插件源](https://github.com/0511150/Easytier_Extension_v2_Registry) |
 
 <!-- 新增官方插件：在「更多官方插件」上方追加一行，链接指向 plugins/<插件目录>/README.md -->

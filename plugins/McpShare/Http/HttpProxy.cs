@@ -24,16 +24,19 @@ public sealed class HttpProxy
     private readonly Func<(string Host, int Port)?> _target;
     private readonly Func<IPEndPoint, HttpHead, CancellationToken, Task<AccessDecision>>? _authorize;
     private readonly Func<IPAddress?>? _localBind;
+    private readonly Action<HttpHead>? _decorate;
 
     /// <param name="target">上游地址（每个请求读取，对方 IP 变化后自动生效；null 表示对方不在线）。</param>
     /// <param name="authorize">每个请求的访问检查；null 时全部允许。</param>
     /// <param name="localBind">连接上游时使用的本机地址（多个网络时选对应网络的虚拟 IP）；null 时由系统选择。</param>
+    /// <param name="decorate">转发前再改写请求头（挂载时附上配对密钥，发布时去掉它）。</param>
     public HttpProxy(Func<(string Host, int Port)?> target, Func<IPEndPoint, HttpHead, CancellationToken, Task<AccessDecision>>? authorize = null,
-        Func<IPAddress?>? localBind = null)
+        Func<IPAddress?>? localBind = null, Action<HttpHead>? decorate = null)
     {
         _target = target;
         _authorize = authorize;
         _localBind = localBind;
+        _decorate = decorate;
     }
 
     /// <summary>转发的请求数（界面统计）。</summary>
@@ -93,6 +96,7 @@ public sealed class HttpProxy
                 bool clientKeepAlive = request.KeepAlive;
                 bool upgrade = request.HasToken("Connection", "upgrade") && request.Get("Upgrade") is not null;
                 RewriteRequest(request, authority);
+                _decorate?.Invoke(request);
 
                 if (upstream is null || !upstream.Connected)
                 {

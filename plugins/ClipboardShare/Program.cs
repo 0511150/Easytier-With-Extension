@@ -74,6 +74,7 @@ internal static partial class Program
     private static string _lastHistoryJson = string.Empty;
     private static string _lastDevicesJson = string.Empty;
     /// <summary>上次页面结构对应的“是否有共享设备”（-1 未知）。</summary>
+    private static readonly HashSet<string> AutoPaired = new(StringComparer.Ordinal);
     private static int _lastPaired = -1;
     private static int _historyDirty;
     private static int _devicesDirty;
@@ -93,12 +94,14 @@ internal static partial class Program
                 _networks = ev.Networks;
                 ApplyBindings();
                 _node?.UpdateEndpoints(BuildEndpoints());
+                AutoPairTrusted();
                 return Task.CompletedTask;
             },
             DiscoveryUpdated = ev =>
             {
                 _servicePeers = ev.ServicePeers;
                 _node?.UpdateEndpoints(BuildEndpoints());
+                AutoPairTrusted();
                 return Task.CompletedTask;
             },
             UiAction = PluginHostEvents.ForMenu(MenuId, HandleUiActionAsync)
@@ -114,6 +117,7 @@ internal static partial class Program
         {
             IncomingFilter = e => e.Kind != ClipKind.Image || _settings.SyncImages
         };
+        _node.PairDecider = (remote, auto) => TrustedPairing.Decide(_networks, remote, auto);
         _node.StateChanged += ScheduleDevicesRefresh;
         _node.CurrentClipboard = CurrentClipForSync;
         DevicesPanel.SetExpanded(false); // 没有共享设备时设备表照常显示在页面中，“管理设备”只用于打开浮层
@@ -125,6 +129,7 @@ internal static partial class Program
         await _host.RegisterDiscoveryAsync(ClipProtocol.DefaultPort, new { v = ClipProtocol.Version, id = _deviceId });
         _servicePeers = await _host.GetServicePeersAsync();
         _node.UpdateEndpoints(BuildEndpoints());
+        AutoPairTrusted();
 
         var clipboard = StartClipboard();
         if (!clipboard.IsRunning) SetActivity("无法监听系统剪贴板", UiNotifySeverities.Error);
@@ -221,12 +226,14 @@ internal static partial class Program
                 _settings.SyncEnabled = v.GetBoolean();
                 _store.Save("settings.json", _settings);
                 node.SetSyncEnabled(_settings.SyncEnabled);
+                AutoPairTrusted();
                 SetActivity(_settings.SyncEnabled ? "已开启同步" : "已关闭同步");
                 break;
             case "btn_toggle":
                 _settings.SyncEnabled = !_settings.SyncEnabled;
                 _store.Save("settings.json", _settings);
                 node.SetSyncEnabled(_settings.SyncEnabled);
+                AutoPairTrusted();
                 await UpdateValuesAsync(new() { ["btn_toggle"] = ToggleValue(), ["sync_enabled"] = _settings.SyncEnabled });
                 SetActivity(_settings.SyncEnabled ? "已开启同步" : "已关闭同步");
                 break;
@@ -471,6 +478,27 @@ internal static partial class Program
             var (text, severity) = ClipNotices.PairResult(peer.Name, result);
             SetActivity(text, severity);
         });
+    }
+
+    /// <summary>信任网络中尚未配对的同插件设备：自动发起一次共享请求（每台设备每次运行最多一次，失败不提示）。</summary>
+    private static void AutoPairTrusted()
+    {
+        var node = _node;
+        if (node is null || !_settings.SyncEnabled) return;
+        foreach (var peer in node.GetPeers())
+        {
+            var remote = peer.Endpoints.FirstOrDefault()?.Address;
+            bool attempted;
+            lock (StateLock) attempted = AutoPaired.Contains(peer.DeviceId);
+            if (!TrustedPairing.ShouldAutoPair(_networks, remote, peer.Online, peer.Pairing is not null, peer.PairingInProgress, attempted)) continue;
+            lock (StateLock) AutoPaired.Add(peer.DeviceId);
+            var id = peer.DeviceId;
+            _ = Task.Run(async () =>
+            {
+                var result = await node.RequestPairAsync(id, auto: true);
+                if (result == PairResult.Accepted) SetActivity($"已与 {peer.Name} 自动共享（信任网络）", UiNotifySeverities.Success);
+            });
+        }
     }
 
     private static Task<bool> AskConsentAsync(PairRequestInfo request, CancellationToken ct) =>

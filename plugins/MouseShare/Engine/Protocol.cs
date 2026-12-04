@@ -202,6 +202,8 @@ public sealed class PairRequestMsg
     [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
     [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
     [JsonPropertyName("key")] public string Key { get; set; } = string.Empty;
+    /// <summary>由“完全信任该网络”自动发起；接收方不信任来源网络时静默拒绝，不弹窗。旧版本忽略此字段。</summary>
+    [JsonPropertyName("auto")] public bool Auto { get; set; }
 }
 
 public sealed class PairResultMsg

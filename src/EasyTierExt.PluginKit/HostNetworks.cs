@@ -28,6 +28,47 @@ public static class HostNetworks
         return string.IsNullOrWhiteSpace(host) ? Environment.MachineName : host.Trim();
     }
 
+    /// <summary>
+    /// 地址属于本机已勾选“完全信任该网络”（<see cref="HostNetworkStatus.Trusted"/>）且正在运行的网络时返回 true：
+    /// 来自该地址的配对、访问请求直接同意，不弹确认。按本机在该网络中的虚拟 IP 与前缀长度（如 <c>10.0.0.1/24</c>）判断网段。
+    /// </summary>
+    public static bool IsTrustedAddress(IEnumerable<HostNetworkStatus> networks, IPAddress? address) =>
+        TrustedNetworkFor(networks, address) is not null;
+
+    /// <summary>地址所在的、本机完全信任的运行中网络；没有时为 null。</summary>
+    public static HostNetworkStatus? TrustedNetworkFor(IEnumerable<HostNetworkStatus> networks, IPAddress? address)
+    {
+        if (address is null) return null;
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        foreach (var n in networks)
+        {
+            if (!n.Running || !n.Trusted) continue;
+            if (InSubnet(n.Ipv4, address)) return n;
+        }
+        return null;
+    }
+
+    /// <summary>网络 <paramref name="networkId"/> 正在运行且本机完全信任时返回 true。</summary>
+    public static bool IsTrustedNetwork(IEnumerable<HostNetworkStatus> networks, string? networkId) =>
+        !string.IsNullOrEmpty(networkId) && networks.Any(n => n.Running && n.Trusted && n.NetworkId == networkId);
+
+    /// <summary><paramref name="cidrIp"/>（如 <c>10.0.0.1/24</c>，没有前缀长度时按 /24）所在网段是否包含 <paramref name="address"/>。</summary>
+    public static bool InSubnet(string? cidrIp, IPAddress address)
+    {
+        if (string.IsNullOrWhiteSpace(cidrIp)) return false;
+        var parts = cidrIp.Split('/');
+        if (!IPAddress.TryParse(parts[0].Trim(), out var net) || net.AddressFamily != address.AddressFamily) return false;
+        int bits = parts.Length > 1 && int.TryParse(parts[1], out var b) ? b : (net.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 24 : 64);
+        byte[] x = net.GetAddressBytes(), y = address.GetAddressBytes();
+        bits = Math.Clamp(bits, 0, x.Length * 8);
+        for (int i = 0; i < x.Length && bits > 0; i++, bits -= 8)
+        {
+            int mask = bits >= 8 ? 0xFF : (0xFF << (8 - bits)) & 0xFF;
+            if ((x[i] & mask) != (y[i] & mask)) return false;
+        }
+        return true;
+    }
+
     /// <summary>解析延迟（毫秒）；无法解析（如 <c>-</c>）时为 <see cref="double.MaxValue"/>，排在最后。</summary>
     public static double ParseLatencyMs(string? raw) =>
         double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var ms) ? ms : double.MaxValue;

@@ -9,7 +9,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>PeerSpeedTest</AssemblyName>
     <RootNamespace>PeerSpeedTest</RootNamespace>
-    <Version>2.0.6</Version>
+    <Version>2.0.7</Version>
   </PropertyGroup>
 
   <ItemGroup>

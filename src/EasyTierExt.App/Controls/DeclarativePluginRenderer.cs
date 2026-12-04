@@ -426,10 +426,17 @@ public sealed partial class DeclarativePluginRenderer
             {
                 // 不带标签的下拉框（如观看页的码率）与按钮排在同一行，不单独占一行
                 var select = CreateSelect(pluginId, menuId, item, initial);
-                select.MinWidth = 110;
+                select.MinWidth = item.Width is > 0 ? 0 : 110;
                 select.VerticalAlignment = VerticalAlignment.Center;
                 if (!string.IsNullOrWhiteSpace(item.Placeholder)) ToolTip.SetTip(select, item.Placeholder);
                 buttons.Children.Add(select);
+            }
+            else if (item.Type == "input" && string.IsNullOrWhiteSpace(item.Label) && item.Width is > 0)
+            {
+                // 不带标签、指定了宽度的输入框（如搜索）与按钮排在同一行
+                var input = CreateInput(pluginId, menuId, item, initial);
+                input.VerticalAlignment = VerticalAlignment.Center;
+                buttons.Children.Add(input);
             }
             else
             {
@@ -697,15 +704,25 @@ public sealed partial class DeclarativePluginRenderer
     {
         var combo = new ComboBox
         {
-            MinWidth = 160,
+            MinWidth = item.Width is > 0 ? 0 : 160,
             MaxWidth = item.Stacked ? double.PositiveInfinity : 380,
             HorizontalAlignment = HorizontalAlignment.Left,
             IsEnabled = !item.Disabled
         };
+        if (item.Width is > 0 and var width) combo.Width = width;
         var options = item.Options ?? [];
+        bool toned = options.Any(o => !string.IsNullOrEmpty(o.Tone));
         foreach (var opt in options)
         {
-            combo.Items.Add(opt.Label);
+            // 选项带颜色（tone）时下拉项与选中后的文字都用该颜色，如“本机 / 组网”按颜色区分
+            if (toned) combo.Items.Add(new ComboBoxItem { Content = opt.Label, Foreground = string.IsNullOrEmpty(opt.Tone) ? Brush(TextTitle) : Brush(MetricTone(opt.Tone)) });
+            else combo.Items.Add(opt.Label);
+        }
+        void ApplyTone()
+        {
+            if (!toned) return;
+            var tone = combo.SelectedIndex >= 0 ? options[combo.SelectedIndex].Tone : null;
+            combo.Foreground = string.IsNullOrEmpty(tone) ? Brush(TextTitle) : Brush(MetricTone(tone));
         }
 
         void SelectByJson(JsonElement? val)
@@ -723,8 +740,10 @@ public sealed partial class DeclarativePluginRenderer
         }
 
         SelectByJson(initial);
+        ApplyTone();
         combo.SelectionChanged += async (_, _) =>
         {
+            ApplyTone();
             if (_suppressEvents || combo.SelectedIndex < 0) return;
             await RaiseAsync(pluginId, menuId, item.Key, "change", options[combo.SelectedIndex].Value.Clone());
         };
@@ -736,7 +755,8 @@ public sealed partial class DeclarativePluginRenderer
     {
         var tb = new TextBox
         {
-            MinWidth = 220,
+            MinWidth = item.Width is > 0 ? 0 : 220,
+            Width = item.Width is > 0 ? item.Width.Value : double.NaN,
             Text = FormatJsonValue(initial),
             Watermark = item.Placeholder ?? string.Empty,
             IsEnabled = !item.Disabled
@@ -744,6 +764,12 @@ public sealed partial class DeclarativePluginRenderer
         tb.LostFocus += async (_, _) =>
         {
             if (_suppressEvents) return;
+            await RaiseAsync(pluginId, menuId, item.Key, "change", JsonSerializer.SerializeToElement(tb.Text ?? string.Empty));
+        };
+        // 回车也提交（如工具栏里的搜索框，不必先点别处）
+        tb.KeyDown += async (_, e) =>
+        {
+            if (_suppressEvents || e.Key != Avalonia.Input.Key.Enter) return;
             await RaiseAsync(pluginId, menuId, item.Key, "change", JsonSerializer.SerializeToElement(tb.Text ?? string.Empty));
         };
         _updaters[item.Key] = v => tb.Text = FormatJsonValue(v);
@@ -2007,8 +2033,10 @@ public sealed partial class DeclarativePluginRenderer
         const double minColumnWidth = 96;
         var columns = item.Columns ?? [];
         var actions = item.RowActions ?? [];
-        // 操作列固定宽度：各行按钮数量不同（受 when_key 控制）时，数据列仍与表头对齐
-        double actionsWidth = actions.Count > 0 ? actions.Count * 64 + (actions.Count - 1) * 6 : 0;
+        // 操作列固定宽度：各行按钮数量不同（受 when_key 控制）时，数据列仍与表头对齐。
+        // 按钮按文字估算宽度（如“取消共享”四个字不再被截成“取消共…”），至少 64
+        static double ActionWidth(string label) => Math.Max(64, label.Sum(ch => ch < 0x2E80 ? 7.5 : 13) + 20);
+        double actionsWidth = actions.Count > 0 ? actions.Sum(a => ActionWidth(a.Label)) + (actions.Count - 1) * 6 : 0;
         double minTableWidth = columns.Count * minColumnWidth + actionsWidth + 20;
         var container = new StackPanel { Spacing = 6, Width = minTableWidth };
         var scroller = new ScrollViewer
@@ -2104,7 +2132,7 @@ public sealed partial class DeclarativePluginRenderer
                             Padding = new Thickness(8, 4, 8, 4),
                             FontSize = 12,
                             MinWidth = 0,
-                            MaxWidth = 64
+                            MaxWidth = ActionWidth(act.Label)
                         };
                         ToolTip.SetTip(btn, act.Label);
                         btn.Click += async (_, _) => await _onUiAction(pluginId, menuId, new EventUiActionParams

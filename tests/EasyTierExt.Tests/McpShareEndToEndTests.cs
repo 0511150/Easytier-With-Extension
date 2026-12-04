@@ -13,8 +13,9 @@ using Xunit.Abstractions;
 namespace EasyTierExt.Tests;
 
 /// <summary>
-/// 两台“设备”（127.0.0.2 / 127.0.0.3 上的两个插件实例，各连一个假宿主）走完整流程：读取、发布、申请与同意、挂载、写入应用、stdio 桥、远程管理、编辑与删除、文件监视。
-/// 需要 node，并占用 39740–39744 端口，所以只在设置 <c>MCP_SHARE_E2E=1</c> 时运行；页面快照写到 <see cref="ShotDir"/>。
+/// 两台“设备”（127.0.0.2 / 127.0.0.3 上的两个插件实例，各连一个假宿主）走完整流程：读取与发布（默认不发布）、共享（配对）与同意、挂载（带密钥）、写入应用、stdio 桥、
+/// 无密钥拒绝、暂停与恢复、远程管理、添加与删除、文件监视、取消共享、完全信任网络。
+/// 需要 node，并占用 65000 起的端口，所以只在设置 <c>MCP_SHARE_E2E=1</c> 时运行；页面快照写到 <see cref="ShotDir"/>。
 /// </summary>
 public sealed class McpShareEndToEndTests(ITestOutputHelper output)
 {
@@ -71,7 +72,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         int localPort = 0;
         await using var localServer = new StreamableHttpServer(
             new CliBackend(() => new CliTarget("fake", "Fake", (OperatingSystem.IsWindows() ? Environment.GetEnvironmentVariable("ComSpec")! : "/bin/sh"), "1", "fake", null, "devA")), "/mcp",
-            (remote, head, ct) => Task.FromResult(head.Get("Host") == $"127.0.0.1:{localPort}"
+            (remote, head, ct) => Task.FromResult(head.Get("Host") == $"127.0.0.1:{localPort}" && head.Get("X-EtMcp-Key") is null // 配对密钥不应转给本机服务
                 ? (AccessDecision.Allow, new McpCaller("x", "x", "x"))
                 : (AccessDecision.Deny("DNS rebinding: Host " + head.Get("Host"), 421), new McpCaller("x", "x", "x"))));
         await using var localListener = new TcpListenerSet(0, localServer.HandleAsync);
@@ -103,40 +104,45 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await b.StartAsync(exe);
         string aid = a.DeviceId, bid = b.DeviceId;
 
-        // ---- 本机读取与探测 ----
+        // ---- 本机读取与探测；默认都不发布，在“更多”里发布 ----
         await WaitAsync(() => a.Row("l:echo-stdio") is { } r && Str(r, "subtitle").Contains("Claude Code、Codex"), "A 读到 echo-stdio（Claude Code、Codex 合并）", a);
-        await WaitAsync(() => Status(a.Row("l:local-http")).Contains("2 工具"), "A 探测 local-http 成功", a);
-        a.Snapshot(ShotDir, "a-local-initial");
+        await WaitAsync(() => Str(a.Row("l:local-http"), "subtitle").Contains("2 工具"), "A 探测 local-http 成功", a);
+        await WaitAsync(() => a.Row("c:node") is not null, "A 检测到 node（与 MCP 在同一列表）", a, 40);
+        Assert.Equal("未发布", Status(a.Row("l:local-http")));
+        Assert.Equal("未发布", Status(a.Row("c:node")));
+        a.Snapshot(ShotDir, "a-local-unpublished");
+        await a.UiAsync("rows", "more", "publish", "l:local-http");
+        await WaitAsync(() => Status(a.Row("l:local-http")).StartsWith("已发布：127.0.0.2，端口："), "A 发布 local-http", a);
+        int httpPort = PortOf(Status(a.Row("l:local-http")));
+        Assert.InRange(httpPort, 65001, 65535); // 原端口不在发布端口段内：在段内分配
+        await a.UiAsync("rows", "more", "publish", "l:echo-stdio");
+        await WaitAsync(() => Status(a.Row("l:echo-stdio")).StartsWith("已发布：127.0.0.2，端口：650") && Str(a.Row("l:echo-stdio"), "subtitle").Contains("1 工具"), "A 发布 echo-stdio（stdio → HTTP，端口段 65001 起）", a);
+        int echoPort = PortOf(Status(a.Row("l:echo-stdio")));
+        Assert.InRange(echoPort, 65001, 65535);
+        await a.UiAsync("rows", "more", "publish", "c:node");
+        await WaitAsync(() => Status(a.Row("c:node")).StartsWith("已发布："), "A 发布 node 命令行", a);
+        a.Snapshot(ShotDir, "a-local");
 
-        // ---- 发布 ----
-        await a.UiAsync("rows", "publish", null, "l:local-http");
-        await WaitAsync(() => a.Notified($"已发布 local-http :{localPort}"), "A 发布 local-http 同端口", a);
-        await a.UiAsync("rows", "publish", null, "l:echo-stdio");
-        await WaitAsync(() => a.Notified("已发布 echo-stdio :39741"), "A 发布 echo-stdio（stdio → HTTP）", a);
-        await a.UiAsync("tab", "change", "cli");
-        await WaitAsync(() => a.Row("c:node") is not null, "A 检测到 node", a, 40);
-        await a.UiAsync("rows", "publish", null, "c:node");
-        await WaitAsync(() => a.Notified("已发布 Node.js :39742"), "A 发布 node CLI", a);
-        a.Snapshot(ShotDir, "a-cli");
-        await a.UiAsync("tab", "change", "local");
-        await WaitAsync(() => Status(a.Row("l:echo-stdio")).Contains("已发布 :39741") && Status(a.Row("l:echo-stdio")).Contains("1 工具"), "A echo-stdio 显示已发布与工具数", a);
-        a.Snapshot(ShotDir, "a-local-published");
-
-        // ---- B 看到 A 的目录 ----
+        // ---- 未共享：B 的组网列表为空；设备表里能看到 A ----
         await b.UiAsync("tab", "change", "network");
-        await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "ra") == "request", "B 看到 A 的 local-http，需要申请", b);
-        await WaitAsync(() => b.Row($"r:{aid}/node") is not null && b.Row($"rc:{aid}/git") is not null, "B 看到 A 的 node（已发布）与 git（未发布）", b);
-        b.Snapshot(ShotDir, "b-network-before");
+        await b.UiAsync("btn_devices");
+        await WaitAsync(() => DeviceRow(b, aid) is { } r && Str(r, "state") == "未共享" && Str(r, "can_share") == "True", "B 的设备表列出 A（未共享）", b);
+        Assert.Empty(Rows(b));
+        b.Snapshot(ShotDir, "b-devices");
 
-        // ---- 申请 → A 同意 ----
-        await b.UiAsync("rows", "request", null, $"r:{aid}/local-http");
-        await WaitAsync(() => a.HasSection("consent"), "A 弹出确认浮层", a);
+        // ---- 共享（配对）：B 发起 → A 同意，之后长期有效 ----
+        await b.UiAsync("devices_table", "share", null, aid);
+        await WaitAsync(() => a.HasSection("consent"), "A 弹出共享请求", a);
         a.Snapshot(ShotDir, "a-consent");
         await a.UiAsync("btn_accept");
-        await WaitAsync(() => b.Notified("devA 同意了 local-http"), "B 收到同意", b);
-        await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "ra") == "granted", "B 行变为可用", b);
+        await WaitAsync(() => b.Notified("已与 devA 共享 MCP"), "B 共享成功", b);
+        await WaitAsync(() => a.Notified("已与 devB 共享 MCP"), "A 记录共享", a);
+        await WaitAsync(() => Str(DeviceRow(b, aid), "state") == "双向共享", "B 设备表显示双向共享", b);
+        await b.UiAsync("devices", "dismiss");
+        await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "ra") == "apps" && b.Row($"r:{aid}/node") is not null, "B 看到 A 的全部服务", b);
+        b.Snapshot(ShotDir, "b-network");
 
-        // ---- 写入 B 的 Claude Code：挂载到 127.0.0.1（端口被本机服务占用，顺延） ----
+        // ---- 写入 B 的 Claude Code：挂载到 127.0.0.1，经挂载访问时自动带上配对密钥 ----
         await b.UiAsync("rows", "apps", "app:claude", $"r:{aid}/local-http");
         await WaitAsync(() => b.Notified("已写入 Claude Code：local-http-deva"), "B 写入 Claude Code", b);
         var bClaude = JsonNode.Parse(File.ReadAllText(Path.Combine(b.AppHome, ".claude.json")))!;
@@ -144,12 +150,9 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         string mountUrl = (string)bClaude["mcpServers"]!["local-http-deva"]!["url"]!;
         output.WriteLine("mount url: " + mountUrl);
         Assert.StartsWith("http://127.0.0.1:", mountUrl);
-        Assert.NotEqual(localUrl, mountUrl);
         var viaMount = await McpClient.ProbeHttpAsync(mountUrl, null, McpTransport.Http, TimeSpan.FromSeconds(15), default);
         Assert.True(viaMount.Ok, "经挂载探测失败：" + viaMount.Error);
         Assert.Equal(2, viaMount.Tools.Count);
-        await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "subtitle").Contains("已挂载"), "B 行显示已挂载", b);
-        b.Snapshot(ShotDir, "b-network-mounted");
 
         // ---- Claude Desktop 只支持 stdio：写成 --stdio-bridge，实际跑一遍 ----
         await b.UiAsync("rows", "apps", "app:claude-desktop", $"r:{aid}/local-http");
@@ -178,70 +181,65 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
             Assert.True(bridge.WaitForExit(8000), "stdio 桥没有在 stdin 关闭后退出");
         }
 
-        // ---- stdio 服务：B 申请并经直连调用 echo ----
-        await b.UiAsync("rows", "request", null, $"r:{aid}/echo-stdio");
-        await WaitAsync(() => a.HasSection("consent"), "A 弹出第二次确认", a);
-        await a.UiAsync("btn_accept");
-        await WaitAsync(() => Str(b.Row($"r:{aid}/echo-stdio"), "ra") == "granted", "B 获准 echo-stdio", b);
+        // ---- stdio 服务：挂载后直接调用（共享后不再逐个申请） ----
         await b.UiAsync("rows", "more", "mount", $"r:{aid}/echo-stdio");
-        // 同一台电脑上 39741 已被“设备 A”（127.0.0.2）占用，所以顺延；两台真实设备时是同端口
+        // 同一台电脑上该端口已被“设备 A”（127.0.0.2）占用，所以顺延；两台真实设备时是同端口
         await WaitAsync(() => b.Notified("已挂载到 http://127.0.0.1:"), "B 挂载 echo-stdio 到 127.0.0.1", b);
         string echoMount = b.Notifications.Last(n => n.StartsWith("已挂载到 ", StringComparison.Ordinal))["已挂载到 ".Length..];
-        output.WriteLine("echo mount: " + echoMount);
-        var t = new StreamableHttpClientTransport(echoMount, null);
-        await t.RequestAsync("initialize", McpClient.ClientInitializeParams(), default);
-        await t.NotifyAsync("notifications/initialized", null, default);
-        var call = await t.RequestAsync("tools/call", new JsonObject { ["name"] = "echo", ["arguments"] = new JsonObject { ["text"] = "你好 hi" } }, default);
-        Assert.Contains("echo:你好 hi", call.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
-        await t.DisposeAsync();
+        Assert.Contains("echo:你好 hi", await CallEchoAsync(echoMount));
 
-        // ---- 未授权的设备（未装插件，127.0.0.4）直连：A 拒绝 → 403 ----
-        var req = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.2:39741/mcp")
-        {
-            Content = new StringContent(JsonRpc.Request(1, "initialize", McpClient.ClientInitializeParams()).ToJsonString(), Encoding.UTF8, "application/json")
-        };
-        req.Headers.Accept.ParseAdd("application/json, text/event-stream");
-        req.Options.Set(McpClient.LocalBind, IPAddress.Parse("127.0.0.4"));
-        var pending = McpClient.Http.SendAsync(req);
-        await WaitAsync(() => a.HasSection("consent"), "A 对陌生设备弹出确认", a);
-        a.Snapshot(ShotDir, "a-consent-stranger");
-        await a.UiAsync("btn_reject");
-        var denied = await pending;
-        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
-        output.WriteLine("stranger: " + await denied.Content.ReadAsStringAsync());
+        // ---- 没有密钥：未装插件的设备（127.0.0.4）与不经挂载直连的 B 都是 403，不弹确认 ----
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync($"http://127.0.0.2:{echoPort}/mcp", "127.0.0.4"));
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync($"http://127.0.0.2:{echoPort}/mcp", "127.0.0.3"));
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync($"http://127.0.0.2:{httpPort}/mcp", "127.0.0.3"));
+        Assert.False(a.HasSection("consent"));
 
-        // ---- 远程管理：A 授权 B 管理 → B 发布 A 的 git → B 停止 ----
-        await b.UiAsync("rows", "more", "rpublish", $"rc:{aid}/git");
-        await WaitAsync(() => b.Notified("发布失败：没有管理权限"), "未授权时远程发布被拒绝", b);
-        await a.UiAsync("st_managers", "change", new[] { "id:" + bid });
-        await WaitAsync(() => b.Row($"rc:{aid}/git") is { } r && Status(r) == "可远程发布", "B 获得管理权限", b);
-        await b.UiAsync("rows", "more", "rpublish", $"rc:{aid}/git");
-        await WaitAsync(() => b.Notified("已在 devA 上发布"), "B 远程发布 git", b);
-        await WaitAsync(() => b.Row($"r:{aid}/git") is not null, "B 看到 A 的 git 已发布", b);
-        await WaitAsync(() => a.Notified("devB 发布了 Git"), "A 收到远程发布通知", a);
-        b.Snapshot(ShotDir, "b-network-managed");
-        await b.UiAsync("rows", "more", "runpublish", $"r:{aid}/git");
-        await WaitAsync(() => b.Notified("已在 devA 上停止发布 Git"), "B 远程停止发布 git", b);
+        // ---- A 暂停与 B 的共享：B 暂时不能使用 A 的服务；恢复后继续 ----
+        await a.UiAsync("btn_devices");
+        await WaitAsync(() => Str(DeviceRow(a, bid), "state") == "双向共享", "A 设备表显示双向共享", a);
+        a.Snapshot(ShotDir, "a-devices");
+        await a.UiAsync("devices_table", "pause", null, bid);
+        await WaitAsync(() => Str(DeviceRow(a, bid), "state").StartsWith("已暂停"), "A 暂停与 B 的共享", a);
+        var paused = await McpClient.ProbeHttpAsync(mountUrl, null, McpTransport.Http, TimeSpan.FromSeconds(10), default);
+        Assert.False(paused.Ok);
+        Assert.Contains("403", paused.Error);
+        await b.UiAsync("btn_refresh");
+        await b.UiAsync("btn_devices");
+        await WaitAsync(() => Str(DeviceRow(b, aid), "state") == "对方已暂停", "B 看到对方已暂停", b);
+        await b.UiAsync("devices", "dismiss");
+        await a.UiAsync("devices_table", "resume", null, bid);
+        await WaitAsync(() => Str(DeviceRow(a, bid), "state") == "双向共享", "A 恢复共享", a);
+        Assert.True((await McpClient.ProbeHttpAsync(mountUrl, null, McpTransport.Http, TimeSpan.FromSeconds(10), default)).Ok);
+        await a.UiAsync("devices", "dismiss");
 
-        // ---- 编辑：A 新增一个 HTTP MCP 写入 Codex，再删除 ----
+        // ---- 远程管理（共享即可）：B 停止发布 A 的 node，再重新发布 ----
+        await b.UiAsync("btn_refresh");
+        await b.UiAsync("rows", "more", "runpublish", $"r:{aid}/node");
+        await WaitAsync(() => b.Notified("已在 devA 上停止发布 Node.js"), "B 远程停止发布 node", b);
+        await WaitAsync(() => a.Notified("devB 停止发布了 Node.js"), "A 收到远程停止通知", a);
+        await WaitAsync(() => b.Row($"rc:{aid}/node") is not null, "B 看到 A 的 node 未发布", b);
+        await b.UiAsync("rows", "more", "rpublish", $"rc:{aid}/node");
+        await WaitAsync(() => b.Notified("已在 devA 上发布 Node.js"), "B 远程发布 node", b);
+        await WaitAsync(() => b.Row($"r:{aid}/node") is not null, "B 看到 A 的 node 已发布", b);
+
+        // ---- 添加：不选择应用，只发布；需要时再用“应用”菜单写入 ----
         await a.UiAsync("btn_add");
         await WaitAsync(() => a.HasSection("edit"), "A 打开添加浮层", a);
         a.Snapshot(ShotDir, "a-add");
         await a.UiAsync("ed_name", "change", "added-http");
         await a.UiAsync("ed_url", "change", localUrl);
-        await a.UiAsync("ed_apps", "change", new[] { "codex" });
         await Task.Delay(300);
         await a.UiAsync("ed_save");
         await WaitAsync(() => a.Notified("已保存 added-http"), "A 保存 added-http", a);
+        await WaitAsync(() => a.Row("l:added-http") is { } r && Str(r, "subtitle").Contains("未写入应用"), "A 列出 added-http（未写入应用）", a);
+        Assert.DoesNotContain("added-http", File.ReadAllText(codexPath));
+        await a.UiAsync("rows", "apps", "app:codex", "l:added-http");
+        await WaitAsync(() => File.ReadAllText(codexPath).Contains("[mcp_servers.added-http]"), "用“应用”菜单写入 Codex", a);
         string codex = File.ReadAllText(codexPath);
-        output.WriteLine(codex);
         Assert.Contains("model = \"gpt-x\" # keep", codex);
         Assert.Contains("[mcp_servers.echo-stdio]", codex);
-        Assert.Contains("[mcp_servers.added-http]", codex);
-        Assert.Contains(localUrl, codex);
-        await WaitAsync(() => a.Row("l:added-http") is { } r && Str(r, "subtitle").Contains("Codex"), "A 列出 added-http（Codex）", a);
         await a.UiAsync("rows", "more", "delete", "l:added-http");
-        await WaitAsync(() => !File.ReadAllText(codexPath).Contains("added-http"), "删除后 Codex 配置不再包含 added-http", a);
+        await WaitAsync(() => !File.ReadAllText(codexPath).Contains("added-http") && a.Row("l:added-http") is null, "删除 added-http", a);
         Assert.True(File.Exists(codexPath + ".etbak"));
 
         // ---- 外部修改配置：监视器实时刷新 ----
@@ -252,20 +250,67 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await WaitAsync(() => a.Row("l:ext-one") is not null, "A 实时读到外部新增的 ext-one", a, 10);
         Assert.Equal("dark", (string)JsonNode.Parse(File.ReadAllText(claudePath))!["theme"]!);
 
-        // ---- 访问设置浮层 ----
-        await a.UiAsync("rows", "more", "access", "l:echo-stdio");
-        await WaitAsync(() => a.HasSection("access") && a.Values.ContainsKey("ac_grants"), "A 打开访问设置", a);
-        await Task.Delay(500);
-        a.Snapshot(ShotDir, "a-access");
-        await a.UiAsync("access", "dismiss");
-        await a.UiAsync("btn_settings");
-        await WaitAsync(() => a.HasSection("settings"), "A 打开设置", a);
-        await Task.Delay(500);
-        a.Snapshot(ShotDir, "a-settings");
+        // ---- 取消共享：通知对方，B 删除挂载与写入应用的条目 ----
+        await b.UiAsync("devices_table", "unpair", null, aid);
+        await WaitAsync(() => a.Notified("devB 取消了 MCP 共享"), "A 收到取消共享", a);
+        await WaitAsync(() => !File.ReadAllText(Path.Combine(b.AppHome, ".claude.json")).Contains("local-http-deva"), "B 的 Claude Code 不再有 local-http-deva", b);
+        await WaitAsync(() => Rows(b).Count == 0, "B 组网列表清空", b);
+
+        // ---- 完全信任：只有 B 信任时自动共享被 A 静默拒绝（A 不弹窗）；A 也信任后无需配对即可使用 ----
+        await b.SetTrustedAsync(true);
+        await b.UiAsync("btn_refresh");
+        await b.UiAsync("btn_devices");
+        await WaitAsync(() => Str(DeviceRow(b, aid), "state") == "未共享 · 对方没有信任该网络", "B 自动共享被 A 静默拒绝", b);
+        Assert.False(a.HasSection("consent"));
+        await b.UiAsync("devices", "dismiss");
+        await a.SetTrustedAsync(true);
+        await b.UiAsync("btn_refresh");
+        await WaitAsync(() => Str(b.Row($"r:{aid}/echo-stdio"), "ra") == "apps", "A 信任后 B 无需配对即可看到服务", b);
+        Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync($"http://127.0.0.2:{echoPort}/mcp", "127.0.0.4"));
+        b.Snapshot(ShotDir, "b-network-trusted");
 
         output.WriteLine("A notifications: " + string.Join(" | ", a.Notifications));
         output.WriteLine("B notifications: " + string.Join(" | ", b.Notifications));
         output.WriteLine("A stderr: " + a.StdErr);
         output.WriteLine("B stderr: " + b.StdErr);
+    }
+
+    private static int PortOf(string status) =>
+        int.Parse(System.Text.RegularExpressions.Regex.Match(status, @"端口：(\d+)").Groups[1].Value);
+
+    private static JsonElement? DeviceRow(McpShareFakeHost host, string deviceId)
+    {
+        if (!host.Values.TryGetValue("devices_table", out var rows) || rows.ValueKind != JsonValueKind.Array) return null;
+        foreach (var r in rows.EnumerateArray())
+        {
+            if (r.TryGetProperty("row_id", out var id) && id.GetString() == deviceId) return r.Clone();
+        }
+        return null;
+    }
+
+    private static List<JsonElement> Rows(McpShareFakeHost host) =>
+        host.Values.TryGetValue("rows", out var rows) && rows.ValueKind == JsonValueKind.Array ? rows.EnumerateArray().Select(r => r.Clone()).ToList() : [];
+
+    private static async Task<string> CallEchoAsync(string url)
+    {
+        await using var t = new StreamableHttpClientTransport(url, null);
+        await t.RequestAsync("initialize", McpClient.ClientInitializeParams(), default);
+        await t.NotifyAsync("notifications/initialized", null, default);
+        var call = await t.RequestAsync("tools/call", new JsonObject { ["name"] = "echo", ["arguments"] = new JsonObject { ["text"] = "你好 hi" } }, default);
+        return call.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+    }
+
+    /// <summary>从指定源地址直接（不经挂载、不带密钥）发 initialize。</summary>
+    private static async Task<HttpStatusCode> DirectInitializeAsync(string url, string sourceIp)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(JsonRpc.Request(1, "initialize", McpClient.ClientInitializeParams()).ToJsonString(), Encoding.UTF8, "application/json")
+        };
+        req.Headers.Accept.ParseAdd("application/json, text/event-stream");
+        req.Options.Set(McpClient.LocalBind, IPAddress.Parse(sourceIp));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var resp = await McpClient.Http.SendAsync(req, cts.Token);
+        return resp.StatusCode;
     }
 }

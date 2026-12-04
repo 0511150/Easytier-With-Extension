@@ -9,14 +9,18 @@ namespace McpShare.Net;
 /// <summary>设备目录协议（控制端口 <see cref="Port"/>，HTTP + JSON）。</summary>
 public static class CatalogProtocol
 {
-    public const int Port = 39740;
-    public const int Version = 1;
+    /// <summary>插件自身的目录端口（保留，不分配给发布的服务）。</summary>
+    public const int Port = 65000;
+    /// <summary>2：按设备配对（1.1.0 起）；1：按服务申请（1.0.x，不兼容）。</summary>
+    public const int Version = 2;
     public const string DeviceIdHeader = "X-EtMcp-Device";
     public const string DeviceNameHeader = "X-EtMcp-Name";
+    /// <summary>配对密钥：目录请求与经挂载转发的 MCP 请求都带上，服务端核对后放行（转发给本机服务前去掉）。</summary>
+    public const string KeyHeader = "X-EtMcp-Key";
 
-    /// <summary>stdio / CLI 服务自动分配的端口范围。</summary>
-    public const int FirstServicePort = 39741;
-    public const int LastServicePort = 39799;
+    /// <summary>发布端口段的默认值（可在设置中修改）。</summary>
+    public const int DefaultFirstServicePort = 65001;
+    public const int DefaultLastServicePort = 65535;
 
     public static bool IsValidDeviceId(string? id) => id is { Length: 32 } && id.All(Uri.IsHexDigit);
 }
@@ -28,12 +32,15 @@ public sealed class CatalogTool
     public string? Description { get; set; }
 }
 
-/// <summary>对请求方的访问状态。</summary>
-public static class CatalogAccess
+/// <summary>本设备与请求方的共享状态（目录里的 <c>state</c>）。</summary>
+public static class CatalogShareState
 {
-    public const string Granted = "granted";
-    public const string Ask = "ask";
-    public const string Denied = "denied";
+    /// <summary>已配对（或本设备完全信任请求方所在网络）：可以使用全部服务。</summary>
+    public const string Shared = "shared";
+    /// <summary>已配对，但本设备暂停了与请求方的共享。</summary>
+    public const string Paused = "paused";
+    /// <summary>没有配对（或密钥不符）。</summary>
+    public const string None = "none";
 }
 
 public sealed class CatalogService
@@ -47,7 +54,6 @@ public sealed class CatalogService
     /// <summary>发布是否正常（在监听，或原服务已可直接访问）。</summary>
     public bool Running { get; set; }
     public string? Error { get; set; }
-    public string Access { get; set; } = CatalogAccess.Ask;
     public string? ServerName { get; set; }
     public int? ToolCount { get; set; }
     public List<CatalogTool>? Tools { get; set; }
@@ -71,13 +77,20 @@ public sealed class CatalogDocument
     public string Os { get; set; } = string.Empty;
     public List<CatalogService> Services { get; set; } = [];
     public List<CatalogCli> Clis { get; set; } = [];
-    /// <summary>请求方能否管理本设备（启停发布）。</summary>
+    /// <summary>与请求方的共享状态（<see cref="CatalogShareState"/>）；不是 shared 时没有服务与命令行工具。</summary>
+    public string State { get; set; } = CatalogShareState.None;
+    /// <summary>本设备完全信任请求方所在的网络（无需配对）。</summary>
+    public bool Trusted { get; set; }
+    /// <summary>请求方能否管理本设备（启停发布）：共享中即可。</summary>
     public bool CanManage { get; set; }
 }
 
-public sealed class CatalogRequestBody
+public sealed class CatalogPairBody
 {
-    public string Service { get; set; } = string.Empty;
+    /// <summary>请求方生成的配对密钥（对方同意后双方保存）。</summary>
+    public string Key { get; set; } = string.Empty;
+    /// <summary>自动发起（请求方完全信任该网络）：接收方不信任时静默拒绝，不弹确认。</summary>
+    public bool Auto { get; set; }
 }
 
 public sealed class CatalogManageBody
@@ -97,41 +110,46 @@ public sealed class CatalogReply
 /// <summary>访问其他设备的目录。</summary>
 public static class CatalogClient
 {
-    private static HttpRequestMessage NewRequest(HttpMethod method, string ip, string path, string selfId, string selfName, IPAddress? localBind, object? body = null)
+    private static HttpRequestMessage NewRequest(HttpMethod method, string ip, string path, string selfId, string selfName, IPAddress? localBind, string? key, object? body = null)
     {
         var req = new HttpRequestMessage(method, $"http://{ip}:{CatalogProtocol.Port}{path}");
         if (localBind is not null) req.Options.Set(McpClient.LocalBind, localBind);
         req.Headers.TryAddWithoutValidation(CatalogProtocol.DeviceIdHeader, selfId);
         req.Headers.TryAddWithoutValidation(CatalogProtocol.DeviceNameHeader, Uri.EscapeDataString(selfName));
+        if (!string.IsNullOrEmpty(key)) req.Headers.TryAddWithoutValidation(CatalogProtocol.KeyHeader, key);
         if (body is not null) req.Content = JsonContent.Create(body, options: McpJson.Options);
         return req;
     }
 
-    public static async Task<CatalogDocument> GetAsync(string ip, string selfId, string selfName, IPAddress? localBind, CancellationToken ct)
+    public static async Task<CatalogDocument> GetAsync(string ip, string selfId, string selfName, IPAddress? localBind, string? key, CancellationToken ct)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(8));
-        using var req = NewRequest(HttpMethod.Get, ip, "/v1/catalog", selfId, selfName, localBind);
+        using var req = NewRequest(HttpMethod.Get, ip, "/v1/catalog", selfId, selfName, localBind, key);
         using var resp = await McpClient.Http.SendAsync(req, cts.Token).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadFromJsonAsync<CatalogDocument>(McpJson.Options, cts.Token).ConfigureAwait(false)
                ?? throw new InvalidDataException("目录为空");
     }
 
-    /// <summary>申请使用对方的服务（对方用户同意或拒绝后返回，最多约 70 秒）。</summary>
-    public static Task<CatalogReply> RequestAccessAsync(string ip, string selfId, string selfName, IPAddress? localBind, string serviceId, CancellationToken ct) =>
-        PostAsync(ip, "/v1/request", selfId, selfName, localBind, new CatalogRequestBody { Service = serviceId }, TimeSpan.FromSeconds(75), ct);
+    /// <summary>请求与对方配对（对方用户同意或拒绝后返回，最多约 70 秒；对方完全信任本网络时立即同意）。</summary>
+    public static Task<CatalogReply> PairAsync(string ip, string selfId, string selfName, IPAddress? localBind, string key, bool auto, CancellationToken ct) =>
+        PostAsync(ip, "/v1/pair", selfId, selfName, localBind, key, new CatalogPairBody { Key = key, Auto = auto }, TimeSpan.FromSeconds(75), ct);
 
-    public static Task<CatalogReply> ManageAsync(string ip, string selfId, string selfName, IPAddress? localBind, string op, string target, CancellationToken ct) =>
-        PostAsync(ip, "/v1/manage", selfId, selfName, localBind, new CatalogManageBody { Op = op, Target = target }, TimeSpan.FromSeconds(20), ct);
+    /// <summary>通知对方取消配对。</summary>
+    public static Task<CatalogReply> UnpairAsync(string ip, string selfId, string selfName, IPAddress? localBind, string key, CancellationToken ct) =>
+        PostAsync(ip, "/v1/unpair", selfId, selfName, localBind, key, new { }, TimeSpan.FromSeconds(8), ct);
 
-    private static async Task<CatalogReply> PostAsync(string ip, string path, string selfId, string selfName, IPAddress? localBind, object body, TimeSpan timeout, CancellationToken ct)
+    public static Task<CatalogReply> ManageAsync(string ip, string selfId, string selfName, IPAddress? localBind, string? key, string op, string target, CancellationToken ct) =>
+        PostAsync(ip, "/v1/manage", selfId, selfName, localBind, key, new CatalogManageBody { Op = op, Target = target }, TimeSpan.FromSeconds(20), ct);
+
+    private static async Task<CatalogReply> PostAsync(string ip, string path, string selfId, string selfName, IPAddress? localBind, string? key, object body, TimeSpan timeout, CancellationToken ct)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
         try
         {
-            using var req = NewRequest(HttpMethod.Post, ip, path, selfId, selfName, localBind, body);
+            using var req = NewRequest(HttpMethod.Post, ip, path, selfId, selfName, localBind, key, body);
             using var resp = await McpClient.Http.SendAsync(req, cts.Token).ConfigureAwait(false);
             var reply = await resp.Content.ReadFromJsonAsync<CatalogReply>(McpJson.Options, cts.Token).ConfigureAwait(false);
             return reply ?? new CatalogReply { Ok = false, Message = $"HTTP {(int)resp.StatusCode}" };

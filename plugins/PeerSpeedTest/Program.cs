@@ -85,8 +85,11 @@ internal static class Program
         _networks = await _host.GetNetworksAsync();
 
         // 自己正在测速或已有待确认请求时直接拒绝，避免两路测速互相干扰
-        _server = new SpeedTestServer((request, ct) => Consent.AskAsync(
-            request, TimeSpan.FromMilliseconds(SpeedProtocol.ConsentTimeoutMs), ct, canAsk: () => !Machine.IsActive));
+        // 来自本机信任网络（高级设置“完全信任该网络”）的请求直接同意，不弹确认
+        _server = new SpeedTestServer((request, ct) =>
+            TrustedPairing.Decide(_networks, request.RemoteIp, auto: false) == PairRequestDecision.AutoAccept
+                ? Task.FromResult(!Machine.IsActive)
+                : Consent.AskAsync(request, TimeSpan.FromMilliseconds(SpeedProtocol.ConsentTimeoutMs), ct, canAsk: () => !Machine.IsActive));
         _server.ActivityChanged += RequestRender;
         ApplyServerBindings();
 

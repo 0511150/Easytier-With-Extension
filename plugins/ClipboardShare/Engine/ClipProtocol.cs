@@ -215,6 +215,8 @@ public sealed class ClipMessage
     [JsonPropertyName("proof")] public string? Proof { get; set; }
     [JsonPropertyName("pair_key")] public string? PairKey { get; set; }
     [JsonPropertyName("unpair")] public bool? Unpair { get; set; }
+    /// <summary>配对请求由“完全信任该网络”自动发起；接收方不信任来源网络时静默拒绝，不弹窗。旧版本忽略此字段。</summary>
+    [JsonPropertyName("auto")] public bool? Auto { get; set; }
     [JsonPropertyName("error")] public string? Error { get; set; }
     [JsonPropertyName("inventory")] public List<InventoryItem>? Inventory { get; set; }
     [JsonPropertyName("merge")] public bool? Merge { get; set; }

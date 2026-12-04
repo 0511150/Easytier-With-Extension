@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using EasyTierExt.PluginKit;
 
 namespace MouseShare.Engine;
 
@@ -46,6 +47,9 @@ public sealed class PeerHub : IAsyncDisposable
 
     /// <summary>收到配对请求时询问本机用户，返回 true 表示同意。</summary>
     public Func<PairRequestInfo, CancellationToken, Task<bool>>? ConsentAsync { get; set; }
+
+    /// <summary>按请求来源地址与是否自动发起判定配对请求的处理方式（“完全信任该网络”）；未设置时一律询问用户。</summary>
+    public Func<IPAddress, bool, PairRequestDecision>? PairDecider { get; set; }
 
     /// <summary>本机同意配对后保存对方（id、名称、密钥）。</summary>
     public Action<string, string, byte[]>? Paired { get; set; }
@@ -245,6 +249,10 @@ public sealed class PeerHub : IAsyncDisposable
         {
             ok = true; // 已配对过（对方重新请求），无需再次确认
         }
+        else if (PairDecider?.Invoke(ip, req.Auto) is { } decision && decision != PairRequestDecision.Ask)
+        {
+            ok = decision == PairRequestDecision.AutoAccept; // 信任网络直接同意；自动请求来自不信任的网络则静默拒绝
+        }
         else if (ConsentAsync is null || Interlocked.CompareExchange(ref _pairPending, 1, 0) != 0)
         {
             ok = false; // 同一时间只处理一个配对请求
@@ -342,7 +350,7 @@ public sealed class PeerHub : IAsyncDisposable
     }
 
     /// <summary>向对方发起配对：对方用户同意后双方保存同一个密钥。</summary>
-    public async Task<(PairOutcome Outcome, string Name)> RequestPairAsync(string peerId, IPEndPoint endpoint, byte[] key, CancellationToken ct)
+    public async Task<(PairOutcome Outcome, string Name)> RequestPairAsync(string peerId, IPEndPoint endpoint, byte[] key, CancellationToken ct, bool auto = false)
     {
         using var client = new TcpClient(endpoint.AddressFamily) { NoDelay = true };
         try
@@ -357,7 +365,8 @@ public sealed class PeerHub : IAsyncDisposable
             {
                 Id = _localId,
                 Name = _localName(),
-                Key = Convert.ToBase64String(key)
+                Key = Convert.ToBase64String(key),
+                Auto = auto
             }), timeout.Token);
 
             var (type, payload) = await Protocol.ReadFrameAsync(stream, timeout.Token);

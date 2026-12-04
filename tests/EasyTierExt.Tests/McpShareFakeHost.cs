@@ -102,10 +102,19 @@ public sealed class McpShareFakeHost : IAsyncDisposable
         return Task.FromResult(result);
     }
 
+    /// <summary>本机“完全信任该网络”。</summary>
+    public bool Trusted { get; set; }
+
     public List<HostNetworkStatus> Networks() =>
     [
-        new() { NetworkId = NetworkId, NetworkName = "e2e", Running = true, Ipv4 = Ip + "/24", Hostname = Name, PeerCount = 1 }
+        new() { NetworkId = NetworkId, NetworkName = "e2e", Running = true, Ipv4 = Ip + "/24", Hostname = Name, PeerCount = 1, Trusted = Trusted }
     ];
+
+    public async Task SetTrustedAsync(bool trusted)
+    {
+        Trusted = trusted;
+        await _conn!.SendNotificationAsync(IpcMethods.EventNetworksChanged, new EventNetworksChangedParams { Networks = Networks() });
+    }
 
     private List<HostPeerInfo> Peers()
     {
@@ -131,7 +140,7 @@ public sealed class McpShareFakeHost : IAsyncDisposable
     public List<ServicePeerInfo> ServicePeers()
     {
         if (Other is not { Meta: { } meta } o) return [];
-        return [new ServicePeerInfo { NetworkId = NetworkId, NetworkName = "e2e", Ipv4 = o.Ip, Hostname = o.Name, RouteType = "p2p", LatencyMs = "1", Port = 39740, Proto = "tcp", Meta = meta }];
+        return [new ServicePeerInfo { NetworkId = NetworkId, NetworkName = "e2e", Ipv4 = o.Ip, Hostname = o.Name, RouteType = "p2p", LatencyMs = "1", Port = McpShare.Net.CatalogProtocol.Port, Proto = "tcp", Meta = meta }];
     }
 
     public async Task PushDiscoveryAsync()

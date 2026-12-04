@@ -109,23 +109,16 @@ public sealed partial class DeclarativePluginRenderer
         root.Children.Add(placeholder);
         root.Children.Add(listPanel);
         var cache = new Dictionary<string, (string Signature, Control Element)>(StringComparer.Ordinal);
+        bool inline = string.Equals(item.Style, UiItemStyles.Inline, StringComparison.OrdinalIgnoreCase);
 
         Control BuildRow(JsonElement row, string id)
         {
             JsonElement? Get(string key) => row.TryGetProperty(key, out var v) ? v : null;
 
-            var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            if (GetJsonString(row, "dot") is { Length: > 0 } dot)
-            {
-                titleLine.Children.Add(new Ellipse
-                {
-                    Width = 8,
-                    Height = 8,
-                    Fill = Brush(MetricTone(dot)),
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-            }
-            titleLine.Children.Add(new TextBlock
+            var dotEl = GetJsonString(row, "dot") is { Length: > 0 } dot
+                ? new Ellipse { Width = 8, Height = 8, Fill = Brush(MetricTone(dot)), VerticalAlignment = VerticalAlignment.Center }
+                : null;
+            var titleText = new TextBlock
             {
                 Text = GetJsonString(row, "title") ?? string.Empty,
                 FontSize = 14,
@@ -133,19 +126,55 @@ public sealed partial class DeclarativePluginRenderer
                 Foreground = Brush(TextTitle),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
-            });
-            var content = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
-            content.Children.Add(titleLine);
-            if (GetJsonString(row, "subtitle") is { Length: > 0 } subtitle)
+            };
+            Control content;
+            if (inline)
             {
-                content.Children.Add(new TextBlock
+                // 单行：圆点、标题、说明在同一行，说明占剩余宽度并截断（完整文字在悬停提示里）
+                var line = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*"), VerticalAlignment = VerticalAlignment.Center };
+                if (dotEl is not null)
                 {
-                    Text = subtitle,
-                    FontSize = 12.5,
-                    Foreground = Brush(TextSecondary),
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    Margin = new Thickness(titleLine.Children.Count > 1 ? 16 : 0, 0, 0, 0)
-                });
+                    dotEl.Margin = new Thickness(0, 0, 8, 0);
+                    line.Children.Add(dotEl);
+                }
+                Grid.SetColumn(titleText, 1);
+                line.Children.Add(titleText);
+                if (GetJsonString(row, "subtitle") is { Length: > 0 } sub)
+                {
+                    var subText = new TextBlock
+                    {
+                        Text = sub,
+                        FontSize = 12.5,
+                        Foreground = Brush(TextSecondary),
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(10, 0, 0, 0)
+                    };
+                    ToolTip.SetTip(subText, sub);
+                    Grid.SetColumn(subText, 2);
+                    line.Children.Add(subText);
+                }
+                content = line;
+            }
+            else
+            {
+                var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                if (dotEl is not null) titleLine.Children.Add(dotEl);
+                titleLine.Children.Add(titleText);
+                var stack = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+                stack.Children.Add(titleLine);
+                if (GetJsonString(row, "subtitle") is { Length: > 0 } subtitle)
+                {
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = subtitle,
+                        FontSize = 12.5,
+                        Foreground = Brush(TextSecondary),
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        Margin = new Thickness(titleLine.Children.Count > 1 ? 16 : 0, 0, 0, 0)
+                    });
+                }
+                content = stack;
             }
 
             var right = new FlowPanel { ColumnSpacing = 10, RowSpacing = 6, AlignRight = true };
@@ -190,9 +219,9 @@ public sealed partial class DeclarativePluginRenderer
                 BorderBrush = Brush(PaneBorder),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(14, 10, 12, 10),
+                Padding = inline ? new Thickness(14, 6, 12, 6) : new Thickness(14, 10, 12, 10),
                 Tag = id,
-                Child = new LabeledRow(content, right) { LabelMinWidth = 140, MinRowHeight = 36, Spacing = 12, StackSpacing = 8 }
+                Child = new LabeledRow(content, right) { LabelMinWidth = 140, MinRowHeight = inline ? 30 : 36, Spacing = 12, StackSpacing = 8 }
             };
         }
 

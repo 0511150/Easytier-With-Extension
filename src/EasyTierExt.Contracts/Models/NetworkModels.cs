@@ -37,6 +37,13 @@ public sealed class HostNetworkStatus
 
     [JsonPropertyName("peer_count")]
     public int PeerCount { get; set; }
+
+    /// <summary>
+    /// 用户在该网络的高级设置中勾选了“完全信任该网络”（主程序 2.2.3 起）：该网络内的设备使用插件时无需配对、无需本机同意。
+    /// 旧主程序不发送此字段，按 false 处理。
+    /// </summary>
+    [JsonPropertyName("trusted")]
+    public bool Trusted { get; set; }
 }
 
 public sealed class HostPeerInfo
