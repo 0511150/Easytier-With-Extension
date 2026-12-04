@@ -43,4 +43,41 @@ public class DiscoveryServiceTests
         Assert.Equal("n1", discovered[0].NetworkId);
         Assert.True(discovered[0].Meta.GetProperty("sharing").GetBoolean());
     }
+
+    /// <summary>
+    /// 各设备的网络 ID 是本地随机生成的（两台设备不同）：发现结果要按本机网络 ID 对应本机节点表，
+    /// 链路类型、延迟与网络名称取自本机节点表（以前按对方的网络 ID 查不到，P2P 也显示成 relay）。
+    /// </summary>
+    [Fact]
+    public async Task DifferentLocalNetworkIds_UseLocalPeerRouteAndNetworkName()
+    {
+        int portA = 41523;
+        int portB = 41524;
+
+        var netsA = new List<HostNetworkStatus> { new() { NetworkId = "aaaa1111", NetworkName = "Minecraft", Running = true, Ipv4 = "127.0.0.1", Hostname = "NodeA" } };
+        var peersA = new List<HostPeerInfo> { new() { NetworkId = "aaaa1111", NetworkName = "Minecraft", Ipv4 = "127.0.0.1", Hostname = "NodeB", RouteType = "p2p", LatencyMs = "302.03" } };
+        var netsB = new List<HostNetworkStatus> { new() { NetworkId = "bbbb2222", NetworkName = "Minecraft", Running = true, Ipv4 = "127.0.0.1", Hostname = "NodeB" } };
+        var peersB = new List<HostPeerInfo> { new() { NetworkId = "bbbb2222", NetworkName = "Minecraft", Ipv4 = "127.0.0.1", Hostname = "NodeA", RouteType = "p2p", LatencyMs = "302.03" } };
+
+        await using var discA = new DiscoveryService(() => netsA, _ => peersA, listenPort: portA, targetPortOverride: portB);
+        await using var discB = new DiscoveryService(() => netsB, _ => peersB, listenPort: portB, targetPortOverride: portA);
+        var tcs = new TaskCompletionSource<List<ServicePeerInfo>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        discA.DiscoveryUpdated += (pid, list) =>
+        {
+            if (pid == "peer-speedtest" && list.Count > 0) tcs.TrySetResult(list);
+        };
+        discA.Start();
+        discB.Start();
+        discA.RegisterService("peer-speedtest", 39610, "tcp", JsonSerializer.SerializeToElement(new { v = 1 }), null);
+        discB.RegisterService("peer-speedtest", 39610, "tcp", JsonSerializer.SerializeToElement(new { v = 1 }), null);
+
+        await discB.BroadcastOnceAsync();
+        var peer = Assert.Single(await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("aaaa1111", peer.NetworkId);
+        Assert.Equal("Minecraft", peer.NetworkName);
+        Assert.Equal("p2p", peer.RouteType);
+        Assert.Equal("302.03", peer.LatencyMs);
+        // 插件按本机网络 ID 过滤时也能取到
+        Assert.Single(discA.GetServicePeers("peer-speedtest", "aaaa1111"));
+    }
 }

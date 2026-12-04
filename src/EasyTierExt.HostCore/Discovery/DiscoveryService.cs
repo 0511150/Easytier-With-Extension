@@ -263,9 +263,11 @@ public sealed class DiscoveryService : IAsyncDisposable
                 var affectedPlugins = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var svc in packet.Services)
                 {
-                    var key = $"{packet.NetworkId}|{senderIp}|{svc.PluginId}";
+                    // 按收到报文的本机网络记录：各设备的网络 ID 是本地随机生成的，对方报文里的 network_id 与本机不同，
+                    // 用它去查本机的节点表会查不到（链路显示成 relay、延迟为空、所属网络显示成对方的 ID）
+                    var key = $"{listener.NetworkId}|{senderIp}|{svc.PluginId}";
                     _remoteEntries[key] = new RemotePluginEntry(
-                        packet.NetworkId,
+                        listener.NetworkId,
                         senderIp,
                         packet.Hostname,
                         svc.PluginId,
