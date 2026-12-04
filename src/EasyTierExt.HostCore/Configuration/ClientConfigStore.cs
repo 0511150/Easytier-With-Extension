@@ -75,6 +75,14 @@ public sealed class ClientConfig
     [JsonPropertyName("persistent_privilege")]
     public bool PersistentPrivilege { get; set; } = true;
 
+    /// <summary>在“客户端设置”里手动安装的 EasyTier 核心版本（如 v2.6.4）；null 表示随主程序的版本。主程序在线更新后启动时按它恢复。</summary>
+    [JsonPropertyName("core_version")]
+    public string? CoreVersion { get; set; }
+
+    /// <summary>核心版本列表包含 Beta（预发布）版本；默认只列稳定版。</summary>
+    [JsonPropertyName("core_include_beta")]
+    public bool CoreIncludeBeta { get; set; }
+
     [JsonPropertyName("networks")]
     public List<NetworkProfile> Networks { get; set; } = [];
 

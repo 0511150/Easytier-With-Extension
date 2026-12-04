@@ -81,7 +81,7 @@ public class NetworkAdvancedUiTests
         {
             // 三个标签横排在卡片顶部（访问控制、端口转发在高级设置里）；老的 TOML 文本框不在页面上了，改为“文件编辑”按钮
             var tabs = main.GetVisualDescendants().OfType<Border>().Where(b => b.Tag is string s && s.StartsWith("tab:", StringComparison.Ordinal)).ToList();
-            Assert.Equal(["tab:普通设置", "tab:高级设置", "tab:运行日志"], tabs.Select(b => (string)b.Tag!));
+            Assert.Equal(["tab:普通设置", "tab:高级设置", "tab:客户端设置", "tab:运行日志"], tabs.Select(b => (string)b.Tag!));
             Assert.Contains(main.GetVisualDescendants().OfType<CheckBox>(), c => c.Content as string == "软件启动后自动开启该网络");
             Assert.Single(tabs.Select(b => b.Bounds.Y).Distinct());
             Assert.DoesNotContain(main.GetVisualDescendants().OfType<TextBox>(), t => t.AcceptsReturn && t.Text?.Contains("[network_identity]") == true);

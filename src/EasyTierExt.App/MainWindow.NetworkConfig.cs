@@ -28,7 +28,7 @@ public sealed partial class MainWindow
     {
         var profile = GetSelectedProfile();
         NetworkConfigToml.EnsureGenerated(profile);
-        // 普通设置页的内容（网络表单 + 客户端全局设置）
+        // 普通设置页的内容（网络表单）
         var cardStack = new StackPanel { Spacing = 12 };
 
         var displayBox = new TextBox { Text = profile.DisplayName, MinWidth = 320 };
@@ -285,9 +285,14 @@ public sealed partial class MainWindow
         Grid.SetColumn(fileEditBtn, 1);
         saveRow.Children.Add(fileEditBtn);
         cardStack.Children.Add(tomlError);
-        _globalSettingsHost = new Border { Margin = new Thickness(0, 8, 0, 0) };
-        cardStack.Children.Add(_globalSettingsHost);
+        // 客户端设置页：开机自启动、免重复授权与 EasyTier 核心管理（与网络无关，切换即生效，不需要保存）
+        _globalSettingsHost = new Border();
         RefreshGlobalSettingsCard();
+        var clientStack = new StackPanel { Spacing = 12 };
+        clientStack.Children.Add(_globalSettingsHost);
+        clientStack.Children.Add(Divider());
+        clientStack.Children.Add(BuildCoreManagementSection());
+        var clientPanel = new ScrollViewer { Content = new Border { Padding = new Thickness(18, 14, 18, 16), Child = clientStack } };
 
         // 运行日志页：日志框占满剩余高度
         var clearLogBtn = new Button { Content = "清空日志", HorizontalAlignment = HorizontalAlignment.Right };
@@ -316,6 +321,7 @@ public sealed partial class MainWindow
         {
             (NetworkTabGeneral, cardStack, true),
             (NetworkTabAdvanced, BuildAdvancedTab(GetToml, t => currentToml = t), true),
+            (NetworkTabClient, clientPanel, false),
             (NetworkTabLogs, logPanel, false)
         };
 
@@ -330,6 +336,7 @@ public sealed partial class MainWindow
 
     internal const string NetworkTabGeneral = "普通设置";
     internal const string NetworkTabAdvanced = "高级设置";
+    internal const string NetworkTabClient = "客户端设置";
     internal const string NetworkTabLogs = "运行日志";
 
     /// <summary>网络配置页当前的标签（重新渲染页面时保持）。</summary>
@@ -376,7 +383,7 @@ public sealed partial class MainWindow
                 headers[i].Indicator.Background = active ? RgbBrush(124, 92, 255) : Brushes.Transparent;
             }
             if (content.Parent is Decorator d) d.Child = null;
-            // 运行日志自己占满高度；其他标签的内容在卡片内滚动
+            // 运行日志与客户端设置自己处理高度与滚动；其他标签的内容在卡片内滚动
             contentHost.Child = saves
                 ? new ScrollViewer { Content = new Border { Padding = new Thickness(18, 14, 18, 16), Child = content } }
                 : content;
@@ -428,10 +435,9 @@ public sealed partial class MainWindow
     {
         if (_globalSettingsHost is null) return;
 
-        // 普通设置页下方的一节（与网络无关，切换即生效，不需要保存）
+        // 客户端设置页的第一节（与网络无关，切换即生效，不需要保存）
         var globalStack = new StackPanel { Spacing = 12 };
-        globalStack.Children.Add(Divider());
-        globalStack.Children.Add(SubTitle("客户端全局设置"));
+        globalStack.Children.Add(SubTitle("启动与授权"));
         var startupSwitch = new ToggleSwitch
         {
             IsChecked = _config.RunOnStartup,

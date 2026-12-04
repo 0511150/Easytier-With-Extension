@@ -139,7 +139,7 @@ public class ScreenShareCaptureAndResolutionTests
         var legacy = System.Text.Json.JsonSerializer.Deserialize<ShareSettings>("""{"capture_source":"fullscreen","fps":60,"bitrate_mbps":6}""");
         Assert.NotNull(legacy);
         Assert.Equal(("fullscreen", 60), (legacy!.CaptureSource, legacy.Fps));
-        Assert.DoesNotContain("bitrate", System.Text.Json.JsonSerializer.Serialize(legacy));
+        Assert.DoesNotContain("\"bitrate_mbps\"", System.Text.Json.JsonSerializer.Serialize(legacy));
         Assert.Null(typeof(ShareSettings).GetProperty("BitrateMbps"));
 
         var target = new ShareSettings { CaptureSource = "fullscreen", TargetMonitorId = 7, TargetMonitorDevice = "HDMI-1" }.ToCaptureTarget();

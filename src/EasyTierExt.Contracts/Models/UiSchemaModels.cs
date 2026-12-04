@@ -353,6 +353,8 @@ public static class UiIconNames
     public const string FilePlus = "file_plus";
     public const string Settings = "settings";
     public const string Trash = "trash";
+    /// <summary>复制（主程序 2.2.8 起）。</summary>
+    public const string Copy = "copy";
     public const string Edit = "edit";
     public const string Monitor = "monitor";
     /// <summary>无线信号（如“共享已开启”，配合 <c>severity: success</c> 显示为绿色）。</summary>
@@ -631,7 +633,7 @@ public sealed class UiRowAction
     [JsonPropertyName("when_equals")]
     public JsonElement? WhenEquals { get; set; }
 
-    /// <summary><c>path</c> 的操作样式（<see cref="UiItemStyles"/>）：<c>link</c> 为紧跟路径的下划线链接，其余靠右显示为文字按钮。表格 / 卡片列表忽略。</summary>
+    /// <summary><c>path</c> 的操作样式（<see cref="UiItemStyles"/>）：<c>link</c> 为紧跟路径的下划线链接，其余靠右显示为文字按钮。<c>icon</c> 且 <see cref="Icon"/> 为已知图标时只显示图标（<c>item_list</c>，<c>card_list</c> 主程序 2.2.8 起）。</summary>
     [JsonPropertyName("style")]
     public string? Style { get; set; }
 

@@ -182,6 +182,14 @@ public sealed class ShareSettings
     }
     private int _playoutBufferSeconds = global::ScreenShare.Streaming.PlayoutBufferSeconds.Default;
 
+    /// <summary>观看端选择的码率（Mbps）：连上后请共享端改为该码率；0 表示沿用共享端当前码率。</summary>
+    [JsonPropertyName("viewer_bitrate_mbps")]
+    public int ViewerBitrateMbps { get; set; }
+
+    /// <summary>观看端关闭了声音：下次观看沿用。</summary>
+    [JsonPropertyName("viewer_muted")]
+    public bool ViewerMuted { get; set; }
+
     /// <summary>直播缓存是否已按 2.0.18 的默认值（1 秒）迁移过；旧设置文件没有这一项（读出为 false）。</summary>
     [JsonPropertyName("playout_buffer_v2")]
     public bool PlayoutBufferMigrated { get; set; }

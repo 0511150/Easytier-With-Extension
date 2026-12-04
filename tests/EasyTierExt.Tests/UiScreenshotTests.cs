@@ -54,10 +54,30 @@ public class UiScreenshotTests
                 new UiSection
                 {
                     Id = "history", Title = "剪贴板历史", Fill = true,
-                    Items = [new UiItem { Key = "t", Type = "text", Value = JsonSerializer.SerializeToElement("（历史列表）") }]
+                    Items =
+                    [
+                        new UiItem
+                        {
+                            Key = "history", Type = "card_list",
+                            RowActions =
+                            [
+                                new UiRowAction { Id = "copy", Label = "复制", Icon = UiIconNames.Copy, Style = UiItemStyles.Icon },
+                                new UiRowAction { Id = "delete", Label = "删除", Icon = UiIconNames.Trash, Style = UiItemStyles.Icon }
+                            ],
+                            Value = JsonSerializer.SerializeToElement(new
+                            {
+                                legend = Array.Empty<object>(),
+                                cards = new object[]
+                                {
+                                    new { id = "c1", accent = "#10B981", title = "文本 · 12 字", subtitle = "本机 · 14:03:22", text = "复制的一段文字内容" },
+                                    new { id = "c2", accent = "#6B7280", title = "文本 · 30 字", subtitle = "来自 laptop · 13:58:10", text = "另一段文字" }
+                                }
+                            })
+                        }
+                    ]
                 }
             ]
-        }, 1300, 360);
+        }, 1300, 520);
     }
 
     [AvaloniaFact]
@@ -159,6 +179,23 @@ public class UiScreenshotTests
         for (int i = 0; i < 6; i++) { Dispatcher.UIThread.RunJobs(); window.UpdateLayout(); }
         window.CaptureRenderedFrame()?.Save(Path.Combine(dir, "plugin-window-min.png"));
         window.Close();
+    }
+
+    [AvaloniaFact]
+    public void MainWindow_Overview()
+    {
+        if (AvaloniaTestApp.ShotDirectory is not { } dir) return;
+        Directory.CreateDirectory(dir);
+        var data = Path.Combine(Path.GetTempPath(), $"et_shot_{Guid.NewGuid():N}");
+        var main = new EasyTierExt.App.MainWindow(new EasyTierExt.App.MainWindowOptions { DataRootDirectory = data, StartBackgroundServices = false })
+        {
+            Width = 1140, Height = 740
+        };
+        main.Show();
+        main.NavigateTo("core:overview");
+        for (int i = 0; i < 6; i++) { Dispatcher.UIThread.RunJobs(); main.UpdateLayout(); }
+        main.CaptureRenderedFrame()?.Save(Path.Combine(dir, "main-overview.png"));
+        main.Close();
     }
 
     [AvaloniaFact]

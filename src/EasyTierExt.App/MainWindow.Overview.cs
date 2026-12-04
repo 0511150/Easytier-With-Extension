@@ -173,7 +173,17 @@ public sealed partial class MainWindow
         refreshBtn.Click += (_, _) => RefreshOverviewInPlace();
         filterBar.Children.Add(filterCombo);
         filterBar.Children.Add(refreshBtn);
-        peerStack.Children.Add(filterBar);
+        // 标题与筛选栏同一行：标题在左，网络下拉与刷新靠右
+        var title = peerStack.Children[0];
+        peerStack.Children.RemoveAt(0);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        title.Margin = new Thickness(0);
+        filterBar.HorizontalAlignment = HorizontalAlignment.Right;
+        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12 };
+        headerRow.Children.Add(title);
+        Grid.SetColumn(filterBar, 2);
+        headerRow.Children.Add(filterBar);
+        peerStack.Children.Insert(0, headerRow);
 
         peerStack.Children.Add(CreatePeerRow("所属网络", "主机名", "虚拟 IP", "传输模式", "延迟 (RTT)", "丢包率", "NAT 类型", isHeader: true));
         _overviewPeerRowsPanel = new StackPanel();

@@ -51,7 +51,8 @@
 
 ### 2. 网络配置
 - **普通设置**：依次为配置名称、Peer 地址（左侧选协议 TCP / UDP / QUIC / WS / WSS / FakeTCP，右侧只写主机，多个用逗号分隔，留空即独立建网；不写端口用默认端口：TCP / UDP 11010、WS 11011、WSS / QUIC 11012、FakeTCP 11013，WSS 同时连接 443）、网络名称、网络密钥、节点名、地址（`DHCP 自动获取` / `静态 IPv4`）、协议（`Default` / `KCP` / `QUIC`，新建网络默认 QUIC）、联机兼容（默认开启：为子网代理和 KCP 代理开启用户网络栈，并绑定物理网卡）。
-- **客户端全局设置**：
+- **客户端设置**（2.2.8 起为单独的标签，在“高级设置”与“运行日志”之间；切换即生效，不需要保存）：
+  - **EasyTier 核心**：显示当前核心版本，从 EasyTier 官方 Release 安装其他版本，默认列出并选中最新稳定版，可开启“包含 Beta 版本”。新版本在重新连接网络后生效；手动安装的版本另存在数据目录 `core-versions/`，主程序在线更新换回随包核心后，下次启动自动恢复。macOS 上核心随主程序更新。
   - 提供**开机自启动**开关，与系统托盘右键菜单双向同步（`--autostart` 静默启动并驻留托盘，后台自动连接已勾选“软件启动后自动开启该网络”的网络）。Windows 通过任务计划程序（`EasyTierWithExtension_AutoStart`，`HighestAvailable` 权限）免 UAC 启动；Linux 写入 XDG autostart（`~/.config/autostart/easytier-with-extension.desktop`）；macOS 使用用户级 LaunchAgent。
   - 内置 **GitHub 在线更新**（`0511150/Easytier_Extension_v2`）：启动时后台检查最新 GitHub Release，按当前平台选择更新包（Windows / macOS 为 `.zip`，Linux 为 `.tar.gz`），支持一键下载更新（自动复用 GitHub 下载加速前缀并校验 `SHA256`）、覆盖替换并重启客户端（运行中的网络不断线）。入口在左上角 “with Extension · vX.Y.Z”（2.0.8 起）：有新版本时右侧出现 “Update”，点它下载并重启，进度显示在该处。
 - **高级设置**（含访问控制、端口转发）：参照 [配置生成器](https://easytier.cn/assistant/) 的表单，勾选功能开关、填写子网代理、监听地址、出口节点、MTU 等，并编辑端口转发与访问控制规则链；改完点“保存配置”。其中“完全信任该网络”（按网络保存，勾选后立即生效，主程序 2.2.3 起）会让该网络内的设备使用剪贴板共享、共享鼠标、对端测速时无需配对、无需申请同意，只在确定网络内都是自己的设备时使用。

@@ -1921,8 +1921,21 @@ public sealed partial class DeclarativePluginRenderer
                     Content = new TextBlock { Text = act.Label, TextTrimming = TextTrimming.CharacterEllipsis },
                     Padding = new Thickness(10, 4, 10, 4),
                     FontSize = 12,
-                    MinWidth = 0
+                    MinWidth = 0,
+                    Tag = act.Id
                 };
+                if (string.Equals(act.Style, UiItemStyles.Icon, StringComparison.OrdinalIgnoreCase) && UiIcons.IsKnown(act.Icon))
+                {
+                    // 只显示图标（2.2.8 起）：文字作悬停提示
+                    btn.Content = UiIcons.CreateFollowingForeground(act.Icon, 15, btn);
+                    btn.Width = 30;
+                    btn.Height = 28;
+                    btn.Padding = new Thickness(0);
+                    btn.HorizontalContentAlignment = HorizontalAlignment.Center;
+                    btn.VerticalContentAlignment = VerticalAlignment.Center;
+                    ToolTip.SetTip(btn, act.Label);
+                    Avalonia.Automation.AutomationProperties.SetName(btn, act.Label);
+                }
                 btn.Click += async (_, _) => await _onUiAction(pluginId, menuId, new EventUiActionParams
                 {
                     MenuId = menuId,
