@@ -279,6 +279,12 @@ internal sealed class ResponsiveSplit : Panel
     /// <summary>两列时按可用高度测量两栏（填充分组里占满高度，栏内自行滚动）；高度不限时同普通布局。</summary>
     public bool FillHeight { get; set; }
 
+    /// <summary>
+    /// 与 <see cref="FillHeight"/> 同用（分栏浮层）：内容放得下时按内容高度，不占满可用高度；放不下时同 <see cref="FillHeight"/>。
+    /// 上下堆叠时右栏按内容高度，左栏取剩余高度（栏内滚动）。
+    /// </summary>
+    public bool ShrinkToContent { get; set; }
+
     private bool _twoColumns;
     private double _leftWidth;
 
@@ -303,14 +309,28 @@ internal sealed class ResponsiveSplit : Panel
             double rightWidth = w - Spacing - _leftWidth;
             bool fixedHeight = FillHeight && !double.IsInfinity(availableSize.Height);
             double h = fixedHeight ? availableSize.Height : double.PositiveInfinity;
+            if (fixedHeight && ShrinkToContent)
+            {
+                left.Measure(new Size(_leftWidth, double.PositiveInfinity));
+                right.Measure(new Size(rightWidth, double.PositiveInfinity));
+                double natural = Math.Max(left.DesiredSize.Height, right.DesiredSize.Height);
+                if (natural <= h) return new Size(w, natural);
+            }
             left.Measure(new Size(_leftWidth, h));
             right.Measure(new Size(rightWidth, h));
             return new Size(w, fixedHeight ? h : Math.Max(left.DesiredSize.Height, right.DesiredSize.Height));
         }
 
-        left.Measure(new Size(w, double.PositiveInfinity));
         right.Measure(new Size(w, double.PositiveInfinity));
-        return new Size(w, left.DesiredSize.Height + Spacing + right.DesiredSize.Height);
+        left.Measure(new Size(w, double.PositiveInfinity));
+        double total = left.DesiredSize.Height + Spacing + right.DesiredSize.Height;
+        if (FillHeight && ShrinkToContent && !double.IsInfinity(availableSize.Height) && total > availableSize.Height)
+        {
+            // 上下堆叠放不下：右栏按内容高度，左栏取剩余高度（栏内滚动）
+            left.Measure(new Size(w, Math.Max(120, availableSize.Height - Spacing - right.DesiredSize.Height)));
+            return new Size(w, Math.Min(availableSize.Height, left.DesiredSize.Height + Spacing + right.DesiredSize.Height));
+        }
+        return new Size(w, total);
     }
 
     protected override Size ArrangeOverride(Size finalSize)

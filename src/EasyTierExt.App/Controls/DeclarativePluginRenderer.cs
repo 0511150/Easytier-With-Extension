@@ -89,7 +89,7 @@ public sealed partial class DeclarativePluginRenderer
             if (section.Overlay is not null && section.Items.All(i => i.Type != "viewport"))
             {
                 // 浮层分组（DeclarativePluginRenderer.Overlay.cs）：不占页面位置，页面建好后弹出
-                overlaySections.Add((section, CreateSectionCard(pluginId, menuId, section, cachedValues, out _)));
+                overlaySections.Add((section, CreateOverlaySectionCard(pluginId, menuId, section, cachedValues)));
                 continue;
             }
             bool fill = section.Fill && section.Items.All(i => i.Type != "viewport");

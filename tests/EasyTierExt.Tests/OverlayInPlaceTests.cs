@@ -47,6 +47,84 @@ public class OverlayInPlaceTests
         for (int i = 0; i < 4; i++) { Dispatcher.UIThread.RunJobs(); w.UpdateLayout(); }
     }
 
+    private static UiPageSchema SplitPanelPage(int? tiles)
+    {
+        var page = new UiPageSchema
+        {
+            Sections = [new UiSection { Id = "top", Compact = true, Items = [new UiItem { Key = "btn_panel", Type = "button", Label = "共享屏幕" }] }]
+        };
+        if (tiles is { } n) page.Sections.Add(SplitPanel(n));
+        return page;
+    }
+
+    private static UiSection SplitPanel(int tiles) => new UiSection
+            {
+                Id = "panel", Title = "共享屏幕", Layout = "split", Overlay = "btn_panel",
+                Tabs = [new UiTab { Id = "window", Label = "程序" }, new UiTab { Id = "screen", Label = "屏幕" }],
+                Items =
+                [
+                    new UiItem { Key = "refresh", Type = "icon_button", Icon = UiIconNames.Refresh, Label = "刷新", Column = "left" },
+                    new UiItem
+                    {
+                        Key = "tiles", Type = "tile_grid", Tab = "window", Column = "left", Selectable = true, Min = 150,
+                        Value = JsonSerializer.SerializeToElement(Enumerable.Range(0, tiles).Select(i => new { id = $"{i}", title = $"程序 {i}", placeholder = $"程序 {i}" }))
+                    },
+                    new UiItem { Key = "fps", Type = "segmented", Label = "帧率", Column = "right", Stacked = true, Value = JsonSerializer.SerializeToElement(15),
+                        Options = [new() { Label = "15 FPS", Value = JsonSerializer.SerializeToElement(15) }, new() { Label = "30 FPS", Value = JsonSerializer.SerializeToElement(30) }] },
+                    new UiItem { Key = "audio", Type = "switch", Label = "共享声音", Column = "right" },
+                    new UiItem { Key = "go", Type = "button", Label = "开始共享", Primary = true, Column = "right" }
+                ]
+            };
+
+    /// <summary>左右分栏的浮层（选源 + 设置）：缩略图多时只有左栏滚动，右栏不动；内容少时卡片按内容收缩。</summary>
+    [AvaloniaFact]
+    public void SplitOverlay_ScrollsLeftColumnOnly_AndShrinksToContent()
+    {
+        var window = new Window { Width = 1100, Height = 640 };
+        var host = new Grid();
+        window.Content = host;
+        using var viewport = new ViewportHostController(window, (_, _) => Task.CompletedTask);
+        var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, viewport) { OverlayHost = host };
+        host.Children.Insert(0, renderer.Render("p", "m", SplitPanelPage(null), null));
+        window.Show();
+        Settle(window);
+
+        Assert.True(renderer.TryUpdateOverlaysOnly("p", "m", SplitPanelPage(20), null));
+        Settle(window);
+        var popup = Assert.Single(renderer.Overlays).Value;
+        var card = Assert.IsType<Border>(Assert.IsType<Border>(popup.Child).Child);
+        var descendants = Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(card).ToList();
+        var split = descendants.OfType<ResponsiveSplit>().Single();
+        Assert.True(split.IsTwoColumns);
+        Assert.True(card.Bounds.Height <= card.MaxHeight + 0.5, $"{card.Bounds.Height} > {card.MaxHeight}");
+        // 卡片本身没有滚动区：滚动的只有左栏缩略图区（和右栏上部，内容不高时不滚）
+        Assert.IsNotType<ScrollViewer>(card.Child);
+        var scrollers = descendants.OfType<ScrollViewer>().ToList();
+        var left = scrollers.Where(s => s.Extent.Height > s.Viewport.Height + 1).ToList();
+        var leftScroller = Assert.Single(left);
+        Assert.Contains(split.Children[0], Avalonia.VisualTree.VisualExtensions.GetVisualAncestors(leftScroller));
+        // 右栏的“开始共享”始终可见（在卡片内）
+        var go = descendants.OfType<Button>().Single(b => b.Content is TextBlock { Text: "开始共享" } || b.Content as string == "开始共享");
+        var goBottom = Avalonia.VisualExtensions.TranslatePoint(go, new Avalonia.Point(0, go.Bounds.Height), card)!.Value.Y;
+        Assert.True(goBottom <= card.Bounds.Height, $"开始共享在卡片外：{goBottom} > {card.Bounds.Height}");
+        if (AvaloniaTestApp.ShotDirectory is { } shots)
+        {
+            Directory.CreateDirectory(shots);
+            leftScroller.Offset = new Avalonia.Vector(0, 200);
+            for (int i = 0; i < 6; i++) { Dispatcher.UIThread.RunJobs(); Avalonia.Headless.AvaloniaHeadlessPlatform.ForceRenderTimerTick(); window.UpdateLayout(); }
+            Avalonia.Headless.HeadlessWindowExtensions.CaptureRenderedFrame(window)?.Save(Path.Combine(shots, "split-overlay-scroll.png"));
+        }
+
+        // 缩略图少：卡片按内容收缩，不撑满最大高度
+        Assert.True(renderer.TryUpdateOverlaysOnly("p", "m", SplitPanelPage(null), null));
+        Settle(window);
+        Assert.True(renderer.TryUpdateOverlaysOnly("p", "m", SplitPanelPage(2), null));
+        Settle(window);
+        var card2 = Assert.IsType<Border>(Assert.IsType<Border>(Assert.Single(renderer.Overlays).Value.Child).Child);
+        Assert.True(card2.Bounds.Height < card2.MaxHeight - 40, $"{card2.Bounds.Height} vs {card2.MaxHeight}");
+        window.Close();
+    }
+
     [AvaloniaFact]
     public void OpeningAndClosingPanel_KeepsPage_NoDismissSent()
     {
