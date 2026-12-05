@@ -102,6 +102,23 @@ public sealed partial class DeclarativePluginRenderer
     /// </summary>
     private Border CreateFillSectionCard(string pluginId, string menuId, UiSection section, Dictionary<string, JsonElement>? cachedValues)
     {
+        if (IsBareNetworkConfig(section))
+        {
+            // 网络配置编辑器自己就是卡片：直接占满分组，内容在编辑器的标签页内滚动
+            _fillDepth++;
+            _fillTableAllowed = true;
+            try
+            {
+                var only = section.Items[0];
+                return new Border { Child = CreateItem(pluginId, menuId, only, ResolveValue(only, cachedValues)) };
+            }
+            finally
+            {
+                _fillDepth--;
+                _fillTableAllowed = false;
+            }
+        }
+
         var grid = new Grid { RowSpacing = 12 };
         int row = 0;
         void Add(Control c, bool star)
@@ -160,7 +177,7 @@ public sealed partial class DeclarativePluginRenderer
                     var item = section.Items[i];
                     _fillTableAllowed = i == star;
                     var control = CreateItem(pluginId, menuId, item, ResolveValue(item, cachedValues));
-                    if (i == star && item.Type is not ("table" or "screen_layout" or "canvas"))
+                    if (i == star && item.Type is not ("table" or "screen_layout" or "canvas" or "network_config"))
                     {
                         // 表格自己虚拟化滚动；其他列表在分组内滚动，页面不随之变长
                         control = new ScrollViewer
@@ -195,7 +212,7 @@ public sealed partial class DeclarativePluginRenderer
     private bool _fillTableAllowed;
 
     /// <summary>填充分组里撑满剩余高度的列表类控件。</summary>
-    private static readonly HashSet<string> FillListTypes = new(StringComparer.Ordinal) { "table", "card_list", "file_list", "item_list", "tile_grid", "screen_layout", "tree", "canvas" };
+    private static readonly HashSet<string> FillListTypes = new(StringComparer.Ordinal) { "table", "card_list", "file_list", "item_list", "tile_grid", "screen_layout", "tree", "canvas", "network_config" };
 
     /// <summary>当前创建的表格是否位于填充分组的最后一项（改为虚拟化滚动、撑满剩余高度）。</summary>
     private bool InFillSlot => _fillDepth > 0 && _fillTableAllowed;
