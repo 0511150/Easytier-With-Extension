@@ -43,6 +43,15 @@ public sealed class StagedClientUpdate
     /// <summary>解压后的程序根目录；macOS 包为其中的 <c>*.app</c> 目录。</summary>
     public required string ExtractedAppRoot { get; init; }
     public required string TargetVersion { get; init; }
+
+    /// <summary>是否为增量更新（只下载了 app，及需要时的 runtime / core 包）；暂存区只含下载的组件。</summary>
+    public bool Incremental { get; init; }
+
+    /// <summary>本次下载的字节数（增量为各包之和，完整包为包大小）。</summary>
+    public long DownloadedBytes { get; init; }
+
+    /// <summary>写入日志的说明，如 “增量（app + runtime，12.3 MB）” 或 “完整包（80.1 MB）”。</summary>
+    public string Summary { get; init; } = string.Empty;
 }
 
 /// <summary>
@@ -60,7 +69,7 @@ public sealed record UpdateCopyPlan(
     string ExecutableSubdirectory,
     string? BundleToOpen);
 
-public sealed class ClientUpdateService
+public sealed partial class ClientUpdateService
 {
     public const string DefaultRepo = "0511150/Easytier_Extension_v2";
     public const string LatestReleaseApiUrl = $"https://api.github.com/repos/{DefaultRepo}/releases/latest";
@@ -72,6 +81,17 @@ public sealed class ClientUpdateService
     private const string MacExecutableSubdirectory = "Contents/MacOS";
 
     private static readonly HttpClient Http = CreateHttpClient();
+    private readonly HttpClient _http;
+
+    public ClientUpdateService() : this(Http)
+    {
+    }
+
+    /// <summary>测试用：指定 HttpClient（例如模拟 GitHub 的处理器）。</summary>
+    public ClientUpdateService(HttpClient http)
+    {
+        _http = http ?? throw new ArgumentNullException(nameof(http));
+    }
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     private static HttpClient CreateHttpClient()
@@ -137,7 +157,7 @@ public sealed class ClientUpdateService
     {
         using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         reqCts.CancelAfter(TimeSpan.FromSeconds(15));
-        var json = await Http.GetStringAsync(LatestReleaseApiUrl, reqCts.Token).ConfigureAwait(false);
+        var json = await _http.GetStringAsync(LatestReleaseApiUrl, reqCts.Token).ConfigureAwait(false);
         return ParseReleaseJson(json, currentVersionOverride ?? GetCurrentVersion());
     }
 
@@ -252,6 +272,13 @@ public sealed class ClientUpdateService
 
         EnsureUpdateTargetWritable(targetAppDir);
 
+        // 先试增量更新（只下载变化的组件）；任何一步失败都退回下面的完整包
+        if (await TryStageIncrementalAsync(check, githubMirrorPrefix, progress, targetAppDir, rid, ct).ConfigureAwait(false) is { } incremental)
+        {
+            ClientLog.Write($"客户端更新 v{check.LatestVersion}：{incremental.Summary}");
+            return incremental;
+        }
+
         var stagingRoot = Path.Combine(Path.GetTempPath(), $"et_client_update_{Guid.NewGuid():N}");
         Directory.CreateDirectory(stagingRoot);
         bool isTarGz = check.AssetName.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) ||
@@ -260,8 +287,20 @@ public sealed class ClientUpdateService
 
         try
         {
-            await DownloadWithOptionalMirrorAsync(check.DownloadUrl, packagePath, EffectiveMirrorPrefix(check, githubMirrorPrefix), progress, ct).ConfigureAwait(false);
-            return StageFromArchive(packagePath, stagingRoot, check.LatestVersion, check.ExpectedSha256, rid);
+            await DownloadWithOptionalMirrorAsync(_http, check.DownloadUrl, packagePath, EffectiveMirrorPrefix(check, githubMirrorPrefix), progress, ct).ConfigureAwait(false);
+            var staged = StageFromArchive(packagePath, stagingRoot, check.LatestVersion, check.ExpectedSha256, rid);
+            long size = new FileInfo(packagePath).Length;
+            var full = new StagedClientUpdate
+            {
+                StagingRootDirectory = staged.StagingRootDirectory,
+                ExtractedAppRoot = staged.ExtractedAppRoot,
+                TargetVersion = staged.TargetVersion,
+                Incremental = false,
+                DownloadedBytes = size,
+                Summary = $"完整包（{FormatMegabytes(size)}）"
+            };
+            ClientLog.Write($"客户端更新 v{check.LatestVersion}：{full.Summary}");
+            return full;
         }
         catch
         {
@@ -330,7 +369,11 @@ public sealed class ClientUpdateService
     }
 
     /// <summary>按文件头识别格式：zip 用 ZipFile，gzip 压缩的 tar 用 System.Formats.Tar（保留 Unix 权限）。</summary>
-    public static void ExtractArchive(string archivePath, string destinationDirectory)
+    public static void ExtractArchive(string archivePath, string destinationDirectory) =>
+        ExtractArchive(archivePath, destinationDirectory, overwriteFiles: false);
+
+    /// <param name="overwriteFiles">解压到已有内容的目录时覆盖同名文件（增量更新把多个包叠加到同一目录）。</param>
+    public static void ExtractArchive(string archivePath, string destinationDirectory, bool overwriteFiles)
     {
         Span<byte> magic = stackalloc byte[4];
         int read;
@@ -349,7 +392,7 @@ public sealed class ClientUpdateService
         }
         if (read >= 4 && magic[0] == (byte)'P' && magic[1] == (byte)'K')
         {
-            ZipFile.ExtractToDirectory(archivePath, destinationDirectory);
+            ZipFile.ExtractToDirectory(archivePath, destinationDirectory, overwriteFiles);
             return;
         }
         if (archivePath.EndsWith(".tar", StringComparison.OrdinalIgnoreCase))
@@ -596,8 +639,9 @@ if (Test-Path -LiteralPath $srcCore) {
 $rc = $LASTEXITCODE
 
 # x64 版换成 ARM64 版时（Windows on ARM）：新包没有 WinDivert64.sys（WinDivert 不支持 ARM64），删掉旧的 x64 驱动（仍被占用时改名，下次启动再删）
+# 增量更新没有下载 core 时暂存区没有 core\，这时不动旧驱动
 $oldDriver = Join-Path $dst 'core\WinDivert64.sys'
-if (-not (Test-Path -LiteralPath (Join-Path $src 'core\WinDivert64.sys')) -and (Test-Path -LiteralPath $oldDriver)) {
+if ((Test-Path -LiteralPath $srcCore) -and -not (Test-Path -LiteralPath (Join-Path $src 'core\WinDivert64.sys')) -and (Test-Path -LiteralPath $oldDriver)) {
     Remove-Item -LiteralPath $oldDriver -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $oldDriver) { Move-Aside $oldDriver }
 }
@@ -861,22 +905,34 @@ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
         string? mirrorPrefix,
         IProgress<double>? progress,
         CancellationToken ct)
-    {
         // 每次都先试加速前缀，失败时本次直连（见 MarketplaceService.WithMirrorAsync）
+        => await DownloadWithOptionalMirrorAsync(Http, rawUrl, destinationPath, mirrorPrefix, progress, ct).ConfigureAwait(false);
+
+    private static async Task DownloadWithOptionalMirrorAsync(
+        HttpClient http,
+        string rawUrl,
+        string destinationPath,
+        string? mirrorPrefix,
+        IProgress<double>? progress,
+        CancellationToken ct)
+    {
         await MarketplaceService.WithMirrorAsync(rawUrl, mirrorPrefix, async url =>
         {
-            await DownloadFileAsync(new Uri(url), destinationPath, progress, ct).ConfigureAwait(false);
+            await DownloadFileAsync(http, new Uri(url), destinationPath, progress, null, ct).ConfigureAwait(false);
             return true;
         }, ct).ConfigureAwait(false);
     }
 
+    /// <param name="onBytes">每写入一块后回报累计字节数（增量更新按字节汇总多个包的进度）。</param>
     private static async Task DownloadFileAsync(
+        HttpClient http,
         Uri uri,
         string destinationPath,
         IProgress<double>? progress,
+        Action<long>? onBytes,
         CancellationToken ct)
     {
-        using var resp = await Http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var resp = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
 
         var totalBytes = resp.Content.Headers.ContentLength ?? -1L;
@@ -892,6 +948,7 @@ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
             if (read == 0) break;
             await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
             totalRead += read;
+            onBytes?.Invoke(totalRead);
             if (totalBytes > 0 && progress is not null)
             {
                 int pct = (int)Math.Clamp(totalRead * 100L / totalBytes, 0, 100);
@@ -904,6 +961,9 @@ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
         }
         progress?.Report(100);
     }
+
+    public static string FormatMegabytes(long bytes) =>
+        (bytes / 1024.0 / 1024.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " MB";
 
     private sealed class GitHubReleaseDto
     {
