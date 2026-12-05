@@ -136,12 +136,15 @@ public sealed class RemoteEasyTierCommandTests
             ["logs"] = RemoteCommands.LogsScript("default"),
             ["node"] = RemoteCommands.NodeStatusScript(15888)
         };
-        foreach (var (name, script) in scripts)
+        foreach (var (name, lf) in scripts)
+        foreach (var script in new[] { lf, lf.Replace("\n", "\r\n") })
         {
-            // 经 Wrap 包装后整条命令由登录 shell 解析：检查外层引号与内层脚本两层
+            // 在 Windows 上检出（core.autocrlf）编译时原始字符串的换行是 CRLF：发出的命令里不能有 CR
             var (command, _) = RemoteCommands.Wrap(script, privileged: true, PrivilegeMode.SudoPassword, "pw");
             Assert.StartsWith("sudo -k -S -p '' sh -c '", command);
-            if (RunSh("-n", "-c", script) is { } inner) Assert.True(inner.Exit == 0, $"{name}: {inner.Error}");
+            Assert.DoesNotContain('\r', command);
+            // 经 Wrap 包装后整条命令由登录 shell 解析：检查外层引号与发出的内层脚本两层
+            if (RunSh("-c", $"set -- {command}; sh -n -c \"$8\"") is { } inner) Assert.True(inner.Exit == 0, $"{name}: {inner.Error}");
             if (RunSh("-c", $"set -- {command}; [ \"$1\" = sudo ] && [ \"$7\" = -c ] && [ $# -eq 8 ]") is { } outer)
                 Assert.True(outer.Exit == 0, $"{name}: 外层参数拆分不对 {outer.Error}");
         }
