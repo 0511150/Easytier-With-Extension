@@ -27,15 +27,18 @@ public sealed class HttpProxy
     private readonly Func<IPAddress?>? _localBind;
     private readonly Action<HttpHead>? _decorate;
     private readonly Func<bool>? _tls;
+    private readonly Func<string?>? _gatewayService;
 
     /// <param name="target">上游地址（每个请求读取，对方 IP 变化后自动生效；null 表示对方不在线）。</param>
     /// <param name="authorize">每个请求的访问检查；null 时全部允许。</param>
     /// <param name="localBind">连接上游时使用的本机地址（多个网络时选对应网络的虚拟 IP）；null 时由系统选择。</param>
     /// <param name="decorate">转发前再改写请求头（挂载时附上配对密钥，发布时去掉它并附上登录令牌）。</param>
     /// <param name="tls">上游是否为 HTTPS（登录后共享的互联网 MCP）；null 为 HTTP。</param>
+    /// <param name="gatewayService">上游是其他设备的宿主网关时的服务名（连上后先发前导一行）；null 或返回 null 时直连。</param>
     public HttpProxy(Func<(string Host, int Port)?> target, Func<IPEndPoint, HttpHead, CancellationToken, Task<AccessDecision>>? authorize = null,
-        Func<IPAddress?>? localBind = null, Action<HttpHead>? decorate = null, Func<bool>? tls = null)
+        Func<IPAddress?>? localBind = null, Action<HttpHead>? decorate = null, Func<bool>? tls = null, Func<string?>? gatewayService = null)
     {
+        _gatewayService = gatewayService;
         _target = target;
         _authorize = authorize;
         _localBind = localBind;
@@ -49,9 +52,12 @@ public sealed class HttpProxy
 
     public string? LastError { get; private set; }
 
-    public async Task HandleAsync(TcpClient client, CancellationToken ct)
+    public Task HandleAsync(TcpClient client, CancellationToken ct) =>
+        HandleAsync(client, client.Client.RemoteEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.None, 0), ct);
+
+    /// <param name="remote">请求方的真实地址（经宿主网关接入时不是回环连接的地址）。</param>
+    public async Task HandleAsync(TcpClient client, IPEndPoint remote, CancellationToken ct)
     {
-        var remote = client.Client.RemoteEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.None, 0);
         var clientStream = client.GetStream();
         var clientReader = new HttpReader(clientStream);
         TcpClient? upstream = null;
@@ -215,6 +221,7 @@ public sealed class HttpProxy
         try
         {
             await client.ConnectAsync(host, port, cts.Token).ConfigureAwait(false);
+            if (_gatewayService?.Invoke() is { } service) await EasyTierExt.PluginKit.PortGatewayClient.SendPreambleAsync(client.Client, service, cts.Token).ConfigureAwait(false);
             return client;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)

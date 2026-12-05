@@ -76,7 +76,8 @@
     - 官方插件源订阅地址：`https://0511150.github.io/Easytier_Extension_v2_Registry/registry.json`（1.x 客户端继续使用独立的 `Easytier_Extension_Registry`，两代互不影响）
     - 官方插件源开源模板仓库：https://github.com/0511150/Easytier_Extension_v2_Registry（本仓库 [`registry/`](registry/) 目录是它的副本，含 schema v3 构建与发布脚本）
   - 第三方厂商可使用开源模板仓库 `Easytier_Extension_v2_Registry` 一键搭建自己的纯 GitHub 插件源。
-- **独立进程与服务发现**：插件以独立可执行文件运行，通过命名管道（JSON-RPC 2.0；Linux / macOS 上为 Unix Domain Socket）与宿主通信，借助宿主组网服务发现中心（默认 `UDP 39527`）在各已连接虚拟网上自动发现同插件在线节点。`manifest.json` 必须用 `platforms` 声明插件支持的平台，`entry` 写 `X.exe` 即可（非 Windows 自动去掉 `.exe`）。
+- **独立进程与服务发现**：插件以独立可执行文件运行，通过命名管道（JSON-RPC 2.0；Linux / macOS 上为 Unix Domain Socket）与宿主通信，借助宿主组网服务发现中心在各已连接虚拟网上自动发现同插件在线节点。`manifest.json` 必须用 `platforms` 声明插件支持的平台，`entry` 写 `X.exe` 即可（非 Windows 自动去掉 `.exe`）。
+- **统一端口 65000**：整套程序对虚拟网只开 TCP 65000 与 UDP 65000，由主程序按服务名转给各插件，防火墙只需放行主程序。旧版本使用的独立端口（39527、39600、39700、39710、39720、39730）过渡期保留以便新旧版本互通，计划在 10 次发布后移除，见 [docs/统一端口65000.md](docs/统一端口65000.md)。
 - **画面嵌入**：Windows 上 `viewport` 以原生子窗口（HWND）嵌入；Linux / macOS 上使用共享内存帧（`shared_memory`），键鼠操作由宿主回传给插件。
 - **插件独立窗口**（2.0.9 起）：侧栏右键插件 → **在新窗口中打开**，整个插件页面（含画面）分离到独立窗口，最小 900×600 不被挤压；再点侧栏该项切到那个窗口，关闭窗口或右键 **收回到主窗口** 即收回。
 

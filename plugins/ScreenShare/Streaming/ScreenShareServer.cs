@@ -6,6 +6,8 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EasyTierExt.Contracts.Ipc;
+using EasyTierExt.PluginKit;
 using ScreenShare.Media;
 using ScreenShare.Platform;
 
@@ -297,6 +299,10 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     private readonly ConcurrentDictionary<string, TcpListener> _listeners = new();
     private readonly ConcurrentDictionary<string, ViewerSession> _viewers = new();
     private readonly UdpClient _udpSender = new();
+    // 统一端口网关（见 StartGatewayAsync）：控制连接经 65000 接入，媒体经网关 UDP 频道发出；为 null 表示没有走网关（宿主不支持或登记失败）
+    private GatewayTcpListener? _gatewayTcp;
+    private GatewayUdpChannel? _gatewayUdp;
+    private CancellationTokenSource? _gatewayCts;
     private readonly MediaPacer _pacer;
     // 关键帧请求节流：多位观众同时丢包 / 重复请求时不连续产生关键帧（关键帧大，连发会让链路更堵）
     private long _lastPliTicks;
@@ -431,6 +437,70 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         _pacer = new MediaPacer(SendMediaPacket);
     }
 
+    /// <summary>是否已在统一端口网关上接收控制连接。</summary>
+    public bool GatewayTcpActive => _gatewayTcp is not null;
+
+    /// <summary>是否已打开网关 UDP 频道（观众的 hello 带合法 udp_channel 时经它发送媒体）。</summary>
+    public bool GatewayUdpActive => _gatewayUdp is not null;
+
+    /// <summary>
+    /// 在统一端口网关上登记 <see cref="ScreenShareProtocol.GatewayService"/>：接收经 65000 接入的控制连接（与旧端口走同一套握手），
+    /// 并打开同名 UDP 频道用来发送媒体。整个插件生命周期只需调用一次（早于 <c>RegisterDiscoveryAsync</c>），
+    /// 之后 <see cref="Start"/> / <see cref="Stop"/> 不影响它；没有共享时进来的连接直接关闭。登记失败只记日志，仍用旧端口。
+    /// </summary>
+    public async Task StartGatewayAsync(IGatewayRegistrar registrar)
+    {
+        if (_gatewayTcp is not null) return;
+        GatewayTcpListener? tcp = null;
+        try
+        {
+            tcp = await GatewayTcpListener.StartAsync(registrar, ScreenShareProtocol.GatewayService);
+            _gatewayUdp = await GatewayUdpChannel.OpenAsync(registrar, ScreenShareProtocol.GatewayService);
+            _gatewayCts = new CancellationTokenSource();
+            _gatewayTcp = tcp;
+            var cts = _gatewayCts;
+            _ = Task.Run(() => GatewayAcceptLoopAsync(tcp, cts.Token));
+            ShareLog.Write($"统一端口网关：已登记 {ScreenShareProtocol.GatewayService}（TCP 控制 + UDP 媒体，端口 {_gatewayUdp.GatewayPort}）；旧端口 {(PortGatewayProtocol.LegacyPortsEnabled ? "保留" : "关闭")}");
+        }
+        catch (Exception ex)
+        {
+            ShareLog.Write($"统一端口网关登记失败，沿用旧端口：{ex.Message}");
+            _gatewayUdp?.Dispose();
+            _gatewayUdp = null;
+            if (tcp is not null) await tcp.DisposeAsync();
+        }
+    }
+
+    private async Task GatewayAcceptLoopAsync(GatewayTcpListener listener, CancellationToken gatewayCt)
+    {
+        while (!gatewayCt.IsCancellationRequested)
+        {
+            GatewayTcpAccepted accepted;
+            try
+            {
+                accepted = await listener.AcceptAsync(gatewayCt);
+            }
+            catch
+            {
+                break;
+            }
+            // 只在共享期间接受观众：没有共享时与旧端口没有监听一样，直接关闭
+            CancellationToken ct;
+            try
+            {
+                var cts = _cts;
+                if (cts is null) { accepted.Client.Dispose(); continue; }
+                ct = cts.Token;
+            }
+            catch (ObjectDisposedException)
+            {
+                accepted.Client.Dispose();
+                continue;
+            }
+            BeginViewer(accepted.Client, accepted.RemoteEndPoint, accepted.LocalEndPoint, Volatile.Read(ref _generation), ct, keepAlive: false);
+        }
+    }
+
     public void Start(IEnumerable<string> bindVirtualIps)
     {
         Stop();
@@ -444,7 +514,9 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         }
         _geometry = null;
 
-        foreach (var ipStr in bindVirtualIps.Distinct(StringComparer.Ordinal))
+        // 旧端口（39600）只在过渡期保留，或宿主不支持网关 / 网关登记失败时才监听
+        bool legacyListen = _gatewayTcp is null || PortGatewayProtocol.LegacyPortsEnabled;
+        foreach (var ipStr in legacyListen ? bindVirtualIps.Distinct(StringComparer.Ordinal) : Enumerable.Empty<string>())
         {
             if (!IPAddress.TryParse(ipStr, out var ip)) continue;
             try
@@ -660,33 +732,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                     tcp.Dispose();
                     continue;
                 }
-                var ip = NormalizeAddress(remote.Address);
-                if (!TryReserveConnection(ip))
-                {
-                    // 连接数超限：直接关闭，不读取任何数据
-                    tcp.Dispose();
-                    continue;
-                }
-                EnableKeepAlive(tcp.Client);
-                // 关掉 Nagle：光标、码率等小消息立即发出
-                tcp.NoDelay = true;
-                _ = Task.Run(async () =>
-                {
-                    int pendingReleased = 0;
-                    void ReleasePendingOnce()
-                    {
-                        if (Interlocked.Exchange(ref pendingReleased, 1) == 0) ReleasePending(ip);
-                    }
-                    try
-                    {
-                        await HandleViewerAsync(tcp, generation, ReleasePendingOnce, ct);
-                    }
-                    finally
-                    {
-                        ReleasePendingOnce();
-                        Interlocked.Decrement(ref _connectionCount);
-                    }
-                });
+                BeginViewer(tcp, remote, null, generation, ct, keepAlive: true);
             }
             catch (OperationCanceledException)
             {
@@ -699,10 +745,45 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         }
     }
 
-    /// <param name="helloReceived">读到（或放弃等待）hello 后调用：该连接不再计入同一 IP 的未握手连接数。</param>
-    private async Task HandleViewerAsync(TcpClient tcp, int generation, Action helloReceived, CancellationToken ct)
+    /// <summary>
+    /// 接入一条控制连接（旧端口与网关共用）：登记连接名额后在后台走握手。<paramref name="remote"/> 是对端的虚拟网地址
+    /// （经网关接入时取自网关头，不是回环连接的地址）；<paramref name="local"/> 仅网关接入时有值（只用于日志）。
+    /// </summary>
+    private void BeginViewer(TcpClient tcp, IPEndPoint remote, IPEndPoint? local, int generation, CancellationToken ct, bool keepAlive)
     {
-        var remoteIp = ((IPEndPoint)tcp.Client.RemoteEndPoint!).Address;
+        var ip = NormalizeAddress(remote.Address);
+        if (!TryReserveConnection(ip))
+        {
+            // 连接数超限：直接关闭，不读取任何数据
+            tcp.Dispose();
+            return;
+        }
+        if (keepAlive) EnableKeepAlive(tcp.Client);
+        // 关掉 Nagle：光标、码率等小消息立即发出
+        tcp.NoDelay = true;
+        _ = Task.Run(async () =>
+        {
+            int pendingReleased = 0;
+            void ReleasePendingOnce()
+            {
+                if (Interlocked.Exchange(ref pendingReleased, 1) == 0) ReleasePending(ip);
+            }
+            try
+            {
+                await HandleViewerAsync(tcp, remote, local, generation, ReleasePendingOnce, ct);
+            }
+            finally
+            {
+                ReleasePendingOnce();
+                Interlocked.Decrement(ref _connectionCount);
+            }
+        });
+    }
+
+    /// <param name="helloReceived">读到（或放弃等待）hello 后调用：该连接不再计入同一 IP 的未握手连接数。</param>
+    private async Task HandleViewerAsync(TcpClient tcp, IPEndPoint remote, IPEndPoint? local, int generation, Action helloReceived, CancellationToken ct)
+    {
+        var remoteIp = remote.Address;
         var sessionId = Guid.NewGuid().ToString("N")[..8];
         var stream = tcp.GetStream();
         // 按行读取且限制单行长度：对方持续发送不含换行的数据时断开，而不是无限缓存
@@ -743,11 +824,17 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 return;
             }
 
-            int viewerUdpPort = hello.UdpPort > 0 ? hello.UdpPort : MediaUdpPort;
             var decoders = VideoCodecs.ParseWireList(hello.Decoders);
             string viewerName = string.IsNullOrWhiteSpace(hello.ViewerName) ? remoteIp.ToString() : hello.ViewerName.Trim();
             var mediaIp = ResolveViewerMediaAddress(remoteIp, hello.UdpHost, IsLocalAddress, IsOnLocalSubnet);
-            var session = new ViewerSession(sessionId, generation, tcp, writer, new IPEndPoint(mediaIp, viewerUdpPort), viewerName, decoders);
+            // 媒体路径：观众给了合法的 udp_channel 且本机也开着网关频道时经网关（观众的 65000 端口的该频道），否则旧方式发往观众的 UDP 端口
+            var channel = _gatewayUdp;
+            string? viewerChannel = channel is not null && ScreenShareProtocol.IsValidViewerChannel(hello.UdpChannel) ? hello.UdpChannel : null;
+            int viewerUdpPort = viewerChannel is not null
+                ? (channel!.GatewayPort > 0 ? channel.GatewayPort : PortGatewayProtocol.Port)
+                : hello.UdpPort > 0 ? hello.UdpPort : MediaUdpPort;
+            var session = new ViewerSession(sessionId, generation, tcp, writer, new IPEndPoint(mediaIp, viewerUdpPort), viewerName, decoders,
+                _udpSender, viewerChannel is null ? null : channel, viewerChannel);
 
             // 选择整场格式：新观众与在场观众、共享端没有共同格式时拒绝新观众；格式变了就重建编码器并通知在场观众
             string? reject = null;
@@ -771,7 +858,11 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 welcomeCodec = _sessionCodec;
                 welcomeNote = _codecNote;
             }
-            ShareLog.Write($"观众接入：{viewerName} TCP 来源 {remoteIp} 报告地址 {hello.UdpHost ?? "-"} → 画面发往 {mediaIp}:{viewerUdpPort}，" +
+            string viaText = local is null ? "旧端口" : $"网关 {remote}→{local}";
+            string mediaText = viewerChannel is not null ? $"网关 UDP 频道 {viewerChannel}（{mediaIp}:{viewerUdpPort}）"
+                : hello.UdpChannel is not null ? $"旧 UDP {mediaIp}:{viewerUdpPort}（对方要求频道 {hello.UdpChannel}，但{(channel is null ? "本机没有网关 UDP" : "频道名无效")}）"
+                : $"旧 UDP {mediaIp}:{viewerUdpPort}";
+            ShareLog.Write($"观众接入：{viewerName} TCP 经{viaText} 来源 {remoteIp} 报告地址 {hello.UdpHost ?? "-"} → 画面发往 {mediaText}，" +
                            $"解码 [{string.Join(",", decoders.Select(VideoCodecs.WireName))}] → {(reject is null ? VideoCodecs.WireName(welcomeCodec) : "拒绝：" + reject)}");
             if (reject is not null)
             {
@@ -1361,11 +1452,12 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         return packets;
     }
 
-    private void SendMediaPacket(byte[] packet, IPEndPoint to)
+    private void SendMediaPacket(byte[] packet, string viewerId, IPEndPoint to)
     {
         try
         {
-            _udpSender.Send(packet, packet.Length, to);
+            if (_viewers.TryGetValue(viewerId, out var viewer)) viewer.SendMedia(packet);
+            else _udpSender.Send(packet, packet.Length, to);
         }
         catch (Exception ex)
         {
@@ -1388,7 +1480,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         foreach (var v in _viewers.Values)
         {
             if (v.AudioMuted) continue;
-            try { _udpSender.Send(packet, packet.Length, v.UdpEndPoint); } catch { }
+            try { v.SendMedia(packet); } catch { }
         }
     }
 
@@ -1424,6 +1516,12 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     {
         var cursorThread = _cursorThread;
         Stop();
+        try { _gatewayCts?.Cancel(); } catch { }
+        var gatewayTcp = _gatewayTcp;
+        _gatewayTcp = null;
+        if (gatewayTcp is not null) await gatewayTcp.DisposeAsync();
+        _gatewayUdp?.Dispose();
+        _gatewayUdp = null;
         _pacer.Dispose();
         _udpSender.Dispose();
         if (_captureTask is not null)
@@ -1474,8 +1572,19 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     }
 
     private sealed class ViewerSession(
-        string id, int generation, TcpClient tcp, StreamWriter writer, IPEndPoint udpEndPoint, string name, IReadOnlyList<VideoCodec> decoders) : IDisposable
+        string id, int generation, TcpClient tcp, StreamWriter writer, IPEndPoint udpEndPoint, string name, IReadOnlyList<VideoCodec> decoders,
+        UdpClient legacyUdp, GatewayUdpChannel? gatewayChannel, string? gatewayChannelName) : IDisposable
     {
+        /// <summary>
+        /// 向这位观众发一个媒体包（视频分片 / 音频共用）：有网关频道时经网关发往 <see cref="UdpEndPoint"/>（观众地址 + 网关端口）的观众频道，
+        /// 否则用旧的无绑定 UDP 发往观众的 UDP 端口。发送失败抛出异常，由调用方统计。
+        /// </summary>
+        public void SendMedia(ReadOnlySpan<byte> packet)
+        {
+            if (gatewayChannel is not null) gatewayChannel.Send(packet, UdpEndPoint, gatewayChannelName!);
+            else legacyUdp.Send(packet, UdpEndPoint);
+        }
+
         /// <summary>观众名（hello 的 viewer_name），用于格式切换的提示。</summary>
         public string Name { get; } = name;
 

@@ -35,6 +35,7 @@
 10. **客户端更新**：Release 每个平台一个包 `EasyTier-with-Extension-<rid>-v<版本>.zip|.tar.gz`，客户端只认本平台的包；Windows on ARM 上的 x64 仿真客户端优先换成 win-arm64 包（`PlatformInfo.ClientUpdateRids`）。更新时核心继续运行：Windows 脚本覆盖前处理 `core\` 下的文件——内容相同（SHA256 相等）的不复制，不同且被占用（运行中的 easytier-core、已加载的 wintun.dll / WinDivert 等）的先改名为 `<文件名>.old-<时间戳>` 再复制新文件，新界面启动时删除不再被占用的 `*.old-*`；Unix 脚本先删除再复制（新 inode），运行中的核心继续使用旧文件。新核心在重新启动该网络后生效。Linux setcap 方式下新核心文件不带文件能力，更新后再询问一次（见第 1 条）。
     **增量更新**：发现新版本后先读更新仓库 `Easytier_Extension_v2_Updates` 同名标签 Release 的 `update.json`（schema 1：每个 rid 的 app / runtime / core 包，各带 url、sha256、size，runtime 与 core 另带指纹），与安装目录 `install-manifest.json` 逐个文件核对后的本机指纹比较，只下载 app 包与指纹不同的 runtime / core 包（`IncrementalUpdatePlanner`）；逐个校验 SHA256 后叠加解压成与完整包结构一致、只含下载组件的暂存目录，交给同一个更新脚本（只覆盖暂存目录里有的文件；macOS 整体替换 .app 时从本机补齐未下载的组件）。只从更新仓库或主仓库的 GitHub 地址下载（可走 GitHub 加速前缀），不经组网网络。读不到清单、没有 install-manifest.json（老安装）、版本 / 平台不符、SHA256 不符、下载中断等任何失败都退回完整包；日志 `client.log` 记录“增量（app + …，x MB）”或“完整包（x MB）”。
 11. **通用组件**（2.1.0 起）：插件界面只用宿主的通用组件拼出，不为某个插件定制宿主控件。分组页签（`Controls/DeclarativePluginRenderer.Tabs.cs`）、可选中缩略图网格、`tree`、`canvas`（`Controls/PluginCanvasView`：逻辑坐标矢量形状，宿主处理拖动并回传点击 / 拖动 / 菜单）、`chart` 柱状 / 面积；图片资源 `ui.putAssets`（`Controls/PluginAssetStore`，`asset:<id>` 引用，重新上传时引用处自动刷新，插件退出时清空）；通知按钮（`event.notifyAction`）与屏幕标签 `ui.showScreenLabels`（`Controls/ScreenLabelOverlay`）；顶栏小标签（`layout: "title"` 分组的 chips 放进主窗口顶栏 `PluginTitleSlot`，细竖线分隔）与图标开关（`DeclarativePluginRenderer.TitleBar.cs`）。规范见插件开发规范 4.11。
+12. **统一端口 65000**（2.2.16 起）：主程序的 `PortGateway` 在每个运行中网络的虚拟 IP 上监听 TCP / UDP 65000，按服务名转给插件登记的回环端口（`gateway.register`，hello 的 `features` 含 `port_gateway`）；发现广播也改走 UDP 65000 的 `host.discovery` 频道，并带上网关端口，插件据 `ServicePeerInfo.GatewayPort` 决定连 65000 还是旧端口。旧端口（39527、39600、39700、39710、39720、39730）过渡期保留，由 `PortGatewayProtocol.LegacyPortsEnabled` 控制，移除倒计时与协议见 [统一端口65000.md](统一端口65000.md)。
 
 ## 4. 插件公共库（PluginKit）
 
@@ -44,6 +45,7 @@
 | --- | --- |
 | `PluginLaunchArgs` | 解析 `--pipe` / `--plugin-id` / `--token` / `--data-dir`；单独调试运行时按 `AppDataPaths` 算出与宿主相同的数据目录 |
 | `PluginHost` + `PluginHostEvents` | 连接宿主管道、`plugin.hello` 握手、按类型分发宿主通知（`event.shutdown` 与断开结束 `Exited`），封装 `host.getNetworks`、`discovery.*`、`ui.setSchema` / `ui.updateValues` / `ui.navigateTo`；其他请求用 `Ipc`。宿主新增通知时在 `PluginHostEvents` 加一项 |
+| `GatewayTcpListener`、`GatewayUdpChannel`、`PortGatewayClient` | 统一端口 65000：经主程序网关接收 TCP 连接（带真实对端地址）、收发 UDP，连接对端时选网关或旧端口并发送前导一行（见 [统一端口65000.md](统一端口65000.md)） |
 | `PluginNotifier` | 临时反馈：主程序支持 `ui.notify` 时弹出顶栏通知，否则调用插件原来的页面内显示（`PluginHost.CanNotify` / `NotifyAsync`） |
 | `JsonFileStore` | 数据目录下的 JSON 文件：读失败返回 null，写入先写临时文件再替换 |
 | `ConsentPrompt<T>` | 对端请求（配对、测速）在页面上等待本机用户同意：一次一个、倒计时、同意（绿色，在左）/ 拒绝（红色，在右）按钮与确认区 |

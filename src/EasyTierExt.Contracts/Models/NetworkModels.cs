@@ -116,4 +116,11 @@ public sealed class ServicePeerInfo
 
     [JsonPropertyName("meta")]
     public JsonElement Meta { get; set; }
+
+    /// <summary>
+    /// 对端主程序的统一端口网关（65000），且对端插件已在网关登记了与插件 ID 同名的服务；0 表示对端是旧版本或未接入网关，
+    /// 这时仍连 <see cref="Port"/>（旧端口）。主程序 2.2.16 起。
+    /// </summary>
+    [JsonPropertyName("gateway_port")]
+    public int GatewayPort { get; set; }
 }

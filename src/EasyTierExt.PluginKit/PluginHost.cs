@@ -35,7 +35,7 @@ public sealed class PluginHostEvents
 /// 宿主断开或发来 <c>event.shutdown</c> 时 <see cref="Exited"/> 完成，插件随后清理并退出。
 /// 先构造（可以先保存到静态字段，供通知处理函数使用），再 <see cref="ConnectAsync"/>。
 /// </summary>
-public sealed class PluginHost : IAsyncDisposable
+public sealed class PluginHost : IAsyncDisposable, IGatewayRegistrar
 {
     /// <summary>连接宿主管道的超时。</summary>
     public const int ConnectTimeoutMs = 5000;
@@ -290,6 +290,33 @@ public sealed class PluginHost : IAsyncDisposable
             Meta = AsElement(meta),
             NetworkIds = networkIds
         });
+
+    /// <summary>宿主是否有统一端口网关（<see cref="HostFeatures.PortGateway"/>，主程序 2.2.16 起）。没有时插件只用旧端口。</summary>
+    public bool SupportsGateway => _ipc is not null && HasHostFeature(HostFeatures.PortGateway);
+
+    /// <summary>
+    /// 把服务名接到本机回环端口（<c>gateway.register</c>）。一般不直接调用，改用 <see cref="GatewayTcpListener"/> / <see cref="GatewayUdpChannel"/>。
+    /// </summary>
+    public async Task<GatewayRegisterResult> RegisterGatewayAsync(string service, int tcpPort, int udpPort) =>
+        await Ipc.SendRequestAsync<GatewayRegisterResult>(IpcMethods.GatewayRegister, new GatewayRegisterParams
+        {
+            Service = service,
+            TcpPort = tcpPort,
+            UdpPort = udpPort
+        }).ConfigureAwait(false) ?? throw new InvalidOperationException("宿主没有返回网关登记结果。");
+
+    /// <summary>注销服务名（<paramref name="kind"/> 为 tcp / udp 时只注销该部分）；未连接或宿主出错时忽略。</summary>
+    public async Task UnregisterGatewayAsync(string service, string? kind = null)
+    {
+        if (_ipc is null) return;
+        try
+        {
+            await _ipc.SendRequestAsync<object>(IpcMethods.GatewayUnregister, new GatewayUnregisterParams { Service = service, Kind = kind }).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+        }
+    }
 
     public Task SetSchemaAsync(string menuId, UiPageSchema schema) =>
         Ipc.SendRequestAsync<object>(IpcMethods.UiSetSchema, new UiSetSchemaParams { MenuId = menuId, Schema = schema });

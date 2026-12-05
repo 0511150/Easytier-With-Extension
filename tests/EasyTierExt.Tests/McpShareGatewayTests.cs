@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using McpShare;
 using McpShare.Cli;
 using McpShare.Http;
 using McpShare.Mcp;
@@ -1306,7 +1307,7 @@ public sealed class McpShareGatewayTests
         Assert.Contains("连接 MCP 服务失败", msg["error"]!["message"]!.GetValue<string>());
     }
 
-    // ------------------------------------------------------------------ 6. Gateway
+    // ------------------------------------------------------------------ 6. Gateway（经宿主统一端口网关）
 
     private sealed class FakeHost : IGatewayHost
     {
@@ -1315,10 +1316,13 @@ public sealed class McpShareGatewayTests
         public readonly List<CliCallRecord> Calls = [];
         public volatile string? LastKey;
         public volatile string? LastAuthorizeKey;
+        /// <summary>最近一次处理函数拿到的对端地址（应是网关转发头里的真实来源，不是回环转发连接）。</summary>
+        public volatile IPEndPoint? LastRemote;
 
         public Task<AccessDecision> AuthorizeAsync(LocalService service, IPEndPoint remote, string? key, CancellationToken ct)
         {
             LastAuthorizeKey = key;
+            LastRemote = remote;
             return Task.FromResult(Allow ? AccessDecision.Allow : AccessDecision.Deny("host denied"));
         }
 
@@ -1327,6 +1331,7 @@ public sealed class McpShareGatewayTests
         public CatalogDocument BuildCatalog(IPEndPoint remote, string? claimedId, string claimedName, string? key)
         {
             LastKey = key;
+            LastRemote = remote;
             lock (CatalogClaims) CatalogClaims.Add((claimedId, claimedName));
             return new CatalogDocument
             {
@@ -1334,15 +1339,22 @@ public sealed class McpShareGatewayTests
                 Name = "fake-device",
                 Os = "testos",
                 State = CatalogShareState.Shared,
-                Services = [new CatalogService { Id = "s1", Name = "服务一", Kind = "cli", Port = 1234, Running = true, ToolCount = 2, Tools = [new CatalogTool { Name = "run", Description = "d" }] }],
+                Services = [new CatalogService { Id = "s1", Name = "服务一", Kind = "cli", Service = "mcp-share.s1", Running = true, ToolCount = 2, Tools = [new CatalogTool { Name = "run", Description = "d" }] }],
                 Clis = [new CatalogCli { Name = "git", DisplayName = "Git", Version = "2.0", Published = true }]
             };
         }
 
-        public Task<CatalogReply> PairAsync(IPEndPoint remote, string? claimedId, string claimedName, CatalogPairBody body, CancellationToken ct) =>
-            Task.FromResult(new CatalogReply { Ok = !body.Auto, Message = $"pair:{body.Key.Length}:{body.Auto}" });
+        public Task<CatalogReply> PairAsync(IPEndPoint remote, string? claimedId, string claimedName, CatalogPairBody body, CancellationToken ct)
+        {
+            LastRemote = remote;
+            return Task.FromResult(new CatalogReply { Ok = !body.Auto, Message = $"pair:{body.Key.Length}:{body.Auto}" });
+        }
 
-        public CatalogReply Unpair(IPEndPoint remote, string? claimedId, string? key) => new() { Ok = key is not null, Message = "unpair:" + key };
+        public CatalogReply Unpair(IPEndPoint remote, string? claimedId, string? key)
+        {
+            LastRemote = remote;
+            return new CatalogReply { Ok = key is not null, Message = "unpair:" + key };
+        }
 
         public CliTarget CliTargetFor(LocalService service) => ShellTarget();
 
@@ -1352,30 +1364,54 @@ public sealed class McpShareGatewayTests
         }
     }
 
-    private static LocalService CliService(string id, int port) => new()
+    private static LocalService CliService(string id) => new()
     {
         Id = id,
         Name = id,
         Kind = ServiceKind.Cli,
-        CliPath = ShellPath(),
-        Port = port
+        CliPath = ShellPath()
     };
 
     private static StringContent JsonBody(object body) => new(JsonSerializer.Serialize(body, Snake), Encoding.UTF8, "application/json");
 
+    private static GatewayTestNode NewNode(string ip) => new(ip, GatewayTestNode.FreePort(), "mcp-share");
+
+    /// <summary>在 B 的 127.0.0.1 上挂载 A 的服务（经 A 的网关，以 127.0.0.2 为源地址）。</summary>
+    private static async Task<Mount> MountOnAsync(Gateway gw, GatewayTestNode target, string serviceId, string key = "mount-key", string bind = "127.0.0.2")
+    {
+        var mount = new Mount
+        {
+            DeviceId = "dev-" + serviceId,
+            ServiceId = serviceId,
+            RemoteService = CatalogProtocol.ServiceName(serviceId),
+            RemotePath = "/mcp",
+            LocalPort = FreePort()
+        };
+        await gw.SyncMountsAsync([mount], _ => (target.Address.ToString(), target.Gateway.Port), _ => IPAddress.Parse(bind), _ => key);
+        return mount;
+    }
+
     [Fact]
-    public async Task Gateway_Catalog_GetRequestManage_AndErrors()
+    public async Task Gateway_Catalog_GetPairUnpair_AndErrors()
     {
         using var cts = Timeout();
         var host = new FakeHost();
-        await using var gw = new Gateway(host, catalogPort: 0);
-        gw.SetAddresses([IPAddress.Loopback]);
-        Assert.True(gw.CatalogPort > 0, gw.CatalogError);
-        string baseUrl = $"http://127.0.0.1:{gw.CatalogPort}";
+        await using var node = NewNode("127.0.0.1");
+        await using var gw = new Gateway(host, node.Registrar);
+        await gw.StartAsync(true);
+        Assert.True(gw.Enabled, gw.CatalogError);
+        Assert.True(node.Gateway.HasService("mcp-share"));
+        string baseUrl = $"http://127.0.0.1:{node.Gateway.Port}";
         var http = McpClient.Http;
+        HttpRequestMessage Req(HttpMethod m, string path)
+        {
+            var r = new HttpRequestMessage(m, baseUrl + path);
+            r.Options.Set(McpClient.GatewayService, CatalogProtocol.GatewayService);
+            return r;
+        }
 
         string deviceId = Guid.NewGuid().ToString("N");
-        using (var req = new HttpRequestMessage(HttpMethod.Get, baseUrl + "/v1/catalog"))
+        using (var req = Req(HttpMethod.Get, "/v1/catalog"))
         {
             req.Headers.TryAddWithoutValidation(CatalogProtocol.DeviceIdHeader, deviceId);
             req.Headers.TryAddWithoutValidation(CatalogProtocol.DeviceNameHeader, Uri.EscapeDataString("我的设备"));
@@ -1384,16 +1420,19 @@ public sealed class McpShareGatewayTests
             var doc = JsonSerializer.Deserialize<CatalogDocument>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!;
             Assert.Equal("fake-device", doc.Name);
             Assert.Equal("testos", doc.Os);
+            Assert.Equal(CatalogProtocol.Version, doc.V);
             var svc = Assert.Single(doc.Services);
-            Assert.Equal(("s1", "cli", 1234, true), (svc.Id, svc.Kind, svc.Port, svc.Running));
+            Assert.Equal(("s1", "cli", "mcp-share.s1", true), (svc.Id, svc.Kind, svc.Service, svc.Running));
             Assert.Equal(CatalogShareState.Shared, doc.State);
             Assert.Equal("run", Assert.Single(svc.Tools!).Name);
             Assert.True(Assert.Single(doc.Clis).Published);
         }
         lock (host.CatalogClaims) Assert.Equal((deviceId, "我的设备"), host.CatalogClaims[^1]);
+        // 处理函数拿到的是对端真实地址（网关转发头里的来源），不是回环转发连接的端口
+        Assert.Equal(IPAddress.Loopback, host.LastRemote!.Address);
 
         // 无效设备 ID 不被采信
-        using (var req = new HttpRequestMessage(HttpMethod.Get, baseUrl + "/v1/catalog"))
+        using (var req = Req(HttpMethod.Get, "/v1/catalog"))
         {
             req.Headers.TryAddWithoutValidation(CatalogProtocol.DeviceIdHeader, "not-hex");
             using var resp = await http.SendAsync(req, cts.Token);
@@ -1402,7 +1441,7 @@ public sealed class McpShareGatewayTests
         lock (host.CatalogClaims) Assert.Null(host.CatalogClaims[^1].Id);
 
         // 配对密钥头传给宿主
-        using (var req = new HttpRequestMessage(HttpMethod.Get, baseUrl + "/v1/catalog"))
+        using (var req = Req(HttpMethod.Get, "/v1/catalog"))
         {
             req.Headers.TryAddWithoutValidation(CatalogProtocol.KeyHeader, "k1");
             using var resp = await http.SendAsync(req, cts.Token);
@@ -1413,72 +1452,92 @@ public sealed class McpShareGatewayTests
         string key = PairedDevice.NewKey();
         Assert.True(PairedDevice.IsValidKey(key));
         Assert.False(PairedDevice.IsValidKey("xyz"));
-        using (var resp = await http.PostAsync(baseUrl + "/v1/pair", JsonBody(new CatalogPairBody { Key = key }), cts.Token))
+        using (var req = Req(HttpMethod.Post, "/v1/pair"))
         {
+            req.Content = JsonBody(new CatalogPairBody { Key = key });
+            using var resp = await http.SendAsync(req, cts.Token);
             var reply = JsonSerializer.Deserialize<CatalogReply>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!;
             Assert.True(reply.Ok);
             Assert.Equal("pair:64:False", reply.Message);
         }
-        using (var resp = await http.PostAsync(baseUrl + "/v1/pair", JsonBody(new CatalogPairBody { Key = key, Auto = true }), cts.Token))
+        using (var req = Req(HttpMethod.Post, "/v1/pair"))
         {
+            req.Content = JsonBody(new CatalogPairBody { Key = key, Auto = true });
+            using var resp = await http.SendAsync(req, cts.Token);
             Assert.False(JsonSerializer.Deserialize<CatalogReply>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!.Ok);
         }
-        using (var req = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/v1/unpair") { Content = JsonBody(new { }) })
+        using (var req = Req(HttpMethod.Post, "/v1/unpair"))
         {
+            req.Content = JsonBody(new { });
             req.Headers.TryAddWithoutValidation(CatalogProtocol.KeyHeader, "k2");
             using var resp = await http.SendAsync(req, cts.Token);
             Assert.Equal("unpair:k2", JsonSerializer.Deserialize<CatalogReply>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!.Message);
         }
-        using (var resp = await http.PostAsync(baseUrl + "/v1/pair", new StringContent("{broken", Encoding.UTF8, "application/json"), cts.Token))
+        using (var req = Req(HttpMethod.Post, "/v1/pair"))
         {
+            req.Content = new StringContent("{broken", Encoding.UTF8, "application/json");
+            using var resp = await http.SendAsync(req, cts.Token);
             Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
             Assert.False(JsonSerializer.Deserialize<CatalogReply>(await resp.Content.ReadAsStringAsync(cts.Token), Snake)!.Ok);
         }
         // 1.2.0 起没有远程启停发布
-        using (var resp = await http.PostAsync(baseUrl + "/v1/manage", JsonBody(new { op = "publish", target = "cli:git" }), cts.Token))
+        using (var req = Req(HttpMethod.Post, "/v1/manage"))
         {
+            req.Content = JsonBody(new { op = "publish", target = "cli:git" });
+            using var resp = await http.SendAsync(req, cts.Token);
             Assert.Equal(HttpStatusCode.NotFound, resp.StatusCode);
         }
-        using (var resp = await http.GetAsync(baseUrl + "/v1/unknown", cts.Token))
+        using (var req = Req(HttpMethod.Get, "/v1/unknown"))
         {
+            using var resp = await http.SendAsync(req, cts.Token);
             Assert.Equal(HttpStatusCode.NotFound, resp.StatusCode);
         }
-        Assert.True(gw.IsPortUsed(gw.CatalogPort));
     }
 
     [Fact]
-    public async Task Gateway_CatalogClient_RoundTrip_ViaCatalogPortOverride()
-    {
-        // CatalogClient 固定使用目录端口 65000，这里只验证序列化协议：用 HttpClient 以 CatalogClient 同样的 JSON 选项访问
-        using var cts = Timeout();
-        await using var gw = new Gateway(new FakeHost(), 0);
-        gw.SetAddresses([IPAddress.Loopback]);
-        using var resp = await McpClient.Http.PostAsync($"http://127.0.0.1:{gw.CatalogPort}/v1/pair", System.Net.Http.Json.JsonContent.Create(new CatalogPairBody { Key = "ab" }, options: Snake), cts.Token);
-        var reply = await System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<CatalogReply>(resp.Content, Snake, cts.Token);
-        Assert.Equal("pair:2:False", reply!.Message);
-    }
-
-    [Fact]
-    public async Task Gateway_PublishedCliService_RunsAndHonoursHostDecision()
+    public async Task Gateway_CatalogClient_RoundTrip_ThroughHostGateway_SeesRealSourceIp()
     {
         using var cts = Timeout();
         var host = new FakeHost();
-        await using var gw = new Gateway(host, 0);
-        gw.SetAddresses([IPAddress.Loopback]);
-        int port = FreePort();
-        var svc = CliService("shell-cli", port);
-        await gw.SyncServicesAsync([svc]);
+        await using var node = NewNode("127.0.0.1");
+        await using var gw = new Gateway(host, node.Registrar);
+        await gw.StartAsync(true);
+        string id = Guid.NewGuid().ToString("N");
+        var bind = IPAddress.Parse("127.0.0.2");
+        var doc = await CatalogClient.GetAsync("127.0.0.1", node.Gateway.Port, id, "客户端", bind, "the-key", cts.Token);
+        Assert.Equal("mcp-share.s1", Assert.Single(doc.Services).Service);
+        Assert.Equal("the-key", host.LastKey);
+        Assert.Equal(bind, host.LastRemote!.Address); // 访问控制看到的是真实来源 IP，不是 127.0.0.1
+        var reply = await CatalogClient.PairAsync("127.0.0.1", node.Gateway.Port, id, "客户端", bind, PairedDevice.NewKey(), auto: false, cts.Token);
+        Assert.Equal("pair:64:False", reply.Message);
+        reply = await CatalogClient.UnpairAsync("127.0.0.1", node.Gateway.Port, id, "客户端", bind, "kk", cts.Token);
+        Assert.Equal("unpair:kk", reply.Message);
+        Assert.Equal(bind, host.LastRemote!.Address);
+    }
+
+    [Fact]
+    public async Task Gateway_PublishedCliService_RegistersOwnServiceName_RunsAndHonoursHostDecision()
+    {
+        using var cts = Timeout();
+        var host = new FakeHost();
+        await using var nodeA = NewNode("127.0.0.1");
+        await using var nodeB = NewNode("127.0.0.2");
+        await using var gw = new Gateway(host, nodeA.Registrar);
+        await gw.StartAsync(true);
+        await gw.SyncServicesAsync([CliService("shell-cli")]);
 
         var status = gw.StatusOf("shell-cli")!;
         Assert.True(status.Running, status.Error);
-        Assert.False(status.Direct);
-        Assert.True(gw.IsPortUsed(port));
-        Assert.False(gw.IsPortUsed(port, "shell-cli"));
+        Assert.True(nodeA.Gateway.HasService("mcp-share.shell-cli"));
 
-        string url = $"http://127.0.0.1:{port}/mcp";
+        // B 的挂载（127.0.0.1 上的本机端口）经 A 的网关访问该服务
+        await using var gwB = new Gateway(new FakeHost(), nodeB.Registrar);
+        var mount = await MountOnAsync(gwB, nodeA, "shell-cli");
+        string url = mount.LocalUrl;
         var probe = await McpClient.ProbeHttpAsync(url, null, McpTransport.Http, TimeSpan.FromSeconds(10), cts.Token);
         Assert.True(probe.Ok, probe.Error);
         Assert.Equal(["run", "help"], probe.Tools.Select(t => t.Name));
+        Assert.Equal("mount-key", host.LastAuthorizeKey); // 挂载附上配对密钥，服务端据此判断
 
         await using (var t = new StreamableHttpClientTransport(url, null))
         {
@@ -1506,27 +1565,184 @@ public sealed class McpShareGatewayTests
         host.Allow = true;
         Assert.True((await McpClient.ProbeHttpAsync(url, null, McpTransport.Http, TimeSpan.FromSeconds(10), cts.Token)).Ok);
 
-        // 取消发布后端口关闭
+        // 取消发布后服务名从网关注销，挂载得到连接失败
         await gw.SyncServicesAsync([]);
         Assert.Null(gw.StatusOf("shell-cli"));
-        using var c = new TcpClient();
-        await Assert.ThrowsAnyAsync<SocketException>(async () => await c.ConnectAsync(IPAddress.Loopback, port, cts.Token));
+        Assert.False(nodeA.Gateway.HasService("mcp-share.shell-cli"));
+        Assert.True(nodeA.Gateway.HasService("mcp-share"));
+        // 网关不认识该服务名，直接关闭连接：请求得不到响应
+        await Assert.ThrowsAsync<HttpRequestException>(async () => { using var r = await McpClient.Http.SendAsync(Post(url, InitializeJson(), "application/json"), cts.Token); });
     }
 
     [Fact]
-    public async Task Gateway_ServiceWithoutAddresses_ReportsNoNetwork_ThenStartsWhenAddressesArrive()
+    public async Task Gateway_NoGatewaySupport_ListensNothing_ReportsError()
+    {
+        await using var node = NewNode("127.0.0.1");
+        await using var gw = new Gateway(new FakeHost(), node.Registrar);
+        await gw.StartAsync(false);
+        Assert.False(gw.Enabled);
+        Assert.True(gw.Unsupported);
+        Assert.Contains("2.2.16", gw.CatalogError);
+        await gw.SyncServicesAsync([CliService("x")]);
+        var st = gw.StatusOf("x")!;
+        Assert.False(st.Running);
+        Assert.NotNull(st.Error);
+        Assert.False(node.Gateway.HasService("mcp-share"));
+        Assert.False(node.Gateway.HasService("mcp-share.x"));
+    }
+
+    [Fact]
+    public async Task TwoNodes_B_CallsServiceSharedByA_ThroughHostGateway()
     {
         using var cts = Timeout();
-        await using var gw = new Gateway(new FakeHost(), 0);
-        int port = FreePort();
-        await gw.SyncServicesAsync([CliService("late", port)]);
-        var s0 = gw.StatusOf("late")!;
-        Assert.False(s0.Running);
-        Assert.NotNull(s0.Error);
+        await using var up = new FakeUpstream();
+        await using var nodeA = NewNode("127.0.0.1");
+        await using var nodeB = NewNode("127.0.0.2");
+        var hostA = new FakeHost();
+        await using var gwA = new Gateway(hostA, nodeA.Registrar);
+        await gwA.StartAsync(true);
+        var http = new LocalService
+        {
+            Id = "unity-mcp",
+            Name = "Unity MCP",
+            Kind = ServiceKind.Http,
+            Definition = McpDefinition.ForUrl($"http://127.0.0.1:{up.Port}/x")
+        };
+        await gwA.SyncServicesAsync([http, CliService("shell-cli")]);
+        Assert.True(nodeA.Gateway.HasService("mcp-share.unity-mcp"));
+        Assert.True(nodeA.Gateway.HasService("mcp-share.shell-cli"));
 
-        gw.SetAddresses([IPAddress.Loopback]);
-        Assert.True(gw.StatusOf("late")!.Running);
-        Assert.True((await McpClient.ProbeHttpAsync($"http://127.0.0.1:{port}/mcp", null, McpTransport.Http, TimeSpan.FromSeconds(10), cts.Token)).Ok);
+        // B：先读 A 的目录（连 A 的网关端口、服务名 mcp-share），再把服务挂载到本机 127.0.0.1
+        var doc = await CatalogClient.GetAsync("127.0.0.1", nodeA.Gateway.Port, new string('b', 32), "nodeB", IPAddress.Parse("127.0.0.2"), "key-b", cts.Token);
+        Assert.Single(doc.Services);
+        await using var gwB = new Gateway(new FakeHost(), nodeB.Registrar);
+        var mount = new Mount { DeviceId = doc.Id, ServiceId = "unity-mcp", RemoteService = CatalogProtocol.ServiceName("unity-mcp"), RemotePath = "/x", LocalPort = FreePort() };
+        await gwB.SyncMountsAsync([mount], _ => ("127.0.0.1", nodeA.Gateway.Port), _ => IPAddress.Parse("127.0.0.2"), _ => "key-b");
+        Assert.StartsWith("http://127.0.0.1:", mount.LocalUrl);
+        Assert.NotEqual(65000, mount.LocalPort);
+
+        using (var resp = await McpClient.Http.GetAsync(mount.LocalUrl, cts.Token))
+        {
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cts.Token)).RootElement;
+            Assert.Equal("/x", json.GetProperty("path").GetString());
+        }
+        var seen = Assert.Single(up.Requests);
+        Assert.Equal("127.0.0.1:" + up.Port, seen.Get("Host")); // A 把 Host 改写成本机服务地址
+        Assert.Null(seen.Get(CatalogProtocol.KeyHeader)); // 配对密钥不转给本机服务
+        Assert.Equal("key-b", hostA.LastAuthorizeKey);
+        Assert.Equal(IPAddress.Parse("127.0.0.2"), hostA.LastRemote!.Address); // A 的访问控制看到 B 的虚拟 IP
+
+        // 同一个网关上的另一个服务名互不串线
+        var shell = new Mount { DeviceId = doc.Id, ServiceId = "shell-cli", RemoteService = CatalogProtocol.ServiceName("shell-cli"), RemotePath = "/mcp", LocalPort = FreePort() };
+        await gwB.SyncMountsAsync([mount, shell], _ => ("127.0.0.1", nodeA.Gateway.Port), _ => IPAddress.Parse("127.0.0.2"), _ => "key-b");
+        var probe = await McpClient.ProbeHttpAsync(shell.LocalUrl, null, McpTransport.Http, TimeSpan.FromSeconds(10), cts.Token);
+        Assert.True(probe.Ok, probe.Error);
+        Assert.Equal(["run", "help"], probe.Tools.Select(t => t.Name));
+    }
+
+    [Fact]
+    public async Task TwoNodes_CallerIpSeenByA_Is127_0_0_2()
+    {
+        using var cts = Timeout();
+        var hostA = new FakeHost();
+        await using var nodeA = NewNode("127.0.0.1");
+        await using var nodeB = NewNode("127.0.0.2");
+        await using var gwA = new Gateway(hostA, nodeA.Registrar);
+        await gwA.StartAsync(true);
+        await gwA.SyncServicesAsync([CliService("shell-cli")]);
+        await using var gwB = new Gateway(new FakeHost(), nodeB.Registrar);
+        var mount = await MountOnAsync(gwB, nodeA, "shell-cli");
+
+        await using var t = new StreamableHttpClientTransport(mount.LocalUrl, null);
+        await t.RequestAsync("initialize", McpClient.ClientInitializeParams(), cts.Token);
+        await t.NotifyAsync("notifications/initialized", null, cts.Token);
+        // 访问控制与来源描述用的都是 B 的地址 127.0.0.2（经网关转发头得到），而不是宿主到插件的回环连接 127.0.0.1
+        Assert.Equal("127.0.0.2", hostA.LastRemote!.Address.ToString());
+        var caller = Assert.Single(gwA.StatusOf("shell-cli")!.Callers);
+        Assert.Equal("127.0.0.2", caller.RemoteIp);
+        Assert.Equal("ip:127.0.0.2", caller.DeviceKey);
+    }
+
+    [Fact]
+    public async Task RemoteProbe_ThroughDedicatedGatewayClient_ReadsToolsOfOneService()
+    {
+        using var cts = Timeout();
+        await using var nodeA = NewNode("127.0.0.1");
+        var hostA = new FakeHost();
+        await using var gwA = new Gateway(hostA, nodeA.Registrar);
+        await gwA.StartAsync(true);
+        await gwA.SyncServicesAsync([CliService("shell-cli"), CliService("other-cli")]);
+
+        // 不挂载也能读取对方服务的工具：专用客户端连网关端口并先发该服务名
+        using var client = McpClient.CreateGatewayClient(CatalogProtocol.ServiceName("shell-cli"), IPAddress.Parse("127.0.0.2"));
+        var headers = new Dictionary<string, string> { [CatalogProtocol.KeyHeader] = "probe-key" };
+        var probe = await McpClient.ProbeHttpAsync($"http://127.0.0.1:{nodeA.Gateway.Port}/mcp", headers, McpTransport.Http, TimeSpan.FromSeconds(10), cts.Token, client);
+        Assert.True(probe.Ok, probe.Error);
+        Assert.Equal(["run", "help"], probe.Tools.Select(t => t.Name));
+        Assert.Equal("probe-key", hostA.LastAuthorizeKey);
+        Assert.Equal("127.0.0.2", hostA.LastRemote!.Address.ToString());
+    }
+
+    [Fact]
+    public void Gateway_ServiceNames_AreValidAndUnique()
+    {
+        var ids = new HashSet<string>();
+        foreach (var name in new[] { "Unity MCP", "unity-mcp", "中文名", "", new string('a', 100), "a b", "A-B" })
+        {
+            var id = ServiceIds.Unique(ServiceIds.FromName(name), ids.Contains);
+            Assert.True(ids.Add(id));
+            Assert.True(ServiceIds.IsValid(id), id);
+            Assert.True(EasyTierExt.Contracts.Ipc.PortGatewayProtocol.IsValidServiceName(CatalogProtocol.ServiceName(id)), id);
+            Assert.True(EasyTierExt.Contracts.Ipc.PortGatewayProtocol.IsServiceOwnedBy(CatalogProtocol.ServiceName(id), "mcp-share"));
+        }
+    }
+
+    [Fact]
+    public void CatalogProtocol_Version3_CatalogAdvertisesServiceNames_NotPorts()
+    {
+        Assert.Equal(3, CatalogProtocol.Version);
+        Assert.Equal("mcp-share", CatalogProtocol.GatewayService);
+        Assert.Equal(65001, CatalogProtocol.FirstMountPort);
+        var json = JsonSerializer.Serialize(new CatalogService { Id = "a", Service = "mcp-share.a" }, Snake);
+        Assert.Contains("\"service\":\"mcp-share.a\"", json);
+        Assert.DoesNotContain("\"port\"", json);
+        // 对方给的服务名不属于本插件时按服务 id 推出，不会连到别的插件的服务
+        Assert.Equal("mcp-share.a", new CatalogService { Id = "a", Service = "file-share" }.GatewayName);
+        Assert.Equal("mcp-share.a", new CatalogService { Id = "a" }.GatewayName);
+    }
+
+    [Fact]
+    public void LegacySettings_PortFields_AreIgnored_AndOldMountUsesServiceNameFromId()
+    {
+        const string old = """
+            { "port_start": 65001, "port_end": 65100,
+              "services": [ { "id": "echo", "name": "Echo", "kind": "stdio", "port": 65010, "auto": true } ],
+              "mounts": [ { "device_id": "d", "service_id": "echo", "remote_port": 65010, "remote_path": "/mcp", "local_port": 65010 } ] }
+            """;
+        var s = JsonSerializer.Deserialize<Settings>(old, Snake)!;
+        s.Normalize();
+        Assert.Equal("echo", Assert.Single(s.Services).Id);
+        var m = Assert.Single(s.Mounts);
+        Assert.Equal(65010, m.LocalPort); // 已写进 AI 应用的 127.0.0.1 地址保持不变
+        Assert.Equal("mcp-share.echo", m.GatewayService);
+        Assert.Equal("http://127.0.0.1:65010/mcp", m.LocalUrl);
+        var round = JsonSerializer.Serialize(s, Snake);
+        Assert.DoesNotContain("port_start", round);
+        Assert.DoesNotContain("remote_port", round);
+    }
+
+    [Fact]
+    public void IncompatibleReason_OldVersionOrNoGatewayPeer_GivesPerDeviceMessage()
+    {
+        var ok = new RemoteDevice { Id = "x", Version = CatalogProtocol.Version, GatewayPort = 65000 };
+        Assert.Null(McpShareApp.IncompatibleReason(ok));
+        var old = new RemoteDevice { Id = "y", Version = 2, GatewayPort = 0 };
+        Assert.Contains("1.5.0", McpShareApp.IncompatibleReason(old));
+        var noGw = new RemoteDevice { Id = "z", Version = CatalogProtocol.Version, GatewayPort = 0 };
+        Assert.Contains("2.2.16", McpShareApp.IncompatibleReason(noGw));
+        var newer = new RemoteDevice { Id = "w", Version = 4, GatewayPort = 65000 };
+        Assert.NotNull(McpShareApp.IncompatibleReason(newer));
     }
 
     [Fact]
@@ -1534,11 +1750,14 @@ public sealed class McpShareGatewayTests
     {
         using var cts = Timeout();
         await using var up = new FakeUpstream();
-        await using var gw = new Gateway(new FakeHost(), 0);
-        gw.SetAddresses([IPAddress.Loopback]);
+        await using var node = NewNode("127.0.0.1");
+        await using var gw = new Gateway(new FakeHost(), node.Registrar);
         int local = FreePort();
-        var mount = new Mount { DeviceId = "dev1", ServiceId = "svc", RemotePort = up.Port, RemotePath = "/x", LocalPort = local };
-        await gw.SyncMountsAsync([mount], _ => ("127.0.0.1", up.Port), _ => null, _ => "mount-key");
+        var published = new LocalService { Id = "svc", Name = "svc", Kind = ServiceKind.Http, Definition = McpDefinition.ForUrl($"http://127.0.0.1:{up.Port}/x") };
+        await gw.StartAsync(true);
+        await gw.SyncServicesAsync([published]);
+        var mount = new Mount { DeviceId = "dev1", ServiceId = "svc", RemotePath = "/x", LocalPort = local };
+        await gw.SyncMountsAsync([mount], _ => ("127.0.0.1", node.Gateway.Port), _ => null, _ => "mount-key");
 
         var status = gw.MountStatusOf(mount.Key)!;
         Assert.True(status.Listening, status.Error);
@@ -1552,7 +1771,7 @@ public sealed class McpShareGatewayTests
         }
         var seen = Assert.Single(up.Requests);
         Assert.Equal("127.0.0.1:" + up.Port, seen.Get("Host"));
-        Assert.Equal("mount-key", seen.Get(CatalogProtocol.KeyHeader)); // 挂载附上配对密钥
+        Assert.Null(seen.Get(CatalogProtocol.KeyHeader)); // 发布端把密钥去掉后才转给本机服务
 
         // 对方不在线 → 503
         await gw.SyncMountsAsync([mount], _ => null, _ => null, _ => null);

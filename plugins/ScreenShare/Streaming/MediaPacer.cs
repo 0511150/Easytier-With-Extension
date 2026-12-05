@@ -33,7 +33,8 @@ public sealed class MediaPacer : IDisposable
     /// <summary>令牌桶最多攒下的时长（发送线程被推迟时允许补发的量；同时是最大突发）。</summary>
     public const int BurstMs = 20;
 
-    private readonly Action<byte[], IPEndPoint> _send;
+    private readonly Action<byte[], IPEndPoint>? _send;
+    private readonly Action<byte[], string, IPEndPoint>? _sendTo;
     private readonly Func<long> _nowUs;
     private readonly object _lock = new();
     private readonly Dictionary<string, Lane> _lanes = new(StringComparer.Ordinal);
@@ -49,8 +50,20 @@ public sealed class MediaPacer : IDisposable
     /// <param name="nowUs">单调时钟（微秒），测试用。</param>
     /// <param name="startThread">false 时不启动发送线程，由测试调用 <see cref="Pump"/>。</param>
     public MediaPacer(Action<byte[], IPEndPoint> send, Func<long>? nowUs = null, bool startThread = true)
+        : this(send, null, nowUs, startThread)
+    {
+    }
+
+    /// <param name="sendTo">发出一个 UDP 包并带上观众 id（经统一端口网关时多位观众可能共用同一地址，需按 id 找到各自的频道）。</param>
+    public MediaPacer(Action<byte[], string, IPEndPoint> sendTo, Func<long>? nowUs = null, bool startThread = true)
+        : this(null, sendTo, nowUs, startThread)
+    {
+    }
+
+    private MediaPacer(Action<byte[], IPEndPoint>? send, Action<byte[], string, IPEndPoint>? sendTo, Func<long>? nowUs, bool startThread)
     {
         _send = send;
+        _sendTo = sendTo;
         _nowUs = nowUs ?? (() => Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency);
         if (startThread)
         {
@@ -81,7 +94,7 @@ public sealed class MediaPacer : IDisposable
     {
         lock (_lock)
         {
-            _lanes[id] = new Lane(endPoint, _nowUs());
+            _lanes[id] = new Lane(id, endPoint, _nowUs());
         }
     }
 
@@ -177,7 +190,7 @@ public sealed class MediaPacer : IDisposable
     /// <summary>按令牌发出能发的分片；返回是否还有待发的分片。</summary>
     public bool Pump()
     {
-        List<(byte[] Packet, IPEndPoint To)>? batch = null;
+        List<(byte[] Packet, string Id, IPEndPoint To)>? batch = null;
         bool pending = false;
         long now = _nowUs();
         double bytesPerUs = PacingMbps / 8.0;
@@ -193,18 +206,19 @@ public sealed class MediaPacer : IDisposable
                 {
                     lane.Dequeue();
                     lane.Tokens -= packet.Length;
-                    (batch ??= []).Add((packet, lane.EndPoint));
+                    (batch ??= []).Add((packet, lane.Id, lane.EndPoint));
                 }
                 if (lane.Bytes > 0) pending = true;
             }
         }
         if (batch is not null)
         {
-            foreach (var (packet, to) in batch)
+            foreach (var (packet, id, to) in batch)
             {
                 try
                 {
-                    _send(packet, to);
+                    if (_sendTo is not null) _sendTo(packet, id, to);
+                    else _send!(packet, to);
                 }
                 catch
                 {
@@ -254,7 +268,7 @@ public sealed class MediaPacer : IDisposable
         }
     }
 
-    private sealed class Lane(IPEndPoint endPoint, long nowUs)
+    private sealed class Lane(string id, IPEndPoint endPoint, long nowUs)
     {
         private readonly Queue<byte[]> _priority = new();
         private readonly Queue<byte[]> _normal = new();
@@ -269,6 +283,7 @@ public sealed class MediaPacer : IDisposable
             return true;
         }
 
+        public string Id { get; } = id;
         public IPEndPoint EndPoint { get; } = endPoint;
         public long LastRefillUs { get; set; } = nowUs;
         public double Tokens { get; set; }

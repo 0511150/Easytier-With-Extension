@@ -88,7 +88,7 @@ internal sealed partial class McpShareApp
                     },
                     new UiItem { Key = "search", Type = "input", Placeholder = "搜索", Value = J(_search), Width = 160 },
                     new UiItem { Key = "btn_refresh", Type = "icon_button", Label = "刷新", Icon = UiIconNames.Refresh },
-                    new UiItem { Key = "btn_settings", Type = "icon_button", Label = "设置（端口段）", Icon = UiIconNames.Settings },
+                    new UiItem { Key = "btn_settings", Type = "icon_button", Label = "设置", Icon = UiIconNames.Settings },
                     // 只用图标（文字作悬停提示），与插件规范的推荐图标一致：设备 monitor、添加 plus（主要操作蓝底）
                     new UiItem { Key = "btn_devices", Type = "icon_button", Label = "共享设备", Icon = UiIconNames.Monitor },
                     new UiItem { Key = "btn_add", Type = "icon_button", Label = "添加", Icon = UiIconNames.Plus, Style = UiItemStyles.Accent }
@@ -263,12 +263,6 @@ internal sealed partial class McpShareApp
 
     private UiSection SettingsSection()
     {
-        int start, end;
-        lock (_lock)
-        {
-            start = _settings.PortStart;
-            end = _settings.PortEnd;
-        }
         return new UiSection
         {
             Id = "settings",
@@ -276,8 +270,6 @@ internal sealed partial class McpShareApp
             Overlay = "btn_settings",
             Items =
             [
-                new UiItem { Key = "st_port_start", Type = "number", Label = "组网端口段起始", Value = J(start), Min = 1024, Max = 65535, Step = 1 },
-                new UiItem { Key = "st_port_end", Type = "number", Label = "组网端口段结束", Value = J(end), Min = 1024, Max = 65535, Step = 1 },
                 AppToggles(),
                 new UiItem { Key = "st_info", Type = "key_value" }
             ]
@@ -364,7 +356,7 @@ internal sealed partial class McpShareApp
     {
         if (s is null) return null;
         var st = _gateway.StatusOf(s.Id);
-        return st is { Running: false, Direct: false, Error: { } err } ? "组网监听失败：" + err : null;
+        return st is { Running: false, Error: { } err } ? "组网监听失败：" + err : null;
     }
 
     private List<object> LocalRowValues()
@@ -507,7 +499,7 @@ internal sealed partial class McpShareApp
         List<RemoteDevice> devices;
         lock (_lock)
         {
-            devices = _remotes.Values.Where(d => d.Online && d.Version == CatalogProtocol.Version)
+            devices = _remotes.Values.Where(d => d.Online && IncompatibleReason(d) is null)
                 .Where(d => d.Catalog is { State: CatalogShareState.Shared } || (d.Error is not null && _settings.Paired.Any(p => p.DeviceId == d.Id)))
                 .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }
@@ -573,7 +565,7 @@ internal sealed partial class McpShareApp
     private static object[] RemoteMoreMenu(CatalogService s, Mount? mount) =>
     [
         new { id = "refresh", label = "刷新工具" },
-        mount is null ? new { id = "mount", label = $"挂载到 127.0.0.1:{s.Port}" } : new { id = "unmount", label = $"取消挂载（127.0.0.1:{mount.LocalPort}）" },
+        mount is null ? new { id = "mount", label = "挂载到本机 127.0.0.1" } : new { id = "unmount", label = $"取消挂载（127.0.0.1:{mount.LocalPort}）" },
         new { id = "copyurl", label = "复制地址到搜索框" }
     ];
 
@@ -588,7 +580,7 @@ internal sealed partial class McpShareApp
             {
                 seen.Add(d.Id);
                 var paired = _settings.Paired.FirstOrDefault(p => p.DeviceId == d.Id);
-                bool compatible = d.Version == CatalogProtocol.Version;
+                bool compatible = IncompatibleReason(d) is null;
                 bool busy = _pairing.Contains(d.Id);
                 bool trusted = HostNetworks.IsTrustedNetwork(_networks, d.NetworkId);
                 string remoteState = d.Catalog?.State ?? string.Empty;
@@ -625,7 +617,7 @@ internal sealed partial class McpShareApp
 
     private static string DeviceStateText(RemoteDevice d, PairedDevice? paired, bool compatible, bool busy, bool trusted, bool autoTried)
     {
-        if (!compatible) return "插件版本不兼容";
+        if (!compatible) return IncompatibleReason(d) ?? "插件版本不兼容";
         if (busy) return "等待对方同意…";
         string remote = d.Catalog?.State ?? string.Empty;
         if (paired is null)
@@ -645,7 +637,7 @@ internal sealed partial class McpShareApp
     [
         new { label = "本机", value = SelfName },
         new { label = "设备 ID", value = _deviceId[..8] },
-        new { label = "目录端口", value = _gateway.CatalogError is { } err ? $"{CatalogProtocol.Port}（{err}）" : CatalogProtocol.Port.ToString() }
+        new { label = "网络端口", value = _gateway.CatalogError is { } err ? err : $"TCP {PortGatewayProtocol.Port}（宿主统一端口 · 服务名 {CatalogProtocol.GatewayService}）" }
     ];
 
     // ---------------- 操作 ----------------
@@ -719,9 +711,6 @@ internal sealed partial class McpShareApp
                 return;
             case "btn_settings":
                 await ToggleOverlayAsync("settings");
-                return;
-            case "st_port_start" or "st_port_end" when ev.Value is { ValueKind: JsonValueKind.Number } n && n.TryGetDouble(out var d):
-                await SetPortRangeAsync(ev.Key == "st_port_start", (int)d);
                 return;
             case "btn_add":
                 _edit = _overlay == "edit" ? null : new EditState { IsNew = true, Kind = "http" };
@@ -988,7 +977,6 @@ internal sealed partial class McpShareApp
             }
             s.Definition = def.Clone();
             s.Kind = def.IsRemote ? ServiceKind.Http : ServiceKind.Stdio;
-            AssignPortsLocked();
         }
         SaveSettings();
         await SyncGatewayAsync();
@@ -1127,7 +1115,13 @@ internal sealed partial class McpShareApp
                     case "copyurl":
                         Mount? mounted;
                         lock (_lock) mounted = _settings.Mounts.FirstOrDefault(x => x.Key == Mount.RemoteKey(device.Id, service.Id));
-                        _search = mounted?.LocalUrl ?? $"http://{device.Ip}:{service.Port}{service.Path}";
+                        if (mounted is null)
+                        {
+                            // 没有挂载就没有本机地址（对方只在宿主网关上提供服务）
+                            await NotifyAsync("请先挂载到本机，再复制地址", UiNotifySeverities.Warning);
+                            return;
+                        }
+                        _search = mounted.LocalUrl;
                         await RebuildSchemaAsync();
                         return;
                 }
@@ -1152,34 +1146,10 @@ internal sealed partial class McpShareApp
         foreach (var (d, s) in targets)
         {
             var headers = KeyFor(d.Id) is { } key ? new Dictionary<string, string> { [CatalogProtocol.KeyHeader] = key } : null;
-            ProbeDefinition($"r:{d.Id}/{s.Id}", McpDefinition.ForUrl($"http://{d.Ip}:{s.Port}{s.Path}"), headers);
+            if (d.GatewayPort <= 0) continue;
+            // 经对方宿主网关连接（专用客户端，连上后先发该服务的服务名）
+            var http = McpClient.CreateGatewayClient(s.GatewayName, LocalBindFor(d));
+            ProbeDefinition($"r:{d.Id}/{s.Id}", McpDefinition.ForUrl($"http://{d.Ip}:{d.GatewayPort}{s.Path}"), headers, http);
         }
-    }
-
-    /// <summary>修改组网端口段：段外的服务重新分配端口并重新监听。</summary>
-    private async Task SetPortRangeAsync(bool isStart, int value)
-    {
-        int start, end;
-        lock (_lock)
-        {
-            start = isStart ? value : _settings.PortStart;
-            end = isStart ? _settings.PortEnd : value;
-        }
-        if (start is < 1024 or > 65535 || end is < 1024 or > 65535 || start > end)
-        {
-            await NotifyAsync("端口段应在 1024–65535 之间，且起始不大于结束", UiNotifySeverities.Warning);
-            await RebuildSchemaAsync();
-            return;
-        }
-        lock (_lock)
-        {
-            if (_settings.PortStart == start && _settings.PortEnd == end) return;
-            _settings.PortStart = start;
-            _settings.PortEnd = end;
-        }
-        SaveSettings();
-        EnsurePortsInRange();
-        await SyncGatewayAsync();
-        await NotifyAsync($"组网端口段：{start}–{end}（{CatalogProtocol.Port} 保留给插件）");
     }
 }
