@@ -23,7 +23,7 @@ public sealed partial class MainWindow
     internal const double SidebarDragThreshold = 4;
 
     /// <summary>文件夹内插件项的缩进。</summary>
-    private const double SidebarIndent = 18;
+    private const double SidebarIndent = 22;
 
     private const string NewFolderDefaultName = "新建文件夹";
 
@@ -122,9 +122,9 @@ public sealed partial class MainWindow
                 AddSidebarFolderRow(node, visible.Count);
                 if (node.IsExpanded)
                 {
-                    foreach (var key in visible)
+                    for (int i = 0; i < visible.Count; i++)
                     {
-                        AddSidebarPluginRow(key, titles[key], node.Id);
+                        AddSidebarPluginRow(visible[i], titles[visible[i]], node.Id, isFirstChild: i == 0, isLastChild: i == visible.Count - 1);
                     }
                 }
             }
@@ -204,21 +204,58 @@ public sealed partial class MainWindow
 
     #region Rows
 
-    private void AddSidebarPluginRow(string key, string title, string? parentFolderId)
+    private void AddSidebarPluginRow(string key, string title, string? parentFolderId, bool isFirstChild = false, bool isLastChild = false)
     {
         var route = "plugin:" + key;
         var border = CreateNavRow(title);
-        if (parentFolderId is not null)
-        {
-            border.Margin = new Thickness(SidebarIndent, 0, 0, 0);
-        }
         var sref = SidebarRef.Item(key);
         AttachSidebarDrag(border, sref, () => NavigateTo(route));
         border.ContextMenu = BuildSidebarItemMenu(key, parentFolderId);
 
         _navButtons[route] = border;
         _sidebarRows.Add(new SidebarRow(border, sref, parentFolderId));
-        PluginMenuPanel.Children.Add(border);
+        if (parentFolderId is null)
+        {
+            PluginMenuPanel.Children.Add(border);
+            return;
+        }
+
+        // 文件夹内的行：左侧缩进处画树形连线（竖线从文件夹箭头下方引出，每行一个横向分支，最后一行竖线到分支处为止）
+        var wrapper = new Grid { Tag = "tree-child" };
+        wrapper.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SidebarIndent) });
+        wrapper.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var connector = new SidebarTreeConnector { IsFirst = isFirstChild, IsLast = isLastChild, Gap = PluginMenuPanel.Spacing, IsHitTestVisible = false };
+        Grid.SetColumn(connector, 0);
+        Grid.SetColumn(border, 1);
+        wrapper.Children.Add(connector);
+        wrapper.Children.Add(border);
+        PluginMenuPanel.Children.Add(wrapper);
+    }
+
+    /// <summary>侧栏文件夹子项左侧的树形连线：竖线对齐文件夹箭头中心，横线连到行首。</summary>
+    private sealed class SidebarTreeConnector : Control
+    {
+        /// <summary>竖线的横坐标：与文件夹行箭头的中心对齐（行内边距 6 + 箭头宽 12 的一半）。</summary>
+        private const double LineX = 12;
+
+        private static readonly IPen LinePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(92, 95, 110)), 1);
+
+        public bool IsFirst { get; init; }
+
+        public bool IsLast { get; init; }
+
+        /// <summary>行间距：竖线向上（和非末行向下）延伸到间隙里，相邻行的线连成一条。</summary>
+        public double Gap { get; init; }
+
+        public override void Render(DrawingContext context)
+        {
+            var h = Bounds.Height;
+            var mid = Math.Round(h / 2) + 0.5;
+            var x = LineX + 0.5;
+            // 第一行再往上接到文件夹箭头下方（越过文件夹行的下内边距）；其他行只补上行间距
+            context.DrawLine(LinePen, new Point(x, IsFirst ? -Gap - 6 : -Gap), new Point(x, IsLast ? mid : h));
+            context.DrawLine(LinePen, new Point(x, mid), new Point(Bounds.Width - 2, mid));
+        }
     }
 
     private void AddSidebarFolderRow(PluginSidebarNode folder, int visibleCount)

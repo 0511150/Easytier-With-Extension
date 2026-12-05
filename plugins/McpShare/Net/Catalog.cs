@@ -10,10 +10,14 @@ namespace McpShare.Net;
 public static class CatalogProtocol
 {
     /// <summary>
-    /// 插件自身的目录端口（保留，不分配给发布的服务）。1.5.0 起为 64999：65000 让给主程序的统一端口网关（主程序 3.0.0 起），
-    /// 与 1.4.x（目录 65000）不互通。
+    /// 目录端口（保留，不分配给发布的服务）。主程序有统一端口网关（3.0.0 起）时，目录经网关以服务名 <see cref="GatewayService"/> 接入：
+    /// 对端连主程序的 65000 并先发前导一行；旧主程序上插件自己在虚拟 IP 上监听 65000。两种方式端口相同，与 1.4.x 互通。
+    /// 只有发布的 MCP 服务直接占用虚拟 IP 上的端口（组网端口段，默认 65001–65535），因为 AI 应用要直连 <c>虚拟 IP:端口</c>。
     /// </summary>
-    public const int Port = 64999;
+    public const int Port = 65000;
+
+    /// <summary>目录在主程序网关上的服务名（等于插件 ID）。</summary>
+    public const string GatewayService = "mcp-share";
     /// <summary>2：按设备配对（1.1.0 起）；1：按服务申请（1.0.x，不兼容）。</summary>
     public const int Version = 2;
     public const string DeviceIdHeader = "X-EtMcp-Device";
@@ -101,13 +105,19 @@ public sealed class CatalogReply
     public string? Message { get; set; }
 }
 
-/// <summary>访问其他设备的目录。</summary>
+/// <summary>
+/// 访问其他设备的目录：对方主程序有网关时（<paramref name="viaGateway"/>）经 <see cref="McpClient.GatewayHttp"/> 连 65000 并先发服务名，
+/// 否则直连对方插件的 65000。
+/// </summary>
 public static class CatalogClient
 {
-    private static HttpRequestMessage NewRequest(HttpMethod method, string ip, string path, string selfId, string selfName, IPAddress? localBind, string? key, object? body = null)
+    private static HttpClient ClientFor(bool viaGateway) => viaGateway ? McpClient.GatewayHttp : McpClient.Http;
+
+    private static HttpRequestMessage NewRequest(HttpMethod method, string ip, bool viaGateway, string path, string selfId, string selfName, IPAddress? localBind, string? key, object? body = null)
     {
         var req = new HttpRequestMessage(method, $"http://{ip}:{CatalogProtocol.Port}{path}");
         if (localBind is not null) req.Options.Set(McpClient.LocalBind, localBind);
+        if (viaGateway) req.Options.Set(McpClient.GatewayService, CatalogProtocol.GatewayService);
         req.Headers.TryAddWithoutValidation(CatalogProtocol.DeviceIdHeader, selfId);
         req.Headers.TryAddWithoutValidation(CatalogProtocol.DeviceNameHeader, Uri.EscapeDataString(selfName));
         if (!string.IsNullOrEmpty(key)) req.Headers.TryAddWithoutValidation(CatalogProtocol.KeyHeader, key);
@@ -115,33 +125,33 @@ public static class CatalogClient
         return req;
     }
 
-    public static async Task<CatalogDocument> GetAsync(string ip, string selfId, string selfName, IPAddress? localBind, string? key, CancellationToken ct)
+    public static async Task<CatalogDocument> GetAsync(string ip, bool viaGateway, string selfId, string selfName, IPAddress? localBind, string? key, CancellationToken ct)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(8));
-        using var req = NewRequest(HttpMethod.Get, ip, "/v1/catalog", selfId, selfName, localBind, key);
-        using var resp = await McpClient.Http.SendAsync(req, cts.Token).ConfigureAwait(false);
+        using var req = NewRequest(HttpMethod.Get, ip, viaGateway, "/v1/catalog", selfId, selfName, localBind, key);
+        using var resp = await ClientFor(viaGateway).SendAsync(req, cts.Token).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadFromJsonAsync<CatalogDocument>(McpJson.Options, cts.Token).ConfigureAwait(false)
                ?? throw new InvalidDataException("目录为空");
     }
 
     /// <summary>请求与对方配对（对方用户同意或拒绝后返回，最多约 70 秒；对方完全信任本网络时立即同意）。</summary>
-    public static Task<CatalogReply> PairAsync(string ip, string selfId, string selfName, IPAddress? localBind, string key, bool auto, CancellationToken ct) =>
-        PostAsync(ip, "/v1/pair", selfId, selfName, localBind, key, new CatalogPairBody { Key = key, Auto = auto }, TimeSpan.FromSeconds(75), ct);
+    public static Task<CatalogReply> PairAsync(string ip, bool viaGateway, string selfId, string selfName, IPAddress? localBind, string key, bool auto, CancellationToken ct) =>
+        PostAsync(ip, viaGateway, "/v1/pair", selfId, selfName, localBind, key, new CatalogPairBody { Key = key, Auto = auto }, TimeSpan.FromSeconds(75), ct);
 
     /// <summary>通知对方取消配对。</summary>
-    public static Task<CatalogReply> UnpairAsync(string ip, string selfId, string selfName, IPAddress? localBind, string key, CancellationToken ct) =>
-        PostAsync(ip, "/v1/unpair", selfId, selfName, localBind, key, new { }, TimeSpan.FromSeconds(8), ct);
+    public static Task<CatalogReply> UnpairAsync(string ip, bool viaGateway, string selfId, string selfName, IPAddress? localBind, string key, CancellationToken ct) =>
+        PostAsync(ip, viaGateway, "/v1/unpair", selfId, selfName, localBind, key, new { }, TimeSpan.FromSeconds(8), ct);
 
-    private static async Task<CatalogReply> PostAsync(string ip, string path, string selfId, string selfName, IPAddress? localBind, string? key, object body, TimeSpan timeout, CancellationToken ct)
+    private static async Task<CatalogReply> PostAsync(string ip, bool viaGateway, string path, string selfId, string selfName, IPAddress? localBind, string? key, object body, TimeSpan timeout, CancellationToken ct)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
         try
         {
-            using var req = NewRequest(HttpMethod.Post, ip, path, selfId, selfName, localBind, key, body);
-            using var resp = await McpClient.Http.SendAsync(req, cts.Token).ConfigureAwait(false);
+            using var req = NewRequest(HttpMethod.Post, ip, viaGateway, path, selfId, selfName, localBind, key, body);
+            using var resp = await ClientFor(viaGateway).SendAsync(req, cts.Token).ConfigureAwait(false);
             var reply = await resp.Content.ReadFromJsonAsync<CatalogReply>(McpJson.Options, cts.Token).ConfigureAwait(false);
             return reply ?? new CatalogReply { Ok = false, Message = $"HTTP {(int)resp.StatusCode}" };
         }

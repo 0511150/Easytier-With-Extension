@@ -440,7 +440,8 @@ internal sealed partial class McpShareApp
 
     private object[] LocalMoreMenu(LocalRow row)
     {
-        var items = new List<object> { new { id = "refresh", label = "刷新工具" } };
+        // 工具随右上角“刷新”一起重新读取，行内不再单独刷新
+        var items = new List<object>();
         if (CanLogin(row.Definition) && !UseLoginLink)
         {
             bool busy = IsLoggingIn("l:" + row.Name);
@@ -578,7 +579,6 @@ internal sealed partial class McpShareApp
 
     private static object[] RemoteMoreMenu() =>
     [
-        new { id = "refresh", label = "刷新工具" },
         new { id = "copyurl", label = "复制地址到搜索框" }
     ];
 
@@ -650,7 +650,7 @@ internal sealed partial class McpShareApp
     [
         new { label = "本机", value = SelfName },
         new { label = "设备 ID", value = _deviceId[..8] },
-        new { label = "目录端口", value = _gateway.CatalogError is { } err ? $"{CatalogProtocol.Port}（{err}）" : CatalogProtocol.Port.ToString() }
+        new { label = "目录端口", value = _gateway.CatalogError is { } err ? $"{CatalogProtocol.Port}（{err}）" : _gateway.CatalogViaGateway ? $"{CatalogProtocol.Port}（经主程序网关）" : CatalogProtocol.Port.ToString() }
     ];
 
     // ---------------- 操作 ----------------
@@ -846,9 +846,6 @@ internal sealed partial class McpShareApp
             case "more":
                 switch (menuItem)
                 {
-                    case "refresh":
-                        ProbeRow(row);
-                        return;
                     case "login" when CanLogin(row.Definition):
                         Quietly.Fire(() => LoginMcpAsync(row));
                         return;
@@ -1098,10 +1095,6 @@ internal sealed partial class McpShareApp
             case "more":
                 switch (menuItem)
                 {
-                    case "refresh":
-                        ProbeRemoteServices(device.Id, service.Id);
-                        Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
-                        return;
                     case "copyurl":
                         _search = $"http://{device.Ip}:{service.Port}{service.Path}";
                         await RebuildSchemaAsync();

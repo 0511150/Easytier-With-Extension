@@ -92,7 +92,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         _settings.Normalize();
         _deviceId = LoadOrCreateDeviceId();
         _adapters = AppAdapters.CreateAll(AppEnvironment.Current());
-        _gateway = new Gateway(this);
+        _gateway = new Gateway(this, deferCatalog: true);
         _host = new PluginHost(launch, new PluginHostEvents
         {
             NetworksChanged = ev =>
@@ -151,6 +151,8 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         ReconcileServices();
 
         await RebuildSchemaAsync();
+        // 主程序有统一端口网关时目录经网关（65000 属于主程序），旧主程序上插件自己监听 65000；先登记网关再登记发现
+        await _gateway.StartCatalogAsync(_host.SupportsGateway ? _host : null);
         await SyncGatewayAsync();
         await _host.RegisterDiscoveryAsync(CatalogProtocol.Port, DiscoveryMeta());
         List<ServicePeerInfo> peers = await _host.GetServicePeersAsync();
@@ -628,6 +630,15 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         lock (_lock) return _networks.Any(n => HostNetworks.ParseAddress(n.Ipv4)?.Equals(ip) == true);
     }
 
+    /// <summary>对方主程序有统一端口网关（发现里带网关端口）时，目录经它的网关访问；否则直连对方插件的 65000。</summary>
+    private bool CatalogViaGateway(string ip)
+    {
+        lock (_lock)
+        {
+            return _servicePeers.Any(p => HostNetworks.StripPrefix(p.Ipv4) == ip && EasyTierExt.PluginKit.PortGatewayClient.UsesGateway(p));
+        }
+    }
+
     /// <summary>来源 IP 对应的设备 ID（运行本插件的设备，由发现服务给出）。</summary>
     private string? DeviceIdForIp(string ip)
     {
@@ -824,7 +835,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         {
             if (!auto) await NotifyAsync($"已向 {device.Name} 发送共享请求，等待对方同意");
             var key = PairedDevice.NewKey();
-            var reply = await CatalogClient.PairAsync(device.Ip, _deviceId, SelfName, LocalBindFor(device), key, auto, _cts.Token);
+            var reply = await CatalogClient.PairAsync(device.Ip, CatalogViaGateway(device.Ip), _deviceId, SelfName, LocalBindFor(device), key, auto, _cts.Token);
             if (reply.Ok)
             {
                 lock (_lock)
@@ -861,7 +872,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         if (paired is null) return;
         if (device is { Online: true })
         {
-            await CatalogClient.UnpairAsync(device.Ip, _deviceId, SelfName, LocalBindFor(device), paired.Key, _cts.Token);
+            await CatalogClient.UnpairAsync(device.Ip, CatalogViaGateway(device.Ip), _deviceId, SelfName, LocalBindFor(device), paired.Key, _cts.Token);
         }
         List<AppBinding> bindings;
         lock (_lock)
@@ -938,7 +949,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             {
                 try
                 {
-                    var doc = await CatalogClient.GetAsync(f.Ip, _deviceId, SelfName, LocalBindFor(f.Device), KeyFor(f.Device.Id), _cts.Token);
+                    var doc = await CatalogClient.GetAsync(f.Ip, CatalogViaGateway(f.Ip), _deviceId, SelfName, LocalBindFor(f.Device), KeyFor(f.Device.Id), _cts.Token);
                     lock (_lock)
                     {
                         f.Device.Catalog = doc;

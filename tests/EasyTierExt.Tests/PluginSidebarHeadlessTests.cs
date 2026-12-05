@@ -196,8 +196,9 @@ public sealed class PluginSidebarHeadlessTests : IDisposable
             Assert.Null(window.SidebarDropFolderId);
             Assert.Equal($"alpha:main [{folder.Id}:beta:main]", Shape(window.CurrentSidebarLayout));
             Assert.Equal(new[] { "Alpha", "远程", "1", "Beta" }, SidebarTexts(window));
-            Assert.Equal(18, Row(window, "Beta").Margin.Left);
-            Assert.Equal(0, Row(window, "Alpha").Margin.Left);
+            // 文件夹内的行缩进 22（缩进处画树形连线），根级不缩进
+            Assert.Equal(22, Row(window, "Beta").TranslatePoint(default, window.PluginMenuPanel)!.Value.X);
+            Assert.Equal(0, Row(window, "Alpha").TranslatePoint(default, window.PluginMenuPanel)!.Value.X);
 
             // 文件夹也能拖：拖到 Alpha 上半部分，排到它前面
             from = Center(window, Row(window, "远程"));
@@ -226,6 +227,25 @@ public sealed class PluginSidebarHeadlessTests : IDisposable
             window.MouseUp(header, MouseButton.Left);
             Layout(window);
             Assert.Equal($"[{folder.Id}:] alpha:main beta:main", Shape(new ClientConfigStore(_dataDir).LoadPluginSidebarLayout()));
+
+            if (AvaloniaTestApp.ShotDirectory is { } shots)
+            {
+                // 两项都放进文件夹，看树形连线（中间行到底、末行到分支为止）
+                foreach (var name in new[] { "Alpha", "Beta" })
+                {
+                    from = Center(window, Row(window, name));
+                    to = Center(window, Row(window, "远程"));
+                    window.MouseDown(from, MouseButton.Left);
+                    window.MouseMove(from + new Point(0, -6));
+                    window.MouseMove(to);
+                    window.MouseUp(to, MouseButton.Left);
+                    Layout(window);
+                }
+                Directory.CreateDirectory(shots);
+                window.NavigateTo("plugin:beta:main");
+                Layout(window);
+                window.CaptureRenderedFrame()?.Save(Path.Combine(shots, "sidebar-folder-tree.png"));
+            }
         }
         finally
         {
@@ -260,7 +280,9 @@ public sealed class PluginSidebarHeadlessTests : IDisposable
 
     /// <summary>显示 <paramref name="text"/> 的侧栏行。</summary>
     private static Border Row(MainWindow window, string text) =>
-        window.PluginMenuPanel.Children.Skip(1).OfType<Border>()
+        window.PluginMenuPanel.Children.Skip(1)
+            .Select(c => c as Border ?? (c as Panel)?.Children.OfType<Border>().FirstOrDefault()) // 文件夹内的行外面套着树形连线
+            .OfType<Border>()
             .Single(b => b.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == text));
 
     private static Point Center(Window window, Control c) => At(window, c, c.Bounds.Width / 2, c.Bounds.Height / 2);

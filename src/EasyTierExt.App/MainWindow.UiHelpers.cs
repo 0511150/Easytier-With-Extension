@@ -102,7 +102,7 @@ public sealed partial class MainWindow
     };
 
     private static Border CreatePeerRow(string net, string host, string ip, string mode, string lat, string loss, string nat, bool isHeader,
-        bool isSelf = false, bool isLastInGroup = false)
+        bool isSelf = false, bool isFirstInGroup = false, bool isLastInGroup = false)
     {
         var g = new Grid();
         string[] cols = [net, host, ip, mode, lat, loss, nat];
@@ -136,9 +136,12 @@ public sealed partial class MainWindow
         {
             return new Border { Padding = new Thickness(11, 7, 11, 7), Background = RgbBrush(26, 26, 30), CornerRadius = new CornerRadius(6), Child = g };
         }
-        // 分组内的行：本机深色底，其他节点无底色；行之间是浅色主题色分隔线
+        // 分组内的行：本机深色底，其他节点无底色；行之间是浅色主题色分隔线。
+        // 首末行的圆角与分组描边内侧一致（8 - 1.5），否则底色的直角会露在圆角描边里
+        const double inner = 6.5;
         return new Border
         {
+            CornerRadius = new CornerRadius(isFirstInGroup ? inner : 0, isFirstInGroup ? inner : 0, isLastInGroup ? inner : 0, isLastInGroup ? inner : 0),
             Padding = new Thickness(10, 8, 10, 8),
             Background = isSelf ? RgbBrush(38, 31, 61) : null,
             BorderBrush = new ImmutableSolidColorBrush(Color.FromArgb(80, 124, 92, 255)),
