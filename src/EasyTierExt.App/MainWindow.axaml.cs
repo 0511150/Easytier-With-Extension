@@ -10,6 +10,7 @@ using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Core;
 using EasyTierExt.HostCore.Discovery;
+using EasyTierExt.HostCore.Gateway;
 using EasyTierExt.HostCore.Platform;
 using EasyTierExt.HostCore.Plugins;
 using EasyTierExt.HostCore.Update;
@@ -45,6 +46,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     private readonly Dictionary<string, bool> _pluginStates;
     private readonly IChildProcessGuard _guard;
     private readonly EasyTierManager _etManager;
+    private readonly PortGateway _gateway;
     private readonly DiscoveryService _discovery;
     private readonly MarketplaceService _marketplace;
     private readonly PluginManager _pluginManager;
@@ -101,9 +103,12 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
         _guard = ChildProcessGuard.CreateForCurrentPlatform(Path.Combine(appDataDir, "run"));
         _etManager = new EasyTierManager(_baseDir, _guard, dataRootDirectory: appDataDir);
+        // 统一端口网关：整套程序对虚拟网只开 TCP / UDP 65000（见 docs/统一端口65000.md）
+        _gateway = new PortGateway(() => _etManager.GetNetworkStatuses(_config.Networks));
         _discovery = new DiscoveryService(
             () => _etManager.GetNetworkStatuses(_config.Networks),
-            netId => _etManager.GetPeers(netId));
+            netId => _etManager.GetPeers(netId),
+            gateway: _gateway);
 
         _viewportController = new ViewportHostController(
             this,
@@ -118,7 +123,12 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             netId => _etManager.GetPeers(netId),
             _discovery,
             this,
-            dataRootDirectory: appDataDir);
+            dataRootDirectory: appDataDir,
+            gateway: _gateway);
+
+        var proxySettings = Path.Combine(AppDataPaths.PluginDataDirectory(appDataDir, PeerProxyRoutes.PluginId), PeerProxyRoutes.SettingsFile);
+        _etManager.GetPeerProxyRoutes = () => _pluginStates.GetValueOrDefault(PeerProxyRoutes.PluginId)
+            ? PeerProxyRoutes.Load(proxySettings) : new PeerProxyRoutes();
 
         if (options.StartBackgroundServices)
         {
@@ -271,6 +281,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         // 接管更新前（或崩溃前）的主程序留下、仍在运行的核心；失败不影响启动
         var adoptNotes = await AdoptRunningCoresAtStartupAsync();
 
+        try { _gateway.Start(); } catch { }
         _discovery.Start();
 
         // 插件管道创建失败（例如 Linux 上套接字路径被占用）时不能让整个初始化静默中止：
@@ -538,6 +549,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         try { _viewportController.Dispose(); } catch { }
         try { await _pluginManager.DisposeAsync(); } catch { }
         try { await _discovery.DisposeAsync(); } catch { }
+        try { await _gateway.DisposeAsync(); } catch { }
         try { await _etManager.DisposeAsync(); } catch { }
         try { _trayIcon?.Dispose(); } catch { }
         try { _guard.Dispose(); } catch { }

@@ -60,6 +60,8 @@ public sealed class EasyTierManager : IAsyncDisposable
 
     public bool IsCoreAvailable => _coreHost.IsCoreAvailable;
 
+    public Func<PeerProxyRoutes>? GetPeerProxyRoutes { get; set; }
+
     /// <summary>核心的启动方式，例如“本机直接启动”或“特权助手（pkexec）”。</summary>
     public string CoreLaunchDescription => _coreHost.Description;
 
@@ -131,6 +133,7 @@ public sealed class EasyTierManager : IAsyncDisposable
                     Hostname = profile.Hostname
                 });
             }
+            list[^1].TcpPeerUris = profile.PeerUrls.Where(p => PeerProxyRoutes.TcpEndpoint(p) != null).Distinct().ToList();
         }
         return list;
     }
@@ -164,6 +167,9 @@ public sealed class EasyTierManager : IAsyncDisposable
         NetworkConfigToml.EnsureGenerated(profile);
         ThrowIfConflicts(profile);
 
+        // Resolve the mapping before stopping a running instance, so invalid settings leave it running.
+        var routedToml = NetworkConfigToml.ApplyPeerProxyRoutes(profile.ConfigToml, profile.NetworkId, GetPeerProxyRoutes?.Invoke());
+
         await StopNetworkAsync(profile.NetworkId, allProfilesProvider);
 
         // 状态查询始终由主程序直接执行 easytier-cli
@@ -172,7 +178,7 @@ public sealed class EasyTierManager : IAsyncDisposable
         var devName = NetworkConfigToml.ResolveRuntimeDeviceName(
             profile.ConfigToml,
             [.. _instances.Values.Select(i => i.DevName).OfType<string>()]);
-        var configPath = WriteRuntimeConfig(profile, devName);
+        var configPath = WriteRuntimeConfig(profile, devName, routedToml);
 
         var networkId = profile.NetworkId;
         var inst = new RunningInstance(profile, rpcPort, devName, new CancellationTokenSource());
@@ -458,11 +464,11 @@ public sealed class EasyTierManager : IAsyncDisposable
     }
 
     /// <summary>写入运行时配置：按平台调整网卡名（见 <see cref="NetworkConfigToml.PrepareRuntimeToml"/>），Unix 上文件权限为 0600。</summary>
-    private string WriteRuntimeConfig(NetworkProfile profile, string? devName)
+    private string WriteRuntimeConfig(NetworkProfile profile, string? devName, string routedToml)
     {
         CorePrivateFiles.CreateDirectory(_runtimeConfigDir, enforceMode: false);
         var path = Path.Combine(_runtimeConfigDir, $"{profile.NetworkId}.toml");
-        CorePrivateFiles.WriteAllText(path, NetworkConfigToml.PrepareRuntimeToml(profile.ConfigToml, devName));
+        CorePrivateFiles.WriteAllText(path, NetworkConfigToml.PrepareRuntimeToml(routedToml, devName));
         return path;
     }
 

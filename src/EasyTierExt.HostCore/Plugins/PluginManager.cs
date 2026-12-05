@@ -5,6 +5,7 @@ using System.Text.Json;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Discovery;
+using EasyTierExt.HostCore.Gateway;
 using EasyTierExt.HostCore.Platform;
 
 namespace EasyTierExt.HostCore.Plugins;
@@ -18,6 +19,7 @@ public sealed class PluginManager : IAsyncDisposable
     private readonly Func<string?, List<HostPeerInfo>> _peersProvider;
     private readonly DiscoveryService _discovery;
     private readonly IHostUiBridge _uiBridge;
+    private readonly PortGateway? _gateway;
 
     private readonly ConcurrentDictionary<string, InstalledPluginInfo> _installed = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ActivePluginRuntime> _running = new(StringComparer.OrdinalIgnoreCase);
@@ -34,8 +36,10 @@ public sealed class PluginManager : IAsyncDisposable
         DiscoveryService discovery,
         IHostUiBridge uiBridge,
         string? pipeNameOverride = null,
-        string? dataRootDirectory = null)
+        string? dataRootDirectory = null,
+        PortGateway? gateway = null)
     {
+        _gateway = gateway;
         _jobObject = jobObject;
         _networksProvider = networksProvider;
         _peersProvider = peersProvider;
@@ -214,6 +218,7 @@ public sealed class PluginManager : IAsyncDisposable
                 return;
             }
             _discovery.UnregisterPlugin(pluginId);
+            _gateway?.UnregisterPlugin(pluginId);
             if (_installed.TryGetValue(pluginId, out var p))
             {
                 p.Running = false;
@@ -229,6 +234,7 @@ public sealed class PluginManager : IAsyncDisposable
     {
         _expectedTokens.TryRemove(pluginId, out _);
         _discovery.UnregisterPlugin(pluginId);
+        _gateway?.UnregisterPlugin(pluginId);
 
         if (_running.TryRemove(pluginId, out var rt))
         {
@@ -417,6 +423,8 @@ public sealed class PluginManager : IAsyncDisposable
                 ReferenceEquals(rt.Connection, conn))
             {
                 rt.Connection = null;
+                // 插件断开后不能再接收转发：注销它在网关登记的服务
+                _gateway?.UnregisterPlugin(disconnectedId);
                 // 管道断开后插件无法再更新画面（插件随后也会自行退出）：关闭它的独立窗口
                 NotifyPluginStopped(disconnectedId);
             }
@@ -444,7 +452,7 @@ public sealed class PluginManager : IAsyncDisposable
                     HostVersion = Update.ClientUpdateService.GetCurrentVersion(),
                     UiFeatures = [.. EasyTierExt.Contracts.Models.UiFeatures.All],
                     // 宿主外壳能力（选择文件 / 文件夹），由界面层决定；测试替身等不支持时不返回
-                    Features = _uiBridge.HostFeatureList.Count > 0 ? [.. _uiBridge.HostFeatureList] : null
+                    Features = BuildHostFeatures()
                 };
             }
 
@@ -623,6 +631,22 @@ public sealed class PluginManager : IAsyncDisposable
                     return new { ok = true };
                 }
 
+                case IpcMethods.GatewayRegister:
+                {
+                    var gateway = _gateway ?? throw new NotSupportedException("当前宿主没有统一端口网关。");
+                    var req = @params?.Deserialize<GatewayRegisterParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少网关登记参数。");
+                    return gateway.Register(authenticatedPluginId, req);
+                }
+
+                case IpcMethods.GatewayUnregister:
+                {
+                    var req = @params?.Deserialize<GatewayUnregisterParams>(IpcJsonContext.Options)
+                        ?? throw new ArgumentException("缺少网关注销参数。");
+                    _gateway?.Unregister(authenticatedPluginId, req.Service, req.Kind is "tcp" or "udp" ? req.Kind : null);
+                    return new { ok = true };
+                }
+
                 default:
                     throw new MissingMethodException($"未知的 IPC 方法: {method}");
             }
@@ -661,6 +685,14 @@ public sealed class PluginManager : IAsyncDisposable
         },
         // 帧与光标通知“以最后一条为准”，且光标只在变化时发送：按到达顺序处理，避免旧状态覆盖新状态
         orderedNotifications: OrderedPluginNotifications);
+    }
+
+    /// <summary>plugin.hello 应答的 features：界面层的能力，加上有网关时的 <see cref="HostFeatures.PortGateway"/>。</summary>
+    private string[]? BuildHostFeatures()
+    {
+        var list = new List<string>(_uiBridge.HostFeatureList);
+        if (_gateway is not null) list.Add(HostFeatures.PortGateway);
+        return list.Count > 0 ? [.. list] : null;
     }
 
     private static readonly string[] OrderedPluginNotifications = [IpcMethods.UiViewportFrame, IpcMethods.UiViewportCursor];

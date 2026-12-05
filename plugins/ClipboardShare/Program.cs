@@ -15,6 +15,9 @@ namespace ClipboardShare;
 internal static partial class Program
 {
     private const string MenuId = "main";
+
+    /// <summary>统一端口网关（TCP 65000）上登记的服务名。</summary>
+    private const string GatewayService = "clipboard-share";
     private const int PreviewChars = 300;
 
     /// <summary>历史卡片左侧色条：按复制后经过的时间分段着色。</summary>
@@ -119,6 +122,21 @@ internal static partial class Program
         DevicesPanel.SetExpanded(false); // 没有共享设备时设备表照常显示在页面中，“管理设备”只用于打开浮层
         _node.ClipsReceived += e => _ = Quietly.RunAsync(() => OnClipsReceivedAsync(e));
         _node.SetSyncEnabled(_settings.SyncEnabled);
+        // 统一端口网关（TCP 65000）：先登记再注册发现；过渡期仍同时监听旧端口，宿主不支持网关或登记失败时只用旧端口
+        bool gatewayReady = false;
+        if (_host.SupportsGateway)
+        {
+            try
+            {
+                await _node.StartGatewayAsync(_host, GatewayService);
+                gatewayReady = true;
+            }
+            catch (Exception)
+            {
+                // 登记失败：退回旧端口
+            }
+        }
+        _node.LegacyListen = !gatewayReady || PortGatewayProtocol.LegacyPortsEnabled;
         ApplyBindings();
 
         await _host.SetSchemaAsync(MenuId, BuildSchema());
@@ -497,7 +515,8 @@ internal static partial class Program
                 var net = networks.FirstOrDefault(n => n.NetworkId == x.Peer.NetworkId);
                 IPAddress? local = HostNetworks.ParseAddress(net?.Ipv4);
                 string name = string.IsNullOrWhiteSpace(x.Peer.Hostname) ? x.Peer.Ipv4 : x.Peer.Hostname;
-                return new PeerEndpoint(x.Id!, name, IPAddress.Parse(x.Peer.Ipv4), x.Peer.Port > 0 ? x.Peer.Port : ClipProtocol.DefaultPort, local, x.Peer.NetworkName);
+                return new PeerEndpoint(x.Id!, name, IPAddress.Parse(x.Peer.Ipv4), PortGatewayClient.ResolvePort(x.Peer, ClipProtocol.DefaultPort), local, x.Peer.NetworkName,
+                    PortGatewayClient.ResolveService(x.Peer, GatewayService));
             })
             .ToList();
     }

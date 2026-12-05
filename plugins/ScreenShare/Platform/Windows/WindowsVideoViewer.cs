@@ -110,6 +110,30 @@ public sealed class WindowsVideoViewer : IVideoViewer
         }
     }
 
+    /// <summary>渲染设备信息，以及 H.265 / H.264 各自卡在哪一步：没有解码设备、显卡没有解码配置，或系统解码器不接受该设备（附异常说明）。</summary>
+    public string DescribeHardwareDecoding()
+    {
+        var parts = new List<string> { _renderer.DeviceDiagnostics };
+        foreach (var codec in new[] { VideoCodec.Hevc, VideoCodec.H264 })
+        {
+            var profile = WindowsMediaCapabilities.DecoderProfileOf(codec);
+            string result;
+            try
+            {
+                result = _renderer.DecoderDevice == IntPtr.Zero ? "没有解码设备"
+                    : !_renderer.SupportsDecoderProfile(profile) ? "显卡没有解码配置"
+                    : MfVideoDecoder.ProbeD3D11Error(_renderer.DecoderDevice, codec) is { } error ? $"解码器不可用：{error}"
+                    : "可用";
+            }
+            catch (Exception ex)
+            {
+                result = $"检查出错：{ex.GetType().Name} {ex.Message}";
+            }
+            parts.Add($"{VideoCodecs.WireName(codec)} {result}");
+        }
+        return string.Join("；", parts);
+    }
+
     public void Dispose() => _renderer.Dispose();
 }
 

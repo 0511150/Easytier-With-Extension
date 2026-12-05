@@ -1239,17 +1239,20 @@ public sealed class MfVideoDecoder : IDisposable
     }
 
     /// <summary>能否用这块 D3D11 设备创建 H.265 硬件解码器（实际创建一个 1920×1080 的解码器再释放）。</summary>
-    public static bool ProbeD3D11(IntPtr d3dDevice, VideoCodec codec = VideoCodec.Hevc)
+    public static bool ProbeD3D11(IntPtr d3dDevice, VideoCodec codec = VideoCodec.Hevc) => ProbeD3D11Error(d3dDevice, codec) is null;
+
+    /// <summary>同 <see cref="ProbeD3D11"/>，返回失败原因（异常类型与说明；可用时为 null，诊断日志用）。</summary>
+    public static string? ProbeD3D11Error(IntPtr d3dDevice, VideoCodec codec = VideoCodec.Hevc)
     {
-        if (d3dDevice == IntPtr.Zero) return false;
+        if (d3dDevice == IntPtr.Zero) return "没有 D3D11 设备";
         try
         {
             using var probe = Create(1920, 1080, d3dDevice, codec);
-            return true;
+            return null;
         }
-        catch
+        catch (Exception ex)
         {
-            return false;
+            return $"{ex.GetType().Name} {ex.Message}";
         }
     }
 

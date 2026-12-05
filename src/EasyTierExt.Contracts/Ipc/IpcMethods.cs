@@ -31,6 +31,10 @@ public static class IpcMethods
     /// 浮在顶栏上、不改变布局，不论当前显示哪个页面都会显示，几秒后自动消失。
     /// </summary>
     public const string UiNotify = "ui.notify";
+    /// <summary>把服务名接到插件的本机回环端口，经统一端口 65000 收发（features 含 <c>port_gateway</c> 时可用，主程序 2.0.14 起）。</summary>
+    public const string GatewayRegister = "gateway.register";
+    /// <summary>注销 <see cref="GatewayRegister"/> 登记的服务名。</summary>
+    public const string GatewayUnregister = "gateway.unregister";
 
     // Plugin -> Host Notifications
     /// <summary>shared_memory 模式：一帧已写入共享内存（主程序 2.0.0 起；通知，无需响应）。</summary>

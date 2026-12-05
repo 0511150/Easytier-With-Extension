@@ -104,6 +104,9 @@ public interface IVideoViewer : IViewerPresenter
     /// 实现应覆盖本成员；默认只支持 H.265。
     /// </summary>
     IVideoDecoder? CreateDecoder(VideoCodec codec, int width, int height) => codec == VideoCodec.Hevc ? CreateDecoder(width, height) : null;
+
+    /// <summary>硬件解码检查的诊断说明（设备信息与各格式不可用的原因，写入日志用）；实现可不提供。</summary>
+    string? DescribeHardwareDecoding() => null;
 }
 
 /// <summary>

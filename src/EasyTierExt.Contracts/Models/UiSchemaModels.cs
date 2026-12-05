@@ -395,9 +395,18 @@ public static class UiFeatures
     /// </summary>
     public const string ViewportMessage = "viewport_message";
 
+    /// <summary>
+    /// <c>network_config</c> EasyTier 网络配置编辑器：与主程序网络配置页相同的普通设置 / 高级设置 / 端口转发 / 访问控制 / 运行日志标签，
+    /// 编辑插件给出的一份 TOML。value 为 <c>{ toml, logs?, hostname?, dev_name?, busy?, restart_label? }</c>；
+    /// 回传 <c>action: "save"</c> / <c>"save_restart"</c>（value 为编辑后的 TOML）与 <c>"refresh_logs"</c>。
+    /// 分组只含这一个控件且没有标题时，编辑器本身就是卡片（可与 <c>fill</c> 一起占满剩余高度）。
+    /// </summary>
+    public const string NetworkConfig = "network_config";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
-        Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage];
+        Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage,
+        NetworkConfig];
 }
 
 public sealed class UiSelectOption

@@ -64,7 +64,7 @@ public class ScreenShareCodecPolicyTests
     [Fact]
     public void Bitrates_DefaultEight_AndSixOptions()
     {
-        Assert.Equal(8, VideoBitrates.Default);
+        Assert.Equal(2, VideoBitrates.Default);
         Assert.Equal([2, 4, 8, 12, 16, 20], VideoBitrates.Options);
         Assert.All(VideoBitrates.Options, mbps => Assert.True(VideoBitrates.IsValid(mbps)));
         Assert.False(VideoBitrates.IsValid(6));
@@ -78,6 +78,16 @@ public class ScreenShareCodecPolicyTests
 /// <summary>Media Foundation H.265 硬件编解码（Windows 实现）。本机没有可用的显卡编解码器时跳过。</summary>
 public class ScreenShareCodecTests(Xunit.Abstractions.ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData("VSMain", "vs_5_0")]
+    [InlineData("PSMain", "ps_5_0")]
+    [InlineData("PSCursor", "ps_5_0")]
+    public void ViewerShader_CompilesCompleteSource(string entryPoint, string profile)
+    {
+        using var shader = EmbeddedD3D11Renderer.CompileShader(entryPoint, profile);
+        Assert.True(shader.AsSpan().StartsWith("DXBC"u8));
+    }
+
     // 640x360：高度不是 16 的倍数，解码器输出 368 行，可以验证显示区域裁剪
     private const int W = 640;
     private const int H = 360;

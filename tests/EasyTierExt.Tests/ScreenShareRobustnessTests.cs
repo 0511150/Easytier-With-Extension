@@ -523,12 +523,12 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
         {
             using var requested = JsonDocument.Parse(await viewer.ReadAsync("bitrate_state"));
             Assert.Equal(20, requested.RootElement.GetProperty("bitrate_mbps").GetInt32());
-            // 编码器没换成：改回实际生效的 8 Mbps
+            // 编码器没换成：改回实际生效的默认码率
             using var effective = JsonDocument.Parse(await viewer.ReadAsync("bitrate_state"));
-            Assert.Equal(8, effective.RootElement.GetProperty("bitrate_mbps").GetInt32());
+            Assert.Equal(VideoBitrates.Default, effective.RootElement.GetProperty("bitrate_mbps").GetInt32());
         }
-        Assert.True(await TestWait.UntilAsync(() => server.BitrateMbps == 8, TimeSpan.FromSeconds(5)));
-        Assert.Equal([8], platform.Streamer!.Bitrates);
+        Assert.True(await TestWait.UntilAsync(() => server.BitrateMbps == VideoBitrates.Default, TimeSpan.FromSeconds(5)));
+        Assert.Equal([VideoBitrates.Default], platform.Streamer!.Bitrates);
     }
 
     // ---------------- 光标形状随画面缩放 ----------------

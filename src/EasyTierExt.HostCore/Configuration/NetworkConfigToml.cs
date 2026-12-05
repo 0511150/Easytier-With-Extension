@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Platform;
 
 namespace EasyTierExt.HostCore.Configuration;
@@ -40,6 +41,22 @@ public sealed record NetworkFormValues
 /// </summary>
 public static class NetworkConfigToml
 {
+    public static string ApplyPeerProxyRoutes(string toml, string networkId, PeerProxyRoutes? plan)
+    {
+        if (plan is null || plan.Routes.Count == 0) return toml;
+        var replacements = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var route in plan.Routes.Where(r => r.NetworkId == networkId))
+        {
+            if (route.LocalPort is < 1024 or > 65535 || PeerProxyRoutes.TcpEndpoint(route.PeerUri) is null)
+                throw new InvalidDataException("Xray 对端代理的服务器或本地端口无效，请在插件中重新应用。");
+            replacements.Add(route.PeerUri, $"tcp://127.0.0.1:{route.LocalPort}");
+        }
+        if (replacements.Count == 0) return toml;
+        var doc = new TomlDocumentEditor(toml);
+        doc.ReplaceArrayTableStrings("peer", "uri", replacements);
+        return doc.Text;
+    }
+
     /// <summary>Windows 的 TUN 网卡名（未写明 dev_name 时的默认值）。</summary>
     public const string TunDeviceName = "EasyTier_With_Extension";
 

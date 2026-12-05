@@ -1,0 +1,248 @@
+using System.Text.Json;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using EasyTierExt.App.Controls;
+using EasyTierExt.App.Native;
+using EasyTierExt.Contracts.Ipc;
+using EasyTierExt.Contracts.Models;
+using RemoteEasyTier;
+using RemoteEasyTier.Model;
+using RemoteEasyTier.Remote;
+using Xunit;
+
+namespace EasyTierExt.Tests;
+
+/// <summary>
+/// 远程 EasyTier 页面与宿主 <c>network_config</c> 控件的无界面测试；设置 <c>EASYTIER_UI_SHOTS</c> 时同时保存截图（remote-*.png）。
+/// </summary>
+public sealed class RemoteEasyTierUiHeadlessTests
+{
+    private const string PluginId = "remote-easytier";
+    private const string MenuId = "main";
+
+    private static readonly ServerProfile Hk = new()
+    {
+        Id = "s1", Name = "香港 VPS", Host = "203.0.113.5", User = "root", HostKey = "q2W3e4R5t6Y7u8I9o0PaSdFgHjKl"
+    };
+
+    private static readonly string Toml = """
+        instance_name = "default"
+        dhcp = true
+        listeners = ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]
+        rpc_portal = "127.0.0.1:15888"
+
+        [network_identity]
+        network_name = "office"
+        network_secret = "s3cret"
+
+        [[peer]]
+        uri = "tcp://public.easytier.top:11010"
+
+        [[port_forward]]
+        bind_addr = "0.0.0.0:2222"
+        dst_addr = "10.126.126.2:22"
+        proto = "tcp"
+
+        [flags]
+        enable_quic_proxy = true
+        """;
+
+    private static RemoteView Connected(string? overlay = null, ServerForm? form = null) => new()
+    {
+        Servers = [Hk, new ServerProfile { Id = "s2", Name = "家里 NAS", Host = "nas.example.com", User = "admin", Port = 2222 }],
+        SelectedId = "s1",
+        Connected = true,
+        Probe = RemoteCommands.ParseProbe("uid=0\narch=x86_64\nhostname=hk-vps\nos=Ubuntu 24.04 LTS\ninit=systemd\nversion=easytier-core 2.4.5-1a2b3c4\nunit=1\nactive=active\nenabled=enabled\n"),
+        Toml = Toml,
+        ConfigExists = true,
+        Logs = "2026-12-05T10:00:01+08:00 hk-vps easytier-core[812]: new peer connection added\n2026-12-05T10:00:02+08:00 hk-vps easytier-core[812]: route updated",
+        Node = new RemoteNodeStatus("10.126.126.1/24", "hk-vps", 3),
+        LatestTag = "v2.4.6",
+        Overlay = overlay,
+        Form = form
+    };
+
+    private sealed class Page : IDisposable
+    {
+        public required Window Window { get; init; }
+        public required ViewportHostController Viewport { get; init; }
+        public required DeclarativePluginRenderer Renderer { get; init; }
+        public List<EventUiActionParams> Actions { get; } = [];
+        public void Dispose()
+        {
+            Window.Close();
+            Viewport.Dispose();
+        }
+    }
+
+    private static Page Render(RemoteView view, bool hasEditor = true, double width = 1180, double height = 780, string? pluginId = null)
+    {
+        bool Has(string f) => hasEditor || f != UiFeatures.NetworkConfig;
+        var window = new Window { Width = width, Height = height, Background = new SolidColorBrush(Color.Parse("#141416")) };
+        var viewport = new ViewportHostController(window, (_, _) => Task.CompletedTask);
+        List<EventUiActionParams>? actions = null;
+        var renderer = new DeclarativePluginRenderer((_, _, a) =>
+        {
+            actions!.Add(a);
+            return Task.CompletedTask;
+        }, viewport);
+        var page = new Page { Window = window, Viewport = viewport, Renderer = renderer };
+        actions = page.Actions;
+        var values = RemoteUi.BuildValues(view, Has).ToDictionary(kv => kv.Key, kv => JsonSerializer.SerializeToElement(kv.Value));
+        window.Content = new Border { Padding = new Thickness(20), Child = renderer.Render(pluginId ?? PluginId + "-" + Guid.NewGuid().ToString("N"), MenuId, RemoteUi.BuildSchema(view, Has, true), values) };
+        window.Show();
+        Layout(window);
+        return page;
+    }
+
+    private static void Layout(Window window)
+    {
+        for (int i = 0; i < 8; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+            window.UpdateLayout();
+        }
+    }
+
+    private static void Shot(Window window, string name)
+    {
+        if (AvaloniaTestApp.ShotDirectory is not { } dir) return;
+        Directory.CreateDirectory(dir);
+        for (int i = 0; i < 6; i++) { Layout(window); Thread.Sleep(30); }
+        window.CaptureRenderedFrame()?.Save(Path.Combine(dir, name + ".png"));
+    }
+
+    private static void ClickTab(Window window, string title)
+    {
+        var header = window.GetVisualDescendants().OfType<Border>().Single(b => Equals(b.Tag, "tab:" + title));
+        var p = header.TranslatePoint(new Point(header.Bounds.Width / 2, header.Bounds.Height / 2), window)!.Value;
+        window.MouseDown(p, MouseButton.Left);
+        window.MouseUp(p, MouseButton.Left);
+        Layout(window);
+    }
+
+    private static Button ButtonWithText(Visual root, string text) =>
+        root.GetVisualDescendants().OfType<Button>().First(b => b.IsEffectivelyVisible && Equals(b.Content, text));
+
+    [AvaloniaFact]
+    public void Connected_ShowsSameTabsAsMainWindow_AndSaveSendsToml()
+    {
+        using var page = Render(Connected());
+        var w = page.Window;
+        var editor = w.GetVisualDescendants().OfType<Border>().Single(b => Equals(b.Tag, DeclarativePluginRenderer.NetworkConfigTag));
+        // 编辑器占满剩余高度（顶部服务器栏与状态行之下）
+        Assert.True(editor.Bounds.Height > 400, $"编辑器高度 {editor.Bounds.Height}");
+        foreach (var tab in new[] { NetworkConfigForms.TabGeneral, NetworkConfigForms.TabAdvanced, NetworkConfigForms.TabPortForward, NetworkConfigForms.TabAcl, NetworkConfigForms.TabLogs })
+        {
+            Assert.Single(w.GetVisualDescendants().OfType<Border>(), b => Equals(b.Tag, "tab:" + tab));
+        }
+        var texts = w.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+        Assert.Contains(texts, t => t?.Contains("运行中 · EasyTier 2.4.5-1a2b3c4 · 虚拟 IP 10.126.126.1 · 3 个节点") == true);
+        Assert.Contains(w.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "office");
+        Shot(w, "remote-connected");
+
+        ClickTab(w, NetworkConfigForms.TabAdvanced);
+        Shot(w, "remote-advanced");
+        ClickTab(w, NetworkConfigForms.TabPortForward);
+        Assert.Contains(w.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "10.126.126.2:22");
+        Shot(w, "remote-port-forward");
+        ClickTab(w, NetworkConfigForms.TabLogs);
+        Assert.Contains(w.GetVisualDescendants().OfType<TextBox>(), t => t.Text?.Contains("route updated") == true);
+        Shot(w, "remote-logs");
+
+        ClickTab(w, NetworkConfigForms.TabGeneral);
+        var name = w.GetVisualDescendants().OfType<TextBox>().Single(t => t.Text == "office");
+        name.Text = "office-2";
+        Layout(w);
+        ButtonWithText(w, "保存并重启").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Layout(w);
+        var save = Assert.Single(page.Actions, a => a.Key == RemoteUi.KeyConfig);
+        Assert.Equal(DeclarativePluginRenderer.NetworkConfigSaveRestart, save.Action);
+        var saved = save.Value!.Value.GetString()!;
+        Assert.Contains("network_name = \"office-2\"", saved);
+        Assert.Contains("[[port_forward]]", saved); // 其他内容原样保留
+    }
+
+    [AvaloniaFact]
+    public void Editor_KeepsDraftAcrossRerender_AndReloadsWhenTomlChanges()
+    {
+        var view = Connected();
+        using (var page = Render(view, pluginId: "remote-draft"))
+        {
+            page.Window.GetVisualDescendants().OfType<TextBox>().Single(t => t.Text == "office").Text = "draft-net";
+            Layout(page.Window);
+        }
+        // 插件重新提交页面（toml 没变）：未保存的修改还在
+        using (var page = Render(view, pluginId: "remote-draft"))
+        {
+            Assert.Contains(page.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "draft-net");
+            // 插件推来新的配置：按新配置重建
+            page.Renderer.ApplyValues(new()
+            {
+                [RemoteUi.KeyConfig] = JsonSerializer.SerializeToElement(new { toml = Toml.Replace("office", "reloaded"), logs = "x" })
+            });
+            Layout(page.Window);
+            Assert.Contains(page.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "reloaded");
+            Assert.DoesNotContain(page.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "draft-net");
+        }
+        // 草稿已随新配置丢弃
+        using (var page = Render(view with { Toml = Toml.Replace("office", "reloaded") }, pluginId: "remote-draft"))
+        {
+            Assert.Contains(page.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "reloaded");
+        }
+    }
+
+    [AvaloniaFact]
+    public void ServerForm_Overlay()
+    {
+        var form = new ServerForm { Draft = Hk.Clone() };
+        using var page = Render(Connected(RemoteUi.OverlayForm, form));
+        var texts = page.Window.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+        Assert.Contains("编辑 香港 VPS", texts);
+        Assert.Contains("测试连接", page.Window.GetVisualDescendants().OfType<Button>().Select(b => b.Content as string ?? (b.Content as TextBlock)?.Text));
+        Shot(page.Window, "remote-server-form");
+    }
+
+    [AvaloniaFact]
+    public void NotInstalled_And_NoServers()
+    {
+        var view = Connected() with
+        {
+            Probe = RemoteCommands.ParseProbe("uid=0\narch=aarch64\nhostname=new\nos=Debian GNU/Linux 12 (bookworm)\ninit=systemd\nactive=inactive\nenabled=disabled\n"),
+            Toml = RemoteCommands.DefaultToml("default"),
+            ConfigExists = false,
+            Logs = string.Empty,
+            Node = null
+        };
+        using (var page = Render(view))
+        {
+            var texts = page.Window.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains("服务器上还没有 EasyTier", texts);
+            Assert.Contains(page.Window.GetVisualDescendants().OfType<Button>(), b => Equals(b.Tag, RemoteUi.ActInstall));
+            Assert.Contains("安装 EasyTier", texts);
+            Shot(page.Window, "remote-not-installed");
+        }
+        using (var page = Render(new RemoteView(), width: 1180, height: 360))
+        {
+            Assert.Contains(page.Window.GetVisualDescendants().OfType<TextBlock>(), t => t.Text?.StartsWith("还没有服务器") == true);
+            Shot(page.Window, "remote-empty");
+        }
+    }
+
+    [AvaloniaFact]
+    public void OldHostFallback_TomlTextarea()
+    {
+        using var page = Render(Connected(), hasEditor: false);
+        Assert.DoesNotContain(page.Window.GetVisualDescendants().OfType<Border>(), b => Equals(b.Tag, DeclarativePluginRenderer.NetworkConfigTag));
+        Assert.Contains(page.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text?.Contains("network_name = \"office\"") == true);
+        Shot(page.Window, "remote-legacy");
+    }
+}

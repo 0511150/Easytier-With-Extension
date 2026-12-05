@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using EasyTierExt.App.Controls;
 using EasyTierExt.App.Native;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.HostCore.Configuration;
@@ -12,9 +13,6 @@ namespace EasyTierExt.App;
 
 public sealed partial class MainWindow
 {
-    /// <summary>TOML 编辑框与日志框的等宽字体（依次回退：Windows / macOS / Linux 常见等宽字体）。</summary>
-    private static readonly FontFamily MonospaceFont = new("Consolas, Menlo, Monaco, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono");
-
     private TextBox? _logTextBox;
     private ToggleSwitch? _runOnStartupSwitch;
     private bool _suppressStartupSwitchEvents;
@@ -28,152 +26,15 @@ public sealed partial class MainWindow
     {
         var profile = GetSelectedProfile();
         NetworkConfigToml.EnsureGenerated(profile);
-        // 普通设置页的内容（网络表单 + 客户端全局设置）
+        // 普通设置页的内容（配置名称 + 网络表单 + 客户端全局设置）
         var cardStack = new StackPanel { Spacing = 12 };
-
         var displayBox = new TextBox { Text = profile.DisplayName, MinWidth = 320 };
-        // Peer：协议单独选，地址只写主机；不写端口用默认端口（wss 同时连 443）
-        var peerBox = new TextBox { MinWidth = 236, MaxWidth = 436, Watermark = "主机，多个用逗号分隔；不写端口用默认端口" };
-        var peerProtocolCombo = new ComboBox { MinWidth = 100, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var (scheme, label) in PeerAddresses.Choices)
-        {
-            peerProtocolCombo.Items.Add(new ComboBoxItem { Content = label, Tag = scheme });
-        }
-        ToolTip.SetTip(peerProtocolCombo, "连接 Peer 用的协议；地址里写了 协议:// 的条目按它自己的协议");
-        var peerPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        peerPanel.Children.Add(peerProtocolCombo);
-        peerPanel.Children.Add(peerBox);
-        string PeerScheme() => (peerProtocolCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? PeerAddresses.Tcp;
-        var nameBox = new TextBox { MinWidth = 320 };
-        var secretBox = new TextBox { MinWidth = 320 };
-        var hostBox = new TextBox { MinWidth = 320, Watermark = Environment.MachineName };
-
-        var ipModeCombo = new ComboBox { MinWidth = 150 };
-        ipModeCombo.Items.Add(new ComboBoxItem { Content = "DHCP 自动获取" });
-        ipModeCombo.Items.Add(new ComboBoxItem { Content = "静态 IPv4" });
-        var staticIpBox = new TextBox
-        {
-            Text = NetworkConfigToml.DisplayIpv4(profile.StaticIpv4.Length > 0 ? profile.StaticIpv4 : NetworkConfigToml.DefaultStaticIpv4),
-            MinWidth = 162,
-            Watermark = NetworkConfigToml.DisplayIpv4(NetworkConfigToml.DefaultStaticIpv4)
-        };
-        var addressPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        addressPanel.Children.Add(staticIpBox);
-        addressPanel.Children.Add(ipModeCombo);
-
-        var protocolCombo = new ComboBox { MinWidth = 150 };
-        protocolCombo.Items.Add(new ComboBoxItem { Content = "Default", Tag = NetworkFormValues.ProtocolDefault });
-        protocolCombo.Items.Add(new ComboBoxItem { Content = "KCP", Tag = NetworkFormValues.ProtocolKcp });
-        protocolCombo.Items.Add(new ComboBoxItem { Content = "QUIC", Tag = NetworkFormValues.ProtocolQuic });
-
-        var compatSwitch = new ToggleSwitch { OnContent = "开启", OffContent = "关闭", MinWidth = 0 };
-        ToolTip.SetTip(compatSwitch, "为子网代理和 KCP 代理开启用户网络栈，并绑定物理网卡");
-
         cardStack.Children.Add(OptionRow("配置名称", displayBox));
-        cardStack.Children.Add(OptionRow("Peer 地址", peerPanel));
-        cardStack.Children.Add(OptionRow("网络名称", nameBox));
-        cardStack.Children.Add(OptionRow("网络密钥", secretBox));
-        cardStack.Children.Add(OptionRow("节点名", hostBox));
-        cardStack.Children.Add(OptionRow("地址", addressPanel));
-        cardStack.Children.Add(OptionRow("协议", protocolCombo));
-        cardStack.Children.Add(OptionRow("联机兼容", compatSwitch));
 
         // 当前网络的配置文件（TOML）是唯一数据源：普通设置与高级设置都直接改写它，“文件编辑”窗口编辑全文
         string currentToml = profile.ConfigToml;
-        var tomlError = new TextBlock
-        {
-            FontSize = 12.5,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = RgbBrush(248, 113, 113),
-            IsVisible = false
-        };
-
         string GetToml() => currentToml;
-
-        NetworkFormValues ReadForm() => new()
-        {
-            Peers = PeerAddresses.Expand(PeerScheme(),
-                (peerBox.Text ?? string.Empty).Split([',', '，'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)),
-            NetworkName = (nameBox.Text ?? string.Empty).Trim(),
-            NetworkSecret = (secretBox.Text ?? string.Empty).Trim(),
-            Hostname = (hostBox.Text ?? string.Empty).Trim(),
-            Dhcp = ipModeCombo.SelectedIndex != 1,
-            StaticIpv4 = NetworkConfigToml.NormalizeIpv4(staticIpBox.Text),
-            Protocol = (protocolCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? NetworkFormValues.ProtocolDefault,
-            GameCompat = compatSwitch.IsChecked == true
-        };
-
-        void ShowTomlError(string? message)
-        {
-            tomlError.Text = message is null ? string.Empty : $"配置文件有误，设置暂时无法同步，请在“文件编辑”中修正：{message}";
-            tomlError.IsVisible = message is not null;
-        }
-
-        bool writingForm = false;
-
-        void WriteForm(NetworkFormValues v)
-        {
-            writingForm = true;
-            try
-            {
-                var (peerScheme, peerEntries) = PeerAddresses.Compact(v.Peers);
-                peerProtocolCombo.SelectedIndex = Math.Max(0, PeerAddresses.Choices.ToList().FindIndex(c => c.Scheme == peerScheme));
-                peerBox.Text = string.Join(", ", peerEntries);
-                nameBox.Text = v.NetworkName;
-                secretBox.Text = v.NetworkSecret;
-                hostBox.Text = v.Hostname;
-                ipModeCombo.SelectedIndex = v.Dhcp ? 0 : 1;
-                if (!v.Dhcp || v.StaticIpv4.Length > 0) staticIpBox.Text = NetworkConfigToml.DisplayIpv4(v.StaticIpv4);
-                protocolCombo.SelectedIndex = v.Protocol switch
-                {
-                    NetworkFormValues.ProtocolKcp => 1,
-                    NetworkFormValues.ProtocolQuic => 2,
-                    _ => 0
-                };
-                compatSwitch.IsChecked = v.GameCompat;
-            }
-            finally
-            {
-                writingForm = false;
-            }
-            UpdateAddressBox();
-        }
-
-        void UpdateAddressBox() => staticIpBox.IsVisible = ipModeCombo.SelectedIndex == 1;
-
-        void OnFormChanged()
-        {
-            if (writingForm) return;
-            UpdateAddressBox();
-            try
-            {
-                currentToml = NetworkConfigToml.Apply(currentToml, ReadForm());
-                ShowTomlError(null);
-            }
-            catch (FormatException ex)
-            {
-                ShowTomlError(ex.Message);
-            }
-        }
-
-        try
-        {
-            WriteForm(NetworkConfigToml.Read(profile.ConfigToml));
-        }
-        catch (FormatException ex)
-        {
-            ShowTomlError(ex.Message);
-        }
-        UpdateAddressBox();
-
-        foreach (var box in new[] { peerBox, nameBox, secretBox, hostBox, staticIpBox })
-        {
-            box.TextChanged += (_, _) => OnFormChanged();
-        }
-        ipModeCombo.SelectionChanged += (_, _) => OnFormChanged();
-        protocolCombo.SelectionChanged += (_, _) => OnFormChanged();
-        peerProtocolCombo.SelectionChanged += (_, _) => OnFormChanged();
-        compatSwitch.IsCheckedChanged += (_, _) => OnFormChanged();
+        cardStack.Children.Add(NetworkConfigForms.BuildGeneralForm(GetToml, t => currentToml = t, Environment.MachineName, profile.StaticIpv4));
 
         var autoCheck = new CheckBox { Content = "随软件自动启动", IsChecked = profile.AutoStart, MinWidth = 0 };
 
@@ -284,7 +145,6 @@ public sealed partial class MainWindow
         saveRow.Children.Add(btnBar);
         Grid.SetColumn(fileEditBtn, 1);
         saveRow.Children.Add(fileEditBtn);
-        cardStack.Children.Add(tomlError);
         _globalSettingsHost = new Border { Margin = new Thickness(0, 8, 0, 0) };
         cardStack.Children.Add(_globalSettingsHost);
         RefreshGlobalSettingsCard();
@@ -296,16 +156,7 @@ public sealed partial class MainWindow
             _etManager.ClearLogs(profile.NetworkId);
             if (_logTextBox is not null) _logTextBox.Text = string.Empty;
         };
-        _logTextBox = new TextBox
-        {
-            IsReadOnly = true,
-            AcceptsReturn = true,
-            FontFamily = MonospaceFont,
-            FontSize = 12,
-            VerticalContentAlignment = VerticalAlignment.Top,
-            Text = string.Join(Environment.NewLine, _etManager.GetLogs(profile.NetworkId))
-        };
-        ScrollViewer.SetVerticalScrollBarVisibility(_logTextBox, ScrollBarVisibility.Auto);
+        _logTextBox = NetworkConfigForms.CreateLogBox(string.Join(Environment.NewLine, _etManager.GetLogs(profile.NetworkId)));
         var logPanel = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 8, Margin = new Thickness(18, 14, 18, 16) };
         Grid.SetRow(_logTextBox, 1);
         logPanel.Children.Add(clearLogBtn);
@@ -328,11 +179,11 @@ public sealed partial class MainWindow
         ContentHost.Children.Add(page);
     }
 
-    internal const string NetworkTabGeneral = "普通设置";
-    internal const string NetworkTabAdvanced = "高级设置";
-    internal const string NetworkTabPortForward = "端口转发";
-    internal const string NetworkTabAcl = "访问控制";
-    internal const string NetworkTabLogs = "运行日志";
+    internal const string NetworkTabGeneral = NetworkConfigForms.TabGeneral;
+    internal const string NetworkTabAdvanced = NetworkConfigForms.TabAdvanced;
+    internal const string NetworkTabPortForward = NetworkConfigForms.TabPortForward;
+    internal const string NetworkTabAcl = NetworkConfigForms.TabAcl;
+    internal const string NetworkTabLogs = NetworkConfigForms.TabLogs;
 
     /// <summary>网络配置页当前的标签（重新渲染页面时保持）。</summary>
     private string _networkConfigTab = NetworkTabGeneral;
@@ -347,85 +198,14 @@ public sealed partial class MainWindow
     /// <summary>当前网络配置页的原地切换标签（不重建页面，未保存的修改保留）。</summary>
     private Action<string>? _selectNetworkTabInPlace;
 
-    /// <summary>
-    /// 带横向标签的卡片：顶部一行标签（选中的标签下方紫色指示条），中间为标签内容（在卡片内滚动），
-    /// 底部保存栏固定显示（不需要保存的标签隐藏保存栏）。页面本身不滚动。
-    /// </summary>
+    /// <summary>带横向标签的卡片（<see cref="NetworkConfigForms.CreateTabbedCard"/>），记住当前标签以便重建页面时保持。</summary>
     private Border CreateTabbedCard(List<(string Title, Control Content, bool Saves)> tabs, Control saveRow)
     {
-        if (tabs.All(t => t.Title != _networkConfigTab)) _networkConfigTab = tabs[0].Title;
-        var tabBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(10, 0, 10, 0) };
-        var contentHost = new Border();
-        var saveHost = new Border
-        {
-            Child = saveRow,
-            Padding = new Thickness(18, 10, 18, 14),
-            BorderBrush = RgbBrush(46, 46, 53),
-            BorderThickness = new Thickness(0, 1, 0, 0)
-        };
-        saveRow.Margin = new Thickness(0);
-        var headers = new List<(Border Header, TextBlock Text, Border Indicator)>();
-
-        void Select(int index)
-        {
-            var (title, content, saves) = tabs[index];
-            _networkConfigTab = title;
-            for (int i = 0; i < headers.Count; i++)
-            {
-                bool active = i == index;
-                headers[i].Text.Foreground = active ? RgbBrush(243, 244, 246) : RgbBrush(156, 163, 175);
-                headers[i].Text.FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal;
-                headers[i].Indicator.Background = active ? RgbBrush(124, 92, 255) : Brushes.Transparent;
-            }
-            if (content.Parent is Decorator d) d.Child = null;
-            // 运行日志自己占满高度；其他标签的内容在卡片内滚动
-            contentHost.Child = saves
-                ? new ScrollViewer { Content = new Border { Padding = new Thickness(18, 14, 18, 16), Child = content } }
-                : content;
-            saveHost.IsVisible = saves;
-        }
-
-        for (int i = 0; i < tabs.Count; i++)
-        {
-            int index = i;
-            var text = new TextBlock { Text = tabs[i].Title, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
-            var indicator = new Border { Height = 2, CornerRadius = new CornerRadius(1), VerticalAlignment = VerticalAlignment.Bottom };
-            var cell = new Grid();
-            cell.Children.Add(new Border { Padding = new Thickness(14, 13, 14, 12), Child = text });
-            cell.Children.Add(indicator);
-            var header = new Border { Background = Brushes.Transparent, Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand), Child = cell, Tag = "tab:" + tabs[i].Title };
-            header.PointerPressed += (_, e) =>
-            {
-                if (e.GetCurrentPoint(header).Properties.IsLeftButtonPressed) Select(index);
-            };
-            headers.Add((header, text, indicator));
-            tabBar.Children.Add(header);
-        }
-
-        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
-        var barHost = new Border
-        {
-            Child = tabBar,
-            BorderBrush = RgbBrush(46, 46, 53),
-            BorderThickness = new Thickness(0, 0, 0, 1)
-        };
-        Grid.SetRow(contentHost, 1);
-        Grid.SetRow(saveHost, 2);
-        grid.Children.Add(barHost);
-        grid.Children.Add(contentHost);
-        grid.Children.Add(saveHost);
-        Select(tabs.FindIndex(t => t.Title == _networkConfigTab));
-        _selectNetworkTabInPlace = title => { int i = tabs.FindIndex(t => t.Title == title); if (i >= 0) Select(i); };
-        return new Border
-        {
-            Background = RgbBrush(34, 34, 38),
-            BorderBrush = RgbBrush(46, 46, 53),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            ClipToBounds = true,
-            Child = grid
-        };
+        var card = NetworkConfigForms.CreateTabbedCard(tabs, saveRow, _networkConfigTab, t => _networkConfigTab = t, out var select);
+        _selectNetworkTabInPlace = select;
+        return card;
     }
+
     private void RefreshGlobalSettingsCard()
     {
         if (_globalSettingsHost is null) return;

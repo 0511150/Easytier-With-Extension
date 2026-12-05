@@ -197,6 +197,16 @@ internal sealed class TomlDocumentEditor
         }
     }
 
+    public void ReplaceArrayTableStrings(string section, string key, IReadOnlyDictionary<string, string> replacements)
+    {
+        // Reverse order keeps the offsets before each replacement valid.
+        var entries = _sections.Where(s => s.IsArray && s.Name == section)
+            .SelectMany(s => s.Entries.Where(e => e.Key == key)).Reverse().ToArray();
+        foreach (var entry in entries)
+            if (replacements.TryGetValue(ReadString(entry).Trim(), out var value))
+                Replace(entry.ValueStart, entry.ValueEnd, Quote(value));
+    }
+
     private string ReadArrayTableString(Section s, string key)
     {
         var entry = s.Entries.FirstOrDefault(e => e.Key == key);

@@ -42,7 +42,10 @@ public enum MsgType : byte
 public static class Protocol
 {
     public const int Version = 1;
+    /// <summary>旧端口（过渡期仍监听，见 docs/统一端口65000.md）。</summary>
     public const int DefaultPort = 39720;
+    /// <summary>统一端口网关里的服务名（等于插件 ID）。</summary>
+    public const string ServiceName = "mouse-share";
     public const int MaxFrame = 4 * 1024 * 1024;
     public const int HandshakeTimeoutMs = 5_000;
     public const int ConnectTimeoutMs = 4_000;

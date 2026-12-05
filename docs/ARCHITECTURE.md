@@ -34,6 +34,8 @@
 9. **宿主外壳能力**（2.0.1 起）：插件没有自己的窗口，系统文件 / 文件夹选择框由宿主代为弹出（`ui.pickFiles` / `ui.pickFolder`，Avalonia StorageProvider，只在该插件页面显示时可用、同一时间一个）；能力通过 `plugin.hello` 应答的 `features`（`HostFeatures`）声明，插件缺少能力时降级为手动输入路径（见官方插件 FileShare）。2.0.3 起的 `ui.notify`（`notify`）在主窗口顶栏弹出一行临时通知（`Controls/TopBarNotification`：浮在顶栏 `*` 列上，不改变布局；新通知替换旧通知，插件通知前缀插件名称），主程序自身的临时提示（已保存、已安装 / 卸载 / 导入插件、已是最新版本）也用它；插件的临时反馈一律用通知，旧主程序上降级为页面内显示（规范见插件开发规范 3.5）。
 10. **客户端更新**：Release 每个平台一个包 `EasyTier-with-Extension-<rid>-v<版本>.zip|.tar.gz`，客户端只认本平台的包；Windows on ARM 上的 x64 仿真客户端优先换成 win-arm64 包（`PlatformInfo.ClientUpdateRids`）。更新时核心继续运行：Windows 脚本覆盖前处理 `core\` 下的文件——内容相同（SHA256 相等）的不复制，不同且被占用（运行中的 easytier-core、已加载的 wintun.dll / WinDivert 等）的先改名为 `<文件名>.old-<时间戳>` 再复制新文件，新界面启动时删除不再被占用的 `*.old-*`；Unix 脚本先删除再复制（新 inode），运行中的核心继续使用旧文件。新核心在重新启动该网络后生效。Linux setcap 方式下新核心文件不带文件能力，更新后再询问一次（见第 1 条）。
 
+11. **统一端口 65000**（2.0.14 起）：主程序的 `PortGateway` 在每个运行中网络的虚拟 IP 上监听 TCP / UDP 65000，按服务名转给插件登记的回环端口（`gateway.register`，hello 的 `features` 含 `port_gateway`）；发现广播也改走 UDP 65000 的 `host.discovery` 频道，并带上网关端口，插件据 `ServicePeerInfo.GatewayPort` 决定连 65000 还是旧端口。旧端口（39527、39600、39700、39710、39720、39730）过渡期保留，由 `PortGatewayProtocol.LegacyPortsEnabled` 控制，移除倒计时与协议见 [统一端口65000.md](统一端口65000.md)。
+
 ## 4. 插件公共库（PluginKit）
 
 四个官方插件都引用 `src/EasyTierExt.PluginKit`（只依赖 Contracts 与 .NET 自带库），新插件或新功能先看这里有没有现成的，缺了就加在这里而不是复制到插件里：
@@ -42,6 +44,7 @@
 | --- | --- |
 | `PluginLaunchArgs` | 解析 `--pipe` / `--plugin-id` / `--token` / `--data-dir`；单独调试运行时按 `AppDataPaths` 算出与宿主相同的数据目录 |
 | `PluginHost` + `PluginHostEvents` | 连接宿主管道、`plugin.hello` 握手、按类型分发宿主通知（`event.shutdown` 与断开结束 `Exited`），封装 `host.getNetworks`、`discovery.*`、`ui.setSchema` / `ui.updateValues` / `ui.navigateTo`；其他请求用 `Ipc`。宿主新增通知时在 `PluginHostEvents` 加一项 |
+| `GatewayTcpListener`、`GatewayUdpChannel`、`PortGatewayClient` | 统一端口 65000：经主程序网关接收 TCP 连接（带真实对端地址）、收发 UDP，连接对端时选网关或旧端口并发送前导一行（见 [统一端口65000.md](统一端口65000.md)） |
 | `PluginNotifier` | 临时反馈：主程序支持 `ui.notify` 时弹出顶栏通知，否则调用插件原来的页面内显示（`PluginHost.CanNotify` / `NotifyAsync`） |
 | `JsonFileStore` | 数据目录下的 JSON 文件：读失败返回 null，写入先写临时文件再替换 |
 | `ConsentPrompt<T>` | 对端请求（配对、测速）在页面上等待本机用户同意：一次一个、倒计时、同意（绿色，在左）/ 拒绝（红色，在右）按钮与确认区 |
@@ -57,7 +60,7 @@
 
 - **只用硬件编解码，H.265 优先、H.264 备用**，没有软件编解码。共享端只有一路编码，整场用同一格式：取共享端能硬件编码、且全部观众都能硬件解码的第一个（`VideoCodecNegotiation`），观众进出或编码器无法启动时重新选择并重建编码器；改用 H.264 时两端都显示原因。Windows 用 Media Foundation 硬件 MFT + D3D11（H.264 解码器为系统自带，不需要 HEVC 视频扩展），Linux / macOS 用 ffmpeg（VA-API / NVENC / QSV / VideoToolbox）。
 - **协议 v2**（TCP 39600 按行 JSON，UDP 39601）：`hello` / `welcome` 带 `proto: 2`，版本不符时说明原因后断开；2.0.1 起 `hello` 带 `decoders`（缺失视为只能解 H.265），`welcome` / `video_config` 带 `codec` 与 `codec_note`。UDP 视频包类型 `0x03`（H.265）/ `0x04`（H.264）。光标位置与形状单独发送（`cursor` / `cursor_shape`），画面里不含光标；远控只支持“使用主控端鼠标”。
-- **码率**由观看端选择（2/4/8/12/16/20 Mbps，共享端默认 8 Mbps，实时生效）；**分辨率**由共享端决定，观看端只做等比缩放。
+- **码率**由观看端选择（2/4/8/12/16/20 Mbps，共享端默认 2 Mbps，实时生效）；**分辨率**由共享端决定，观看端只做等比缩放。
 - 观看时可弹出独立窗口（宿主 `popout` 能力）；宿主缺少新能力时插件降级运行。
 
 历史的迁移工作规格存档在 [archive/](archive/)，仅供参考，以本文与代码为准。

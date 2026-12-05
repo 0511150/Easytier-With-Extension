@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!--
+      三平台同一份代码：SSH 用 SSH.NET（纯托管，密码 / 私钥认证），EasyTier 发布包在本机下载解压后上传到服务器。
+      不写死 RuntimeIdentifier：发布时用 -r 指定平台。WinExe 在 Windows 上不弹控制台窗口。
+    -->
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>RemoteEasyTier</AssemblyName>
+    <RootNamespace>RemoteEasyTier</RootNamespace>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="EasyTierExt.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\EasyTierExt.Contracts\EasyTierExt.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\EasyTierExt.PluginKit\EasyTierExt.PluginKit.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="manifest.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+</Project>

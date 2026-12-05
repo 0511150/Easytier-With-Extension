@@ -86,8 +86,11 @@ internal static class Program
 
         // 自己正在测速或已有待确认请求时直接拒绝，避免两路测速互相干扰
         _server = new SpeedTestServer((request, ct) => Consent.AskAsync(
-            request, TimeSpan.FromMilliseconds(SpeedProtocol.ConsentTimeoutMs), ct, canAsk: () => !Machine.IsActive));
+            request, TimeSpan.FromMilliseconds(SpeedProtocol.ConsentTimeoutMs), ct, canAsk: () => !Machine.IsActive),
+            legacyListeners: !_host.SupportsGateway || PortGatewayProtocol.LegacyPortsEnabled);
         _server.ActivityChanged += RequestRender;
+        // 先登记统一端口网关，再登记发现（发现广播里的 gw 以网关登记为准）
+        if (_host.SupportsGateway) await _server.StartGatewayAsync(_host);
         ApplyServerBindings();
 
         await RebuildSchemaAsync();
@@ -353,7 +356,10 @@ internal static class Program
             IPAddress? local = HostNetworks.ParseAddress(network?.Ipv4);
             string myName = string.IsNullOrWhiteSpace(network?.Hostname) ? Environment.MachineName : network!.Hostname;
 
-            await using var client = new SpeedTestClient(ip, peer is { Port: > 0 } ? peer.Port : SpeedProtocol.DefaultPort, local);
+            await using var client = new SpeedTestClient(ip,
+                peer is null ? SpeedProtocol.DefaultPort : PortGatewayClient.ResolvePort(peer, SpeedProtocol.DefaultPort),
+                local,
+                peer is null ? null : PortGatewayClient.ResolveService(peer, SpeedTestServer.GatewayService));
             await client.RequestSessionAsync(myName, ct);
             accepted = true;
             lock (StateLock) Machine.Accept(runId);

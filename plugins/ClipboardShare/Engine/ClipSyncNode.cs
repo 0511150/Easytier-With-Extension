@@ -1,11 +1,12 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
+using EasyTierExt.PluginKit;
 
 namespace ClipboardShare.Engine;
 
-/// <summary>组网内另一台运行本插件的设备的一个可达地址（同一设备在多个网络中会有多个）。</summary>
-public sealed record PeerEndpoint(string DeviceId, string Name, IPAddress Address, int Port, IPAddress? LocalAddress, string NetworkName);
+/// <summary>组网内另一台运行本插件的设备的一个可达地址（同一设备在多个网络中会有多个）。<paramref name="GatewayService"/> 不为 null 表示经对端统一端口网关连接，连上后先发该服务名前导。</summary>
+public sealed record PeerEndpoint(string DeviceId, string Name, IPAddress Address, int Port, IPAddress? LocalAddress, string NetworkName, string? GatewayService = null);
 
 /// <summary>其他设备第一次请求共享时，交给本机用户确认的信息。</summary>
 public sealed record PairRequestInfo(string DeviceId, string Name, IPAddress RemoteIp);
@@ -75,6 +76,8 @@ public sealed class ClipSyncNode : IAsyncDisposable
     private int _pendingInbound;
     private bool _consentPending;
     private bool _syncEnabled = true;
+    private GatewayTcpListener? _gateway;
+    private bool _legacyListen = true;
     private bool _disposed;
 
     /// <param name="consent">未配对设备请求共享时询问本机用户，返回 true 表示同意；令牌取消表示对方已放弃或超时。</param>
@@ -103,8 +106,38 @@ public sealed class ClipSyncNode : IAsyncDisposable
     {
         get
         {
-            lock (_lock) return _listeners.Count;
+            lock (_lock) return _listeners.Count + (_gateway is null ? 0 : 1);
         }
+    }
+
+    /// <summary>是否监听旧端口（各虚拟 IP 上的 <see cref="ClipProtocol.DefaultPort"/>）；过渡期默认开启，在调用 <see cref="SetBindAddresses"/> 前设置。</summary>
+    public bool LegacyListen
+    {
+        get
+        {
+            lock (_lock) return _legacyListen;
+        }
+        set
+        {
+            lock (_lock) _legacyListen = value;
+        }
+    }
+
+    /// <summary>经统一端口网关接收连接：登记 <paramref name="service"/>，接入的连接走与旧端口相同的处理流程。登记失败时抛出异常。</summary>
+    public async Task StartGatewayAsync(IGatewayRegistrar registrar, string service)
+    {
+        var listener = await GatewayTcpListener.StartAsync(registrar, service);
+        lock (_lock)
+        {
+            if (_disposed || _gateway is not null)
+            {
+                _ = listener.DisposeAsync().AsTask();
+                return;
+            }
+            _gateway = listener;
+        }
+        _ = Task.Run(() => GatewayAcceptLoopAsync(listener, _cts.Token));
+        RaiseStateChanged();
     }
 
     public bool SyncEnabled
@@ -144,7 +177,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
         lock (_lock)
         {
             if (_disposed) return;
-            var wanted = addresses.Distinct().ToHashSet();
+            var wanted = _legacyListen ? addresses.Distinct().ToHashSet() : [];
             foreach (var (ip, listener) in _listeners.ToList())
             {
                 if (wanted.Contains(ip)) continue;
@@ -604,6 +637,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
             using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             connectCts.CancelAfter(ClipProtocol.ConnectTimeoutMs);
             await socket.ConnectAsync(new IPEndPoint(ep.Address, ep.Port), connectCts.Token);
+            if (ep.GatewayService is not null) await PortGatewayClient.SendPreambleAsync(socket, ep.GatewayService, connectCts.Token);
             return socket;
         }
         catch
@@ -647,6 +681,31 @@ public sealed class ClipSyncNode : IAsyncDisposable
                 socket.Dispose();
                 continue;
             }
+            _ = Task.Run(() => HandleInboundAsync(socket, remoteIp, ct));
+        }
+    }
+
+    private async Task GatewayAcceptLoopAsync(GatewayTcpListener listener, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            GatewayTcpAccepted accepted;
+            try
+            {
+                accepted = await listener.AcceptAsync(ct);
+            }
+            catch
+            {
+                return; // 监听已停止
+            }
+            // 套接字是宿主的回环连接，对端地址以网关头里的为准
+            var remoteIp = Normalize(accepted.RemoteEndPoint.Address);
+            if (!TryReservePendingInbound(remoteIp))
+            {
+                accepted.Client.Dispose();
+                continue;
+            }
+            var socket = accepted.Client.Client;
             _ = Task.Run(() => HandleInboundAsync(socket, remoteIp, ct));
         }
     }
@@ -1058,10 +1117,13 @@ public sealed class ClipSyncNode : IAsyncDisposable
     {
         List<PeerLink> links;
         List<CancellationTokenSource> inbound;
+        GatewayTcpListener? gateway;
         lock (_lock)
         {
             if (_disposed) return;
             _disposed = true;
+            gateway = _gateway;
+            _gateway = null;
             _cts.Cancel();
             foreach (var l in _listeners.Values)
             {
@@ -1074,6 +1136,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
         }
         foreach (var link in links) TryCancel(link.Cts);
         foreach (var cts in inbound) TryCancel(cts);
+        if (gateway is not null) await gateway.DisposeAsync();
         try
         {
             await Task.WhenAll(links.Select(l => l.Task ?? Task.CompletedTask)).WaitAsync(TimeSpan.FromSeconds(1));

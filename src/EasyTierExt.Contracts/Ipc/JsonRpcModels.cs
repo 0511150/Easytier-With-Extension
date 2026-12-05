@@ -93,6 +93,9 @@ public static class HostFeatures
 
     /// <summary>支持 <c>ui.notify</c>（主窗口顶栏的一行临时通知）。</summary>
     public const string Notify = "notify";
+
+    /// <summary>支持 <c>gateway.register</c>：统一端口 65000 网关（见 <see cref="PortGatewayProtocol"/>，主程序 2.0.14 起）。</summary>
+    public const string PortGateway = "port_gateway";
 }
 
 /// <summary>

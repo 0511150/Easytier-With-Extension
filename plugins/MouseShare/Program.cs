@@ -110,6 +110,18 @@ internal static partial class Program
         _hub.SessionOpened += OnSessionOpened;
         _hub.SessionClosed += OnSessionClosed;
         _hub.MessageReceived += OnPeerMessage;
+        // 统一端口网关（先登记网关，再登记发现）；过渡期或宿主不支持网关时仍在虚拟 IP 上监听旧端口
+        if (_host.SupportsGateway)
+        {
+            try
+            {
+                _hub.AttachGateway(await GatewayTcpListener.StartAsync(_host, Protocol.ServiceName));
+                _hub.LegacyListening = PortGatewayProtocol.LegacyPortsEnabled;
+            }
+            catch
+            {
+            }
+        }
         ApplyBindings();
 
         _engine = new InputEngine(_platform.Capture, _platform.Injector, _platform.Overlay, (id, frame) => _hub.Send(id, frame));
@@ -234,17 +246,18 @@ internal static partial class Program
         MarkDirty(DirtyDevices | DirtyStatus);
 
         var key = RandomNumberGenerator.GetBytes(Protocol.KeyBytes);
-        var endpoint = new IPEndPoint(ip, target.Port > 0 ? target.Port : Protocol.DefaultPort);
+        var endpoint = new IPEndPoint(ip, PortGatewayClient.ResolvePort(target, Protocol.DefaultPort));
+        string? service = PortGatewayClient.ResolveService(target, Protocol.ServiceName);
         _ = Task.Run(async () =>
         {
-            var (outcome, name) = await _hub!.RequestPairAsync(deviceId, endpoint, key, CancellationToken.None);
+            var (outcome, name) = await _hub!.RequestPairAsync(deviceId, endpoint, key, CancellationToken.None, service);
             string displayName = string.IsNullOrWhiteSpace(name) ? target.Hostname : name;
             lock (StateLock) Pairing.Remove(deviceId);
             switch (outcome)
             {
                 case PairOutcome.Accepted:
                     AddPeer(deviceId, displayName, key, needsPlacement: true);
-                    _hub.Connect(deviceId, endpoint);
+                    _hub.Connect(deviceId, endpoint, service);
                     break;
                 case PairOutcome.Rejected:
                     SetNotice($"{displayName} 拒绝了添加请求", UiNotifySeverities.Warning);
@@ -491,7 +504,7 @@ internal static partial class Program
             var sp = candidates[attempt % candidates.Count];
             if (IPAddress.TryParse(sp.Ipv4, out var ip))
             {
-                hub.Connect(peer.Id, new IPEndPoint(ip, sp.Port > 0 ? sp.Port : Protocol.DefaultPort));
+                hub.Connect(peer.Id, new IPEndPoint(ip, PortGatewayClient.ResolvePort(sp, Protocol.DefaultPort)), PortGatewayClient.ResolveService(sp, Protocol.ServiceName));
             }
         }
     }

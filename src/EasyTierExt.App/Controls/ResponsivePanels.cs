@@ -114,6 +114,13 @@ internal sealed class UniformWrapPanel : Panel
 {
     public double MinItemWidth { get; set; } = 80;
     public int MaxColumns { get; set; } = int.MaxValue;
+
+    /// <summary>
+    /// 固定列数（0 = 按宽度自动）：子项少于列数时也按这个列数排（如只有一格时只占左半边），
+    /// 宽度不够每列 <see cref="MinItemWidth"/> 时减少列数。
+    /// </summary>
+    public int FixedColumns { get; set; }
+
     public double ColumnSpacing { get; set; } = 8;
     public double RowSpacing { get; set; } = 8;
 
@@ -137,6 +144,12 @@ internal sealed class UniformWrapPanel : Panel
         {
             _columns = maxCols;
             _itemWidth = MinItemWidth;
+        }
+        else if (FixedColumns > 0)
+        {
+            int fit = (int)Math.Floor((availableSize.Width + ColumnSpacing) / (MinItemWidth + ColumnSpacing));
+            _columns = Math.Clamp(fit, 1, FixedColumns);
+            _itemWidth = Math.Max(0, (availableSize.Width - (_columns - 1) * ColumnSpacing) / _columns);
         }
         else
         {

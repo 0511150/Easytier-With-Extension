@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!--
+      三平台同一份代码，只用 .NET 跨平台 API（TCP 套接字、子进程、文件监视；命名管道在 Linux / macOS 上由 .NET 映射为 Unix Domain Socket）。
+      HTTP 服务端是自写的最小 HTTP/1.1（Http/），不引入 Kestrel；客户端用 System.Net.Http。
+      不写死 RuntimeIdentifier：发布时用 -r 指定平台。WinExe 在 Windows 上不弹控制台窗口（stdio 客户端桥模式只用标准输入输出，不需要控制台窗口）。
+    -->
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>McpShare</AssemblyName>
+    <RootNamespace>McpShare</RootNamespace>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="EasyTierExt.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\EasyTierExt.Contracts\EasyTierExt.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\EasyTierExt.PluginKit\EasyTierExt.PluginKit.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="manifest.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+</Project>

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using EasyTierExt.PluginKit;
 
 namespace MouseShare.Engine;
 
@@ -18,7 +19,7 @@ public enum PairOutcome
 }
 
 /// <summary>
-/// 设备连接中心：只监听各虚拟网络的本机虚拟 IP；与每台已配对设备保持一条双向连接（双方同时连上时保留 id 较小一方发起的那条）。
+/// 设备连接中心：经统一端口网关（TCP 65000，<see cref="AttachGateway"/>）接收连接；过渡期另在各虚拟网络的本机虚拟 IP 上监听旧端口；与每台已配对设备保持一条双向连接（双方同时连上时保留 id 较小一方发起的那条）。
 /// 未配对的设备只能发起配对请求，必须经本机用户同意。
 /// </summary>
 public sealed class PeerHub : IAsyncDisposable
@@ -33,6 +34,7 @@ public sealed class PeerHub : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly object _bindLock = new();
     private readonly object _sessionLock = new();
+    private GatewayTcpListener? _gateway;
     private int _pairPending;
 
     public PeerHub(string localId, Func<string> localName, Func<string, byte[]?> getKey, int port = Protocol.DefaultPort)
@@ -56,6 +58,9 @@ public sealed class PeerHub : IAsyncDisposable
     public event Action<PeerSession>? SessionOpened;
     public event Action<PeerSession>? SessionClosed;
     public event Action<PeerSession, MsgType, byte[]>? MessageReceived;
+
+    /// <summary>是否在虚拟 IP 上监听旧端口（<see cref="SetBindAddresses"/>）；宿主支持网关且旧端口已退役时设为 false。</summary>
+    public bool LegacyListening { get; set; } = true;
 
     public string? LastBindError { get; private set; }
     public int ListeningCount => _listeners.Count;
@@ -86,7 +91,7 @@ public sealed class PeerHub : IAsyncDisposable
         lock (_bindLock)
         {
             if (_cts.IsCancellationRequested) return;
-            var wanted = addresses.Distinct().ToHashSet();
+            var wanted = LegacyListening ? addresses.Distinct().ToHashSet() : [];
             foreach (var (ip, listener) in _listeners)
             {
                 if (wanted.Contains(ip)) continue;
@@ -118,6 +123,30 @@ public sealed class PeerHub : IAsyncDisposable
         }
     }
 
+    /// <summary>开始接收经统一端口网关接入的连接，与旧端口连接走同一套处理；随本对象释放。</summary>
+    public void AttachGateway(GatewayTcpListener gateway)
+    {
+        _gateway = gateway;
+        _ = Task.Run(() => GatewayAcceptLoopAsync(gateway));
+    }
+
+    private async Task GatewayAcceptLoopAsync(GatewayTcpListener gateway)
+    {
+        while (!_cts.IsCancellationRequested)
+        {
+            GatewayTcpAccepted accepted;
+            try
+            {
+                accepted = await gateway.AcceptAsync(_cts.Token);
+            }
+            catch
+            {
+                return; // 监听已停止
+            }
+            _ = Task.Run(() => HandleIncomingAsync(accepted.Client, accepted.RemoteEndPoint));
+        }
+    }
+
     private async Task AcceptLoopAsync(TcpListener listener)
     {
         while (!_cts.IsCancellationRequested)
@@ -131,11 +160,12 @@ public sealed class PeerHub : IAsyncDisposable
             {
                 return; // 监听已停止
             }
-            _ = Task.Run(() => HandleIncomingAsync(client));
+            _ = Task.Run(() => HandleIncomingAsync(client, client.Client.RemoteEndPoint as IPEndPoint));
         }
     }
 
-    private async Task HandleIncomingAsync(TcpClient client)
+    /// <param name="remote">对端真实地址（网关接入时 TcpClient 是回环连接，不能取它的 RemoteEndPoint）。</param>
+    private async Task HandleIncomingAsync(TcpClient client, IPEndPoint? remote)
     {
         bool keep = false;
         try
@@ -167,11 +197,11 @@ public sealed class PeerHub : IAsyncDisposable
                 }
                 var mac = Protocol.Mac(key, "S", nonceC, nonceS, _localId, auth.Id);
                 await WriteAsync(stream, Protocol.JsonFrame(MsgType.AuthOk, new AuthOkMsg { Mac = Convert.ToBase64String(mac) }), timeout.Token);
-                keep = Register(new PeerSession(auth.Id, isDialer: false, client, stream));
+                keep = Register(new PeerSession(auth.Id, isDialer: false, client, stream, remote));
             }
             else if (type == MsgType.PairRequest)
             {
-                await HandlePairRequestAsync(client, stream, payload);
+                await HandlePairRequestAsync(remote, stream, payload);
             }
         }
         catch
@@ -222,7 +252,7 @@ public sealed class PeerHub : IAsyncDisposable
         return text.Length == 0 ? fallback : text;
     }
 
-    private async Task HandlePairRequestAsync(TcpClient client, NetworkStream stream, byte[] payload)
+    private async Task HandlePairRequestAsync(IPEndPoint? remote, NetworkStream stream, byte[] payload)
     {
         var req = Protocol.ParseJson<PairRequestMsg>(payload);
         byte[] key;
@@ -237,7 +267,7 @@ public sealed class PeerHub : IAsyncDisposable
         if (req is null || !Protocol.IsValidId(req.Id) || req.Id == _localId || key.Length != Protocol.KeyBytes) return;
 
         bool ok;
-        var ip = (client.Client.RemoteEndPoint as IPEndPoint)?.Address ?? IPAddress.None;
+        var ip = remote?.Address ?? IPAddress.None;
         // 显示与保存的都是清理后的名称（去掉控制字符、截断到 64 字）
         string name = SanitizeName(req.Name, ip.ToString());
         var existing = _getKey(req.Id);
@@ -276,8 +306,8 @@ public sealed class PeerHub : IAsyncDisposable
 
     // ---------------- 主动连接 ----------------
 
-    /// <summary>未连接且没有正在进行的连接时，在后台连接对方。</summary>
-    public void Connect(string peerId, IPEndPoint endpoint)
+    /// <summary>未连接且没有正在进行的连接时，在后台连接对方。<paramref name="service"/> 不为 null 时连的是对端网关，连上后先发前导。</summary>
+    public void Connect(string peerId, IPEndPoint endpoint, string? service = null)
     {
         if (IsConnected(peerId) || _cts.IsCancellationRequested) return;
         if (!_dialing.TryAdd(peerId, 0)) return;
@@ -285,7 +315,7 @@ public sealed class PeerHub : IAsyncDisposable
         {
             try
             {
-                await DialAsync(peerId, endpoint);
+                await DialAsync(peerId, endpoint, service);
             }
             catch
             {
@@ -297,7 +327,7 @@ public sealed class PeerHub : IAsyncDisposable
         });
     }
 
-    private async Task DialAsync(string peerId, IPEndPoint endpoint)
+    private async Task DialAsync(string peerId, IPEndPoint endpoint, string? service)
     {
         var key = _getKey(peerId);
         if (key is null) return;
@@ -309,6 +339,7 @@ public sealed class PeerHub : IAsyncDisposable
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
             timeout.CancelAfter(Protocol.ConnectTimeoutMs + Protocol.HandshakeTimeoutMs);
             await client.ConnectAsync(endpoint, timeout.Token);
+            if (service is not null) await PortGatewayClient.SendPreambleAsync(client.Client, service, timeout.Token);
             var stream = client.GetStream();
 
             var challenge = await ReadChallengeAsync(stream, peerId, timeout.Token);
@@ -342,7 +373,7 @@ public sealed class PeerHub : IAsyncDisposable
     }
 
     /// <summary>向对方发起配对：对方用户同意后双方保存同一个密钥。</summary>
-    public async Task<(PairOutcome Outcome, string Name)> RequestPairAsync(string peerId, IPEndPoint endpoint, byte[] key, CancellationToken ct)
+    public async Task<(PairOutcome Outcome, string Name)> RequestPairAsync(string peerId, IPEndPoint endpoint, byte[] key, CancellationToken ct, string? service = null)
     {
         using var client = new TcpClient(endpoint.AddressFamily) { NoDelay = true };
         try
@@ -350,6 +381,7 @@ public sealed class PeerHub : IAsyncDisposable
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
             timeout.CancelAfter(Protocol.ConnectTimeoutMs + Protocol.ConsentTimeoutMs + Protocol.HandshakeTimeoutMs);
             await client.ConnectAsync(endpoint, timeout.Token);
+            if (service is not null) await PortGatewayClient.SendPreambleAsync(client.Client, service, timeout.Token);
             var stream = client.GetStream();
             if (await ReadChallengeAsync(stream, peerId, timeout.Token) is null) return (PairOutcome.Failed, string.Empty);
 
@@ -480,6 +512,6 @@ public sealed class PeerHub : IAsyncDisposable
             _listeners.Clear();
         }
         foreach (var s in _sessions.Values) s.Close();
-        return ValueTask.CompletedTask;
+        return _gateway?.DisposeAsync() ?? ValueTask.CompletedTask;
     }
 }

@@ -159,6 +159,13 @@ public sealed partial class DeclarativePluginRenderer
             return CreatePageHeader(pluginId, menuId, section, cachedValues);
         }
 
+        if (IsBareNetworkConfig(section))
+        {
+            // 网络配置编辑器自己就是带标签的卡片（DeclarativePluginRenderer.NetworkConfig.cs）
+            var only = section.Items[0];
+            return new Border { Child = CreateItem(pluginId, menuId, only, ResolveValue(only, cachedValues)) };
+        }
+
         var card = new Border
         {
             Background = Brush(CardBackground),
@@ -509,6 +516,7 @@ public sealed partial class DeclarativePluginRenderer
         "file_list" => CreateFileList(pluginId, menuId, item, initial),
         "drop_zone" => CreateDropZone(pluginId, menuId, item, initial),
         "path" => CreatePathBar(pluginId, menuId, item, initial),
+        "network_config" => CreateNetworkConfig(pluginId, menuId, item, initial),
         "button" when item.Primary => CreateButton(pluginId, menuId, item, initial),
         _ => CreateOptionRow(pluginId, menuId, item, initial)
     };

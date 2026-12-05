@@ -74,7 +74,8 @@
     - 官方插件源订阅地址：`https://0511150.github.io/Easytier_Extension_v2_Registry/registry.json`（1.x 客户端继续使用独立的 `Easytier_Extension_Registry`，两代互不影响）
     - 官方插件源开源模板仓库：https://github.com/0511150/Easytier_Extension_v2_Registry（本仓库 [`registry/`](registry/) 目录是它的副本，含 schema v3 构建与发布脚本）
   - 第三方厂商可使用开源模板仓库 `Easytier_Extension_v2_Registry` 一键搭建自己的纯 GitHub 插件源。
-- **独立进程与服务发现**：插件以独立可执行文件运行，通过命名管道（JSON-RPC 2.0；Linux / macOS 上为 Unix Domain Socket）与宿主通信，借助宿主组网服务发现中心（默认 `UDP 39527`）在各已连接虚拟网上自动发现同插件在线节点。`manifest.json` 必须用 `platforms` 声明插件支持的平台，`entry` 写 `X.exe` 即可（非 Windows 自动去掉 `.exe`）。
+- **独立进程与服务发现**：插件以独立可执行文件运行，通过命名管道（JSON-RPC 2.0；Linux / macOS 上为 Unix Domain Socket）与宿主通信，借助宿主组网服务发现中心在各已连接虚拟网上自动发现同插件在线节点。`manifest.json` 必须用 `platforms` 声明插件支持的平台，`entry` 写 `X.exe` 即可（非 Windows 自动去掉 `.exe`）。
+- **统一端口 65000**：整套程序对虚拟网只开 TCP 65000 与 UDP 65000，由主程序按服务名转给各插件，防火墙只需放行主程序。旧版本使用的独立端口（39527、39600、39700、39710、39720、39730）过渡期保留以便新旧版本互通，计划在 10 次发布后移除，见 [docs/统一端口65000.md](docs/统一端口65000.md)。
 - **画面嵌入**：Windows 上 `viewport` 以原生子窗口（HWND）嵌入；Linux / macOS 上使用共享内存帧（`shared_memory`），键鼠操作由宿主回传给插件。
 - **插件独立窗口**（2.0.9 起）：侧栏右键插件 → **在新窗口中打开**，整个插件页面（含画面）分离到独立窗口，最小 900×600 不被挤压；再点侧栏该项切到那个窗口，关闭窗口或右键 **收回到主窗口** 即收回。
 
@@ -88,6 +89,8 @@
 | 剪贴板共享（`clipboard-share`） | 复制后立即同步到选择的设备（首次需对方同意），内存剪贴板历史按时间分色、掉线重连自动合并、到时自动清除 | [查看](plugins/ClipboardShare/README.md) |
 | 共享鼠标（`mouse-share`） | 一套键盘鼠标控制组网内多台电脑：拖动排列各台设备的显示器，光标移过相接的屏幕边缘即切换，可按缩放或屏幕尺寸换算 | [查看](plugins/MouseShare/README.md) |
 | 文件分享（`file-share`） | 把本机文件挂到虚拟局域网（只记录路径，文件留在原处就在线），分享给指定设备或所有人（含以后加入的设备），对方自己点下载才接收，断点续传与 SHA-256 校验（需主程序 2.0.1） | [查看](plugins/FileShare/README.md) |
+| MCP 共享（`mcp-share`） | 统一读写本机各 AI 应用（Claude Code、Codex、Gemini 等）的 MCP；把本机 MCP、stdio 命令与命令行工具发布到虚拟局域网，并把其他设备的 MCP 挂载到本机 127.0.0.1、一键写入 AI 应用（需主程序 2.0.6） | [查看](plugins/McpShare/README.md) |
+| 远程 EasyTier（`remote-easytier`） | 通过 SSH 管理 Linux 服务器上的 EasyTier：安装 / 更新核心，用与主程序相同的表单编辑网络配置，启动、停止、开机自启，查看状态与日志（完整配置界面需新版主程序，旧版为 TOML 文本编辑） | [查看](plugins/RemoteEasyTier/README.md) |
 | *更多官方插件* | *敬请期待* | [官方插件源](https://github.com/0511150/Easytier_Extension_v2_Registry) |
 
 <!-- 新增官方插件：在「更多官方插件」上方追加一行，链接指向 plugins/<插件目录>/README.md -->

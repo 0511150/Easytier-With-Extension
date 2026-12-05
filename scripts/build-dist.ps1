@@ -393,9 +393,12 @@ try {
         $OfficialPlugins = @(
             @{ Id = 'screen-share'; Dir = 'ScreenShare' },
             @{ Id = 'peer-speedtest'; Dir = 'PeerSpeedTest' },
+            @{ Id = 'xray-peer-proxy'; Dir = 'XrayPeerProxy' },
             @{ Id = 'clipboard-share'; Dir = 'ClipboardShare' },
             @{ Id = 'mouse-share'; Dir = 'MouseShare' },
-            @{ Id = 'file-share'; Dir = 'FileShare' }
+            @{ Id = 'file-share'; Dir = 'FileShare' },
+            @{ Id = 'mcp-share'; Dir = 'McpShare' },
+            @{ Id = 'remote-easytier'; Dir = 'RemoteEasyTier' }
         )
         $PluginFailures = @()
         foreach ($Rid in $Rids) {
