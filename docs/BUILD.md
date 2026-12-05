@@ -92,6 +92,14 @@ dist/osx-arm64/EasyTier with Extension.app/   # macOS（osx-x64 同理）
 
 推送 `v*` 标签（或手动触发）后，`.github/workflows/release.yml` 在 `windows-latest` 上下载六个平台的核心、运行 `build-dist.ps1` 全部 RID，检查六个客户端包齐全、Linux 包脚本为 LF 换行，再上传到 GitHub Release。插件包由插件源仓库 `Easytier_Extension_v2_Registry` 构建（`registry/` 是它的副本），作为该仓库 `packages` Release 的附件发布，不上传到本仓库的 Release。
 
+**增量更新**：`build-dist.ps1` 同时为每个 RID 生成三类包到 `dist/updates/<rid>/`，合并出 `dist/updates/update.json`：
+
+- `app-<rid>-v<版本>.zip`（Linux `.tar.gz`）：主程序自己的文件，不含 `core/` 与 .NET 运行时；
+- `runtime-<rid>-<指纹前 12 位>.zip`：.NET 运行时文件（publish 输出 `*.deps.json` 中 runtimepack 项列出的文件）；
+- `core-<rid>-<指纹前 12 位>.zip`：`core/` 目录。
+
+指纹 = 组件全部文件按“相对路径 + SHA256”排序后再做一次 SHA256，归属与指纹规则在 `EasyTierExt.Contracts.Update.UpdatePackages`，打包与客户端共用。完整包内的 `install-manifest.json` 记录 runtime 与 core 的指纹和文件清单。`release.yml` 上传主仓库 Release（仍只有六个完整包）后，用 secret `UPDATES_REPO_TOKEN`（对 `0511150/Easytier_Extension_v2_Updates` 有 contents:write）在更新仓库创建同名 Release；指纹与上一版相同的 runtime / core 包不上传，`update.json` 指向旧 Release 的地址（`DistPackager update-reuse`）。没有这个 secret 时跳过并警告，发布照常成功。客户端读不到、对不上或下载失败时一律退回完整包（见 [ARCHITECTURE.md](ARCHITECTURE.md) 第 3 节第 10 条）。
+
 客户端更新只认本平台的包：`EasyTier-with-Extension-<rid>-v<版本>.zip`（Linux 为 `.tar.gz`）。Windows on ARM 上以 x64 仿真运行的客户端优先更新到 win-arm64 包（Release 里没有时仍用 win-x64 包），见 `PlatformInfo.ClientUpdateRids`。更新只重启界面与插件，运行中的核心不停止（见 [ARCHITECTURE.md](ARCHITECTURE.md) 第 3 节第 2、10 条）：Windows 更新脚本跳过内容相同的 `core\` 文件，把被占用且内容不同的旧文件改名为 `*.old-<时间戳>` 再复制，新界面启动时清理；调试时运行中核心的记录与日志在数据目录 `run/cores/`。
 
 ## 5. DistPackager
@@ -101,9 +109,13 @@ DistPackager tar    --input <目录> --output <文件.tar.gz> [--root <包内根
 DistPackager zip    --input <目录> --output <文件.zip>    [--root <包内根目录名>]   # 权限写入 ExternalAttributes 高 16 位
 DistPackager macapp --input <目录> --output <父目录> --version <版本号> [--icon <文件.icns>]
 DistPackager verify-arch --input <目录> --arch <x64|arm64>   # 所有 .exe/.dll/.sys 的 PE Machine 必须是该架构（纯 IL 的 AnyCPU 程序集跳过）
+DistPackager install-manifest --input <程序目录> --rid <rid> --version <版本号>                     # 写 install-manifest.json
+DistPackager update-parts --input <目录> --rid <rid> --version <版本号> --output <目录> [--base <程序目录相对路径>] [--root <根目录名>] [--base-url <地址前缀>]
+DistPackager update-merge --input dist/updates --version <版本号> --output <update.json>
+DistPackager update-reuse --manifest <update.json> [--previous <上一版 update.json>] --upload-list <文件>
 ```
 
-测试：`tests/EasyTierExt.Tests/DistPackagerTests.cs`、`DistPackagerVerifyArchTests.cs`（测试工程引用了该工具项目并定义编译符号 `DISTPACKAGER_TESTS`）。
+测试：`tests/EasyTierExt.Tests/DistPackagerTests.cs`、`DistPackagerVerifyArchTests.cs`、`IncrementalUpdateTests.cs`（测试工程引用了该工具项目并定义编译符号 `DISTPACKAGER_TESTS`）。
 
 ## 6. Windows on ARM64 注意事项
 

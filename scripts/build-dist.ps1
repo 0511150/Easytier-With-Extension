@@ -11,9 +11,12 @@
      （包名与 ClientUpdateService.GetPackageFileName 一致）；
   4. -ExtractRids 中的平台（默认 win-arm64）把刚生成的包解压到 artifacts/<包名去掉扩展名>/（与发出去的包内容完全一致），
      例如 artifacts/EasyTier-with-Extension-win-arm64-v<版本>/；
-  5. 把四个官方插件按 RID 发布并打包到 artifacts/plugins/<id>-<版本>-<rid>.zip（只打包 manifest.platforms 包含该 RID 的插件），
+  5. 同时为每个 RID 生成增量更新包到 dist/updates/<rid>/：app-<rid>-v<版本>.zip|.tar.gz、runtime-<rid>-<指纹>.zip、
+     core-<rid>-<指纹>.zip 与该平台的 update.json，最后合并为 dist/updates/update.json（release.yml 上传到更新仓库）；
+     完整包内的 install-manifest.json 记录 runtime 与 core 的指纹（规则见 EasyTierExt.Contracts.Update.UpdatePackages）；
+  6. 把四个官方插件按 RID 发布并打包到 artifacts/plugins/<id>-<版本>-<rid>.zip（只打包 manifest.platforms 包含该 RID 的插件），
      Windows 插件发布目录同样做 verify-arch 检查；
-  6. （仅 Windows 主机）用当前平台的插件发布产物运行含冒烟测试的完整测试。
+  7. （仅 Windows 主机）用当前平台的插件发布产物运行含冒烟测试的完整测试。
 
   EasyTier 核心来源（每个 RID 依次尝试）：
     - 环境变量 EASYTIER_CORE_SRC_<RID 大写下划线>，如 EASYTIER_CORE_SRC_WIN_ARM64、EASYTIER_CORE_SRC_LINUX_X64、
@@ -38,6 +41,9 @@
 
 .PARAMETER BuildTag
   传给 MSBuild 的 EtBuildTag，用于并行构建时隔离 obj/bin。
+
+.PARAMETER UpdatesBaseUrl
+  update.json 中附件地址的前缀，默认为更新仓库 v<版本> 标签的下载地址（本机测试时可改）。
 #>
 [CmdletBinding()]
 param(
@@ -46,7 +52,8 @@ param(
     [switch]$SkipTests,
     [switch]$SkipPlugins,
     [string]$CoreCacheDir = 'C:\Users\admin\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\EasytierExtBuild',
-    [string]$BuildTag = ''
+    [string]$BuildTag = '',
+    [string]$UpdatesBaseUrl = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -151,6 +158,7 @@ Write-Host "版本号：$Version"
 
 # ---------- 目录 ----------
 $Dist = Join-Path $Root 'dist'
+$UpdatesRoot = Join-Path $Dist 'updates'
 $Artifacts = Join-Path $Root 'artifacts'
 $PluginArtifacts = Join-Path $Artifacts 'plugins'
 $Stage = Join-Path $Artifacts '.stage'
@@ -342,6 +350,10 @@ try {
             Invoke-DistPackager verify-arch --input $PublishDir --arch (Get-RidArch $Rid)
         }
 
+        # 安装目录中的 install-manifest.json：记录 runtime 与 core 的指纹，客户端据此决定增量更新只下载哪些包
+        Write-Host "[客户端 $Rid] 写入 install-manifest.json..."
+        Invoke-DistPackager install-manifest --input $PublishDir --rid $Rid --version $Version
+
         # 与 ClientUpdateService.GetPackageFileName 一致（见 Get-PackageBaseName）
         $Base = Get-PackageBaseName -Rid $Rid -Version $Version
         if ($Rid -like 'osx-*') {
@@ -376,6 +388,22 @@ try {
         }
         Write-Host ("  -> {0}（{1:N1} MB）" -f $Pkg, ((Get-Item $Pkg).Length / 1MB))
 
+        # 增量更新包：与完整包同一份目录、同样的包内路径
+        Write-Host "[客户端 $Rid] 生成增量更新包..."
+        $RidUpdates = Join-Path $UpdatesRoot $Rid
+        Remove-DirectorySafe $RidUpdates
+        $PartArgs = @('--rid', $Rid, '--version', $Version, '--output', $RidUpdates)
+        if ($UpdatesBaseUrl) { $PartArgs += @('--base-url', $UpdatesBaseUrl) }
+        if ($Rid -like 'osx-*') {
+            Invoke-DistPackager update-parts --input $RidDist --base "$MacAppName.app/Contents/MacOS" @PartArgs
+        }
+        elseif ($Rid -like 'linux-*') {
+            Invoke-DistPackager update-parts --input $PublishDir --root "EasyTier-with-Extension-$Rid" @PartArgs
+        }
+        else {
+            Invoke-DistPackager update-parts --input $PublishDir @PartArgs
+        }
+
         if ($Rid -in $ExtractRids) {
             # 解压刚生成的包本身（不是复制 dist），目录内容与发出去的包完全一致；release.yml 不上传这个目录
             $ExtractDir = Join-Path $Artifacts $Base
@@ -384,6 +412,8 @@ try {
             $ExtractedDirs += $ExtractDir
         }
     }
+
+    Invoke-DistPackager update-merge --input $UpdatesRoot --version $Version --output (Join-Path $UpdatesRoot 'update.json')
 
     # ---------- 官方插件 ----------
     if ($SkipPlugins) {
@@ -454,6 +484,7 @@ try {
     Write-Host ('打包完成（用时 {0:N0} 秒）。' -f ((Get-Date) - $StartedAt).TotalSeconds)
     Write-Host "  dist：$Dist"
     Write-Host "  artifacts：$Artifacts"
+    Write-Host "  增量更新包：$UpdatesRoot"
     foreach ($dir in $ExtractedDirs) {
         Write-Host "  已解压：$dir"
     }

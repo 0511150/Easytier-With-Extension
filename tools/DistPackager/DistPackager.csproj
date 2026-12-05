@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- 打包工具：生成保留 Unix 可执行位的 tar.gz / zip，组装 macOS .app，检查 Windows 包内 PE 文件的架构（verify-arch）。纯 .NET BCL，无第三方依赖。 -->
+    <!-- 打包工具：生成保留 Unix 可执行位的 tar.gz / zip，组装 macOS .app，检查 Windows 包内 PE 文件的架构（verify-arch）。纯 .NET BCL，无第三方依赖；增量更新包（update-parts 等）引用 Contracts。 -->
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>DistPackager</RootNamespace>
@@ -9,6 +9,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- 增量更新包的文件归属与指纹规则与客户端共用 -->
+    <ProjectReference Include="..\..\src\EasyTierExt.Contracts\EasyTierExt.Contracts.csproj" />
     <InternalsVisibleTo Include="EasyTierExt.Tests" />
   </ItemGroup>
 </Project>

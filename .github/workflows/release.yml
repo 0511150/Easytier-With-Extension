@@ -123,3 +123,57 @@ jobs:
             artifacts/EasyTier-with-Extension-osx-x64-v*.zip
             artifacts/EasyTier-with-Extension-osx-arm64-v*.zip
           generate_release_notes: true
+
+      # 增量更新包（app / runtime / core 与 update.json）发布到单独的更新仓库同名 Release，主仓库 Release 不变。
+      # 需要 secret UPDATES_REPO_TOKEN（对更新仓库有 contents:write 权限）；没有时跳过并警告，客户端照旧下载完整包。
+      # runtime / core 指纹与上一版相同的包不上传，update.json 指向上一版 Release 的地址。
+      - name: Publish Incremental Update Packages
+        shell: pwsh
+        env:
+          UPDATES_REPO_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+        run: |
+          if (-not $env:UPDATES_REPO_TOKEN) {
+            Write-Host '::warning::未配置 secret UPDATES_REPO_TOKEN，跳过增量更新包上传（客户端照旧下载完整包）。'
+            exit 0
+          }
+          $env:GH_TOKEN = $env:UPDATES_REPO_TOKEN
+          $repo = '0511150/Easytier_Extension_v2_Updates'
+          $tag = $env:RELEASE_TAG
+          $updates = Join-Path 'dist' 'updates'
+          $manifest = Join-Path $updates 'update.json'
+          if (-not (Test-Path $manifest)) { throw "缺少 $manifest" }
+
+          # 上一版：更新仓库中除本标签外最新的 Release
+          $prevArgs = @()
+          $prevTag = gh release list --repo $repo --limit 30 --exclude-drafts --json tagName --jq '.[].tagName' | Where-Object { $_ -and $_ -ne $tag } | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw '无法列出更新仓库的 Release' }
+          if ($prevTag) {
+            $prevDir = Join-Path $env:RUNNER_TEMP 'prev-update'
+            New-Item -ItemType Directory -Path $prevDir -Force | Out-Null
+            gh release download $prevTag --repo $repo --pattern update.json --dir $prevDir --clobber
+            if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $prevDir 'update.json'))) {
+              $prevArgs = @('--previous', (Join-Path $prevDir 'update.json'))
+              Write-Host "上一版：$prevTag"
+            }
+          }
+          $list = Join-Path $env:RUNNER_TEMP 'update-upload.txt'
+          dotnet artifacts/.tools/DistPackager/DistPackager.dll update-reuse --manifest $manifest @prevArgs --upload-list $list
+          if ($LASTEXITCODE -ne 0) { throw 'update-reuse 失败' }
+
+          # 先传各个包，最后传 update.json：客户端读到 update.json 时它引用的包都已就绪
+          $files = @(Get-Content $list | Where-Object { $_.Trim() -and $_.Trim() -ne 'update.json' } | ForEach-Object {
+            $name = $_.Trim()
+            $hit = Get-ChildItem -Path $updates -Recurse -File -Filter $name | Select-Object -First 1
+            if (-not $hit) { throw "找不到要上传的增量包：$name" }
+            $hit.FullName
+          })
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            if ($files.Count -gt 0) { gh release upload $tag --repo $repo --clobber @files }
+          }
+          else {
+            gh release create $tag --repo $repo --title $tag --notes "EasyTier-with-Extension $tag 增量更新包（客户端自动使用）。" @files
+          }
+          if ($LASTEXITCODE -ne 0) { throw '上传增量更新包失败' }
+          gh release upload $tag --repo $repo --clobber $manifest
+          if ($LASTEXITCODE -ne 0) { throw '上传 update.json 失败' }
