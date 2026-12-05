@@ -15,7 +15,8 @@ internal static partial class NetworkConfigForms
     internal static readonly FontFamily MonospaceFont = new("Consolas, Menlo, Monaco, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono");
 
     /// <summary>设置项行：左侧标题（可带一行灰色说明），右侧控件。</summary>
-    internal static Grid OptionRow(string label, Control control, string? description = null)
+    /// <param name="top">标题与控件顶端对齐：控件会变高（如列表输入）时标题对着第一行输入框。</param>
+    internal static Grid OptionRow(string label, Control control, string? description = null, bool top = false)
     {
         var row = new Grid { MinHeight = 36, ColumnSpacing = 16 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -45,6 +46,13 @@ internal static partial class NetworkConfigForms
             labelElement = labelStack;
         }
 
+        if (top)
+        {
+            // 标题第一行与输入框里的文字齐平
+            labelElement.VerticalAlignment = VerticalAlignment.Top;
+            labelElement.Margin = new Thickness(0, 7, 0, 0);
+            control.VerticalAlignment = VerticalAlignment.Top;
+        }
         Grid.SetColumn(labelElement, 0);
         Grid.SetColumn(control, 1);
         row.Children.Add(labelElement);

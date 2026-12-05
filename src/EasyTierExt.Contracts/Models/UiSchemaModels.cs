@@ -581,7 +581,7 @@ public static class UiFeatures
 
     /// <summary>
     /// <c>network_config</c> EasyTier 网络配置编辑器（主程序 2.2.11 起）：与主程序网络配置页相同的普通设置 / 高级设置（含访问控制、端口转发）/ 运行日志标签，
-    /// 编辑插件给出的一份 TOML。value 为 <c>{ toml, logs?, hostname?, dev_name?, busy?, restart_label? }</c>；
+    /// 编辑插件给出的一份 TOML。value 为 <c>{ toml, logs?, hostname?, dev_name?, busy?, restart_label?, tabs? }</c>（tabs 如 <c>["advanced","logs"]</c> 时只显示列出的标签，主程序 2.2.12 起）；
     /// 回传 <c>action: "save"</c> / <c>"save_restart"</c>（value 为编辑后的 TOML）与 <c>"refresh_logs"</c>。
     /// 分组只含这一个控件且没有标题时，编辑器本身就是卡片（可与 <c>fill</c> 一起占满剩余高度）。
     /// </summary>

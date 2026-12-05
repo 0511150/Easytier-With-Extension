@@ -11,7 +11,7 @@ namespace EasyTierExt.App.Controls;
 /// <summary>
 /// <c>network_config</c> 网络配置编辑器（<see cref="UiFeatures.NetworkConfig"/>）：与主程序网络配置页同一套表单
 /// （普通设置 / 高级设置 / 端口转发 / 访问控制 / 运行日志，<see cref="NetworkConfigForms"/>），编辑插件给出的一份 TOML。
-/// value 为 <c>{ toml, logs?, hostname?, dev_name?, busy?, restart_label? }</c>：toml 变化时按新配置重建表单（丢弃未保存的修改），
+/// value 为 <c>{ toml, logs?, hostname?, dev_name?, busy?, restart_label?, tabs? }</c>（tabs 如 ["advanced","logs"]，只显示列出的标签）：toml 变化时按新配置重建表单（丢弃未保存的修改），
 /// 相同时只刷新日志与忙碌状态；未保存的修改在页面重建（<c>ui.setSchema</c>）后保留。
 /// 回传 <c>action: "save"</c> / <c>"save_restart"</c>（value 为编辑后的 TOML）与 <c>"refresh_logs"</c>。
 /// </summary>
@@ -21,6 +21,11 @@ public sealed partial class DeclarativePluginRenderer
     public const string NetworkConfigSaveRestart = "save_restart";
     public const string NetworkConfigRefreshLogs = "refresh_logs";
 
+    /// <summary>value.tabs 里的标签名：只显示列出的标签（省略时全部显示）。</summary>
+    public const string NetworkConfigTabGeneral = "general";
+    public const string NetworkConfigTabAdvanced = "advanced";
+    public const string NetworkConfigTabLogs = "logs";
+
     /// <summary>未保存的修改与当前标签（按 插件|页面|控件 保存，页面重建时恢复）。</summary>
     private static readonly Dictionary<string, (string Base, string Draft)> NetworkConfigDrafts = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, string> NetworkConfigTabs = new(StringComparer.Ordinal);
@@ -28,7 +33,7 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>编辑器的 Tag（测试用）。</summary>
     internal const string NetworkConfigTag = "network-config";
 
-    private sealed record NetworkConfigValue(string Toml, string? Logs, string? Hostname, string? DevName, bool Busy, string? RestartLabel)
+    private sealed record NetworkConfigValue(string Toml, string? Logs, string? Hostname, string? DevName, bool Busy, string? RestartLabel, IReadOnlyList<string>? Tabs = null)
     {
         public static NetworkConfigValue Parse(JsonElement? v)
         {
@@ -38,7 +43,10 @@ public sealed partial class DeclarativePluginRenderer
             }
             string? Str(string name) => o.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
             return new(Str("toml") ?? string.Empty, Str("logs"), Str("hostname"), Str("dev_name"),
-                o.TryGetProperty("busy", out var b) && b.ValueKind == JsonValueKind.True, Str("restart_label"));
+                o.TryGetProperty("busy", out var b) && b.ValueKind == JsonValueKind.True, Str("restart_label"),
+                o.TryGetProperty("tabs", out var t) && t.ValueKind == JsonValueKind.Array
+                    ? t.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToList()
+                    : null);
         }
     }
 
@@ -84,24 +92,35 @@ public sealed partial class DeclarativePluginRenderer
         void Build(NetworkConfigValue v)
         {
             buttons.Clear();
-            var general = NetworkConfigForms.BuildGeneralForm(() => currentToml, SetToml, string.IsNullOrWhiteSpace(v.Hostname) ? "服务器主机名" : v.Hostname!);
-            var advanced = NetworkConfigForms.BuildAdvancedTab(() => currentToml, SetToml, Owner,
-                string.IsNullOrWhiteSpace(v.DevName) ? "核心默认" : v.DevName!);
-            var tabs = new List<(string Title, Control Content, bool Saves)>
+            // tabs 省略时三个标签都显示；给了就只显示列出的（至少留一个设置标签）
+            bool Shows(string id) => v.Tabs is null || v.Tabs.Contains(id);
+            bool showGeneral = Shows(NetworkConfigTabGeneral), showAdvanced = Shows(NetworkConfigTabAdvanced);
+            if (!showGeneral && !showAdvanced) showGeneral = showAdvanced = true;
+            var tabs = new List<(string Title, Control Content, bool Saves)>();
+            if (showGeneral)
             {
-                (NetworkConfigForms.TabGeneral, general, true),
-                (NetworkConfigForms.TabAdvanced, advanced, true)
-            };
+                tabs.Add((NetworkConfigForms.TabGeneral, NetworkConfigForms.BuildGeneralForm(() => currentToml, SetToml,
+                    string.IsNullOrWhiteSpace(v.Hostname) ? "服务器主机名" : v.Hostname!), true));
+            }
+            if (showAdvanced)
+            {
+                tabs.Add((NetworkConfigForms.TabAdvanced, NetworkConfigForms.BuildAdvancedTab(() => currentToml, SetToml, Owner,
+                    string.IsNullOrWhiteSpace(v.DevName) ? "核心默认" : v.DevName!), true));
+            }
 
             // 运行日志：插件给出的日志文本，“刷新”请插件重新读取
-            var refresh = new Button { Content = "刷新日志", HorizontalAlignment = HorizontalAlignment.Right };
-            refresh.Click += async (_, _) => await RaiseAsync(pluginId, menuId, item.Key, NetworkConfigRefreshLogs, null);
-            logBox = NetworkConfigForms.CreateLogBox(v.Logs ?? string.Empty);
-            var logPanel = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 8, Margin = new Thickness(18, 14, 18, 16) };
-            Grid.SetRow(logBox, 1);
-            logPanel.Children.Add(refresh);
-            logPanel.Children.Add(logBox);
-            tabs.Add((NetworkConfigForms.TabLogs, logPanel, false));
+            logBox = null;
+            if (Shows(NetworkConfigTabLogs))
+            {
+                var refresh = new Button { Content = "刷新日志", HorizontalAlignment = HorizontalAlignment.Right };
+                refresh.Click += async (_, _) => await RaiseAsync(pluginId, menuId, item.Key, NetworkConfigRefreshLogs, null);
+                logBox = NetworkConfigForms.CreateLogBox(v.Logs ?? string.Empty);
+                var logPanel = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 8, Margin = new Thickness(18, 14, 18, 16) };
+                Grid.SetRow(logBox, 1);
+                logPanel.Children.Add(refresh);
+                logPanel.Children.Add(logBox);
+                tabs.Add((NetworkConfigForms.TabLogs, logPanel, false));
+            }
 
             var save = new Button { Content = "保存配置" };
             save.Click += async (_, _) => await SaveAsync(NetworkConfigSave);
@@ -146,7 +165,7 @@ public sealed partial class DeclarativePluginRenderer
             saveRow.Children.Add(fileEdit);
 
             NetworkConfigTabs.TryGetValue(draftKey, out var selected);
-            host.Child = NetworkConfigForms.CreateTabbedCard(tabs, saveRow, selected ?? NetworkConfigForms.TabGeneral,
+            host.Child = NetworkConfigForms.CreateTabbedCard(tabs, saveRow, selected ?? tabs[0].Title,
                 t => NetworkConfigTabs[draftKey] = t, out _);
             ApplyBusy(v.Busy);
         }

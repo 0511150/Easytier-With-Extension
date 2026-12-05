@@ -76,31 +76,32 @@ internal static partial class NetworkConfigForms
         }
         stack.Children.Add(flags);
 
-        stack.Children.Add(Divider());
-        stack.Children.Add(OptionRow("子网代理 CIDR",
+        var rowsStart = Divider();
+        stack.Children.Add(rowsStart);
+        stack.Children.Add(TopRow("子网代理 CIDR",
             CreateListEditor(AdvancedNetworkConfig.GetProxyNetworks(get()), "如 192.168.1.0/24，映射写 网段->网段",
                 list => set(AdvancedNetworkConfig.SetProxyNetworks(get(), list)), IsProxyNetwork),
             "把本机所在的局域网共享给虚拟网络中的其他节点"));
-        stack.Children.Add(OptionRow("监听地址",
+        stack.Children.Add(TopRow("监听地址",
             CreateListEditor(AdvancedNetworkConfig.GetList(get(), "listeners"), "如 tcp://0.0.0.0:11010",
                 list => set(AdvancedNetworkConfig.SetList(get(), "listeners", list, keepEmpty: true)), IsListenerUrl),
             "其他节点可以连接的地址；不填表示不监听，只主动连接 Peer"));
-        stack.Children.Add(OptionRow("监听映射",
+        stack.Children.Add(TopRow("监听映射",
             CreateListEditor(AdvancedNetworkConfig.GetList(get(), "mapped_listeners"), "如 tcp://1.2.3.4:11010",
                 list => set(AdvancedNetworkConfig.SetList(get(), "mapped_listeners", list)), IsListenerUrl),
             "手动指定监听地址的公网地址，其他节点用它连接本机"));
-        stack.Children.Add(OptionRow("出口节点",
+        stack.Children.Add(TopRow("出口节点",
             CreateListEditor(AdvancedNetworkConfig.GetList(get(), "exit_nodes"), "出口节点的虚拟 IP",
                 list => set(AdvancedNetworkConfig.SetList(get(), "exit_nodes", list)), v => IPAddress.TryParse(v, out _)),
             "经这些节点访问外网，排在前面的优先"));
 
-        stack.Children.Add(OptionRow("TUN 接口名称", CreateTextField(
+        stack.Children.Add(TopRow("TUN 接口名称", CreateTextField(
             AdvancedNetworkConfig.GetString(get(), "flags", "dev_name"), devNameWatermark,
             v => AdvancedNetworkConfig.SetString(get(), "flags", "dev_name", v), set)));
-        stack.Children.Add(OptionRow("MTU", CreateTextField(
+        stack.Children.Add(TopRow("MTU", CreateTextField(
             AdvancedNetworkConfig.GetNumber(get(), "flags", "mtu"), "默认 1380（加密时 1360）",
             v => AdvancedNetworkConfig.SetNumber(get(), "flags", "mtu", v), set)));
-        stack.Children.Add(OptionRow("实例接收限速", CreateTextField(
+        stack.Children.Add(TopRow("实例接收限速", CreateTextField(
             AdvancedNetworkConfig.GetRecvLimitMbps(get()), "不限",
             v => AdvancedNetworkConfig.SetRecvLimitMbps(get(), v), set, unit: "Mbit/s"),
             "限制本网络的总入站速率"));
@@ -155,8 +156,20 @@ internal static partial class NetworkConfigForms
         var socksSwitch = CreateOptionalSwitch(socksPort is not null, socksBox, WriteSocks);
         socksBox.TextChanged += (_, _) => { if (socksSwitch.IsChecked == true) WriteSocks(true); };
         stack.Children.Add(OptionalRow("socks5 服务器", "本机开一个 socks5 代理，经它访问虚拟网络", socksSwitch, socksBox));
+
+        // 功能开关之后的各项之间加细线，一眼看清左侧标题对应哪个控件
+        int first = stack.Children.IndexOf(rowsStart) + 1;
+        for (int i = stack.Children.Count - 1; i > first; i--)
+        {
+            stack.Children.Insert(i, new Border { Height = 1, Background = RgbBrush(38, 38, 44), Tag = RowSeparatorTag });
+        }
         return stack;
     }
+
+    /// <summary>高级设置里各项之间的细线（测试用）。</summary>
+    internal const string RowSeparatorTag = "row-separator";
+
+    private static Grid TopRow(string label, Control control, string? description = null) => OptionRow(label, control, description, top: true);
 
     // ================= 端口转发 =================
 
@@ -699,8 +712,9 @@ internal static partial class NetworkConfigForms
         };
         input.TextChanged += (_, _) => MarkInvalid(input, false);
         RebuildChips();
-        root.Children.Add(chips);
+        // 输入框在上、与左侧标题同一行，已添加的条目排在它下面
         root.Children.Add(inputRow);
+        root.Children.Add(chips);
         return root;
     }
 

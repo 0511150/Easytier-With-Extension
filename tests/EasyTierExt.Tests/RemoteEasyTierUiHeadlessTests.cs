@@ -52,6 +52,7 @@ public sealed class RemoteEasyTierUiHeadlessTests
 
         [flags]
         enable_quic_proxy = true
+        mtu = 1300
         """;
 
     private static RemoteView Connected(string? overlay = null, ServerForm? form = null) => new()
@@ -133,43 +134,53 @@ public sealed class RemoteEasyTierUiHeadlessTests
         root.GetVisualDescendants().OfType<Button>().First(b => b.IsEffectivelyVisible && Equals(b.Content, text));
 
     [AvaloniaFact]
-    public void Connected_ShowsSameTabsAsMainWindow_AndSaveSendsToml()
+    public void Connected_ShowsAdvancedAndLogsOnly_AndSaveSendsToml()
     {
         using var page = Render(Connected());
         var w = page.Window;
         var editor = w.GetVisualDescendants().OfType<Border>().Single(b => Equals(b.Tag, DeclarativePluginRenderer.NetworkConfigTag));
         // 编辑器占满剩余高度（顶部服务器栏与状态行之下）
         Assert.True(editor.Bounds.Height > 400, $"编辑器高度 {editor.Bounds.Height}");
-        foreach (var tab in new[] { NetworkConfigForms.TabGeneral, NetworkConfigForms.TabAdvanced, NetworkConfigForms.TabLogs })
+        // 服务器上只要高级设置与运行日志，没有普通设置
+        Assert.DoesNotContain(w.GetVisualDescendants().OfType<Border>(), b => Equals(b.Tag, "tab:" + NetworkConfigForms.TabGeneral));
+        foreach (var tab in new[] { NetworkConfigForms.TabAdvanced, NetworkConfigForms.TabLogs })
         {
             Assert.Single(w.GetVisualDescendants().OfType<Border>(), b => Equals(b.Tag, "tab:" + tab));
         }
         var texts = w.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
         Assert.Contains(texts, t => t?.Contains("运行中 · EasyTier 2.4.5-1a2b3c4 · 虚拟 IP 10.126.126.1 · 3 个节点") == true);
-        Assert.Contains(w.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "office");
-        Shot(w, "remote-connected");
-
-        ClickTab(w, NetworkConfigForms.TabAdvanced);
-        // 高级设置标签里依次是功能开关、访问控制、端口转发（与主程序相同）
+        // 默认打开高级设置：功能开关、各项设置，下面是访问控制、端口转发（与主程序相同）
         Assert.Contains(w.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == NetworkConfigForms.AclSectionTitle);
         Assert.Contains(w.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == NetworkConfigForms.PortForwardSectionTitle);
-        Shot(w, "remote-advanced");
         Assert.Contains(w.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "10.126.126.2:22");
+        Assert.Contains(w.GetVisualDescendants().OfType<Border>(), b => Equals(b.Tag, NetworkConfigForms.RowSeparatorTag));
+        // 列表项：标题与输入框同一行，已添加的条目在输入框下面
+        var label = w.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "监听地址");
+        var input = w.GetVisualDescendants().OfType<TextBox>().Single(t => t.Watermark == "如 tcp://0.0.0.0:11010");
+        var chip = w.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "tcp://0.0.0.0:11010");
+        double Y(Visual v) => v.TranslatePoint(default, w)!.Value.Y;
+        Assert.True(Math.Abs(Y(label) + label.Bounds.Height / 2 - (Y(input) + input.Bounds.Height / 2)) < 6,
+            $"标题 {Y(label)} 与输入框 {Y(input)} 不在同一行");
+        Assert.True(Y(chip) > Y(input) + input.Bounds.Height, "条目应在输入框下面");
+        Shot(w, "remote-connected");
+        w.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "VPN Portal").BringIntoView();
+        Shot(w, "remote-advanced-rows");
+
         ClickTab(w, NetworkConfigForms.TabLogs);
         Assert.Contains(w.GetVisualDescendants().OfType<TextBox>(), t => t.Text?.Contains("route updated") == true);
         Shot(w, "remote-logs");
 
-        ClickTab(w, NetworkConfigForms.TabGeneral);
-        var name = w.GetVisualDescendants().OfType<TextBox>().Single(t => t.Text == "office");
-        name.Text = "office-2";
+        ClickTab(w, NetworkConfigForms.TabAdvanced);
+        w.GetVisualDescendants().OfType<TextBox>().Single(t => t.Text == "1300").Text = "1280";
         Layout(w);
         ButtonWithText(w, "保存并重启").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Layout(w);
         var save = Assert.Single(page.Actions, a => a.Key == RemoteUi.KeyConfig);
         Assert.Equal(DeclarativePluginRenderer.NetworkConfigSaveRestart, save.Action);
         var saved = save.Value!.Value.GetString()!;
-        Assert.Contains("network_name = \"office-2\"", saved);
-        Assert.Contains("[[port_forward]]", saved); // 其他内容原样保留
+        Assert.Contains("mtu = 1280", saved);
+        Assert.Contains("network_name = \"office\"", saved); // 其他内容原样保留
+        Assert.Contains("[[port_forward]]", saved);
     }
 
     [AvaloniaFact]
@@ -178,26 +189,27 @@ public sealed class RemoteEasyTierUiHeadlessTests
         var view = Connected();
         using (var page = Render(view, pluginId: "remote-draft"))
         {
-            page.Window.GetVisualDescendants().OfType<TextBox>().Single(t => t.Text == "office").Text = "draft-net";
+            page.Window.GetVisualDescendants().OfType<TextBox>().Single(t => t.Text == "1300").Text = "1280";
             Layout(page.Window);
         }
         // 插件重新提交页面（toml 没变）：未保存的修改还在
         using (var page = Render(view, pluginId: "remote-draft"))
         {
-            Assert.Contains(page.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "draft-net");
-            // 插件推来新的配置：按新配置重建
+            Assert.Contains(page.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "1280");
+            // 插件推来新的配置：按新配置重建；不给 tabs 时三个标签都显示
             page.Renderer.ApplyValues(new()
             {
-                [RemoteUi.KeyConfig] = JsonSerializer.SerializeToElement(new { toml = Toml.Replace("office", "reloaded"), logs = "x" })
+                [RemoteUi.KeyConfig] = JsonSerializer.SerializeToElement(new { toml = Toml.Replace("1300", "1400"), logs = "x" })
             });
             Layout(page.Window);
-            Assert.Contains(page.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "reloaded");
-            Assert.DoesNotContain(page.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "draft-net");
+            Assert.Contains(page.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "1400");
+            Assert.Contains(page.Window.GetVisualDescendants().OfType<Border>(), b => Equals(b.Tag, "tab:" + NetworkConfigForms.TabGeneral));
         }
         // 草稿已随新配置丢弃
-        using (var page = Render(view with { Toml = Toml.Replace("office", "reloaded") }, pluginId: "remote-draft"))
+        using (var page = Render(view with { Toml = Toml.Replace("1300", "1400") }, pluginId: "remote-draft"))
         {
-            Assert.Contains(page.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "reloaded");
+            Assert.Contains(page.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "1400");
+            Assert.DoesNotContain(page.Window.GetVisualDescendants().OfType<TextBox>(), t => t.Text == "1280");
         }
     }
 

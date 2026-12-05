@@ -202,7 +202,9 @@ public static class RemoteUi
                 ["hostname"] = v.Probe?.Hostname,
                 ["dev_name"] = "核心默认",
                 ["busy"] = v.Busy is not null,
-                ["restart_label"] = RestartLabel(v)
+                ["restart_label"] = RestartLabel(v),
+                // 服务器不用普通设置那组表单（网络名、Peer 等需要时在“文件编辑”里改）：只显示高级设置与运行日志
+                ["tabs"] = new[] { "advanced", "logs" }
             };
         }
         return values;
