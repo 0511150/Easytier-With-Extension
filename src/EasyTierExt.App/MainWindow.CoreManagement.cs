@@ -2,6 +2,7 @@ using EasyTierExt.HostCore.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Threading;
 using EasyTierExt.App.Controls;
 using EasyTierExt.Contracts.Ipc;
@@ -37,6 +38,12 @@ public sealed partial class MainWindow
     /// <summary>核心版本下拉框的 Tag（测试用）。</summary>
     internal const string CoreVersionComboTag = "core-version";
 
+    /// <summary>一键更新按钮、含 Beta 勾选框、版本号与状态文字的 Tag（测试用）。</summary>
+    internal const string CoreUpdateButtonTag = "core-update";
+    internal const string CoreBetaCheckTag = "core-beta";
+    internal const string CoreVersionTextTag = "core-version-text";
+    internal const string CoreStatusTextTag = "core-status";
+
     private string CoreExePath => Path.Combine(CoreDirectory, PlatformInfo.CoreExeName);
 
     private Task<string?> ReadCoreVersionAsync() =>
@@ -58,48 +65,136 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>比较核心版本号（如 2.6.4、2.7.0-rc1）：数字部分逐段比较，相同时正式版比预发布版新。</summary>
+    internal static int CompareCoreVersions(string a, string b)
+    {
+        static (Version Num, string Pre) Parse(string v)
+        {
+            v = v.Trim().TrimStart('v', 'V');
+            int dash = v.IndexOf('-');
+            string num = dash < 0 ? v : v[..dash], pre = dash < 0 ? string.Empty : v[(dash + 1)..];
+            var parts = num.Split('.').Select(p => int.TryParse(p, out var n) ? n : 0).Concat([0, 0, 0]).Take(4).ToArray();
+            return (new Version(parts[0], parts[1], parts[2], parts[3]), pre);
+        }
+        var (an, ap) = Parse(a);
+        var (bn, bp) = Parse(b);
+        int c = an.CompareTo(bn);
+        if (c != 0) return c;
+        if (ap.Length == 0 || bp.Length == 0) return Math.Sign(bp.Length.CompareTo(ap.Length));
+        return string.Compare(ap, bp, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 一张状态卡片：当前版本与是否最新，有新版本时右侧“更新到 vX”一键更新；
+    /// 下面一行“其他版本”：选旧版或 Beta 安装（回退、试用）。
+    /// </summary>
     private Control BuildCoreManagementSection()
     {
         var stack = new StackPanel { Spacing = 12 };
         stack.Children.Add(SubTitle("EasyTier 核心"));
 
-        var currentText = MutedText("读取中…");
-        stack.Children.Add(OptionRow("当前版本", currentText));
+        // ---- 状态卡片 ----
+        var iconHost = new ContentControl { Width = 28, Height = 28, VerticalAlignment = VerticalAlignment.Center };
+        var versionText = new TextBlock { Text = "读取中…", FontSize = 17, FontWeight = FontWeight.SemiBold, Foreground = RgbBrush(243, 244, 246), Tag = CoreVersionTextTag };
+        var statusText = new TextBlock { FontSize = 12.5, Foreground = RgbBrush(156, 163, 175), TextWrapping = TextWrapping.Wrap, Tag = CoreStatusTextTag };
+        var texts = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        texts.Children.Add(versionText);
+        texts.Children.Add(statusText);
+        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, "检查更新");
+        var updateBtn = new Button
+        {
+            Tag = CoreUpdateButtonTag,
+            IsVisible = false,
+            MinWidth = 120,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = RgbBrush(124, 92, 255),
+            Foreground = Brushes.White
+        };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        actions.Children.Add(refreshBtn);
+        actions.Children.Add(updateBtn);
+        var cardGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12 };
+        cardGrid.Children.Add(iconHost);
+        Grid.SetColumn(texts, 1);
+        cardGrid.Children.Add(texts);
+        Grid.SetColumn(actions, 2);
+        cardGrid.Children.Add(actions);
+        stack.Children.Add(new Border
+        {
+            Background = RgbBrush(39, 39, 46),
+            BorderBrush = RgbBrush(52, 52, 60),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14, 12),
+            Child = cardGrid
+        });
+
         string? installed = null;
-        void ShowCurrent() => currentText.Text = installed is null
-            ? "未知"
-            : $"v{installed}（{(string.IsNullOrWhiteSpace(_config.CoreVersion) ? "随主程序" : "手动安装")}）";
+        bool loadingReleases = true;
+        string Source() => string.IsNullOrWhiteSpace(_config.CoreVersion) ? "随主程序" : "手动安装";
 
         if (!CoreUpdateService.IsSupported)
         {
-            stack.Children.Add(MutedText("macOS 上核心随主程序一起更新。"));
-            _ = LoadCurrentAsync();
+            actions.IsVisible = false;
+            _ = ShowMacAsync();
+            async Task ShowMacAsync()
+            {
+                installed = await ReadCoreVersionAsync();
+                versionText.Text = installed is null ? "版本未知" : $"v{installed}";
+                statusText.Text = "macOS 上核心随主程序一起更新";
+                iconHost.Content = UiIcons.Create(UiIconNames.CheckCircle, 24, RgbBrush(52, 211, 153));
+            }
             return stack;
         }
 
-        var betaSwitch = new ToggleSwitch { IsChecked = _config.CoreIncludeBeta, OnContent = "开启", OffContent = "关闭", MinWidth = 0 };
-        stack.Children.Add(OptionRow("包含 Beta 版本", betaSwitch, "默认只列出稳定版"));
-
-        var versionCombo = new ComboBox { MinWidth = 200, Tag = CoreVersionComboTag, VerticalAlignment = VerticalAlignment.Center };
+        // ---- 其他版本：下拉 + 含 Beta + 安装 ----
+        var versionCombo = new ComboBox { MinWidth = 220, Tag = CoreVersionComboTag, VerticalAlignment = VerticalAlignment.Center };
         versionCombo.Items.Add(new ComboBoxItem { Content = "读取中…", IsEnabled = false });
         versionCombo.SelectedIndex = 0;
-        var installBtn = new Button { Content = "安装", Tag = CoreInstallButtonTag, IsEnabled = false, MinWidth = 72, HorizontalContentAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, "重新读取版本列表");
-        refreshBtn.VerticalAlignment = VerticalAlignment.Center;
-        var picker = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var betaBox = new CheckBox { Content = "含 Beta", IsChecked = _config.CoreIncludeBeta, MinWidth = 0, Tag = CoreBetaCheckTag, VerticalAlignment = VerticalAlignment.Center };
+        ToolTip.SetTip(betaBox, "列表里同时列出预发布版本");
+        var installBtn = new Button { Content = "安装", Tag = CoreInstallButtonTag, IsEnabled = false, MinWidth = 88, HorizontalContentAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var picker = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        picker.Children.Add(betaBox);
         picker.Children.Add(versionCombo);
         picker.Children.Add(installBtn);
-        picker.Children.Add(refreshBtn);
-        stack.Children.Add(OptionRow("安装版本", picker, "默认最新稳定版；正在运行的网络重新连接后换成新版本"));
+        // 新版本在网络重新连接后生效：安装完成的通知里会说明
+        stack.Children.Add(OptionRow("其他版本", picker, "回退旧版本或试用 Beta"));
 
         CoreRelease? Selected() => (versionCombo.SelectedItem as ComboBoxItem)?.Tag as CoreRelease;
+        bool IsInstalled(CoreRelease r) => installed is not null && string.Equals(r.Version, installed, StringComparison.OrdinalIgnoreCase);
+
+        // 有新版本：所选通道里最新的一个比当前版本新
+        CoreRelease? UpdateTarget()
+        {
+            if (installed is null || _coreReleases is not { Count: > 0 } all) return null;
+            var latest = CoreUpdateService.ForChannel(all, _config.CoreIncludeBeta).FirstOrDefault();
+            return latest is not null && CompareCoreVersions(latest.Version, installed) > 0 ? latest : null;
+        }
+
+        void ShowStatus()
+        {
+            if (_installingCore) return;
+            versionText.Text = installed is null ? "版本未知" : $"EasyTier v{installed}";
+            var target = UpdateTarget();
+            updateBtn.IsVisible = target is not null;
+            if (target is not null) updateBtn.Content = $"更新到 v{target.Version}";
+            (string icon, IBrush brush, string text) = installed is null ? (UiIconNames.Warning, RgbBrush(251, 191, 36), "没能读取核心版本")
+                : loadingReleases ? (UiIconNames.Refresh, RgbBrush(156, 163, 175), $"{Source()} · 正在检查更新…")
+                : _coreReleases is null ? (UiIconNames.Warning, RgbBrush(251, 191, 36), $"{Source()} · 检查更新失败，点右侧按钮重试")
+                : target is not null ? (UiIconNames.Download, RgbBrush(167, 139, 250), $"{Source()} · 有新版本 v{target.Version}")
+                : (UiIconNames.CheckCircle, RgbBrush(52, 211, 153), $"{Source()} · 已是最新{(_config.CoreIncludeBeta ? "" : "稳定")}版本");
+            iconHost.Content = UiIcons.Create(icon, 24, brush);
+            statusText.Text = text;
+        }
 
         void UpdateInstallButton()
         {
             if (_installingCore) return;
             var sel = Selected();
-            bool same = sel is not null && installed is not null && string.Equals(sel.Version, installed, StringComparison.OrdinalIgnoreCase);
-            installBtn.Content = same ? "已安装" : "安装";
+            bool same = sel is not null && IsInstalled(sel);
+            installBtn.Content = same ? "当前版本" : "安装";
             installBtn.IsEnabled = sel is not null && !same;
         }
 
@@ -109,24 +204,26 @@ public sealed partial class MainWindow
             var list = CoreUpdateService.ForChannel(_coreReleases ?? [], _config.CoreIncludeBeta);
             if (list.Count == 0)
             {
-                versionCombo.Items.Add(new ComboBoxItem { Content = _coreReleases is null ? "读取失败" : "没有可用版本", IsEnabled = false });
+                versionCombo.Items.Add(new ComboBoxItem { Content = loadingReleases ? "读取中…" : _coreReleases is null ? "读取失败" : "没有可用版本", IsEnabled = false });
                 versionCombo.SelectedIndex = 0;
-                UpdateInstallButton();
-                return;
             }
-            var latestStable = list.FirstOrDefault(r => !r.Prerelease);
-            foreach (var r in list)
+            else
             {
-                string label = $"v{r.Version}";
-                if (r.Prerelease) label += "  Beta";
-                else if (ReferenceEquals(r, latestStable)) label += "  最新稳定版";
-                if (installed is not null && string.Equals(r.Version, installed, StringComparison.OrdinalIgnoreCase)) label += "  · 当前";
-                versionCombo.Items.Add(new ComboBoxItem { Content = label, Tag = r });
+                var latestStable = list.FirstOrDefault(r => !r.Prerelease);
+                foreach (var r in list)
+                {
+                    string label = $"v{r.Version}";
+                    if (r.Prerelease) label += "  Beta";
+                    else if (ReferenceEquals(r, latestStable)) label += "  最新稳定版";
+                    if (IsInstalled(r)) label += "  · 当前";
+                    versionCombo.Items.Add(new ComboBoxItem { Content = label, Tag = r });
+                }
+                // 默认选最新稳定版（含 Beta 时选列表第一个，即最新的版本）
+                var pick = list.FirstOrDefault(r => r.Tag == keepTag) ?? (_config.CoreIncludeBeta ? list[0] : latestStable ?? list[0]);
+                versionCombo.SelectedIndex = list.ToList().IndexOf(pick);
             }
-            // 默认选最新稳定版（开启 Beta 时选列表第一个，即最新的版本）
-            var pick = list.FirstOrDefault(r => r.Tag == keepTag) ?? (_config.CoreIncludeBeta ? list[0] : latestStable ?? list[0]);
-            versionCombo.SelectedIndex = list.ToList().IndexOf(pick);
             UpdateInstallButton();
+            ShowStatus();
         }
 
         async Task LoadReleasesAsync(bool force)
@@ -134,6 +231,8 @@ public sealed partial class MainWindow
             if (_coreReleases is null || force)
             {
                 refreshBtn.IsEnabled = false;
+                loadingReleases = true;
+                ShowStatus();
                 try
                 {
                     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -149,32 +248,19 @@ public sealed partial class MainWindow
                     refreshBtn.IsEnabled = true;
                 }
             }
+            loadingReleases = false;
             FillVersions();
         }
 
-        async Task LoadCurrentAsync()
+        async Task InstallAsync(CoreRelease release, Button progressButton)
         {
-            installed = await ReadCoreVersionAsync();
-            ShowCurrent();
-        }
-
-        betaSwitch.IsCheckedChanged += (_, _) =>
-        {
-            _config.CoreIncludeBeta = betaSwitch.IsChecked == true;
-            _configStore.Save(_config);
-            FillVersions();
-        };
-        versionCombo.SelectionChanged += (_, _) => UpdateInstallButton();
-        refreshBtn.Click += async (_, _) => await LoadReleasesAsync(force: true);
-        installBtn.Click += async (_, _) =>
-        {
-            if (Selected() is not { } release || _installingCore) return;
-            string? keep = release.Tag;
+            if (_installingCore) return;
+            string? keep = Selected()?.Tag;
             _installingCore = true;
-            installBtn.IsEnabled = false;
-            versionCombo.IsEnabled = false;
-            installBtn.Content = "下载中";
-            var progress = new Progress<double>(p => Dispatcher.UIThread.Post(() => { if (_installingCore) installBtn.Content = $"{p:0}%"; }));
+            installBtn.IsEnabled = updateBtn.IsEnabled = refreshBtn.IsEnabled = versionCombo.IsEnabled = betaBox.IsEnabled = false;
+            progressButton.Content = "下载中…";
+            statusText.Text = $"正在安装 v{release.Version}…";
+            var progress = new Progress<double>(p => Dispatcher.UIThread.Post(() => { if (_installingCore) progressButton.Content = $"下载中 {p:0}%"; }));
             try
             {
                 await (CoreInstaller is { } installer
@@ -196,16 +282,28 @@ public sealed partial class MainWindow
             finally
             {
                 _installingCore = false;
-                versionCombo.IsEnabled = true;
-                await LoadCurrentAsync();
+                updateBtn.IsEnabled = refreshBtn.IsEnabled = versionCombo.IsEnabled = betaBox.IsEnabled = true;
+                installed = await ReadCoreVersionAsync();
                 FillVersions(keep);
             }
+        }
+
+        betaBox.IsCheckedChanged += (_, _) =>
+        {
+            _config.CoreIncludeBeta = betaBox.IsChecked == true;
+            _configStore.Save(_config);
+            FillVersions();
         };
+        versionCombo.SelectionChanged += (_, _) => UpdateInstallButton();
+        refreshBtn.Click += async (_, _) => await LoadReleasesAsync(force: true);
+        installBtn.Click += async (_, _) => { if (Selected() is { } r) await InstallAsync(r, installBtn); };
+        updateBtn.Click += async (_, _) => { if (UpdateTarget() is { } r) await InstallAsync(r, updateBtn); };
 
         _ = InitAsync();
         async Task InitAsync()
         {
-            await LoadCurrentAsync();
+            installed = await ReadCoreVersionAsync();
+            ShowStatus();
             await LoadReleasesAsync(force: false);
         }
         return stack;

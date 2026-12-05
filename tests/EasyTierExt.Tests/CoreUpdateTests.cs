@@ -86,47 +86,68 @@ public class CoreUpdateTests
             var texts = main.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
             Assert.Contains("启动与授权", texts);
             Assert.Contains("EasyTier 核心", texts);
-            Assert.Contains("v2.6.3（随主程序）", texts);
+            TextBlock Tagged(string tag) => main.GetVisualDescendants().OfType<TextBlock>().Single(t => Equals(t.Tag, tag));
+            Assert.Equal("EasyTier v2.6.3", Tagged(MainWindow.CoreVersionTextTag).Text);
+            Assert.Equal("随主程序 · 有新版本 v2.6.4", Tagged(MainWindow.CoreStatusTextTag).Text);
+            var update = main.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, MainWindow.CoreUpdateButtonTag));
+            Assert.True(update.IsVisible);
+            Assert.Equal("更新到 v2.6.4", update.Content);
 
             var combo = main.GetVisualDescendants().OfType<ComboBox>().Single(c => Equals(c.Tag, MainWindow.CoreVersionComboTag));
             Assert.Single(combo.Items); // 默认只列稳定版
             Assert.Equal(releases.First(r => !r.Prerelease), (combo.SelectedItem as ComboBoxItem)?.Tag);
+            Shot("main-client-settings");
 
-            if (AvaloniaTestApp.ShotDirectory is { } shots)
-            {
-                Directory.CreateDirectory(shots);
-                for (int i = 0; i < 4; i++) { Dispatcher.UIThread.RunJobs(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(); main.UpdateLayout(); }
-                main.CaptureRenderedFrame()?.Save(Path.Combine(shots, "main-client-settings.png"));
-            }
-
-            // 开启 Beta：列出预发布版本并默认选最新的
-            main.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => t.IsChecked == false && t.OnContent as string == "开启" && FindLabel(t) == "包含 Beta 版本").IsChecked = true;
+            // 勾选含 Beta：列出预发布版本并默认选最新的，一键更新也指向它
+            main.GetVisualDescendants().OfType<CheckBox>().Single(c => Equals(c.Tag, MainWindow.CoreBetaCheckTag)).IsChecked = true;
             NetworkAdvancedUiTests.Pump(main);
             Assert.Equal(2, combo.Items.Count);
             Assert.True(((combo.SelectedItem as ComboBoxItem)?.Tag as CoreRelease)?.Prerelease);
-            combo.SelectedIndex = 1;
+            Assert.Equal("更新到 v2.7.0-rc1", update.Content);
 
+            // 从“其他版本”装稳定版
+            combo.SelectedIndex = 1;
             var install = main.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, MainWindow.CoreInstallButtonTag));
             Assert.True(install.IsEnabled);
             install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 10; i++) { Dispatcher.UIThread.RunJobs(); main.UpdateLayout(); }
             Assert.Equal(["v2.6.4"], installedCalls);
-            Assert.Contains("v2.6.4（手动安装）", main.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text));
-            Assert.Equal("已安装", install.Content);
-
+            Assert.Equal("EasyTier v2.6.4", Tagged(MainWindow.CoreVersionTextTag).Text);
+            Assert.Equal("手动安装 · 有新版本 v2.7.0-rc1", Tagged(MainWindow.CoreStatusTextTag).Text);
+            Assert.Equal("当前版本", install.Content);
+            Assert.False(install.IsEnabled);
             var saved = new HostCore.Configuration.ClientConfigStore(dir, AppContext.BaseDirectory).Load();
             Assert.Equal("v2.6.4", saved.CoreVersion);
             Assert.True(saved.CoreIncludeBeta);
+
+            // 取消 Beta：已是最新稳定版，不再显示更新按钮
+            main.GetVisualDescendants().OfType<CheckBox>().Single(c => Equals(c.Tag, MainWindow.CoreBetaCheckTag)).IsChecked = false;
+            NetworkAdvancedUiTests.Pump(main);
+            Assert.Equal("手动安装 · 已是最新稳定版本", Tagged(MainWindow.CoreStatusTextTag).Text);
+            Assert.False(update.IsVisible);
+            Shot("main-client-settings-latest");
         }
         finally
         {
             main.Close();
         }
+
+        void Shot(string name)
+        {
+            if (AvaloniaTestApp.ShotDirectory is not { } shots) return;
+            Directory.CreateDirectory(shots);
+            for (int i = 0; i < 4; i++) { Dispatcher.UIThread.RunJobs(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(); main.UpdateLayout(); }
+            main.CaptureRenderedFrame()?.Save(Path.Combine(shots, name + ".png"));
+        }
     }
 
-    private static string? FindLabel(Control c)
-    {
-        var row = c.GetVisualAncestors().OfType<Grid>().FirstOrDefault(g => g.ColumnDefinitions.Count == 2);
-        return row?.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault()?.Text;
-    }
+    [Theory]
+    [InlineData("2.6.4", "2.6.3", 1)]
+    [InlineData("2.6.4", "2.6.4", 0)]
+    [InlineData("2.7.0-rc1", "2.6.4", 1)]
+    [InlineData("2.7.0-rc1", "2.7.0", -1)]
+    [InlineData("2.10.0", "2.9.9", 1)]
+    [InlineData("v2.6.4", "2.6.4", 0)]
+    public void CompareCoreVersions_NumericThenRelease(string a, string b, int expected) =>
+        Assert.Equal(expected, Math.Sign(MainWindow.CompareCoreVersions(a, b)));
 }
