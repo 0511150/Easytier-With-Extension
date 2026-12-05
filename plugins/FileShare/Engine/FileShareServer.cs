@@ -1,10 +1,11 @@
 using System.Net;
 using System.Net.Sockets;
+using EasyTierExt.PluginKit;
 
 namespace FileSharePlugin.Engine;
 
 /// <summary>
-/// 分享端服务：在各虚拟网 IP 上监听 TCP（默认 39730），只向分享对象内的设备列出和提供文件。
+/// 分享端服务：经统一端口网关（TCP 65000，服务名 file-share）接收连接；过渡期或宿主不支持网关时仍在各虚拟网 IP 上监听 TCP（默认 39730）。只向分享对象内的设备列出和提供文件。
 /// 设备 ID 由对方自报（虚拟网本身已用网络密钥隔离），见 README 的“信任边界”。
 /// </summary>
 public sealed class FileShareServer : IAsyncDisposable
@@ -15,6 +16,7 @@ public sealed class FileShareServer : IAsyncDisposable
     private readonly Dictionary<IPAddress, TcpListener> _listeners = new();
     private readonly Dictionary<IPAddress, int> _perIp = new();
     private readonly CancellationTokenSource _cts = new();
+    private GatewayTcpListener? _gateway;
     private int _connections;
     private int _activeUploads;
 
@@ -29,6 +31,15 @@ public sealed class FileShareServer : IAsyncDisposable
 
     /// <summary>正在发送的连接数（界面显示）。</summary>
     public int ActiveUploads => Volatile.Read(ref _activeUploads);
+
+    /// <summary>网关登记的服务名（等于插件 ID）。</summary>
+    public const string GatewayService = "file-share";
+
+    /// <summary>是否在各虚拟 IP 上监听旧端口（过渡期或宿主不支持网关时为 true，改后需再调用 <see cref="SetBindAddresses"/>）。</summary>
+    public bool LegacyEnabled { get; set; } = true;
+
+    /// <summary>最近一条连接的对端真实地址（经网关时取自网关头，不是回环地址；测试与诊断用）。</summary>
+    public IPEndPoint? LastRemoteEndPoint { get; private set; }
 
     public string? LastBindError { get; private set; }
 
@@ -46,7 +57,7 @@ public sealed class FileShareServer : IAsyncDisposable
     /// <summary>只在这些地址（本机虚拟 IP）上监听；不在列表中的监听停止。</summary>
     public void SetBindAddresses(IEnumerable<IPAddress> addresses)
     {
-        var wanted = addresses.Distinct().ToHashSet();
+        var wanted = LegacyEnabled ? addresses.Distinct().ToHashSet() : [];
         lock (_lock)
         {
             foreach (var ip in _listeners.Keys.Where(ip => !wanted.Contains(ip)).ToList())
@@ -73,6 +84,35 @@ public sealed class FileShareServer : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 经统一端口网关（TCP 65000）接收连接，服务名 <see cref="GatewayService"/>；与旧端口监听共用同一处理路径。
+    /// 登记失败时抛出异常（调用方应保留旧端口监听）。
+    /// </summary>
+    public async Task StartGatewayAsync(IGatewayRegistrar registrar)
+    {
+        var gateway = await GatewayTcpListener.StartAsync(registrar, GatewayService).ConfigureAwait(false);
+        _gateway = gateway;
+        _ = Task.Run(() => GatewayAcceptLoopAsync(gateway, _cts.Token));
+    }
+
+    private async Task GatewayAcceptLoopAsync(GatewayTcpListener listener, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            GatewayTcpAccepted accepted;
+            try
+            {
+                accepted = await listener.AcceptAsync(ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                return;
+            }
+            // 对端地址取网关给的真实地址（TcpClient 本身是回环连接）
+            Serve(accepted.Client, accepted.RemoteEndPoint, ct);
+        }
+    }
+
     private async Task AcceptLoopAsync(TcpListener listener, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -86,29 +126,36 @@ public sealed class FileShareServer : IAsyncDisposable
             {
                 return;
             }
-            var remote = (client.Client.RemoteEndPoint as IPEndPoint)?.Address ?? IPAddress.None;
-            if (!TryEnter(remote))
+            Serve(client, client.Client.RemoteEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.None, 0), ct);
+        }
+    }
+
+    /// <summary>处理一条已接入的连接（旧端口与网关共用）：<paramref name="remote"/> 是对端真实地址。</summary>
+    private void Serve(TcpClient client, IPEndPoint remote, CancellationToken ct)
+    {
+        var ip = remote.Address;
+        if (!TryEnter(ip))
+        {
+            client.Dispose();
+            return;
+        }
+        LastRemoteEndPoint = remote;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await HandleAsync(client, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // 单个连接的异常不影响服务
+            }
+            finally
             {
                 client.Dispose();
-                continue;
+                Leave(ip);
             }
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    await HandleAsync(client, ct).ConfigureAwait(false);
-                }
-                catch
-                {
-                    // 单个连接的异常不影响服务
-                }
-                finally
-                {
-                    client.Dispose();
-                    Leave(remote);
-                }
-            });
-        }
+        });
     }
 
     private bool TryEnter(IPAddress ip)
@@ -271,9 +318,10 @@ public sealed class FileShareServer : IAsyncDisposable
         }
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         _cts.Cancel();
+        if (_gateway is { } gateway) await gateway.DisposeAsync().ConfigureAwait(false);
         lock (_lock)
         {
             foreach (var l in _listeners.Values)
@@ -282,6 +330,5 @@ public sealed class FileShareServer : IAsyncDisposable
             }
             _listeners.Clear();
         }
-        return ValueTask.CompletedTask;
     }
 }

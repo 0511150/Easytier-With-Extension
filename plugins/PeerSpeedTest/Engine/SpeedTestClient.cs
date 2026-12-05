@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using EasyTierExt.PluginKit;
 
 namespace PeerSpeedTest.Engine;
 
@@ -26,9 +27,10 @@ public sealed class PhaseResult
 
 /// <summary>
 /// 测速客户端。传入本机虚拟 IP 作为源地址，确保流量走对应的 EasyTier 虚拟网卡。
+/// <paramref name="gatewayService"/> 不为 null 时连的是对端统一端口网关，每条连接建立后先发前导一行。
 /// 先 <see cref="RequestSessionAsync"/> 取得对方同意，再进行延迟、上传、下载测试。
 /// </summary>
-public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? localBind = null) : IAsyncDisposable
+public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? localBind = null, string? gatewayService = null) : IAsyncDisposable
 {
     private const int ConnectTimeoutMs = 5_000;
     private const int PingTimeoutMs = 2_000;
@@ -273,10 +275,11 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
                 try
                 {
                     await socket.ConnectAsync(new IPEndPoint(target, port), timeout.Token);
+                    if (gatewayService is not null) await PortGatewayClient.SendPreambleAsync(socket, gatewayService, timeout.Token);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
-                    throw new SpeedTestException("连接超时，请确认对方在线且防火墙已放行 TCP 39700");
+                    throw new SpeedTestException("连接超时，请确认对方在线且防火墙已放行 TCP 65000（旧版本为 39700）");
                 }
                 catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionRefused)
                 {

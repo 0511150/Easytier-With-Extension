@@ -124,6 +124,8 @@ internal static partial class Program
         await _host.SetSchemaAsync(MainMenuId, BuildSettingsPeersSchema());
 
         // 在发现服务中登记（所有已连接的虚拟网络）
+        // 统一端口网关（65000）先于发现登记；发现里仍通告旧端口 39600，旧版本的对端据此连接，新版本对端看到 GatewayPort 后改走 65000
+        if (_host.SupportsGateway) await _server.StartGatewayAsync(_host);
         await _host.RegisterDiscoveryAsync(ScreenShareServer.ControlPort, BuildMetaElement());
 
         // 读取对端失败不能让插件退出：先显示空列表，之后的发现通知会刷新
@@ -563,15 +565,17 @@ internal static partial class Program
         var localIp = _networks.FirstOrDefault(n => n.NetworkId == target.NetworkId)?.Ipv4;
         try
         {
+            bool viaGateway = PortGatewayClient.UsesGateway(target) && _host!.SupportsGateway;
             _client.StartMuted = Settings.ViewerMuted;
             _client.PreferredBitrateMbps = Settings.ViewerBitrateMbps;
             await _client.ConnectAsync(
                 target.Ipv4,
-                target.Port > 0 ? target.Port : ScreenShareServer.ControlPort,
+                viaGateway ? target.GatewayPort : target.Port > 0 ? target.Port : ScreenShareServer.ControlPort,
                 localIp,
                 $"{target.Hostname} ({target.Ipv4})",
                 autoRequestControl,
-                decodable);
+                decodable,
+                viaGateway);
         }
         catch (ScreenShareConnectException ex)
         {
@@ -814,15 +818,17 @@ internal static partial class Program
             var localIp = _networks.FirstOrDefault(n => n.NetworkId == target.NetworkId)?.Ipv4;
             try
             {
+                bool viaGateway = PortGatewayClient.UsesGateway(target) && _host!.SupportsGateway;
                 _client.StartMuted = _client.IsMuted || Settings.ViewerMuted;
                 _client.PreferredBitrateMbps = Settings.ViewerBitrateMbps;
                 await _client.ConnectAsync(
                     target.Ipv4,
-                    target.Port > 0 ? target.Port : ScreenShareServer.ControlPort,
+                    viaGateway ? target.GatewayPort : target.Port > 0 ? target.Port : ScreenShareServer.ControlPort,
                     localIp,
                     $"{target.Hostname} ({target.Ipv4})",
                     autoRequestControl: false,
-                    decodable);
+                    decodable,
+                    viaGateway);
                 ShareLog.Write($"第 {i + 1} 次重连成功");
                 _notices?.Show("已重新连接", UiNotifySeverities.Success);
                 return true;
@@ -901,7 +907,7 @@ internal static partial class Program
 
             _viewer = viewer;
             // 主程序支持顶栏通知时，格式变化（改用 H.264 / 恢复 H.265）弹出通知，不再作为第二行接在观看状态后面
-            _client = new ScreenShareClient(viewer, _platform.CreateAudioPlayer()) { CodecNoticeInLabel = _notices?.Enabled != true, HintsInViewport = UseViewportMessage, BufferSeconds = Settings.PlayoutBufferSeconds };
+            _client = new ScreenShareClient(viewer, _platform.CreateAudioPlayer()) { CodecNoticeInLabel = _notices?.Enabled != true, HintsInViewport = UseViewportMessage, BufferSeconds = Settings.PlayoutBufferSeconds, GatewayRegistrar = _host?.SupportsGateway == true ? _host : null };
             _client.StateChanged += () => _ = RefreshViewerToolbarAsync();
             _client.Disconnected += reason => _ = OnClientDisconnectedAsync(reason);
             // 2.0.6 起不再弹出独立窗口：观看画面始终填满插件页面（双击不做任何事）
@@ -1343,7 +1349,8 @@ internal static partial class Program
                 await Task.WhenAll(targets.Select(async p =>
                 {
                     string id = PeerRowId(p);
-                    string? image = await ScreenShareClient.FetchThumbnailAsync(p.Ipv4, p.Port > 0 ? p.Port : ScreenShareServer.ControlPort, TimeSpan.FromSeconds(4));
+                    bool gw = PortGatewayClient.UsesGateway(p) && _host is { SupportsGateway: true };
+                    string? image = await ScreenShareClient.FetchThumbnailAsync(p.Ipv4, gw ? p.GatewayPort : p.Port > 0 ? p.Port : ScreenShareServer.ControlPort, TimeSpan.FromSeconds(4), viaGateway: gw);
                     if (image is null && RemoteThumbnails.ContainsKey(id)) return; // 这次没拿到时沿用上次的图
                     RemoteThumbnails[id] = image;
                     changed = true;

@@ -15,7 +15,7 @@ namespace EasyTierExt.Tests;
 /// <summary>
 /// 两台“设备”（127.0.0.2 / 127.0.0.3 上的两个插件实例，各连一个假宿主）走完整流程：读取与启动时读取工具（没有单独的发布）、共享（配对）与同意、挂载（带密钥）、写入应用、stdio 桥、
 /// 无密钥拒绝、暂停与恢复、刷新对方的工具、添加与删除、文件监视、取消共享、完全信任网络。
-/// 需要 node，并占用 65000 起的端口，所以只在设置 <c>MCP_SHARE_E2E=1</c> 时运行；页面快照写到 <see cref="ShotDir"/>。
+/// 需要 node，并起真实的宿主网关与 65001 起的挂载端口，所以只在设置 <c>MCP_SHARE_E2E=1</c> 时运行；页面快照写到 <see cref="ShotDir"/>。
 /// </summary>
 public sealed class McpShareEndToEndTests(ITestOutputHelper output)
 {
@@ -156,10 +156,10 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "ra") == "apps" && b.Row($"r:{aid}/node") is not null
                               && Str(b.Row($"r:{aid}/echo-stdio"), "subtitle") == "devA · 1 个工具", "B 看到 A 的全部服务与工具", b);
         b.Snapshot(ShotDir, "b-network");
-        int httpPort = MountPortOf(b.Row($"r:{aid}/local-http"));
-        Assert.InRange(httpPort, 65001, 65535); // 原端口不在组网端口段内：在段内分配
-        int echoPort = MountPortOf(b.Row($"r:{aid}/echo-stdio"));
-        Assert.InRange(echoPort, 65001, 65535);
+        // A 对虚拟网只开宿主网关端口；服务经服务名访问，没有各自的虚拟 IP 端口
+        string gwUrl = $"http://127.0.0.2:{a.Node.Gateway.Port}/mcp";
+        Assert.True(a.Node.Gateway.HasService("mcp-share.echo-stdio"));
+        Assert.True(a.Node.Gateway.HasService("mcp-share.local-http"));
 
         // ---- 写入 B 的 Claude Code：挂载到 127.0.0.1，经挂载访问时自动带上配对密钥 ----
         await b.UiAsync("rows", "check", new { column = "claude", @checked = true }, $"r:{aid}/local-http");
@@ -204,9 +204,9 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         Assert.Contains("echo:你好 hi", await CallEchoAsync(echoMount));
 
         // ---- 没有密钥：未装插件的设备（127.0.0.4）与不经挂载直连的 B 都是 403，不弹确认 ----
-        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync($"http://127.0.0.2:{echoPort}/mcp", "127.0.0.4"));
-        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync($"http://127.0.0.2:{echoPort}/mcp", "127.0.0.3"));
-        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync($"http://127.0.0.2:{httpPort}/mcp", "127.0.0.3"));
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync(gwUrl, "mcp-share.echo-stdio", "127.0.0.4"));
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync(gwUrl, "mcp-share.echo-stdio", "127.0.0.3"));
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync(gwUrl, "mcp-share.local-http", "127.0.0.3"));
         Assert.False(a.HasSection("consent"));
 
         // ---- A 暂停与 B 的共享：B 暂时不能使用 A 的服务；恢复后继续 ----
@@ -295,7 +295,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await a.SetTrustedAsync(true);
         await b.UiAsync("btn_refresh");
         await WaitAsync(() => Str(b.Row($"r:{aid}/echo-stdio"), "ra") == "apps", "A 信任后 B 无需配对即可看到服务", b);
-        Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync($"http://127.0.0.2:{echoPort}/mcp", "127.0.0.4"));
+        Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync(gwUrl, "mcp-share.echo-stdio", "127.0.0.4"));
         b.Snapshot(ShotDir, "b-network-trusted");
         // “全部”：本机（绿色）与组网（蓝色）在同一列表
         await b.UiAsync("tab", "change", "all");
@@ -317,18 +317,6 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
 
     private static JsonElement? ToolbarItem(McpShareFakeHost host, string key) =>
         Toolbar(host).Single(i => i.Key == key) is { Value: { } v } ? JsonSerializer.SerializeToElement(new { value = v }) : null;
-
-    /// <summary>组网列表行“更多”菜单里“挂载到 127.0.0.1:端口”的端口（与对方服务的端口相同）。</summary>
-    private static int MountPortOf(JsonElement? row)
-    {
-        Assert.NotNull(row);
-        foreach (var item in row.Value.GetProperty("menus").GetProperty("more").EnumerateArray())
-        {
-            if (item.TryGetProperty("id", out var id) && id.GetString() == "mount")
-                return int.Parse(System.Text.RegularExpressions.Regex.Match(item.GetProperty("label").GetString()!, @":(\d+)$").Groups[1].Value);
-        }
-        throw new Xunit.Sdk.XunitException("没有挂载菜单项");
-    }
 
     private static JsonElement? DeviceRow(McpShareFakeHost host, string deviceId)
     {
@@ -352,17 +340,17 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         return call.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
     }
 
-    /// <summary>从指定源地址直接（不经挂载、不带密钥）发 initialize。</summary>
-    private static async Task<HttpStatusCode> DirectInitializeAsync(string url, string sourceIp)
+    /// <summary>从指定源地址直接连对方网关并指定服务名（不经挂载、不带密钥）发 initialize。</summary>
+    private static async Task<HttpStatusCode> DirectInitializeAsync(string url, string service, string sourceIp)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, url)
         {
             Content = new StringContent(JsonRpc.Request(1, "initialize", McpClient.ClientInitializeParams()).ToJsonString(), Encoding.UTF8, "application/json")
         };
         req.Headers.Accept.ParseAdd("application/json, text/event-stream");
-        req.Options.Set(McpClient.LocalBind, IPAddress.Parse(sourceIp));
+        using var client = McpClient.CreateGatewayClient(service, IPAddress.Parse(sourceIp)); // 专用客户端：连接池不跨服务名复用
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        using var resp = await McpClient.Http.SendAsync(req, cts.Token);
+        using var resp = await client.SendAsync(req, cts.Token);
         return resp.StatusCode;
     }
 }

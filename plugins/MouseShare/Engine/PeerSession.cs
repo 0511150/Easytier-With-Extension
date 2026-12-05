@@ -14,13 +14,13 @@ public sealed class PeerSession
     private long _lastReceived = Environment.TickCount64;
     private int _closed;
 
-    internal PeerSession(string peerId, bool isDialer, TcpClient client, NetworkStream stream)
+    internal PeerSession(string peerId, bool isDialer, TcpClient client, NetworkStream stream, IPEndPoint? remote = null)
     {
         PeerId = peerId;
         IsDialer = isDialer;
         _client = client;
         _stream = stream;
-        Remote = client.Client.RemoteEndPoint as IPEndPoint;
+        Remote = remote ?? client.Client.RemoteEndPoint as IPEndPoint;
     }
 
     public string PeerId { get; }

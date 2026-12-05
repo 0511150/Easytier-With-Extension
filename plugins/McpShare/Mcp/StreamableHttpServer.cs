@@ -49,11 +49,14 @@ public sealed class StreamableHttpServer : IAsyncDisposable
     /// <summary>会话出错结束时的说明（最近一次）。</summary>
     public string? LastError { get; private set; }
 
-    public async Task HandleAsync(TcpClient client, CancellationToken ct)
+    public Task HandleAsync(TcpClient client, CancellationToken ct) =>
+        HandleAsync(client, client.Client.RemoteEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.None, 0), ct);
+
+    /// <param name="remote">请求方的真实地址（经宿主网关接入时不是回环连接的地址）。</param>
+    public async Task HandleAsync(TcpClient client, IPEndPoint remote, CancellationToken ct)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
         ct = linked.Token;
-        var remote = client.Client.RemoteEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.None, 0);
         var stream = client.GetStream();
         var reader = new HttpReader(stream);
         try

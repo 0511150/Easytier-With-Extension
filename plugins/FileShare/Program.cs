@@ -112,6 +112,20 @@ internal static class Program
         _hasher = new ShareHasher(_store);
         _server = new FileShareServer(_store);
         _server.Delivered += (_, _, name) => SetActivity($"{(string.IsNullOrWhiteSpace(name) ? "对方" : name)} 已下载你的分享", "success");
+        // 先登记网关再登记发现；网关登记失败或宿主不支持时保留旧端口监听
+        bool gatewayOk = false;
+        if (_host.SupportsGateway)
+        {
+            try
+            {
+                await _server.StartGatewayAsync(_host);
+                gatewayOk = true;
+            }
+            catch (Exception)
+            {
+            }
+        }
+        _server.LegacyEnabled = PortGatewayProtocol.LegacyPortsEnabled || !gatewayOk;
         _server.SetBindAddresses(HostNetworks.RunningAddresses(_networks));
 
         await RebuildSchemaAsync();
@@ -519,8 +533,9 @@ internal static class Program
                 string name = string.IsNullOrWhiteSpace(first.Hostname) ? first.Ipv4 : first.Hostname.Trim();
                 var addresses = g.Select(x => new PeerAddress(
                         IPAddress.Parse(x.Peer.Ipv4),
-                        x.Peer.Port > 0 ? x.Peer.Port : FileShareProtocol.DefaultPort,
-                        HostNetworks.LocalAddressFor(networks, x.Peer.NetworkId)))
+                        PortGatewayClient.ResolvePort(x.Peer, FileShareProtocol.DefaultPort),
+                        HostNetworks.LocalAddressFor(networks, x.Peer.NetworkId),
+                        PortGatewayClient.ResolveService(x.Peer, FileShareServer.GatewayService)))
                     .ToList();
                 return (g.Key, name, addresses);
             })

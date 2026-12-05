@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using EasyTierExt.PluginKit;
 
 namespace FileSharePlugin.Engine;
 
@@ -10,7 +11,8 @@ public sealed class FileShareException(string? code, string message) : Exception
 }
 
 /// <summary>分享端的一个连接地址（同一设备可能在多个网络里，各有一个虚拟 IP）。</summary>
-public sealed record PeerAddress(IPAddress Address, int Port, IPAddress? LocalAddress);
+/// <remarks><paramref name="Service"/> 不为 null 表示经对端网关（Port 即网关端口），连上后先发该服务名的前导。</remarks>
+public sealed record PeerAddress(IPAddress Address, int Port, IPAddress? LocalAddress, string? Service = null);
 
 /// <summary>下载进度：已收到（含续传前已有的）字节数与总大小。</summary>
 public readonly record struct DownloadProgress(long Received, long Total, bool Verifying);
@@ -207,6 +209,7 @@ public static class FileShareClient
     {
         if (addresses.Count == 0) throw new FileShareException(null, "对方不在线");
         Exception? last = null;
+        int lastPort = FileShareProtocol.DefaultPort;
         foreach (var a in addresses)
         {
             var client = new TcpClient(a.Address.AddressFamily) { NoDelay = true };
@@ -219,11 +222,16 @@ public static class FileShareClient
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 cts.CancelAfter(FileShareProtocol.ConnectTimeoutMs);
                 await client.ConnectAsync(a.Address, a.Port, cts.Token).ConfigureAwait(false);
+                if (a.Service is { } service)
+                {
+                    await PortGatewayClient.SendPreambleAsync(client.Client, service, cts.Token).ConfigureAwait(false);
+                }
                 return client;
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 last = ex;
+                lastPort = a.Port;
                 client.Dispose();
             }
             catch
@@ -232,7 +240,7 @@ public static class FileShareClient
                 throw;
             }
         }
-        throw new FileShareException(null, $"无法连接到对方（请确认对方在线并允许插件通过防火墙 TCP {FileShareProtocol.DefaultPort}）{(last is null ? "" : "：" + last.Message)}");
+        throw new FileShareException(null, $"无法连接到对方（请确认对方在线并允许插件通过防火墙 TCP {lastPort}）{(last is null ? "" : "：" + last.Message)}");
     }
 
     private static void TryDelete(string path)

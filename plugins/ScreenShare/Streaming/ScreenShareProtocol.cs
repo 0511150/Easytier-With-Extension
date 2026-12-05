@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 namespace ScreenShare.Streaming;
 
 /// <summary>
-/// 屏幕共享网络协议 v2（TCP 39600 按行 JSON，UDP 39601 视频 / 音频分片），三平台一致：
+/// 屏幕共享网络协议 v2（TCP 按行 JSON，UDP 视频 / 音频分片；新版本之间走统一端口 65000，与旧版本之间走 TCP 39600 + 观众的 UDP 端口），三平台一致：
 /// <list type="bullet">
 ///   <item>观→共 <c>hello { viewer_name, udp_port, proto = 2, decoders }</c>；共享端收到不带 proto ≥ 2 的 hello 时先回 <c>error</c> 再断开。
 ///   decoders（2.0.1 起）为观看端能解码的格式（"hevc" / "h264"；2.0.3 起 H.264 含软件解码），缺失时按只能解 H.265。</item>
@@ -27,6 +27,17 @@ public static class ScreenShareProtocol
 {
     /// <summary>本版本的协议号（hello / welcome 的 proto）。</summary>
     public const int Version = 2;
+
+    /// <summary>统一端口网关（65000）上的服务名 / TCP 前导：共享端登记它接收观众的控制连接，并用它登记发送媒体的 UDP 频道。</summary>
+    public const string GatewayService = "screen-share";
+
+    /// <summary>观看端 UDP 频道名的前缀（<c>screen-share.v</c> + 8 位随机小写十六进制）；共享端只向这类频道名发送媒体。</summary>
+    public const string ViewerChannelPrefix = "screen-share.";
+
+    /// <summary>hello 的 udp_channel 是否合法：合法的网关频道名且以 <see cref="ViewerChannelPrefix"/> 开头（防止观众把媒体引向别的插件的频道）。</summary>
+    public static bool IsValidViewerChannel(string? channel) =>
+        EasyTierExt.Contracts.Ipc.PortGatewayProtocol.IsValidServiceName(channel) &&
+        channel!.StartsWith(ViewerChannelPrefix, StringComparison.Ordinal) && channel.Length > ViewerChannelPrefix.Length;
 
     /// <summary>共享端拒绝旧版观众时发出的 error。</summary>
     public const string ViewerTooOldMessage = "对方的屏幕共享插件版本过旧，请升级到 2.0 或更高版本。";
@@ -142,6 +153,12 @@ internal sealed class ControlMsg
     /// 此时改发到这个地址；来源是外部地址时仍按来源发送（不让观众把画面引到第三方）。
     /// </summary>
     [JsonPropertyName("udp_host")] public string? UdpHost { get; set; }
+    /// <summary>
+    /// hello：观众经统一端口网关接收媒体的 UDP 频道名（null 时不序列化）。有它且共享端也在网关上时，媒体经网关发往观众的 65000 端口的这个频道，
+    /// <see cref="UdpPort"/> 不再使用（观众填 0）；否则按旧方式发往 <see cref="UdpPort"/>。
+    /// </summary>
+    [JsonPropertyName("udp_channel"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? UdpChannel { get; set; }
     [JsonPropertyName("session_id")] public string? SessionId { get; set; }
     [JsonPropertyName("width")] public int Width { get; set; }
     [JsonPropertyName("height")] public int Height { get; set; }
