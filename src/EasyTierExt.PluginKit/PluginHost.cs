@@ -291,7 +291,7 @@ public sealed class PluginHost : IAsyncDisposable, IGatewayRegistrar
             NetworkIds = networkIds
         });
 
-    /// <summary>宿主是否有统一端口网关（<see cref="HostFeatures.PortGateway"/>，主程序 2.2.16 起）。没有时插件只用旧端口。</summary>
+    /// <summary>宿主是否有统一端口网关（<see cref="HostFeatures.PortGateway"/>，主程序 3.0.0 起）。没有时插件只用旧端口。</summary>
     public bool SupportsGateway => _ipc is not null && HasHostFeature(HostFeatures.PortGateway);
 
     /// <summary>

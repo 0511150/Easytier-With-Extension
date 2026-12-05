@@ -98,7 +98,7 @@ dist/osx-arm64/EasyTier with Extension.app/   # macOS（osx-x64 同理）
 - `runtime-<rid>-<指纹前 12 位>.zip`：.NET 运行时文件（publish 输出 `*.deps.json` 中 runtimepack 项列出的文件）；
 - `core-<rid>-<指纹前 12 位>.zip`：`core/` 目录。
 
-指纹 = 组件全部文件按“相对路径 + SHA256”排序后再做一次 SHA256，归属与指纹规则在 `EasyTierExt.Contracts.Update.UpdatePackages`，打包与客户端共用。完整包内的 `install-manifest.json` 记录 runtime 与 core 的指纹和文件清单。主仓库 Release 仍只有六个完整包。更新仓库 `0511150/Easytier_Extension_v2_Updates` 的工作流 `publish-updates.yml` 每半小时检查主仓库最新 Release（也可手动运行并指定标签），下载六个完整包，用该标签的 `DistPackager update-split` 拆出三类包（校验与包内 `install-manifest.json` 指纹一致），发布到同名 Release，最后上传 `update.json`。它只用自己仓库的 `GITHUB_TOKEN`，不需要额外 token。指纹与上一版相同的 runtime / core 包不上传，`update.json` 指向旧 Release 的地址（`update-reuse`）。客户端读不到、对不上或下载失败时一律退回完整包（见 [ARCHITECTURE.md](ARCHITECTURE.md) 第 3 节第 10 条）。
+指纹 = 组件全部文件按“相对路径 + SHA256”排序后再做一次 SHA256，归属与指纹规则在 `EasyTierExt.Contracts.Update.UpdatePackages`，打包与客户端共用。完整包内的 `install-manifest.json` 记录 runtime 与 core 的指纹和文件清单。主仓库 Release 仍只有六个完整包。更新仓库 `0511150/Easytier-With-Extension-Updates` 的工作流 `publish-updates.yml` 每半小时检查主仓库最新 Release（也可手动运行并指定标签），下载六个完整包，用该标签的 `DistPackager update-split` 拆出三类包（校验与包内 `install-manifest.json` 指纹一致），发布到同名 Release，最后上传 `update.json`。它只用自己仓库的 `GITHUB_TOKEN`，不需要额外 token。指纹与上一版相同的 runtime / core 包不上传，`update.json` 指向旧 Release 的地址（`update-reuse`）。客户端读不到、对不上或下载失败时一律退回完整包（见 [ARCHITECTURE.md](ARCHITECTURE.md) 第 3 节第 10 条）。
 
 **旧端口倒计时**：每发布一次 GitHub Release，就把 [统一端口65000.md](统一端口65000.md) 里的“剩余发布次数”减 1 并记一行；减到 0 后的下一个版本移除旧端口。
 

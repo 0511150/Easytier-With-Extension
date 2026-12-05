@@ -208,7 +208,6 @@ public static class RemoteUi
         if (p.Os.Length > 0) tip.Add(p.Os);
         if (p.Machine.Length > 0) tip.Add(p.Machine);
         var lines = new List<string> { string.Join(" · ", tip), $"服务 easytier@{v.Selected.ConfigName} · 开机自启" };
-        if (v.Node is { Ipv4.Length: > 0 } node) lines.Add($"虚拟 IP {node.Ipv4.Split('/')[0]}");
         if (!v.ConfigExists) lines.Add("服务器上还没有该配置，保存后创建");
         values[KeyStateChip] = new[] { new { text, tip = string.Join("\n", lines), icon, severity } };
 
@@ -247,8 +246,19 @@ public static class RemoteUi
         };
         if (key)
         {
-            items.Add(new UiItem { Key = "f_key", Type = "input", Label = "私钥文件", Placeholder = "如 ~/.ssh/id_ed25519", Value = J(d.KeyPath ?? string.Empty) });
-            if (canPickFiles) items.Add(new UiItem { Key = "f_pick", Type = "button", Label = "私钥文件", Value = J("选择…"), Icon = UiIconNames.Folder });
+            // 私钥只能选择文件（按钮显示已选的文件名）；旧主程序不能选文件时才用输入框
+            if (canPickFiles)
+            {
+                items.Add(new UiItem
+                {
+                    Key = "f_pick", Type = "button", Label = "私钥文件", Subtitle = string.IsNullOrEmpty(d.KeyPath) ? null : d.KeyPath,
+                    Value = J(string.IsNullOrEmpty(d.KeyPath) ? "选择…" : Path.GetFileName(d.KeyPath)), Icon = UiIconNames.Folder
+                });
+            }
+            else
+            {
+                items.Add(new UiItem { Key = "f_key", Type = "input", Label = "私钥文件", Placeholder = "如 ~/.ssh/id_ed25519", Value = J(d.KeyPath ?? string.Empty) });
+            }
             items.Add(new UiItem { Key = "f_passphrase", Type = "password", Label = "私钥口令", Placeholder = Saved(d.KeyPassphrase, "没有口令可不填") });
             items.Add(new UiItem
             {
@@ -260,11 +270,6 @@ public static class RemoteUi
         {
             items.Add(new UiItem { Key = "f_password", Type = "password", Label = "密码", Subtitle = "非 root 用户也用它执行 sudo", Placeholder = Saved(d.Password, "登录密码") });
         }
-        items.Add(new UiItem
-        {
-            Key = "f_config", Type = "input", Label = "配置名", Value = J(d.ConfigName),
-            Subtitle = "/opt/easytier/config/<配置名>.conf，服务 easytier@<配置名>"
-        });
         if (!string.IsNullOrEmpty(d.HostKey))
         {
             items.Add(new UiItem { Key = "f_hostkey", Type = "status", Label = "主机指纹", Value = J("SHA256:" + d.HostKey) });
@@ -379,7 +384,6 @@ public static class RemoteUi
             text = $"运行中 · EasyTier {ShortVersion(p.CoreVersion)}";
             if (v.Node is { } n)
             {
-                if (n.Ipv4.Length > 0) text += $" · 虚拟 IP {n.Ipv4.Split('/')[0]}";
                 text += $" · {n.PeerCount} 个节点";
             }
             severity = "success";

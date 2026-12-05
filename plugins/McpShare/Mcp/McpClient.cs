@@ -45,31 +45,9 @@ public static class McpClient
     /// <summary>请求选项：连接时使用的本机地址（访问其他设备时用本机在该网络里的虚拟 IP，对方据此识别设备）。</summary>
     public static readonly HttpRequestOptionsKey<IPAddress> LocalBind = new("McpShare.LocalBind");
 
-    /// <summary>请求选项：经对方宿主网关连接时的服务名，连上后先发前导一行。连接池按地址复用，所以同一地址只应用于同一个服务（目录）；其他服务用 <see cref="CreateGatewayClient"/>。</summary>
-    public static readonly HttpRequestOptionsKey<string> GatewayService = new("McpShare.GatewayService");
-
-    /// <summary>专用于经某个对方网关服务访问的客户端（读取对方服务的工具用）；用完要释放。</summary>
-    public static HttpClient CreateGatewayClient(string service, IPAddress? localBind) => new(new SocketsHttpHandler
-    {
-        UseProxy = false,
-        ConnectTimeout = TimeSpan.FromSeconds(8),
-        PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
-        AutomaticDecompression = DecompressionMethods.All,
-        ConnectCallback = (context, ct) => ConnectSocketAsync(context.DnsEndPoint, localBind, service, ct)
-    })
-    {
-        Timeout = Timeout.InfiniteTimeSpan
-    };
-
-    private static ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken ct)
+    private static async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken ct)
     {
         context.InitialRequestMessage.Options.TryGetValue(LocalBind, out var bind);
-        context.InitialRequestMessage.Options.TryGetValue(GatewayService, out var service);
-        return ConnectSocketAsync(context.DnsEndPoint, bind, service, ct);
-    }
-
-    private static async ValueTask<Stream> ConnectSocketAsync(DnsEndPoint target, IPAddress? bind, string? service, CancellationToken ct)
-    {
         var socket = bind is null
             ? new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp)
             : new System.Net.Sockets.Socket(bind.AddressFamily, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
@@ -77,8 +55,7 @@ public static class McpClient
         try
         {
             if (bind is not null) socket.Bind(new IPEndPoint(bind, 0));
-            await socket.ConnectAsync(target, ct).ConfigureAwait(false);
-            if (service is not null) await EasyTierExt.PluginKit.PortGatewayClient.SendPreambleAsync(socket, service, ct).ConfigureAwait(false);
+            await socket.ConnectAsync(context.DnsEndPoint, ct).ConfigureAwait(false);
             return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
         }
         catch
@@ -96,22 +73,22 @@ public static class McpClient
     };
 
     /// <summary>探测 HTTP 服务器：先按 Streamable HTTP，失败且可能是旧 SSE 传输时再按 SSE。</summary>
-    public static async Task<McpProbeResult> ProbeHttpAsync(string url, IReadOnlyDictionary<string, string>? headers, McpTransport hint, TimeSpan timeout, CancellationToken ct, HttpClient? http = null)
+    public static async Task<McpProbeResult> ProbeHttpAsync(string url, IReadOnlyDictionary<string, string>? headers, McpTransport hint, TimeSpan timeout, CancellationToken ct)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
         if (hint != McpTransport.Sse)
         {
-            var first = await TryProbeAsync(() => Task.FromResult<IMcpClientTransport>(new StreamableHttpClientTransport(url, headers, http)), cts.Token).ConfigureAwait(false);
+            var first = await TryProbeAsync(() => Task.FromResult<IMcpClientTransport>(new StreamableHttpClientTransport(url, headers)), cts.Token).ConfigureAwait(false);
             if (first.Ok || first.Error is not { } err || !err.StartsWith("HTTP 4", StringComparison.Ordinal)) return first;
             if (err.StartsWith("HTTP 401", StringComparison.Ordinal) || err.StartsWith("HTTP 403", StringComparison.Ordinal))
             {
                 return first with { Error = err.StartsWith("HTTP 401", StringComparison.Ordinal) ? "需要登录授权（401）" : "没有访问权限（403）" };
             }
-            var legacy = await TryProbeAsync(() => Task.FromResult<IMcpClientTransport>(new LegacySseClientTransport(url, headers, http)), cts.Token).ConfigureAwait(false);
+            var legacy = await TryProbeAsync(() => Task.FromResult<IMcpClientTransport>(new LegacySseClientTransport(url, headers)), cts.Token).ConfigureAwait(false);
             return legacy.Ok ? legacy : first;
         }
-        return await TryProbeAsync(() => Task.FromResult<IMcpClientTransport>(new LegacySseClientTransport(url, headers, http)), cts.Token).ConfigureAwait(false);
+        return await TryProbeAsync(() => Task.FromResult<IMcpClientTransport>(new LegacySseClientTransport(url, headers)), cts.Token).ConfigureAwait(false);
     }
 
     /// <summary>探测 stdio 服务器：启动一次进程，问完即结束。</summary>
@@ -258,7 +235,7 @@ public sealed class SessionClientTransport : IMcpClientTransport
 }
 
 /// <summary>Streamable HTTP 客户端传输。</summary>
-public sealed class StreamableHttpClientTransport(string url, IReadOnlyDictionary<string, string>? headers, HttpClient? http = null) : IMcpClientTransport
+public sealed class StreamableHttpClientTransport(string url, IReadOnlyDictionary<string, string>? headers) : IMcpClientTransport
 {
     private string? _sessionId;
     private string? _protocolVersion;
@@ -285,7 +262,7 @@ public sealed class StreamableHttpClientTransport(string url, IReadOnlyDictionar
         int id = Interlocked.Increment(ref _nextId);
         var msg = JsonRpc.Request(id, method, @params);
         using var req = NewRequest(HttpMethod.Post, new StringContent(msg.ToJsonString(), Encoding.UTF8, "application/json"));
-        using var resp = await (http ?? McpClient.Http).SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var resp = await McpClient.Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
         {
             var body = await SafeReadAsync(resp, ct).ConfigureAwait(false);
@@ -336,7 +313,7 @@ public sealed class StreamableHttpClientTransport(string url, IReadOnlyDictionar
     public async Task NotifyAsync(string method, JsonNode? @params, CancellationToken ct)
     {
         using var req = NewRequest(HttpMethod.Post, new StringContent(JsonRpc.Notification(method, @params).ToJsonString(), Encoding.UTF8, "application/json"));
-        using var resp = await (http ?? McpClient.Http).SendAsync(req, ct).ConfigureAwait(false);
+        using var resp = await McpClient.Http.SendAsync(req, ct).ConfigureAwait(false);
     }
 
     private static async Task<string> SafeReadAsync(HttpResponseMessage resp, CancellationToken ct)
@@ -363,7 +340,7 @@ public sealed class StreamableHttpClientTransport(string url, IReadOnlyDictionar
         {
             using var req = NewRequest(HttpMethod.Delete, null);
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            using var _ = await (http ?? McpClient.Http).SendAsync(req, cts.Token).ConfigureAwait(false);
+            using var _ = await McpClient.Http.SendAsync(req, cts.Token).ConfigureAwait(false);
         }
         catch
         {
@@ -376,15 +353,13 @@ public sealed class LegacySseClientTransport : IMcpClientTransport
 {
     private readonly string _url;
     private readonly IReadOnlyDictionary<string, string>? _headers;
-    private readonly HttpClient _http;
     private readonly CancellationTokenSource _cts = new();
     private readonly TaskCompletionSource<string> _endpoint = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonObject>> _pending = new(StringComparer.Ordinal);
     private int _nextId;
 
-    public LegacySseClientTransport(string url, IReadOnlyDictionary<string, string>? headers, HttpClient? http = null)
+    public LegacySseClientTransport(string url, IReadOnlyDictionary<string, string>? headers)
     {
-        _http = http ?? McpClient.Http;
         _url = url;
         _headers = headers;
         _ = Task.Run(ReadEventsAsync);
@@ -403,7 +378,7 @@ public sealed class LegacySseClientTransport : IMcpClientTransport
             using var req = new HttpRequestMessage(HttpMethod.Get, _url);
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
             AddHeaders(req);
-            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, _cts.Token).ConfigureAwait(false);
+            using var resp = await McpClient.Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, _cts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) throw new HttpRequestException($"HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}", null, resp.StatusCode);
             using var stream = await resp.Content.ReadAsStreamAsync(_cts.Token).ConfigureAwait(false);
             using var reader = new StreamReader(stream, Encoding.UTF8);
@@ -432,7 +407,7 @@ public sealed class LegacySseClientTransport : IMcpClientTransport
         var endpoint = await _endpoint.Task.WaitAsync(ct).ConfigureAwait(false);
         using var req = new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = new StringContent(msg.ToJsonString(), Encoding.UTF8, "application/json") };
         AddHeaders(req);
-        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        using var resp = await McpClient.Http.SendAsync(req, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode) throw new HttpRequestException($"HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}", null, resp.StatusCode);
     }
 

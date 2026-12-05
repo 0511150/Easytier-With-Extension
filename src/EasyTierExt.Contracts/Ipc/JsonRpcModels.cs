@@ -109,7 +109,7 @@ public static class HostFeatures
     /// </summary>
     public const string ScreenLabels = "screen_labels";
 
-    /// <summary>支持 <c>gateway.register</c>：统一端口 65000 网关（见 <see cref="PortGatewayProtocol"/>，主程序 2.2.16 起）。</summary>
+    /// <summary>支持 <c>gateway.register</c>：统一端口 65000 网关（见 <see cref="PortGatewayProtocol"/>，主程序 3.0.0 起）。</summary>
     public const string PortGateway = "port_gateway";
 }
 

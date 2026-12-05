@@ -39,7 +39,7 @@ public static class IpcMethods
     public const string UiRemoveAssets = "ui.removeAssets";
     /// <summary>在本机显示器上显示大号标签（features 含 <c>screen_labels</c>，主程序 2.1.0 起）。</summary>
     public const string UiShowScreenLabels = "ui.showScreenLabels";
-    /// <summary>把服务名接到插件的本机回环端口，经统一端口 65000 收发（features 含 <c>port_gateway</c> 时可用，主程序 2.2.16 起）。</summary>
+    /// <summary>把服务名接到插件的本机回环端口，经统一端口 65000 收发（features 含 <c>port_gateway</c> 时可用，主程序 3.0.0 起）。</summary>
     public const string GatewayRegister = "gateway.register";
     /// <summary>注销 <see cref="GatewayRegister"/> 登记的服务名。</summary>
     public const string GatewayUnregister = "gateway.unregister";

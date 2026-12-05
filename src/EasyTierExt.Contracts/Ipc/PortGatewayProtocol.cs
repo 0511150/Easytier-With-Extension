@@ -7,7 +7,7 @@ using System.Text.Json.Serialization;
 namespace EasyTierExt.Contracts.Ipc;
 
 /// <summary>
-/// 统一端口网关（主程序 2.2.16 起）：整套程序对虚拟网只开 TCP 65000 与 UDP 65000，按服务名转给各插件。
+/// 统一端口网关（主程序 3.0.0 起）：整套程序对虚拟网只开 TCP 65000 与 UDP 65000，按服务名转给各插件。
 /// 详见 docs/统一端口65000.md。
 /// <list type="bullet">
 /// <item>TCP：对端连上 65000 后先发一行前导 <c>ETGW1 &lt;服务名&gt;\n</c>，之后就是插件自己的协议。

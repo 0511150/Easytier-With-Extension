@@ -345,7 +345,6 @@ public sealed class RemoteApp : IAsyncDisposable
             case "f_password": f.NewPassword = text; return;
             case "f_passphrase": f.NewPassphrase = text; return;
             case "f_sudo": f.NewSudoPassword = text; return;
-            case "f_config": d.ConfigName = (text ?? string.Empty).Trim(); return;
             case "f_auth" when text is ServerProfile.AuthPassword or ServerProfile.AuthKey && text != d.Auth:
                 d.Auth = text;
                 await RebuildAsync().ConfigureAwait(false);
@@ -440,7 +439,7 @@ public sealed class RemoteApp : IAsyncDisposable
             var old = i >= 0 ? _servers[i] : null;
             // 主机或端口变了：重新信任指纹
             if (old is not null && (old.Host != p.Host || old.Port != p.Port)) p.HostKey = null;
-            reconnect = old is null || old.Host != p.Host || old.Port != p.Port || old.User != p.User || old.ConfigName != p.ConfigName
+            reconnect = old is null || old.Host != p.Host || old.Port != p.Port || old.User != p.User
                 || old.Auth != p.Auth || old.Password != p.Password || old.KeyPath != p.KeyPath || old.KeyPassphrase != p.KeyPassphrase || old.SudoPassword != p.SudoPassword;
             if (i >= 0) _servers[i] = p;
             else _servers.Add(p);

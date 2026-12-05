@@ -119,6 +119,9 @@ public sealed class LocalService
     /// 为 false 时是在本插件里“添加”的 MCP（不写入任何应用也保留）。
     /// </summary>
     public bool Auto { get; set; }
+    /// <summary>在虚拟 IP 上监听的端口；Http 默认与本机端口相同。</summary>
+    public int Port { get; set; }
+
     /// <summary>对外路径：Http 为原 URL 的路径，其余为 /mcp。</summary>
     [JsonIgnore]
     public string PublicPath => Kind == ServiceKind.Http && Uri.TryCreate(Definition.Url, UriKind.Absolute, out var u)
@@ -142,31 +145,6 @@ public sealed class PairedDevice
     public static bool IsValidKey(string? key) => key is { Length: 64 } && key.All(Uri.IsHexDigit);
 }
 
-/// <summary>挂载：把其他设备发布的服务映射到本机 127.0.0.1。</summary>
-public sealed class Mount
-{
-    public string DeviceId { get; set; } = string.Empty;
-    public string DeviceName { get; set; } = string.Empty;
-    public string ServiceId { get; set; } = string.Empty;
-    public string ServiceName { get; set; } = string.Empty;
-    /// <summary>对方服务的网关服务名与路径（对方 IP 与网关端口由发现服务随时给出）；旧版本保存的挂载没有服务名，按服务 id 推出。</summary>
-    public string RemoteService { get; set; } = string.Empty;
-    public string RemotePath { get; set; } = "/mcp";
-    /// <summary>本机 127.0.0.1 上的端口（从 65001 起分配，被占用时顺延）。</summary>
-    public int LocalPort { get; set; }
-
-    [JsonIgnore]
-    public string Key => RemoteKey(DeviceId, ServiceId);
-
-    /// <summary>连对方宿主网关时先发的服务名。</summary>
-    [JsonIgnore]
-    public string GatewayService => RemoteService.Length > 0 ? RemoteService : Net.CatalogProtocol.ServiceName(ServiceId);
-
-    public string LocalUrl => $"http://127.0.0.1:{LocalPort}{RemotePath}";
-
-    public static string RemoteKey(string deviceId, string serviceId) => deviceId + "/" + serviceId;
-}
-
 /// <summary>本插件写进某个 AI 应用配置的条目（只管理这些，外部条目只在用户操作时改动）。</summary>
 public sealed class AppBinding
 {
@@ -184,7 +162,6 @@ public sealed class Settings
 {
     public List<LocalService> Services { get; set; } = [];
     public List<PairedDevice> Paired { get; set; } = [];
-    public List<Mount> Mounts { get; set; } = [];
     public List<AppBinding> Bindings { get; set; } = [];
     /// <summary>用户手动添加的命令行工具（完整路径）。</summary>
     public List<string> CustomClis { get; set; } = [];
@@ -192,14 +169,25 @@ public sealed class Settings
     public List<string> HiddenClis { get; set; } = [];
     /// <summary>列表里显示勾选列的应用 id（设置中选择）；为 null 时显示已安装或已有 MCP 的应用。</summary>
     public List<string>? VisibleApps { get; set; }
+    /// <summary>发布端口段（含两端）：所有发布的服务都在这一段里分配端口；HTTP 服务的原端口在段内时沿用原端口。</summary>
+    public int PortStart { get; set; } = Net.CatalogProtocol.DefaultFirstServicePort;
+    public int PortEnd { get; set; } = Net.CatalogProtocol.DefaultLastServicePort;
+
+    /// <summary>端口是否在发布端口段内（目录端口 CatalogProtocol.Port 除外）。</summary>
+    public bool InPortRange(int port) => port >= PortStart && port <= PortEnd && port != Net.CatalogProtocol.Port;
+
     public void Normalize()
     {
         Services ??= [];
         Paired ??= [];
-        Mounts ??= [];
         Bindings ??= [];
         CustomClis ??= [];
         HiddenClis ??= [];
+        if (PortStart is < 1024 or > 65535 || PortEnd is < 1024 or > 65535 || PortStart > PortEnd)
+        {
+            PortStart = Net.CatalogProtocol.DefaultFirstServicePort;
+            PortEnd = Net.CatalogProtocol.DefaultLastServicePort;
+        }
         foreach (var s in Services)
         {
             s.Definition ??= new McpDefinition();

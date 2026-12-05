@@ -23,8 +23,11 @@ public sealed class ServerProfile
     [JsonPropertyName("key_passphrase")] public string? KeyPassphrase { get; set; }
     /// <summary>私钥登录且 sudo 需要密码时的 sudo 密码（密码登录时用登录密码）。</summary>
     [JsonPropertyName("sudo_password")] public string? SudoPassword { get; set; }
-    /// <summary>服务器上的配置名：<c>/opt/easytier/config/&lt;名称&gt;.conf</c>，服务 <c>easytier@&lt;名称&gt;</c>。</summary>
-    [JsonPropertyName("config_name")] public string ConfigName { get; set; } = "default";
+    /// <summary>服务器上的配置名，固定为 default：<c>/opt/easytier/config/default.conf</c>，服务 <c>easytier@default</c>。</summary>
+    public const string DefaultConfigName = "default";
+
+    /// <summary>服务器上的配置名（固定 <see cref="DefaultConfigName"/>，不保存、不可修改）。</summary>
+    [JsonIgnore] public string ConfigName => DefaultConfigName;
     /// <summary>首次连接时信任的主机指纹（SHA256）。</summary>
     [JsonPropertyName("host_key")] public string? HostKey { get; set; }
 
@@ -42,7 +45,6 @@ public sealed class ServerProfile
         if (Host.Any(char.IsWhiteSpace)) return "主机不能包含空格";
         if (Port is < 1 or > 65535) return "端口应在 1–65535 之间";
         if (string.IsNullOrWhiteSpace(User)) return "请填写用户名";
-        if (!RemoteCommands.IsValidConfigName(ConfigName)) return "配置名只能包含字母、数字、_ . -";
         if (Auth == AuthKey && string.IsNullOrWhiteSpace(KeyPath)) return "请选择私钥文件";
         if (Auth == AuthPassword && string.IsNullOrEmpty(SecretProtector.Unprotect(Password))) return "请填写密码";
         return null;

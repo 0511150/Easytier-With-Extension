@@ -23,15 +23,12 @@ public sealed class McpShareFakeHost : IAsyncDisposable
         Name = name;
         Ip = ip;
         Root = root;
-        Node = new GatewayTestNode(ip, GatewayTestNode.FreePort(), "mcp-share");
         DataDir = Path.Combine(root, "data");
         AppHome = Path.Combine(root, "home");
         Directory.CreateDirectory(DataDir);
         Directory.CreateDirectory(AppHome);
     }
 
-    /// <summary>本节点的宿主网关（真实的 PortGateway，插件经管道登记服务名）。</summary>
-    public GatewayTestNode Node { get; }
     public string Name { get; }
     public string Ip { get; }
     public string Root { get; }
@@ -87,8 +84,8 @@ public sealed class McpShareFakeHost : IAsyncDisposable
         {
             IpcMethods.PluginHello => new PluginHelloResult
             {
-                HostVersion = "2.2.16",
-                Features = [HostFeatures.PickFiles, HostFeatures.PickFolder, HostFeatures.OpenPath, HostFeatures.Notify, HostFeatures.PortGateway],
+                HostVersion = "2.0.14",
+                Features = [HostFeatures.PickFiles, HostFeatures.PickFolder, HostFeatures.OpenPath, HostFeatures.Notify],
                 UiFeatures = UiFeatures.All
             },
             IpcMethods.HostGetNetworks => Networks(),
@@ -100,8 +97,6 @@ public sealed class McpShareFakeHost : IAsyncDisposable
             IpcMethods.UiUpdateValues => UpdateValues(p),
             IpcMethods.UiNotify => Notify(p),
             IpcMethods.UiPickFiles => new { paths = Array.Empty<string>() },
-            IpcMethods.GatewayRegister => Node.Gateway.Register("mcp-share", p!.Value.Deserialize<GatewayRegisterParams>(IpcJsonContext.Options)!),
-            IpcMethods.GatewayUnregister => Unregister(p),
             _ => new { ok = true }
         };
         return Task.FromResult(result);
@@ -128,13 +123,6 @@ public sealed class McpShareFakeHost : IAsyncDisposable
         return list;
     }
 
-    private object Unregister(JsonElement? p)
-    {
-        var v = p!.Value;
-        Node.Gateway.Unregister("mcp-share", v.GetProperty("service").GetString()!, v.TryGetProperty("kind", out var k) && k.ValueKind == JsonValueKind.String ? k.GetString() : null);
-        return new { ok = true };
-    }
-
     private object Register(JsonElement? p)
     {
         Meta = p?.GetProperty("meta").Clone();
@@ -152,7 +140,7 @@ public sealed class McpShareFakeHost : IAsyncDisposable
     public List<ServicePeerInfo> ServicePeers()
     {
         if (Other is not { Meta: { } meta } o) return [];
-        return [new ServicePeerInfo { NetworkId = NetworkId, NetworkName = "e2e", Ipv4 = o.Ip, Hostname = o.Name, RouteType = "p2p", LatencyMs = "1", Port = 0, GatewayPort = o.Node.Gateway.Port, Proto = "tcp", Meta = meta }];
+        return [new ServicePeerInfo { NetworkId = NetworkId, NetworkName = "e2e", Ipv4 = o.Ip, Hostname = o.Name, RouteType = "p2p", LatencyMs = "1", Port = McpShare.Net.CatalogProtocol.Port, Proto = "tcp", Meta = meta }];
     }
 
     public async Task PushDiscoveryAsync()
@@ -261,6 +249,5 @@ public sealed class McpShareFakeHost : IAsyncDisposable
         }
         if (_conn is not null) await _conn.DisposeAsync();
         _pipe?.Dispose();
-        await Node.DisposeAsync();
     }
 }

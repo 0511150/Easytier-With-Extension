@@ -2104,26 +2104,24 @@ public sealed partial class DeclarativePluginRenderer
 
     // ---------------- 表格 ----------------
 
-    /// <summary>每列至少 96px；总宽度不够时横向滚动，单元格过长时省略并在悬停时显示全文。</summary>
+    /// <summary>表格铺满可见宽度、从不左右滚动：操作列固定宽度，数据列平分剩余宽度，单元格过长时省略并在悬停时显示全文。</summary>
     private Control CreateTable(string pluginId, string menuId, UiItem item, JsonElement? initial)
     {
-        const double minColumnWidth = 96;
         var columns = item.Columns ?? [];
         var actions = item.RowActions ?? [];
         // 操作列固定宽度：各行按钮数量不同（受 when_key 控制）时，数据列仍与表头对齐。
         // 按钮按文字估算宽度（如“取消共享”四个字不再被截成“取消共…”），至少 64
         static double ActionWidth(string label) => Math.Max(64, label.Sum(ch => ch < 0x2E80 ? 7.5 : 13) + 20);
         double actionsWidth = actions.Count > 0 ? actions.Sum(a => ActionWidth(a.Label)) + (actions.Count - 1) * 6 : 0;
-        double minTableWidth = columns.Count * minColumnWidth + actionsWidth + 20;
-        var container = new StackPanel { Spacing = 6, Width = minTableWidth };
+        var container = new StackPanel { Spacing = 6, Width = actionsWidth + 20 };
         var scroller = new ScrollViewer
         {
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = container
         };
-        // 横向滚动区会给内容无限宽度，表头和各行就会各自按内容分列而错位；这里固定为“可见宽度与最小宽度取大”
-        scroller.SizeChanged += (_, e) => container.Width = Math.Max(minTableWidth, e.NewSize.Width);
+        // 表头和各行用同一宽度分列（否则各自按内容分列而错位）：固定为可见宽度
+        scroller.SizeChanged += (_, e) => container.Width = e.NewSize.Width;
 
         TextBlock Cell(string text, bool header)
         {

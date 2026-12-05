@@ -1,7 +1,9 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using EasyTierExt.App.Controls;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Configuration;
@@ -55,6 +57,9 @@ public sealed partial class MainWindow
         stack.Children.Add(headerBar);
 
         _overviewToggles.Clear();
+        // 网络卡片可拖动排序（按住卡片空白处上下拖），顺序决定各处的显示顺序
+        var networksPanel = new StackPanel { Spacing = 14 };
+        stack.Children.Add(networksPanel);
         foreach (var net in _config.Networks)
         {
             var st = statuses.FirstOrDefault(s => s.NetworkId == net.NetworkId) ?? new HostNetworkStatus();
@@ -144,9 +149,12 @@ public sealed partial class MainWindow
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(18, 10, 18, 10),
-                Child = statusGrid
+                Child = statusGrid,
+                Tag = net.NetworkId,
+                Cursor = new Cursor(StandardCursorType.SizeNorthSouth)
             };
-            stack.Children.Add(card);
+            EnableNetworkDrag(networksPanel, card);
+            networksPanel.Children.Add(card);
         }
 
         // Merged Peer Nodes Card
@@ -242,6 +250,76 @@ public sealed partial class MainWindow
         ToolTip.SetTip(_overviewCoreInfoText, text);
     }
 
+    /// <summary>
+    /// 网络卡片拖动排序：在卡片空白处（不是开关、按钮）按下并移动超过几像素后开始拖动，经过其他卡片时即时换位，
+    /// 松开后按新顺序保存（<see cref="ReorderNetworks"/>）。
+    /// </summary>
+    private void EnableNetworkDrag(StackPanel panel, Border card)
+    {
+        Point? pressedAt = null;
+        bool dragging = false;
+
+        card.PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(card).Properties.IsLeftButtonPressed) return;
+            if (e.Source is Visual src && src.GetSelfAndVisualAncestors().TakeWhile(v => v != card)
+                    .Any(v => v is Avalonia.Controls.Primitives.ToggleButton or Button)) return;
+            pressedAt = e.GetPosition(panel);
+        };
+        card.PointerMoved += (_, e) =>
+        {
+            if (pressedAt is not { } start) return;
+            var pos = e.GetPosition(panel);
+            if (!dragging)
+            {
+                if (Math.Abs(pos.Y - start.Y) < 5) return;
+                dragging = true;
+                e.Pointer.Capture(card);
+                card.Opacity = 0.85;
+                card.BorderBrush = RgbBrush(124, 92, 255);
+            }
+            int from = panel.Children.IndexOf(card);
+            int to = 0;
+            for (int i = 0; i < panel.Children.Count; i++)
+            {
+                var other = panel.Children[i];
+                if (other == card) continue;
+                if (pos.Y > other.Bounds.Y + other.Bounds.Height / 2) to = i < from ? i + 1 : i;
+            }
+            to = Math.Clamp(to, 0, panel.Children.Count - 1);
+            if (to != from) panel.Children.Move(from, to);
+        };
+        void End(bool apply)
+        {
+            pressedAt = null;
+            if (!dragging) return;
+            dragging = false;
+            card.Opacity = 1;
+            card.BorderBrush = RgbBrush(46, 46, 53);
+            if (apply) ReorderNetworks([.. panel.Children.Select(c => c.Tag).OfType<string>()]);
+        }
+        card.PointerReleased += (_, e) =>
+        {
+            e.Pointer.Capture(null);
+            End(apply: true);
+        };
+        card.PointerCaptureLost += (_, _) => End(apply: true);
+    }
+
+    /// <summary>按给定的网络 ID 顺序重排网络并保存（没列出的保持原有相对顺序排在后面）；顺序变化时刷新页面。</summary>
+    internal void ReorderNetworks(IReadOnlyList<string> orderedIds)
+    {
+        var rank = orderedIds.Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i, StringComparer.Ordinal);
+        var reordered = _config.Networks
+            .Select((n, i) => (n, key: rank.TryGetValue(n.NetworkId, out var r) ? r : orderedIds.Count + i))
+            .OrderBy(x => x.key).Select(x => x.n).ToList();
+        if (reordered.SequenceEqual(_config.Networks)) return;
+        _config.Networks.Clear();
+        _config.Networks.AddRange(reordered);
+        _configStore.Save(_config);
+        RenderActiveRoute();
+    }
+
     private void RefreshOverviewInPlace(List<HostNetworkStatus>? statuses = null)
     {
         if (_activeRoute != "core:overview") return;
@@ -279,12 +357,15 @@ public sealed partial class MainWindow
         RefreshOverviewPeersRows();
     }
 
+    /// <summary>测试用：概览节点列表改用这些节点（不读核心）。</summary>
+    internal IReadOnlyList<HostPeerInfo>? PeersForTest { get; set; }
+
     private void RefreshOverviewPeersRows()
     {
         if (_overviewPeerRowsPanel is null) return;
 
         _overviewPeerRowsPanel.Children.Clear();
-        var peers = _etManager.GetPeers(_peerFilterNetworkId == "__all__" ? null : _peerFilterNetworkId, includeSelf: true)
+        var peers = (PeersForTest ?? _etManager.GetPeers(_peerFilterNetworkId == "__all__" ? null : _peerFilterNetworkId, includeSelf: true))
             .Where(EasyTierManager.IsVisiblePeer)
             .ToList();
         if (peers.Count == 0)
@@ -298,13 +379,23 @@ public sealed partial class MainWindow
             return;
         }
 
-        foreach (var p in peers)
+        // 按网络分组：每个网络一个主题色描边的分组，本机在组内第一行（深色底），组内行之间是浅色分隔线
+        var order = _config.Networks.Select((n, i) => (n.NetworkId, i)).ToDictionary(x => x.NetworkId, x => x.i);
+        var groups = peers.GroupBy(p => p.NetworkId)
+            .OrderBy(g => order.TryGetValue(g.Key, out var i) ? i : int.MaxValue)
+            .ThenBy(g => g.First().NetworkName, StringComparer.CurrentCulture);
+        foreach (var group in groups)
         {
-            var displayHost = p.Hostname;
-            var displayIp = string.IsNullOrWhiteSpace(p.Ipv4) ? "-" : p.Ipv4;
-            var displayMode = p.RouteType.ToUpperInvariant();
-            _overviewPeerRowsPanel.Children.Add(CreatePeerRow(
-                p.NetworkName, displayHost, displayIp, displayMode, p.LatencyMs, p.LossRate, p.NatType, isHeader: false, isSelf: p.IsSelf));
+            var rows = group.OrderByDescending(p => p.IsSelf).ToList();
+            var stack = new StackPanel();
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var p = rows[i];
+                var displayIp = string.IsNullOrWhiteSpace(p.Ipv4) ? "-" : p.Ipv4;
+                stack.Children.Add(CreatePeerRow(p.NetworkName, p.Hostname, displayIp, p.RouteType.ToUpperInvariant(), p.LatencyMs, p.LossRate, p.NatType,
+                    isHeader: false, isSelf: p.IsSelf, isLastInGroup: i == rows.Count - 1));
+            }
+            _overviewPeerRowsPanel.Children.Add(CreatePeerGroup(stack));
         }
     }
 }

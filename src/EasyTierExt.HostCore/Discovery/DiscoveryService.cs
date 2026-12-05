@@ -11,7 +11,7 @@ using EasyTierExt.HostCore.Gateway;
 namespace EasyTierExt.HostCore.Discovery;
 
 /// <summary>
-/// 节点之间交换“本机有哪些插件服务”的发现广播。2.2.16 起经统一端口网关（UDP 65000 的 <c>host.discovery</c> 频道）收发；
+/// 节点之间交换“本机有哪些插件服务”的发现广播。3.0.0 起经统一端口网关（UDP 65000 的 <c>host.discovery</c> 频道）收发；
 /// 过渡期（<see cref="PortGatewayProtocol.LegacyPortsEnabled"/>）同时监听旧端口 UDP 39527，对还没确认支持网关的对端仍发往 39527。
 /// </summary>
 public sealed class DiscoveryService : IAsyncDisposable
@@ -479,7 +479,7 @@ public sealed class DiscoveryService : IAsyncDisposable
         [JsonPropertyName("network_id")] public string NetworkId { get; set; } = string.Empty;
         [JsonPropertyName("hostname")] public string Hostname { get; set; } = string.Empty;
         [JsonPropertyName("ipv4")] public string Ipv4 { get; set; } = string.Empty;
-        /// <summary>发送方主程序的网关端口（2.2.16 起；旧版本没有此字段）。</summary>
+        /// <summary>发送方主程序的网关端口（3.0.0 起；旧版本没有此字段）。</summary>
         [JsonPropertyName("gw")] public int Gateway { get; set; }
         [JsonPropertyName("services")] public List<DiscoveryServiceItem> Services { get; set; } = [];
     }
@@ -490,7 +490,7 @@ public sealed class DiscoveryService : IAsyncDisposable
         [JsonPropertyName("port")] public int Port { get; set; }
         [JsonPropertyName("proto")] public string Proto { get; set; } = "tcp";
         [JsonPropertyName("meta")] public JsonElement Meta { get; set; }
-        /// <summary>该插件已在网关登记同名服务时为网关端口，否则 0（2.2.16 起）。</summary>
+        /// <summary>该插件已在网关登记同名服务时为网关端口，否则 0（3.0.0 起）。</summary>
         [JsonPropertyName("gw")] public int Gateway { get; set; }
     }
 }

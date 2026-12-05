@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
-using EasyTierExt.PluginKit;
 using McpShare.Cli;
 using McpShare.Http;
 using McpShare.Mcp;
@@ -36,81 +35,52 @@ public interface IGatewayHost
 }
 
 /// <summary>发布状态。</summary>
-public sealed record ExposureStatus(bool Running, string? Error, int Sessions, IReadOnlyList<McpCaller> Callers);
-
-/// <summary>挂载状态。</summary>
-public sealed record MountStatus(bool Listening, string? Error, int Connections);
+public sealed record ExposureStatus(bool Running, bool Direct, string? Error, int Sessions, IReadOnlyList<McpCaller> Callers);
 
 /// <summary>
-/// 网关：目录与各发布服务都经宿主统一端口网关（TCP 65000）接入，各用自己的服务名；挂载在 127.0.0.1 上监听。
-/// 只负责监听与转发，访问判断交给 <see cref="IGatewayHost"/>。插件本身不在虚拟 IP 上开任何端口。
+/// 网关：目录端口与各发布服务的监听（虚拟 IP 上）。其他设备直接访问 <c>虚拟 IP:端口</c>（带配对密钥）。只负责监听与转发，访问判断交给 <see cref="IGatewayHost"/>。
 /// </summary>
 public sealed class Gateway : IAsyncDisposable
 {
     private readonly IGatewayHost _host;
-    private readonly IGatewayRegistrar _registrar;
     private readonly object _lock = new();
     private readonly Dictionary<string, Exposure> _exposures = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, MountRelay> _mounts = new(StringComparer.Ordinal);
-    private GatewayServer? _catalog;
-    private bool _supported;
+    private readonly TcpListenerSet _catalog;
+    private IReadOnlyList<IPAddress> _addresses = [];
 
-    public Gateway(IGatewayHost host, IGatewayRegistrar registrar)
+    public Gateway(IGatewayHost host, int catalogPort = CatalogProtocol.Port)
     {
         _host = host;
-        _registrar = registrar;
+        _catalog = new TcpListenerSet(catalogPort, HandleCatalogAsync, 128);
     }
 
-    /// <summary>宿主支持统一端口网关且目录已登记。</summary>
-    public bool Enabled => _supported && _catalog is { Listening: true };
+    public string? CatalogError => _catalog.LastError;
 
-    /// <summary>宿主不支持统一端口网关（<see cref="StartAsync"/> 传入 false）。</summary>
-    public bool Unsupported => !_supported;
+    public int CatalogPort => _catalog.Port;
 
-    /// <summary>不能监听的原因（宿主不支持网关，或目录登记失败）；正常时为 null。</summary>
-    public string? CatalogError { get; private set; }
-
-    /// <summary>
-    /// 登记目录服务。<paramref name="supported"/> 为 false（宿主没有统一端口网关）时什么也不监听，并给出错误说明。
-    /// </summary>
-    public async Task StartAsync(bool supported)
+    /// <summary>本机虚拟 IP 变化：目录与所有发布服务跟着换监听地址。</summary>
+    public void SetAddresses(IReadOnlyList<IPAddress> addresses)
     {
-        _supported = supported;
-        if (!supported)
+        lock (_lock)
         {
-            CatalogError = "主程序不支持统一端口网关（需要 2.2.16 或更高版本），MCP 共享无法使用";
-            return;
+            _addresses = addresses;
+            _catalog.SetAddresses(addresses);
+            foreach (var e in _exposures.Values) e.Apply(addresses);
         }
-        var catalog = new GatewayServer(CatalogProtocol.GatewayService, HandleCatalogAsync, 128);
-        await catalog.StartAsync(_registrar).ConfigureAwait(false);
-        _catalog = catalog;
-        CatalogError = catalog.LastError;
-    }
-
-    /// <summary>目录登记失败时重试（由定时同步调用）。</summary>
-    public async Task EnsureCatalogAsync()
-    {
-        if (!_supported || _catalog is not { Listening: false } failed) return;
-        await failed.DisposeAsync().ConfigureAwait(false);
-        var catalog = new GatewayServer(CatalogProtocol.GatewayService, HandleCatalogAsync, 128);
-        await catalog.StartAsync(_registrar).ConfigureAwait(false);
-        _catalog = catalog;
-        CatalogError = catalog.LastError;
     }
 
     // ---------------- 发布 ----------------
 
-    /// <summary>按当前设置同步发布：新增、删除、定义变化或登记失败时重建。每个服务以 <see cref="CatalogProtocol.ServiceName"/> 在网关登记。</summary>
+    /// <summary>按当前设置同步发布：新增、删除、定义或端口变化时重建。</summary>
     public async Task SyncServicesAsync(IEnumerable<LocalService> published)
     {
         var stale = new List<Exposure>();
-        var added = new List<Exposure>();
         lock (_lock)
         {
-            var wanted = _supported ? published.ToDictionary(s => s.Id, StringComparer.Ordinal) : new Dictionary<string, LocalService>();
+            var wanted = published.ToDictionary(s => s.Id, StringComparer.Ordinal);
             foreach (var (id, e) in _exposures.ToList())
             {
-                if (!wanted.TryGetValue(id, out var s) || Signature(s) != e.Signature || e.Failed)
+                if (!wanted.TryGetValue(id, out var s) || Signature(s) != e.Signature)
                 {
                     _exposures.Remove(id);
                     stale.Add(e);
@@ -120,25 +90,52 @@ public sealed class Gateway : IAsyncDisposable
             {
                 var e = new Exposure(this, s, Signature(s));
                 _exposures[s.Id] = e;
-                added.Add(e);
+                e.Apply(_addresses);
             }
             foreach (var e in _exposures.Values) e.UpdateService(wanted[e.Service.Id]);
         }
         foreach (var e in stale) await e.DisposeAsync().ConfigureAwait(false);
-        foreach (var e in added) await e.StartAsync(_registrar).ConfigureAwait(false);
+    }
+
+    /// <summary>重新判断 HTTP 服务是否已能直接从虚拟 IP 访问（原服务监听 0.0.0.0 时不转发）。</summary>
+    public void RecheckDirect()
+    {
+        lock (_lock)
+        {
+            foreach (var e in _exposures.Values) e.Apply(_addresses);
+        }
     }
 
     public ExposureStatus? StatusOf(string serviceId)
     {
+        lock (_lock) return _exposures.TryGetValue(serviceId, out var e) ? e.Status() : null;
+    }
+
+    /// <summary>端口是否已被某个发布服务（或目录）使用。</summary>
+    public bool IsPortUsed(int port, string? exceptServiceId = null)
+    {
         lock (_lock)
         {
-            if (_exposures.TryGetValue(serviceId, out var e)) return e.Status();
+            return port == _catalog.Port || _exposures.Values.Any(e => e.Service.Id != exceptServiceId && e.Service.Port == port);
         }
-        return _supported ? null : new ExposureStatus(false, CatalogError, 0, []);
     }
 
     private static string Signature(LocalService s) =>
-        JsonSerializer.Serialize(new { s.Kind, d = s.Definition.Fingerprint(), s.CliPath, s.CliCwd });
+        JsonSerializer.Serialize(new { s.Kind, s.Port, d = s.Definition.Fingerprint(), s.CliPath, s.CliCwd });
+
+    /// <summary>本机是否有程序在通配地址（0.0.0.0 / ::）上监听该端口。</summary>
+    public static bool IsWildcardListening(int port)
+    {
+        try
+        {
+            return IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
+                .Any(ep => ep.Port == port && (ep.Address.Equals(IPAddress.Any) || ep.Address.Equals(IPAddress.IPv6Any)));
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     /// <summary>本机某个端口是否空闲（所有地址上都没有监听）。</summary>
     public static bool IsPortFree(int port)
@@ -156,10 +153,11 @@ public sealed class Gateway : IAsyncDisposable
     private sealed class Exposure : IAsyncDisposable
     {
         private readonly Gateway _owner;
-        private readonly GatewayServer _listener;
+        private readonly TcpListenerSet _listener;
         private readonly HttpProxy? _proxy;
         private readonly StreamableHttpServer? _server;
         private LocalService _service;
+        private bool _direct;
 
         public Exposure(Gateway owner, LocalService service, string signature)
         {
@@ -167,7 +165,6 @@ public sealed class Gateway : IAsyncDisposable
             _service = service;
             Signature = signature;
             var host = owner._host;
-            string name = CatalogProtocol.ServiceName(service.Id);
             switch (service.Kind)
             {
                 case ServiceKind.Http:
@@ -179,26 +176,21 @@ public sealed class Gateway : IAsyncDisposable
                             if (host.UpstreamAuthorization(_service) is { } auth) head.Set("Authorization", auth);
                         },
                         tls: () => Uri.TryCreate(_service.Definition.Url, UriKind.Absolute, out var u) && u.Scheme == "https");
-                    _listener = new GatewayServer(name, _proxy.HandleAsync);
+                    _listener = new TcpListenerSet(service.Port, _proxy.HandleAsync);
                     break;
                 case ServiceKind.Stdio:
                     _server = new StreamableHttpServer(new StdioBackend(() => _service.Definition), "/mcp", AuthorizeMcpAsync);
-                    _listener = new GatewayServer(name, _server.HandleAsync);
+                    _listener = new TcpListenerSet(service.Port, _server.HandleAsync);
                     break;
                 default:
                     _server = new StreamableHttpServer(new CliBackend(() => host.CliTargetFor(_service), host.OnCliCall), "/mcp", AuthorizeMcpAsync, maxSessions: 16);
-                    _listener = new GatewayServer(name, _server.HandleAsync);
+                    _listener = new TcpListenerSet(service.Port, _server.HandleAsync);
                     break;
             }
         }
 
         public string Signature { get; }
         public LocalService Service => _service;
-
-        /// <summary>登记失败（下次同步时重试）。</summary>
-        public bool Failed => _listener.LastError is not null;
-
-        public Task StartAsync(IGatewayRegistrar registrar) => _listener.StartAsync(registrar);
 
         public void UpdateService(LocalService s) => _service = s;
 
@@ -208,10 +200,26 @@ public sealed class Gateway : IAsyncDisposable
         public static (string, int)? TargetOf(LocalService s) =>
             Uri.TryCreate(s.Definition.Url, UriKind.Absolute, out var u) ? (u.Host, u.Port) : null;
 
+        public void Apply(IReadOnlyList<IPAddress> addresses)
+        {
+            if (_service.Kind == ServiceKind.Http && TargetOf(_service) is var (_, port) && port == _service.Port && IsWildcardListening(port) &&
+                _listener.Addresses.Count == 0)
+            {
+                // 原服务已在所有地址上监听：本来就能从虚拟 IP 访问，不再转发（此时访问控制不生效）
+                _direct = true;
+                _listener.SetAddresses([]);
+                return;
+            }
+            _direct = false;
+            _listener.SetAddresses(addresses);
+        }
+
         public ExposureStatus Status()
         {
+            bool running = _direct || _listener.Addresses.Count > 0;
+            string? error = _direct ? null : _listener.LastError ?? (_owner._addresses.Count == 0 ? "没有运行中的网络" : null);
             int sessions = _server?.SessionCount ?? _listener.ConnectionCount;
-            return new ExposureStatus(_listener.Listening, _listener.LastError ?? _server?.LastError, sessions, _server?.Callers ?? []);
+            return new ExposureStatus(running, _direct, error ?? _server?.LastError, sessions, _server?.Callers ?? []);
         }
 
         public async ValueTask DisposeAsync()
@@ -221,87 +229,11 @@ public sealed class Gateway : IAsyncDisposable
         }
     }
 
-    // ---------------- 挂载 ----------------
-
-    /// <summary>
-    /// 同步挂载：每个挂载在 127.0.0.1:本机端口 上监听，转发到对方设备宿主网关上的服务（<see cref="Mount.GatewayService"/>）。
-    /// </summary>
-    /// <param name="target">对方的地址与网关端口（对方不在线时为 null）。</param>
-    /// <param name="keyOf">访问对方时附带的配对密钥（对方完全信任本网络时可以没有）。</param>
-    public async Task SyncMountsAsync(IEnumerable<Mount> mounts, Func<Mount, (string Host, int Port)?> target, Func<Mount, IPAddress?> localBind, Func<Mount, string?> keyOf)
-    {
-        var stale = new List<MountRelay>();
-        lock (_lock)
-        {
-            var wanted = mounts.ToDictionary(m => m.Key, StringComparer.Ordinal);
-            foreach (var (key, relay) in _mounts.ToList())
-            {
-                if (!wanted.TryGetValue(key, out var m) || m.LocalPort != relay.LocalPort)
-                {
-                    _mounts.Remove(key);
-                    stale.Add(relay);
-                }
-            }
-            foreach (var m in wanted.Values.Where(m => !_mounts.ContainsKey(m.Key)))
-            {
-                var key = m.Key;
-                var relay = new MountRelay(m.LocalPort, () => wanted.TryGetValue(key, out var cur) ? target(cur) : null, () => localBind(m), () => keyOf(m),
-                    () => wanted.TryGetValue(key, out var cur) ? cur.GatewayService : null);
-                _mounts[key] = relay;
-            }
-            foreach (var (k, relay) in _mounts) relay.Update(() => target(wanted[k]), () => localBind(wanted[k]), () => keyOf(wanted[k]), () => wanted[k].GatewayService);
-        }
-        foreach (var r in stale) await r.DisposeAsync().ConfigureAwait(false);
-    }
-
-    public MountStatus? MountStatusOf(string key)
-    {
-        lock (_lock) return _mounts.TryGetValue(key, out var r) ? r.Status() : null;
-    }
-
-    private sealed class MountRelay : IAsyncDisposable
-    {
-        private readonly TcpListenerSet _listener;
-        private Func<(string Host, int Port)?> _target;
-        private Func<IPAddress?> _bind;
-        private Func<string?> _key;
-        private Func<string?> _service;
-
-        public MountRelay(int localPort, Func<(string Host, int Port)?> target, Func<IPAddress?> bind, Func<string?> key, Func<string?> service)
-        {
-            LocalPort = localPort;
-            _target = target;
-            _bind = bind;
-            _key = key;
-            _service = service;
-            var proxy = new HttpProxy(() => _target(), null, () => _bind(), head =>
-            {
-                head.Remove(CatalogProtocol.KeyHeader);
-                if (_key() is { Length: > 0 } k) head.Set(CatalogProtocol.KeyHeader, k);
-            }, null, () => _service());
-            _listener = new TcpListenerSet(localPort, proxy.HandleAsync);
-            _listener.SetAddresses([IPAddress.Loopback]);
-        }
-
-        public int LocalPort { get; }
-
-        public void Update(Func<(string Host, int Port)?> target, Func<IPAddress?> bind, Func<string?> key, Func<string?> service)
-        {
-            _target = target;
-            _bind = bind;
-            _key = key;
-            _service = service;
-        }
-
-        public MountStatus Status() => new(_listener.Addresses.Count > 0, _listener.LastError, _listener.ConnectionCount);
-
-        public ValueTask DisposeAsync() => _listener.DisposeAsync();
-    }
-
     // ---------------- 目录 ----------------
 
-    private async Task HandleCatalogAsync(TcpClient client, IPEndPoint remote, CancellationToken ct)
+    private async Task HandleCatalogAsync(TcpClient client, CancellationToken ct)
     {
+        var remote = client.Client.RemoteEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.None, 0);
         var stream = client.GetStream();
         var reader = new HttpReader(stream);
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -352,16 +284,12 @@ public sealed class Gateway : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         List<Exposure> exposures;
-        List<MountRelay> mounts;
         lock (_lock)
         {
             exposures = [.. _exposures.Values];
-            mounts = [.. _mounts.Values];
             _exposures.Clear();
-            _mounts.Clear();
         }
-        if (_catalog is not null) await _catalog.DisposeAsync().ConfigureAwait(false);
+        await _catalog.DisposeAsync().ConfigureAwait(false);
         foreach (var e in exposures) await e.DisposeAsync().ConfigureAwait(false);
-        foreach (var m in mounts) await m.DisposeAsync().ConfigureAwait(false);
     }
 }

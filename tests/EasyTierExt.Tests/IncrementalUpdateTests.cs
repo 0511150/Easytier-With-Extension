@@ -243,7 +243,7 @@ public sealed class IncrementalUpdateTests : IDisposable
             { "缺少 core", Manifest(edit: p => p.Core = null), "2.0.1", ok },
             { "其他主机", Manifest(edit: p => p.App = Pkg("a.zip", null, url: "https://example.com/a.zip")), "2.0.1", ok },
             { "其他仓库", Manifest(edit: p => p.App = Pkg("a.zip", null, url: "https://github.com/evil/repo/releases/download/v2.0.1/a.zip")), "2.0.1", ok },
-            { "http", Manifest(edit: p => p.App = Pkg("a.zip", null, url: "http://github.com/0511150/Easytier_Extension_v2_Updates/releases/download/v2.0.1/a.zip")), "2.0.1", ok },
+            { "http", Manifest(edit: p => p.App = Pkg("a.zip", null, url: "http://github.com/0511150/Easytier-With-Extension-Updates/releases/download/v2.0.1/a.zip")), "2.0.1", ok },
             { "SHA256 格式", Manifest(edit: p => p.Runtime = Pkg("r.zip", Fp1, sha: "xyz")), "2.0.1", ok },
             { "大小无效", Manifest(edit: p => p.Core = Pkg("c.zip", Fp1, size: 0)), "2.0.1", ok },
             { "缺少指纹", Manifest(edit: p => p.Runtime = Pkg("r.zip", null)), "2.0.1", ok },
@@ -262,9 +262,9 @@ public sealed class IncrementalUpdateTests : IDisposable
     }
 
     [Theory]
-    [InlineData("https://github.com/0511150/Easytier_Extension_v2_Updates/releases/download/v2.0.1/app.zip", true)]
-    [InlineData("https://github.com/0511150/Easytier_Extension_v2/releases/download/v2.0.1/app.zip", true)]
-    [InlineData("https://github.com/0511150/Easytier_Extension_v2_Updates/releases/download/../../x/app.zip", false)]
+    [InlineData("https://github.com/0511150/Easytier-With-Extension-Updates/releases/download/v2.0.1/app.zip", true)]
+    [InlineData("https://github.com/0511150/Easytier-With-Extension/releases/download/v2.0.1/app.zip", true)]
+    [InlineData("https://github.com/0511150/Easytier-With-Extension-Updates/releases/download/../../x/app.zip", false)]
     [InlineData("https://github.com/0511150/Easytier_Extension_v2_Registry/releases/download/packages/a.zip", false)]
     [InlineData("https://10.126.126.1:65000/app.zip", false)]
     [InlineData("", false)]
@@ -498,7 +498,7 @@ public sealed class IncrementalUpdateTests : IDisposable
 
     private sealed record Scenario(FakeGitHub Http, string InstallDir, string NewPub, ClientUpdateCheckResult Check, UpdateManifest Manifest, string PartsDir, byte[] UpdateJson);
 
-    private const string FullUrl = "https://github.com/0511150/Easytier_Extension_v2/releases/download/v2.0.1/EasyTier-with-Extension-win-x64-v2.0.1.zip";
+    private const string FullUrl = "https://github.com/0511150/Easytier-With-Extension/releases/download/v2.0.1/EasyTier-with-Extension-win-x64-v2.0.1.zip";
 
     /// <summary>本机 v2.0.0；新版 v2.0.1 只改了界面。</summary>
     private Scenario Setup(bool writeInstallManifest = true, string newRuntime = "r1", string newCore = "c1")

@@ -35,7 +35,7 @@ public static class UpdatePackages
     public const int SchemaVersion = 1;
 
     /// <summary>增量更新包所在仓库（每个主程序版本一个同名标签的 Release）。</summary>
-    public const string UpdatesRepo = "0511150/Easytier_Extension_v2_Updates";
+    public const string UpdatesRepo = "0511150/Easytier-With-Extension-Updates";
 
     /// <summary>指纹在包名中使用的长度（十六进制字符）。</summary>
     public const int FingerprintNameLength = 12;

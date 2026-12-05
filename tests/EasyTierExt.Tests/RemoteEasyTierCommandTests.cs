@@ -272,7 +272,6 @@ public sealed class RemoteEasyTierCommandTests
         Assert.NotNull(new ServerProfile { Host = "h", Port = 70000, Password = SecretProtector.Protect("x") }.Validate());
         Assert.NotNull(new ServerProfile { Host = "h" }.Validate()); // 缺密码
         Assert.NotNull(new ServerProfile { Host = "h", Auth = ServerProfile.AuthKey }.Validate()); // 缺私钥
-        Assert.NotNull(new ServerProfile { Host = "h", Password = SecretProtector.Protect("x"), ConfigName = "../x" }.Validate());
         Assert.Equal("root@h:2222", new ServerProfile { Host = "h", Port = 2222 }.Address);
     }
 }

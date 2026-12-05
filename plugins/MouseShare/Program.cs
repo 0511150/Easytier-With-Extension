@@ -305,10 +305,10 @@ internal static partial class Program
         if (request.ReplacesExistingKey)
         {
             // 设备 ID 会在握手时发给任何连接者：冒用已配对设备的 ID 也能走到这里
-            return $"注意：{request.Name}（{request.RemoteIp}）自称是已配对的设备，要求更换配对密钥。" +
+            return $"注意：{request.Name} 自称是已配对的设备，要求更换配对密钥。" +
                    $"同意后原设备将无法再连接；如果不是对方刚刚重新配对，请拒绝 · {left} 秒后自动拒绝";
         }
-        return $"{request.Name}（{request.RemoteIp}）请求共享键盘和鼠标 · {left} 秒后自动拒绝";
+        return $"{request.Name} 请求共享键盘和鼠标 · {left} 秒后自动拒绝";
     }
 
     private static void OnPairedByRemote(string id, string name, byte[] key) =>
@@ -928,7 +928,6 @@ internal static partial class Program
             {
                 ["row_id"] = id,
                 ["name"] = peer is not null ? DeviceName(id) : sp?.Hostname ?? id,
-                ["ipv4"] = sp?.Ipv4 ?? "-",
                 ["network"] = sp?.NetworkName ?? "-",
                 ["state"] = state,
                 ["can_add"] = peer is null && !pairing && sp is not null && compatible,
@@ -1025,7 +1024,6 @@ internal static partial class Program
                         Columns =
                         [
                             new() { Key = "name", Label = "设备" },
-                            new() { Key = "ipv4", Label = "虚拟 IP" },
                             new() { Key = "network", Label = "所属网络" },
                             new() { Key = "state", Label = "状态" }
                         ],
