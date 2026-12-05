@@ -64,7 +64,6 @@ public sealed class DeclarativeRendererHeadlessTests
                 var buttonGroup = (FlowPanel)FindRow(root, "按钮组").Children[1];
                 var keyValue = Descendants<UniformWrapPanel>(root).Single(p => p.MinItemWidth == 200);
                 var (scroller, table) = FindTable(root);
-                const double minTableWidth = 5 * 96 + (2 * 64 + 6) + 20;
 
                 if (width == 420)
                 {
@@ -83,10 +82,9 @@ public sealed class DeclarativeRendererHeadlessTests
                     Assert.True(buttonGroup.LineCount > 1);
                     Assert.Equal(1, keyValue.Columns);
 
-                    // 表格总宽度不够：内容保持最小列宽，横向滚动
-                    Assert.Equal(minTableWidth, table.Width);
-                    Assert.True(scroller.Bounds.Width < minTableWidth);
-                    Assert.True(scroller.Extent.Width > scroller.Viewport.Width);
+                    // 宽度不够也不左右滚动：表格就是可见宽度，数据列压缩（省略号）
+                    Assert.InRange(table.Width, scroller.Bounds.Width - 0.5, scroller.Bounds.Width + 0.5);
+                    Assert.Equal(Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled, scroller.HorizontalScrollBarVisibility);
                 }
                 else if (width == 760)
                 {
@@ -107,7 +105,6 @@ public sealed class DeclarativeRendererHeadlessTests
 
                     // 宽度足够：表格铺满可见宽度
                     Assert.InRange(table.Width, scroller.Bounds.Width - 0.5, scroller.Bounds.Width + 0.5);
-                    Assert.True(table.Width >= minTableWidth);
                 }
 
                 // 表头与各行列宽一致，操作列固定宽度
@@ -799,7 +796,7 @@ public sealed class DeclarativeRendererHeadlessTests
 
     private static (ScrollViewer Scroller, StackPanel Table) FindTable(Visual root)
     {
-        // 表格的横向滚动区：内容是设置了固定宽度的 StackPanel
+        // 表格：ScrollViewer（不左右滚动）里是设置了固定宽度的 StackPanel
         var scroller = Descendants<ScrollViewer>(root).Single(s => s.Content is StackPanel { Width: var w } && !double.IsNaN(w));
         return (scroller, (StackPanel)scroller.Content!);
     }

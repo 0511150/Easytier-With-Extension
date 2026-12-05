@@ -4,20 +4,32 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
+using EasyTierExt.HostCore.Gateway;
 
 namespace EasyTierExt.HostCore.Discovery;
 
+/// <summary>
+/// 节点之间交换“本机有哪些插件服务”的发现广播。3.0.0 起经统一端口网关（UDP 65000 的 <c>host.discovery</c> 频道）收发；
+/// 过渡期（<see cref="PortGatewayProtocol.LegacyPortsEnabled"/>）同时监听旧端口 UDP 39527，对还没确认支持网关的对端仍发往 39527。
+/// </summary>
 public sealed class DiscoveryService : IAsyncDisposable
 {
+    /// <summary>旧的发现端口（过渡期保留）。</summary>
     public const int DefaultDiscoveryPort = 39527;
+
+    /// <summary>超过这段时间没有收到对端的广播，就不再认为它支持网关。</summary>
+    private static readonly TimeSpan GatewayPeerTtl = TimeSpan.FromSeconds(15);
 
     private readonly Func<List<HostNetworkStatus>> _networksProvider;
     private readonly Func<string?, List<HostPeerInfo>> _peersProvider;
     private readonly int _listenPort;
+    private readonly PortGateway? _gateway;
     private readonly ConcurrentDictionary<string, RegisteredPluginService> _localServices = new();
     private readonly ConcurrentDictionary<string, NetworkUdpListener> _listeners = new();
     private readonly ConcurrentDictionary<string, RemotePluginEntry> _remoteEntries = new();
+    private readonly ConcurrentDictionary<string, GatewayPeer> _gatewayPeers = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _cts = new();
     private readonly int? _targetPortOverride;
     private Task? _loopTask;
@@ -28,13 +40,23 @@ public sealed class DiscoveryService : IAsyncDisposable
         Func<List<HostNetworkStatus>> networksProvider,
         Func<string?, List<HostPeerInfo>> peersProvider,
         int listenPort = DefaultDiscoveryPort,
-        int? targetPortOverride = null)
+        int? targetPortOverride = null,
+        PortGateway? gateway = null)
     {
         _networksProvider = networksProvider;
         _peersProvider = peersProvider;
         _listenPort = listenPort;
         _targetPortOverride = targetPortOverride;
+        _gateway = gateway;
+        if (_gateway is not null)
+        {
+            _gateway.RegisterHostChannel(PortGatewayProtocol.DiscoveryChannel, OnGatewayPacket);
+            _gateway.Changed += () => _ = BroadcastOnceAsync();
+        }
     }
+
+    /// <summary>是否还监听旧端口 39527（过渡期，或没有网关时）。</summary>
+    private bool UseLegacyPort => _gateway is null || PortGatewayProtocol.LegacyPortsEnabled;
 
     public void Start()
     {
@@ -103,7 +125,8 @@ public sealed class DiscoveryService : IAsyncDisposable
                 LatencyMs = livePeer?.LatencyMs ?? "-",
                 Port = entry.Port,
                 Proto = entry.Proto,
-                Meta = entry.Meta.Clone()
+                Meta = entry.Meta.Clone(),
+                GatewayPort = entry.GatewayPort
             });
         }
         return result;
@@ -117,11 +140,13 @@ public sealed class DiscoveryService : IAsyncDisposable
         var networks = _networksProvider();
         foreach (var net in networks)
         {
-            if (!net.Running || string.IsNullOrWhiteSpace(net.Ipv4))
+            if (!net.Running || !IPAddress.TryParse(net.Ipv4, out var localIp))
             {
                 continue;
             }
-            if (!_listeners.TryGetValue(net.NetworkId, out var listener))
+            _listeners.TryGetValue(net.NetworkId, out var listener);
+            bool gatewayUp = _gateway is not null && _gateway.IsListening(localIp);
+            if (listener is null && !gatewayUp)
             {
                 continue;
             }
@@ -142,7 +167,16 @@ public sealed class DiscoveryService : IAsyncDisposable
                 }
                 try
                 {
-                    await listener.Client.SendAsync(packet, packet.Length, new IPEndPoint(peerIp, targetPort));
+                    // 已确认支持网关的对端（或旧端口已经移除时）走 65000，其余仍发往旧端口
+                    int gwPort = KnownGatewayPort(peer.Ipv4);
+                    if (gatewayUp && (gwPort > 0 || listener is null))
+                    {
+                        _gateway!.SendUdp(localIp, new IPEndPoint(peerIp, gwPort > 0 ? gwPort : _gateway.Port), PortGatewayProtocol.DiscoveryChannel, packet);
+                    }
+                    else if (listener is not null)
+                    {
+                        await listener.Client.SendAsync(packet, packet.Length, new IPEndPoint(peerIp, targetPort));
+                    }
                 }
                 catch
                 {
@@ -150,6 +184,9 @@ public sealed class DiscoveryService : IAsyncDisposable
             }
         }
     }
+
+    private int KnownGatewayPort(string ipv4) =>
+        _gatewayPeers.TryGetValue(ipv4, out var gp) && DateTime.UtcNow - gp.LastSeenUtc < GatewayPeerTtl ? gp.Port : 0;
 
     private async Task ProbeAndPruneLoopAsync()
     {
@@ -178,7 +215,10 @@ public sealed class DiscoveryService : IAsyncDisposable
     private void SyncListeners()
     {
         var active = new Dictionary<string, HostNetworkStatus>(StringComparer.Ordinal);
-        foreach (var n in _networksProvider().Where(n => n.Running && IPAddress.TryParse(n.Ipv4, out _))) active.TryAdd(n.NetworkId, n);
+        if (UseLegacyPort)
+        {
+            foreach (var n in _networksProvider().Where(n => n.Running && IPAddress.TryParse(n.Ipv4, out _))) active.TryAdd(n.NetworkId, n);
+        }
 
         foreach (var key in _listeners.Keys.ToList())
         {
@@ -258,48 +298,11 @@ public sealed class DiscoveryService : IAsyncDisposable
 
             try
             {
-                var json = Encoding.UTF8.GetString(result.Buffer);
-                var packet = JsonSerializer.Deserialize<DiscoveryPacket>(json);
-                if (packet is null || packet.Magic != "ETEXT1")
+                var net = _networksProvider().FirstOrDefault(n => n.NetworkId == listener.NetworkId);
+                var ack = HandlePacket(result.Buffer, result.RemoteEndPoint, net);
+                if (ack is not null)
                 {
-                    continue;
-                }
-
-                var senderIp = result.RemoteEndPoint.Address.ToString();
-                var affectedPlugins = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var svc in packet.Services)
-                {
-                    // 按收到报文的本机网络记录：各设备的网络 ID 是本地随机生成的，对方报文里的 network_id 与本机不同，
-                    // 用它去查本机的节点表会查不到（链路显示成 relay、延迟为空、所属网络显示成对方的 ID）
-                    var key = $"{listener.NetworkId}|{senderIp}|{svc.PluginId}";
-                    _remoteEntries[key] = new RemotePluginEntry(
-                        listener.NetworkId,
-                        senderIp,
-                        packet.Hostname,
-                        svc.PluginId,
-                        svc.Port,
-                        svc.Proto,
-                        svc.Meta.Clone(),
-                        DateTime.UtcNow);
-                    affectedPlugins.Add(svc.PluginId);
-                }
-
-                foreach (var pluginId in affectedPlugins)
-                {
-                    DiscoveryUpdated?.Invoke(pluginId, GetServicePeers(pluginId));
-                }
-
-                if (packet.Type == "announce")
-                {
-                    var net = _networksProvider().FirstOrDefault(n => n.NetworkId == listener.NetworkId);
-                    if (net is not null)
-                    {
-                        var ack = BuildPacket("ack", net);
-                        if (ack is not null)
-                        {
-                            await listener.Client.SendAsync(ack, ack.Length, result.RemoteEndPoint);
-                        }
-                    }
+                    await listener.Client.SendAsync(ack, ack.Length, result.RemoteEndPoint);
                 }
             }
             catch (OperationCanceledException)
@@ -313,6 +316,67 @@ public sealed class DiscoveryService : IAsyncDisposable
         }
     }
 
+    /// <summary>网关 <c>host.discovery</c> 频道收到的广播（在网关收包线程上调用）。</summary>
+    private void OnGatewayPacket(ReadOnlyMemory<byte> payload, IPEndPoint remote, IPAddress local)
+    {
+        try
+        {
+            var localText = local.ToString();
+            var net = _networksProvider().FirstOrDefault(n => n.Running && n.Ipv4?.Split('/')[0].Trim() == localText);
+            var ack = HandlePacket(payload.Span, remote, net);
+            if (ack is not null)
+            {
+                _gateway!.SendUdp(local, remote, PortGatewayProtocol.DiscoveryChannel, ack);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    /// <summary>处理一个发现包，返回要回给对方的 ack（不需要回复时为 null）。</summary>
+    private byte[]? HandlePacket(ReadOnlySpan<byte> data, IPEndPoint remote, HostNetworkStatus? receivingNet)
+    {
+        var packet = JsonSerializer.Deserialize<DiscoveryPacket>(Encoding.UTF8.GetString(data));
+        if (packet is null || packet.Magic != "ETEXT1")
+        {
+            return null;
+        }
+
+        var senderIp = PortGatewayProtocol.Normalize(remote.Address).ToString();
+        if (packet.Gateway is > 0 and <= 65535)
+        {
+            _gatewayPeers[senderIp] = new GatewayPeer(packet.Gateway, DateTime.UtcNow);
+        }
+
+        // 按收到报文的本机网络记录：各设备的网络 ID 是本地随机生成的，对方报文里的 network_id 与本机不同，
+        // 用它去查本机的节点表会查不到（链路显示成 relay、延迟为空、所属网络显示成对方的 ID）
+        var networkId = receivingNet?.NetworkId ?? packet.NetworkId;
+        var affectedPlugins = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var svc in packet.Services)
+        {
+            var key = $"{networkId}|{senderIp}|{svc.PluginId}";
+            _remoteEntries[key] = new RemotePluginEntry(
+                networkId,
+                senderIp,
+                packet.Hostname,
+                svc.PluginId,
+                svc.Port,
+                svc.Proto,
+                svc.Meta.Clone(),
+                DateTime.UtcNow,
+                svc.Gateway is > 0 and <= 65535 ? svc.Gateway : 0);
+            affectedPlugins.Add(svc.PluginId);
+        }
+
+        foreach (var pluginId in affectedPlugins)
+        {
+            DiscoveryUpdated?.Invoke(pluginId, GetServicePeers(pluginId));
+        }
+
+        return packet.Type == "announce" && receivingNet is not null ? BuildPacket("ack", receivingNet) : null;
+    }
+
     private void PruneExpired()
     {
         var cutoff = DateTime.UtcNow.AddSeconds(-12);
@@ -324,6 +388,10 @@ public sealed class DiscoveryService : IAsyncDisposable
                 affected.Add(entry.PluginId);
             }
         }
+        foreach (var (ip, gp) in _gatewayPeers)
+        {
+            if (DateTime.UtcNow - gp.LastSeenUtc > GatewayPeerTtl) _gatewayPeers.TryRemove(new KeyValuePair<string, GatewayPeer>(ip, gp));
+        }
 
         foreach (var pluginId in affected)
         {
@@ -333,6 +401,10 @@ public sealed class DiscoveryService : IAsyncDisposable
 
     private byte[]? BuildPacket(string type, HostNetworkStatus net)
     {
+        int gw = _gateway is not null && IPAddress.TryParse(net.Ipv4?.Split('/')[0].Trim(), out var ip) && _gateway.IsListening(ip)
+            ? _gateway.Port
+            : 0;
+
         var services = new List<DiscoveryServiceItem>();
         foreach (var svc in _localServices.Values)
         {
@@ -345,7 +417,8 @@ public sealed class DiscoveryService : IAsyncDisposable
                 PluginId = svc.PluginId,
                 Port = svc.Port,
                 Proto = svc.Proto,
-                Meta = svc.Meta
+                Meta = svc.Meta,
+                Gateway = gw > 0 && _gateway!.HasService(svc.PluginId) ? gw : 0
             });
         }
 
@@ -361,6 +434,7 @@ public sealed class DiscoveryService : IAsyncDisposable
             NetworkId = net.NetworkId,
             Hostname = net.Hostname,
             Ipv4 = net.Ipv4,
+            Gateway = gw,
             Services = services
         };
         return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(packet));
@@ -382,7 +456,8 @@ public sealed class DiscoveryService : IAsyncDisposable
     }
 
     private sealed record RegisteredPluginService(string PluginId, int Port, string Proto, JsonElement Meta, List<string>? NetworkIds);
-    private sealed record RemotePluginEntry(string NetworkId, string Ipv4, string Hostname, string PluginId, int Port, string Proto, JsonElement Meta, DateTime LastSeenUtc);
+    private sealed record RemotePluginEntry(string NetworkId, string Ipv4, string Hostname, string PluginId, int Port, string Proto, JsonElement Meta, DateTime LastSeenUtc, int GatewayPort);
+    private sealed record GatewayPeer(int Port, DateTime LastSeenUtc);
 
     private sealed class NetworkUdpListener(string networkId, string boundIp, UdpClient client) : IDisposable
     {
@@ -404,6 +479,8 @@ public sealed class DiscoveryService : IAsyncDisposable
         [JsonPropertyName("network_id")] public string NetworkId { get; set; } = string.Empty;
         [JsonPropertyName("hostname")] public string Hostname { get; set; } = string.Empty;
         [JsonPropertyName("ipv4")] public string Ipv4 { get; set; } = string.Empty;
+        /// <summary>发送方主程序的网关端口（3.0.0 起；旧版本没有此字段）。</summary>
+        [JsonPropertyName("gw")] public int Gateway { get; set; }
         [JsonPropertyName("services")] public List<DiscoveryServiceItem> Services { get; set; } = [];
     }
 
@@ -413,5 +490,7 @@ public sealed class DiscoveryService : IAsyncDisposable
         [JsonPropertyName("port")] public int Port { get; set; }
         [JsonPropertyName("proto")] public string Proto { get; set; } = "tcp";
         [JsonPropertyName("meta")] public JsonElement Meta { get; set; }
+        /// <summary>该插件已在网关登记同名服务时为网关端口，否则 0（3.0.0 起）。</summary>
+        [JsonPropertyName("gw")] public int Gateway { get; set; }
     }
 }

@@ -115,6 +115,18 @@ internal static partial class Program
         _hub.SessionOpened += OnSessionOpened;
         _hub.SessionClosed += OnSessionClosed;
         _hub.MessageReceived += OnPeerMessage;
+        // 统一端口网关（先登记网关，再登记发现）；过渡期或宿主不支持网关时仍在虚拟 IP 上监听旧端口
+        if (_host.SupportsGateway)
+        {
+            try
+            {
+                _hub.AttachGateway(await GatewayTcpListener.StartAsync(_host, Protocol.ServiceName));
+                _hub.LegacyListening = PortGatewayProtocol.LegacyPortsEnabled;
+            }
+            catch
+            {
+            }
+        }
         ApplyBindings();
 
         _engine = new InputEngine(_platform.Capture, _platform.Injector, OperatingSystem.IsMacOS() ? _platform.Overlay : new HostIdentifyOverlay(() => _host, _platform.Overlay), (id, frame) => _hub.Send(id, frame));
@@ -261,17 +273,18 @@ internal static partial class Program
         MarkDirty(DirtyDevices | DirtyStatus);
 
         var key = RandomNumberGenerator.GetBytes(Protocol.KeyBytes);
-        var endpoint = new IPEndPoint(ip, target.Port > 0 ? target.Port : Protocol.DefaultPort);
+        var endpoint = new IPEndPoint(ip, PortGatewayClient.ResolvePort(target, Protocol.DefaultPort));
+        string? service = PortGatewayClient.ResolveService(target, Protocol.ServiceName);
         _ = Task.Run(async () =>
         {
-            var (outcome, name) = await _hub!.RequestPairAsync(deviceId, endpoint, key, CancellationToken.None, auto);
+            var (outcome, name) = await _hub!.RequestPairAsync(deviceId, endpoint, key, CancellationToken.None, auto, service);
             string displayName = string.IsNullOrWhiteSpace(name) ? target.Hostname : name;
             lock (StateLock) Pairing.Remove(deviceId);
             switch (outcome)
             {
                 case PairOutcome.Accepted:
                     AddPeer(deviceId, displayName, key, needsPlacement: true);
-                    _hub.Connect(deviceId, endpoint);
+                    _hub.Connect(deviceId, endpoint, service);
                     break;
                 case PairOutcome.Rejected when auto:
                 case PairOutcome.Failed when auto:
@@ -292,10 +305,10 @@ internal static partial class Program
         if (request.ReplacesExistingKey)
         {
             // 设备 ID 会在握手时发给任何连接者：冒用已配对设备的 ID 也能走到这里
-            return $"注意：{request.Name}（{request.RemoteIp}）自称是已配对的设备，要求更换配对密钥。" +
+            return $"注意：{request.Name} 自称是已配对的设备，要求更换配对密钥。" +
                    $"同意后原设备将无法再连接；如果不是对方刚刚重新配对，请拒绝 · {left} 秒后自动拒绝";
         }
-        return $"{request.Name}（{request.RemoteIp}）请求共享键盘和鼠标 · {left} 秒后自动拒绝";
+        return $"{request.Name} 请求共享键盘和鼠标 · {left} 秒后自动拒绝";
     }
 
     private static void OnPairedByRemote(string id, string name, byte[] key) =>
@@ -521,7 +534,7 @@ internal static partial class Program
             var sp = candidates[attempt % candidates.Count];
             if (IPAddress.TryParse(sp.Ipv4, out var ip))
             {
-                hub.Connect(peer.Id, new IPEndPoint(ip, sp.Port > 0 ? sp.Port : Protocol.DefaultPort));
+                hub.Connect(peer.Id, new IPEndPoint(ip, PortGatewayClient.ResolvePort(sp, Protocol.DefaultPort)), PortGatewayClient.ResolveService(sp, Protocol.ServiceName));
             }
         }
     }
@@ -915,7 +928,6 @@ internal static partial class Program
             {
                 ["row_id"] = id,
                 ["name"] = peer is not null ? DeviceName(id) : sp?.Hostname ?? id,
-                ["ipv4"] = sp?.Ipv4 ?? "-",
                 ["network"] = sp?.NetworkName ?? "-",
                 ["state"] = state,
                 ["can_add"] = peer is null && !pairing && sp is not null && compatible,
@@ -1012,7 +1024,6 @@ internal static partial class Program
                         Columns =
                         [
                             new() { Key = "name", Label = "设备" },
-                            new() { Key = "ipv4", Label = "虚拟 IP" },
                             new() { Key = "network", Label = "所属网络" },
                             new() { Key = "state", Label = "状态" }
                         ],

@@ -71,7 +71,7 @@ public sealed record UpdateCopyPlan(
 
 public sealed partial class ClientUpdateService
 {
-    public const string DefaultRepo = "0511150/Easytier_Extension_v2";
+    public const string DefaultRepo = "0511150/Easytier-With-Extension";
     public const string LatestReleaseApiUrl = $"https://api.github.com/repos/{DefaultRepo}/releases/latest";
     public const string ReleasesPageUrl = $"https://github.com/{DefaultRepo}/releases";
 

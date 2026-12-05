@@ -15,6 +15,9 @@ namespace ClipboardShare;
 internal static partial class Program
 {
     private const string MenuId = "main";
+
+    /// <summary>统一端口网关（TCP 65000）上登记的服务名。</summary>
+    private const string GatewayService = "clipboard-share";
     private const int PreviewChars = 300;
 
     /// <summary>历史卡片左侧色条：按复制后经过的时间分段着色。</summary>
@@ -69,7 +72,7 @@ internal static partial class Program
         // 主程序支持全局浮层时请求直接弹在当前页面上，不跳转
         () => _host!.HasUiFeature(UiFeatures.GlobalOverlay) ? Task.CompletedTask : _host.NavigateToAsync(MenuId),
         text => UpdateValuesAsync(new() { [ConsentPrompt<PairRequestInfo>.StatusKey] = text }),
-        (r, left) => $"{r.Name}（{r.RemoteIp}）请求与你共享剪贴板：同意后双方复制的文字和图片会互相同步 · {left} 秒后自动拒绝",
+        (r, left) => $"{r.Name} 请求与你共享剪贴板：同意后双方复制的文字和图片会互相同步 · {left} 秒后自动拒绝",
         StateLock);
     private static string _lastHistoryJson = string.Empty;
     private static string _lastDevicesJson = string.Empty;
@@ -123,6 +126,21 @@ internal static partial class Program
         DevicesPanel.SetExpanded(false); // 没有共享设备时设备表照常显示在页面中，“管理设备”只用于打开浮层
         _node.ClipsReceived += e => _ = Quietly.RunAsync(() => OnClipsReceivedAsync(e));
         _node.SetSyncEnabled(_settings.SyncEnabled);
+        // 统一端口网关（TCP 65000）：先登记再注册发现；过渡期仍同时监听旧端口，宿主不支持网关或登记失败时只用旧端口
+        bool gatewayReady = false;
+        if (_host.SupportsGateway)
+        {
+            try
+            {
+                await _node.StartGatewayAsync(_host, GatewayService);
+                gatewayReady = true;
+            }
+            catch (Exception)
+            {
+                // 登记失败：退回旧端口
+            }
+        }
+        _node.LegacyListen = !gatewayReady || PortGatewayProtocol.LegacyPortsEnabled;
         ApplyBindings();
 
         await _host.SetSchemaAsync(MenuId, BuildSchema());
@@ -525,7 +543,8 @@ internal static partial class Program
                 var net = networks.FirstOrDefault(n => n.NetworkId == x.Peer.NetworkId);
                 IPAddress? local = HostNetworks.ParseAddress(net?.Ipv4);
                 string name = string.IsNullOrWhiteSpace(x.Peer.Hostname) ? x.Peer.Ipv4 : x.Peer.Hostname;
-                return new PeerEndpoint(x.Id!, name, IPAddress.Parse(x.Peer.Ipv4), x.Peer.Port > 0 ? x.Peer.Port : ClipProtocol.DefaultPort, local, x.Peer.NetworkName);
+                return new PeerEndpoint(x.Id!, name, IPAddress.Parse(x.Peer.Ipv4), PortGatewayClient.ResolvePort(x.Peer, ClipProtocol.DefaultPort), local, x.Peer.NetworkName,
+                    PortGatewayClient.ResolveService(x.Peer, GatewayService));
             })
             .ToList();
     }
@@ -691,7 +710,6 @@ internal static partial class Program
                 {
                     ["row_id"] = p.DeviceId,
                     ["name"] = p.Name,
-                    ["ipv4"] = p.Endpoints.FirstOrDefault()?.Address.ToString() ?? "-",
                     ["network"] = p.Endpoints.Count == 0 ? "-" : string.Join(" / ", p.Endpoints.Select(e => e.NetworkName).Distinct()),
                     ["state"] = StateText(p, syncEnabled),
                     ["can_share"] = canShare,
@@ -708,7 +726,6 @@ internal static partial class Program
             {
                 ["row_id"] = $"x|{p.NetworkId}|{p.Ipv4}",
                 ["name"] = string.IsNullOrWhiteSpace(p.Hostname) ? p.Ipv4 : p.Hostname,
-                ["ipv4"] = p.Ipv4,
                 ["network"] = p.NetworkName,
                 ["state"] = "插件版本不兼容"
             });
@@ -894,7 +911,6 @@ internal static partial class Program
                         Columns =
                         [
                             new() { Key = "name", Label = "设备" },
-                            new() { Key = "ipv4", Label = "虚拟 IP" },
                             new() { Key = "network", Label = "所属网络" },
                             new() { Key = "state", Label = "状态" }
                         ],

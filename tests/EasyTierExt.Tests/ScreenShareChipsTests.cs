@@ -119,13 +119,13 @@ public class ScreenShareChipsTests
     public void PeerTile_ShortChipsAndActions()
     {
         var tile = JsonSerializer.SerializeToElement(ScreenShareUi.PeerTile("n|10.10.10.10", "Hahacool", "10.10.10.10", "Minecraft", "程序@30", true, true, null));
-        Assert.Equal(["Hahacool", "10.10.10.10", "Minecraft"], tile.GetProperty("chips").EnumerateArray().Select(c => c.GetProperty("text").GetString()));
-        Assert.Equal("正在共享：Minecraft · 程序@30", tile.GetProperty("chips")[2].GetProperty("tip").GetString());
+        Assert.Equal(["Hahacool", "Minecraft"], tile.GetProperty("chips").EnumerateArray().Select(c => c.GetProperty("text").GetString()));
+        Assert.Equal("正在共享：Minecraft · 程序@30", tile.GetProperty("chips")[1].GetProperty("tip").GetString());
         Assert.Equal(["watch", "control_watch"], tile.GetProperty("actions").EnumerateArray().Select(a => a.GetProperty("id").GetString()));
         Assert.Equal("正在获取画面", tile.GetProperty("placeholder").GetString());
 
         var noControl = JsonSerializer.SerializeToElement(ScreenShareUi.PeerTile("x", "", "10.0.0.2", null, null, false, true, null, fetched: true));
-        Assert.Equal(["10.0.0.2", "10.0.0.2"], noControl.GetProperty("chips").EnumerateArray().Select(c => c.GetProperty("text").GetString()));
+        Assert.Equal(["10.0.0.2"], noControl.GetProperty("chips").EnumerateArray().Select(c => c.GetProperty("text").GetString()));
         Assert.Equal(["watch"], noControl.GetProperty("actions").EnumerateArray().Select(a => a.GetProperty("id").GetString()));
         Assert.Equal("暂无预览", noControl.GetProperty("placeholder").GetString());
 

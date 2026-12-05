@@ -41,7 +41,7 @@ public static class UpdateSplitter
             // 包内 install-manifest.json 的指纹必须与拆出来的一致，否则客户端的本机指纹对不上
             string baseDir = baseSubdir.Length == 0 ? input : Path.Combine(input, baseSubdir);
             var install = InstallManifest.TryRead(baseDir)
-                ?? throw new InvalidDataException($"{Path.GetFileName(packagePath)} 中没有 install-manifest.json（2.2.16 之前的包不支持增量更新）。");
+                ?? throw new InvalidDataException($"{Path.GetFileName(packagePath)} 中没有 install-manifest.json（3.0.0 之前的包不支持增量更新）。");
             if (!string.Equals(install.Rid, rid, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidDataException($"install-manifest.json 的平台 {install.Rid} 与 {rid} 不符。");

@@ -37,18 +37,14 @@ public interface IGatewayHost
 /// <summary>发布状态。</summary>
 public sealed record ExposureStatus(bool Running, bool Direct, string? Error, int Sessions, IReadOnlyList<McpCaller> Callers);
 
-/// <summary>挂载状态。</summary>
-public sealed record MountStatus(bool Listening, string? Error, int Connections);
-
 /// <summary>
-/// 网关：目录端口、各发布服务的监听（虚拟 IP 上），以及挂载（127.0.0.1 上）。只负责监听与转发，访问判断交给 <see cref="IGatewayHost"/>。
+/// 网关：目录端口与各发布服务的监听（虚拟 IP 上）。其他设备直接访问 <c>虚拟 IP:端口</c>（带配对密钥）。只负责监听与转发，访问判断交给 <see cref="IGatewayHost"/>。
 /// </summary>
 public sealed class Gateway : IAsyncDisposable
 {
     private readonly IGatewayHost _host;
     private readonly object _lock = new();
     private readonly Dictionary<string, Exposure> _exposures = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, MountRelay> _mounts = new(StringComparer.Ordinal);
     private readonly TcpListenerSet _catalog;
     private IReadOnlyList<IPAddress> _addresses = [];
 
@@ -233,76 +229,6 @@ public sealed class Gateway : IAsyncDisposable
         }
     }
 
-    // ---------------- 挂载 ----------------
-
-    /// <summary>同步挂载：每个挂载在 127.0.0.1:本机端口 上监听，转发到对方设备的服务。</summary>
-    /// <param name="keyOf">访问对方时附带的配对密钥（对方完全信任本网络时可以没有）。</param>
-    public async Task SyncMountsAsync(IEnumerable<Mount> mounts, Func<Mount, (string Host, int Port)?> target, Func<Mount, IPAddress?> localBind, Func<Mount, string?> keyOf)
-    {
-        var stale = new List<MountRelay>();
-        lock (_lock)
-        {
-            var wanted = mounts.ToDictionary(m => m.Key, StringComparer.Ordinal);
-            foreach (var (key, relay) in _mounts.ToList())
-            {
-                if (!wanted.TryGetValue(key, out var m) || m.LocalPort != relay.LocalPort)
-                {
-                    _mounts.Remove(key);
-                    stale.Add(relay);
-                }
-            }
-            foreach (var m in wanted.Values.Where(m => !_mounts.ContainsKey(m.Key)))
-            {
-                var key = m.Key;
-                var relay = new MountRelay(m.LocalPort, () => wanted.TryGetValue(key, out var cur) ? target(cur) : null, () => localBind(m), () => keyOf(m));
-                _mounts[key] = relay;
-            }
-            foreach (var (k, relay) in _mounts) relay.Update(() => target(wanted[k]), () => localBind(wanted[k]), () => keyOf(wanted[k]));
-        }
-        foreach (var r in stale) await r.DisposeAsync().ConfigureAwait(false);
-    }
-
-    public MountStatus? MountStatusOf(string key)
-    {
-        lock (_lock) return _mounts.TryGetValue(key, out var r) ? r.Status() : null;
-    }
-
-    private sealed class MountRelay : IAsyncDisposable
-    {
-        private readonly TcpListenerSet _listener;
-        private Func<(string Host, int Port)?> _target;
-        private Func<IPAddress?> _bind;
-        private Func<string?> _key;
-
-        public MountRelay(int localPort, Func<(string Host, int Port)?> target, Func<IPAddress?> bind, Func<string?> key)
-        {
-            LocalPort = localPort;
-            _target = target;
-            _bind = bind;
-            _key = key;
-            var proxy = new HttpProxy(() => _target(), null, () => _bind(), head =>
-            {
-                head.Remove(CatalogProtocol.KeyHeader);
-                if (_key() is { Length: > 0 } k) head.Set(CatalogProtocol.KeyHeader, k);
-            });
-            _listener = new TcpListenerSet(localPort, proxy.HandleAsync);
-            _listener.SetAddresses([IPAddress.Loopback]);
-        }
-
-        public int LocalPort { get; }
-
-        public void Update(Func<(string Host, int Port)?> target, Func<IPAddress?> bind, Func<string?> key)
-        {
-            _target = target;
-            _bind = bind;
-            _key = key;
-        }
-
-        public MountStatus Status() => new(_listener.Addresses.Count > 0, _listener.LastError, _listener.ConnectionCount);
-
-        public ValueTask DisposeAsync() => _listener.DisposeAsync();
-    }
-
     // ---------------- 目录 ----------------
 
     private async Task HandleCatalogAsync(TcpClient client, CancellationToken ct)
@@ -358,16 +284,12 @@ public sealed class Gateway : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         List<Exposure> exposures;
-        List<MountRelay> mounts;
         lock (_lock)
         {
             exposures = [.. _exposures.Values];
-            mounts = [.. _mounts.Values];
             _exposures.Clear();
-            _mounts.Clear();
         }
         await _catalog.DisposeAsync().ConfigureAwait(false);
         foreach (var e in exposures) await e.DisposeAsync().ConfigureAwait(false);
-        foreach (var m in mounts) await m.DisposeAsync().ConfigureAwait(false);
     }
 }

@@ -108,6 +108,9 @@ public static class HostFeatures
     /// 插件不必为每个平台各写一份置顶窗口。
     /// </summary>
     public const string ScreenLabels = "screen_labels";
+
+    /// <summary>支持 <c>gateway.register</c>：统一端口 65000 网关（见 <see cref="PortGatewayProtocol"/>，主程序 3.0.0 起）。</summary>
+    public const string PortGateway = "port_gateway";
 }
 
 /// <summary>插件 → 宿主请求 <c>ui.putAssets</c>：上传（或替换）图片资源。返回 <c>{ ok: true }</c>。</summary>

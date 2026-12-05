@@ -1449,7 +1449,7 @@ public sealed class McpShareGatewayTests
     [Fact]
     public async Task Gateway_CatalogClient_RoundTrip_ViaCatalogPortOverride()
     {
-        // CatalogClient 固定使用目录端口 65000，这里只验证序列化协议：用 HttpClient 以 CatalogClient 同样的 JSON 选项访问
+        // CatalogClient 固定使用目录端口 64999，这里只验证序列化协议：用 HttpClient 以 CatalogClient 同样的 JSON 选项访问
         using var cts = Timeout();
         await using var gw = new Gateway(new FakeHost(), 0);
         gw.SetAddresses([IPAddress.Loopback]);
@@ -1527,44 +1527,6 @@ public sealed class McpShareGatewayTests
         gw.SetAddresses([IPAddress.Loopback]);
         Assert.True(gw.StatusOf("late")!.Running);
         Assert.True((await McpClient.ProbeHttpAsync($"http://127.0.0.1:{port}/mcp", null, McpTransport.Http, TimeSpan.FromSeconds(10), cts.Token)).Ok);
-    }
-
-    [Fact]
-    public async Task Gateway_Mount_ForwardsToUpstream_AndRemovalStopsListening()
-    {
-        using var cts = Timeout();
-        await using var up = new FakeUpstream();
-        await using var gw = new Gateway(new FakeHost(), 0);
-        gw.SetAddresses([IPAddress.Loopback]);
-        int local = FreePort();
-        var mount = new Mount { DeviceId = "dev1", ServiceId = "svc", RemotePort = up.Port, RemotePath = "/x", LocalPort = local };
-        await gw.SyncMountsAsync([mount], _ => ("127.0.0.1", up.Port), _ => null, _ => "mount-key");
-
-        var status = gw.MountStatusOf(mount.Key)!;
-        Assert.True(status.Listening, status.Error);
-
-        using (var resp = await McpClient.Http.GetAsync(mount.LocalUrl, cts.Token))
-        {
-            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
-            var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(cts.Token)).RootElement;
-            Assert.Equal("/x", json.GetProperty("path").GetString());
-            Assert.Equal("127.0.0.1:" + up.Port, json.GetProperty("host").GetString()); // Host 已改写为上游地址
-        }
-        var seen = Assert.Single(up.Requests);
-        Assert.Equal("127.0.0.1:" + up.Port, seen.Get("Host"));
-        Assert.Equal("mount-key", seen.Get(CatalogProtocol.KeyHeader)); // 挂载附上配对密钥
-
-        // 对方不在线 → 503
-        await gw.SyncMountsAsync([mount], _ => null, _ => null, _ => null);
-        using (var resp = await McpClient.Http.GetAsync(mount.LocalUrl, cts.Token))
-        {
-            Assert.Equal(HttpStatusCode.ServiceUnavailable, resp.StatusCode);
-        }
-
-        await gw.SyncMountsAsync([], _ => null, _ => null, _ => null);
-        Assert.Null(gw.MountStatusOf(mount.Key));
-        using var c = new TcpClient();
-        await Assert.ThrowsAnyAsync<SocketException>(async () => await c.ConnectAsync(IPAddress.Loopback, local, cts.Token));
     }
 
     // ------------------------------------------------------------------ 7. SplitArgs / ExtractVersion / ProcessLauncher

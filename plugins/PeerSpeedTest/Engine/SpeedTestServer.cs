@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using EasyTierExt.PluginKit;
 
 namespace PeerSpeedTest.Engine;
 
@@ -12,6 +13,7 @@ public sealed record SpeedSessionInfo(string Hostname, IPAddress RemoteIp, DateT
 /// <summary>
 /// 测速服务端：只监听各虚拟网络的本机虚拟 IP，因此只有组网内节点能访问。
 /// 每次测速都要经过本机用户同意，同一时间只服务一个发起方。
+/// 宿主支持统一端口网关时经 <see cref="StartGatewayAsync"/> 接收来自 TCP 65000 的连接（走与旧端口相同的处理路径）。
 /// 绑定地址按差量更新，网络状态变化时不会打断正在进行的测速。
 /// </summary>
 public sealed class SpeedTestServer : IAsyncDisposable
@@ -22,7 +24,12 @@ public sealed class SpeedTestServer : IAsyncDisposable
 
     private static readonly byte[] Payload = RandomNumberGenerator.GetBytes(SpeedProtocol.BufferSize);
 
+    /// <summary>网关服务名（等于插件 ID）。</summary>
+    public const string GatewayService = "peer-speedtest";
+
     private readonly int _port;
+    private readonly bool _legacyListeners;
+    private GatewayTcpListener? _gateway;
     private readonly Func<ConsentRequest, CancellationToken, Task<bool>> _consent;
     private readonly ConcurrentDictionary<IPAddress, TcpListener> _listeners = new();
     private readonly CancellationTokenSource _cts = new();
@@ -34,10 +41,38 @@ public sealed class SpeedTestServer : IAsyncDisposable
     private Session? _session;
 
     /// <param name="consent">收到测速请求时询问本机用户；返回 true 表示同意。令牌取消表示发起方已放弃。</param>
-    public SpeedTestServer(Func<ConsentRequest, CancellationToken, Task<bool>> consent, int port = SpeedProtocol.DefaultPort)
+    /// <param name="legacyListeners">是否在各虚拟 IP 上监听旧端口；宿主已支持网关且旧端口过渡期结束后传 false。</param>
+    public SpeedTestServer(Func<ConsentRequest, CancellationToken, Task<bool>> consent, int port = SpeedProtocol.DefaultPort, bool legacyListeners = true)
     {
         _consent = consent;
         _port = port;
+        _legacyListeners = legacyListeners;
+    }
+
+    /// <summary>在统一端口网关登记 <see cref="GatewayService"/> 并接收转发来的连接；须在 RegisterDiscoveryAsync 之前调用。</summary>
+    public async Task StartGatewayAsync(IGatewayRegistrar registrar)
+    {
+        var listener = await GatewayTcpListener.StartAsync(registrar, GatewayService);
+        _gateway = listener;
+        _ = Task.Run(() => GatewayAcceptLoopAsync(listener, _cts.Token));
+    }
+
+    private async Task GatewayAcceptLoopAsync(GatewayTcpListener listener, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            GatewayTcpAccepted accepted;
+            try
+            {
+                accepted = await listener.AcceptAsync(ct);
+            }
+            catch
+            {
+                return; // 监听已停止
+            }
+            // 回环连接的地址不是真实对端，使用网关头里的 RemoteEndPoint
+            _ = Task.Run(() => HandleConnectionAsync(accepted.Client.Client, Normalize(accepted.RemoteEndPoint.Address), ct));
+        }
     }
 
     /// <summary>当前正在传输的数据连接数。</summary>
@@ -74,7 +109,7 @@ public sealed class SpeedTestServer : IAsyncDisposable
         lock (_bindLock)
         {
             if (_cts.IsCancellationRequested) return;
-            var wanted = addresses.Distinct().ToHashSet();
+            var wanted = _legacyListeners ? addresses.Distinct().ToHashSet() : [];
 
             foreach (var (ip, listener) in _listeners)
             {
@@ -123,13 +158,12 @@ public sealed class SpeedTestServer : IAsyncDisposable
             {
                 return; // 监听已停止
             }
-            _ = Task.Run(() => HandleConnectionAsync(socket, ct));
+            _ = Task.Run(() => HandleConnectionAsync(socket, Normalize(((IPEndPoint)socket.RemoteEndPoint!).Address), ct));
         }
     }
 
-    private async Task HandleConnectionAsync(Socket socket, CancellationToken serverCt)
+    private async Task HandleConnectionAsync(Socket socket, IPAddress remoteIp, CancellationToken serverCt)
     {
-        var remoteIp = Normalize(((IPEndPoint)socket.RemoteEndPoint!).Address);
         using var connCts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
         try
         {
@@ -361,7 +395,7 @@ public sealed class SpeedTestServer : IAsyncDisposable
             _listeners.Clear();
         }
         // 不释放 _cts：仍在收尾的连接会用它创建关联令牌
-        return ValueTask.CompletedTask;
+        return _gateway is { } g ? g.DisposeAsync() : ValueTask.CompletedTask;
     }
 
     private sealed record Session(string Token, SpeedSessionInfo Info, CancellationTokenSource Cts);

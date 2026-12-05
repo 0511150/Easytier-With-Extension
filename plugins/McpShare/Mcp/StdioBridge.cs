@@ -12,7 +12,8 @@ namespace McpShare.Mcp;
 /// </summary>
 public static class StdioBridge
 {
-    public static async Task<int> RunAsync(string url, TextReader input, TextWriter output, TextWriter log, CancellationToken ct)
+    public static async Task<int> RunAsync(string url, TextReader input, TextWriter output, TextWriter log, CancellationToken ct,
+        IReadOnlyDictionary<string, string>? headers = null)
     {
         string? sessionId = null;
         string? protocolVersion = null;
@@ -38,6 +39,7 @@ public static class StdioBridge
         HttpRequestMessage NewRequest(HttpMethod method, string? body)
         {
             var req = new HttpRequestMessage(method, url);
+            foreach (var (k, v) in headers ?? new Dictionary<string, string>()) req.Headers.TryAddWithoutValidation(k, v);
             if (body is not null) req.Content = new StringContent(body, Encoding.UTF8, "application/json");
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));

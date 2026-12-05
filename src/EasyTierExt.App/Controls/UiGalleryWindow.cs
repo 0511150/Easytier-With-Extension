@@ -152,7 +152,7 @@ public sealed partial class UiGalleryWindow : Window
                             Key = "grp", Type = "button_group", Label = "按钮组 button_group",
                             Options = [O("刷新", "refresh"), O("导出记录", "export"), O("复制诊断信息", "copy"), O("打开日志目录", "logs")]
                         },
-                        new UiItem { Key = "lnk", Type = "link", Label = "链接 link", Url = "https://github.com/0511150/Easytier_Extension_v2", Value = J("项目主页") },
+                        new UiItem { Key = "lnk", Type = "link", Label = "链接 link", Url = "https://github.com/0511150/Easytier-With-Extension", Value = J("项目主页") },
                         new UiItem { Key = "st", Type = "status", Label = "状态 status", Value = J("这是一段很长的状态文字，用来检查在窄窗口下会不会被裁切：空闲 · 本机测速服务已在 2 个网络开放 · 正被其他节点测速") }
                     ]
                 },
@@ -248,7 +248,7 @@ public sealed partial class UiGalleryWindow : Window
                                 {
                                     new { id = "c1", accent = "#10B981", title = "文本 · 42 字", subtitle = "本机 · 14:03:22", text = "这是一段剪贴板文本，卡片正文最多显示 4 行，超出部分省略。\n第二行\n第三行\n第四行\n第五行不会显示", deletable = true },
                                     new { id = "c2", accent = "#3B82F6", title = "图片 · 96×54", tag = "重连合并", subtitle = "来自 DESKTOP-WORKSTATION-01 · 13:58:10", image_base64 = Convert.ToBase64String(SamplePng()), deletable = true },
-                                    new { id = "c3", accent = "#6B7280", title = "文本 · 12 字", subtitle = "来自 laptop · 12:30:45", text = "https://github.com/0511150/Easytier_Extension_v2", deletable = false }
+                                    new { id = "c3", accent = "#6B7280", title = "文本 · 12 字", subtitle = "来自 laptop · 12:30:45", text = "https://github.com/0511150/Easytier-With-Extension", deletable = false }
                                 }
                             })
                         },

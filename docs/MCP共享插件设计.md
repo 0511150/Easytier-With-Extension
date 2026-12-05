@@ -19,14 +19,14 @@ Apps/   各应用配置适配器（JSON 用 JsonNode 保留未知字段；Codex 
 Http/   最小 HTTP/1.1（HttpReader、chunked / SSE 流式转发）、TcpListenerSet、HttpProxy（改写 Host / Origin）
 Mcp/    JSON-RPC、StreamableHttpServer（stdio / CLI → HTTP）、StdioSession、McpClient（探测，含旧 SSE 传输）、StdioBridge
 Cli/    CliCatalog（检测）、CliRunner、CliBackend（run / help 工具）
-Net/    Catalog（65000 目录协议）、Gateway（组网监听、挂载、目录监听）
+Net/    Catalog（64999 目录协议）、Gateway（组网监听、挂载、目录监听）
 McpShareApp*.cs  状态、共享（配对）、界面
 ```
 
 ## 3. 关键取舍
 
 - **按 HTTP 转发而不是纯 TCP**：MCP SDK 对本机监听默认开启 DNS rebinding 防护，`Host: 10.x.x.x` 会被拒绝。代理逐个请求改写 `Host` / `Origin`，响应原样流式回传。不引入 Kestrel（ARCHITECTURE“依赖要克制”）。
-- **端口**：目录固定 65000；各服务在可设置的组网端口段（默认 65001–65535）内分配，HTTP 服务原端口在段内时沿用；原服务监听通配地址且端口相同时不转发。
+- **端口**：目录固定 64999（1.5.0 起；之前是 65000，现在让给主程序的统一端口网关）；MCP 共享是统一端口的例外——AI 应用要直接连对方的 `虚拟 IP:端口`，所以目录与各服务都在虚拟 IP 上自己监听；各服务在可设置的组网端口段（默认 65001–65535）内分配，HTTP 服务原端口在段内时沿用；原服务监听通配地址且端口相同时不转发。
 - **stdio 会话**：每个 `Mcp-Session-Id` 一个进程。服务器发出的通知 / 请求交给仍在等待的 POST 事件流，否则交给 GET 流，都没有时暂存。
 - **按设备共享**（1.1.0 起，与共享鼠标、剪贴板共享相同）：一次同意即长期有效，之后互用对方的全部服务，不逐个服务申请。配对时请求方生成 32 字节密钥，双方保存；目录请求与挂载转发的请求带 `X-EtMcp-Key`，服务端定长比较，转给本机服务前去掉。设备 ID 来自发现服务（`meta.id`），与密钥所属设备不符时不采用。拒绝后 60 秒内不再询问。
 - **没有单独的发布**（1.2.0 起，与剪贴板共享相同）：各应用里的 MCP 与检测到的命令行工具都自动对应一个服务，配对的设备即可使用，访问由配对密钥把关。应用里暂时没有的服务只隐藏、不删除，重新出现时沿用原端口。Codex 自己的 `node_repl` 不列出。

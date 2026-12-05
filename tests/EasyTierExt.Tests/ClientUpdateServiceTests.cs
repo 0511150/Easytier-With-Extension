@@ -15,17 +15,17 @@ public class ClientUpdateServiceTests
           "tag_name": "v1.2.0",
           "name": "v1.2.0 Release",
           "body": "1. 新增客户端在线更新\n2. 修复已知问题",
-          "html_url": "https://github.com/0511150/Easytier_Extension_v2/releases/tag/v1.2.0",
+          "html_url": "https://github.com/0511150/Easytier-With-Extension/releases/tag/v1.2.0",
           "assets": [
             {
               "name": "screen-share-1.0.0.zip",
-              "browser_download_url": "https://github.com/0511150/Easytier_Extension_v2/releases/download/v1.2.0/screen-share-1.0.0.zip",
+              "browser_download_url": "https://github.com/0511150/Easytier-With-Extension/releases/download/v1.2.0/screen-share-1.0.0.zip",
               "size": 12345,
               "digest": "sha256:aaaa"
             },
             {
               "name": "EasyTier-with-Extension-win-x64-v1.2.0.zip",
-              "browser_download_url": "https://github.com/0511150/Easytier_Extension_v2/releases/download/v1.2.0/EasyTier-with-Extension-win-x64-v1.2.0.zip",
+              "browser_download_url": "https://github.com/0511150/Easytier-With-Extension/releases/download/v1.2.0/EasyTier-with-Extension-win-x64-v1.2.0.zip",
               "size": 98765432,
               "digest": "sha256:ABCDEF0123456789"
             }
