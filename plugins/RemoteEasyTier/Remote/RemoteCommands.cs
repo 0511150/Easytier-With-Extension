@@ -98,13 +98,17 @@ public static partial class RemoteCommands
     /// <summary>单引号转义：任意字符串都作为一个参数传给 sh。</summary>
     public static string Quote(string value) => "'" + value.Replace("'", "'\\''") + "'";
 
+    /// <summary>换行统一为 LF（脚本经 sh 解析，CR 会成为单词的一部分）。</summary>
+    public static string ToLf(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n');
+
     /// <summary>
     /// 包装成经 SSH 执行的命令：普通命令 <c>sh -c '…'</c>；需要特权时按 <paramref name="mode"/> 加 sudo，
     /// 需要密码时用 <c>sudo -k -S</c> 从标准输入读密码（不出现在命令行里），返回要写入标准输入的内容。
     /// </summary>
     public static (string Command, string? Stdin) Wrap(string script, bool privileged, PrivilegeMode mode, string? sudoPassword)
     {
-        var sh = "sh -c " + Quote(script);
+        // 脚本写在 C# 原始字符串里：在 Windows 上检出（core.autocrlf）编译时换行是 CRLF，sh 会把 “then\r” “fi\r” 当成普通单词而报语法错误
+        var sh = "sh -c " + Quote(ToLf(script));
         if (!privileged || mode == PrivilegeMode.Root) return (sh, null);
         return mode == PrivilegeMode.SudoNoPassword
             ? ("sudo -n " + sh, null)
