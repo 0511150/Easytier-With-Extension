@@ -40,9 +40,10 @@ public sealed record RemoteView
 }
 
 /// <summary>
-/// 页面：顶部一行（服务状态标签 + 选择服务器 + 启停 / 重启 / 开机自启 / 安装核心 + 添加 / 编辑 / 删除 / 刷新 / 断开，操作都是图标按钮），
+/// 页面：顶部一行（服务状态标签 + 选择服务器 + 启停 / 添加 / 服务器设置 / 刷新 / 断开，操作都是图标按钮），
 /// 下面是与主程序网络配置页相同的配置编辑器（<c>network_config</c>，占满剩余高度）。
-/// 连接中、出错、服务器还没装 EasyTier 等情况在顶部一行下面多一行状态（转圈、重试、安装）。服务器表单与删除确认为浮层。
+/// 连接中、出错、服务器还没装 EasyTier 等情况在顶部一行下面多一行状态（转圈、重试、安装）。
+/// 服务器设置（连接信息、更新核心、删除）、删除确认与保存配置后的“是否重启”都是浮层。服务启动时总是开启开机自启。
 /// </summary>
 public static class RemoteUi
 {
@@ -54,14 +55,13 @@ public static class RemoteUi
     /// <summary>一行模式左侧的服务状态标签（<c>chips</c>，悬停显示服务器详情）。</summary>
     public const string KeyStateChip = "state_chip";
 
-    // 一行模式的服务操作（图标按钮，图标与提示随状态更新）
+    /// <summary>一行模式的启动 / 停止（图标按钮，图标与提示随状态更新）。</summary>
     public const string KeySvcToggle = "svc_toggle";
-    public const string KeySvcRestart = "svc_restart";
-    public const string KeySvcAutostart = "svc_autostart";
-    public const string KeySvcInstall = "svc_install";
 
     public const string OverlayForm = "server_form";
     public const string OverlayDelete = "confirm_delete";
+    /// <summary>保存配置后询问是否重启（或启动）服务。</summary>
+    public const string OverlayRestart = "confirm_restart";
 
     // 状态行的操作
     public const string ActInstall = "install";
@@ -79,6 +79,10 @@ public static class RemoteUi
 
     /// <summary>宿主是否有完整的网络配置编辑器；没有时降级为 TOML 文本框。</summary>
     public static bool HasEditor(Func<string, bool> hasFeature) => hasFeature(UiFeatures.NetworkConfig);
+
+    /// <summary>界面显示的核心版本：去掉构建哈希（2.6.4-8428a89d → 2.6.4），预发布标记保留。</summary>
+    public static string ShortVersion(string? version) =>
+        System.Text.RegularExpressions.Regex.Replace(version ?? string.Empty, "-[0-9a-f]{7,40}$", string.Empty);
 
     public static UiPageSchema BuildSchema(RemoteView v, Func<string, bool> hasFeature, bool canPickFiles)
     {
@@ -104,12 +108,30 @@ public static class RemoteUi
                     ]
                 });
         }
-        if (v.Overlay == OverlayForm && v.Form is not null) sections.Add(FormSection(v.Form, canPickFiles));
+        if (v.Overlay == OverlayForm && v.Form is not null) sections.Add(FormSection(v, v.Form, canPickFiles));
+        if (v.Overlay == OverlayRestart && v.Probe is { } rp)
+        {
+            bool running = rp.IsRunning;
+            sections.Add(new UiSection
+            {
+                Id = OverlayRestart, Title = running ? "重启服务" : "启动服务", Icon = running ? UiIconNames.Restart : UiIconNames.Play, Overlay = "",
+                Items =
+                [
+                    new UiItem
+                    {
+                        Key = "rs_text", Type = "text",
+                        Value = J(running ? "配置已保存，重启服务后生效。现在重启吗？" : "配置已保存。现在启动服务吗？")
+                    },
+                    new UiItem { Key = "rs_later", Type = "button", Label = "稍后" },
+                    new UiItem { Key = "rs_ok", Type = "button", Label = running ? "重启" : "启动", Primary = true }
+                ]
+            });
+        }
         if (v.Overlay == OverlayDelete && v.Selected is { } del)
         {
             sections.Add(new UiSection
             {
-                Id = OverlayDelete, Title = "删除服务器", Icon = UiIconNames.Trash, Overlay = "btn_delete",
+                Id = OverlayDelete, Title = "删除服务器", Icon = UiIconNames.Trash, Overlay = "btn_settings",
                 Items =
                 [
                     new UiItem { Key = "del_text", Type = "text", Value = J($"删除 {del.DisplayName}？只删除本机保存的连接信息，服务器上的 EasyTier 不受影响。") },
@@ -143,15 +165,12 @@ public static class RemoteUi
         if (oneRow)
         {
             items.Add(new UiItem { Key = KeySvcToggle, Type = "icon_button", Label = "停止", Icon = UiIconNames.Stop });
-            items.Add(new UiItem { Key = KeySvcRestart, Type = "icon_button", Label = "重启服务", Icon = UiIconNames.Restart });
-            items.Add(new UiItem { Key = KeySvcAutostart, Type = "icon_button", Label = "开机自启", Icon = UiIconNames.Power });
-            items.Add(new UiItem { Key = KeySvcInstall, Type = "icon_button", Label = "重新安装核心", Icon = UiIconNames.Download });
         }
         items.Add(new UiItem { Key = "btn_add", Type = "icon_button", Label = "添加服务器", Icon = UiIconNames.Plus });
         if (v.Selected is not null)
         {
-            items.Add(new UiItem { Key = "btn_edit", Type = "icon_button", Label = "编辑服务器", Icon = UiIconNames.Edit });
-            items.Add(new UiItem { Key = "btn_delete", Type = "icon_button", Label = "删除服务器", Icon = UiIconNames.Trash });
+            // 编辑连接、更新核心、删除都在服务器设置里
+            items.Add(new UiItem { Key = "btn_settings", Type = "icon_button", Label = "服务器设置", Icon = UiIconNames.Settings });
             if (v.Connected) items.Add(new UiItem { Key = "btn_refresh", Type = "icon_button", Label = "刷新状态与日志", Icon = UiIconNames.Refresh });
             items.Add(v.Connected || v.Connecting
                 ? new UiItem { Key = "btn_connect", Type = "icon_button", Label = "断开", Icon = UiIconNames.Unlink }
@@ -174,21 +193,21 @@ public static class RemoteUi
         }
         else if (p.IsRunning)
         {
-            text = $"运行中 · {p.CoreVersion}" + (v.Node is { } n ? $" · {n.PeerCount} 个节点" : string.Empty);
+            text = $"运行中 · {ShortVersion(p.CoreVersion)}" + (v.Node is { } n ? $" · {n.PeerCount} 个节点" : string.Empty);
             icon = UiIconNames.CheckCircle;
             severity = "success";
         }
         else
         {
             bool failed = p.Active == "failed";
-            text = $"{(failed ? "启动失败" : "已停止")} · {p.CoreVersion}";
+            text = $"{(failed ? "启动失败" : "已停止")} · {ShortVersion(p.CoreVersion)}";
             icon = UiIconNames.Warning;
             severity = failed ? "error" : "warning";
         }
         var tip = new List<string> { v.Selected!.Address };
         if (p.Os.Length > 0) tip.Add(p.Os);
         if (p.Machine.Length > 0) tip.Add(p.Machine);
-        var lines = new List<string> { string.Join(" · ", tip), $"服务 easytier@{v.Selected.ConfigName} · {(p.IsAutoStart ? "开机自启已开启" : "开机自启未开启")}" };
+        var lines = new List<string> { string.Join(" · ", tip), $"服务 easytier@{v.Selected.ConfigName} · 开机自启" };
         if (v.Node is { Ipv4.Length: > 0 } node) lines.Add($"虚拟 IP {node.Ipv4.Split('/')[0]}");
         if (!v.ConfigExists) lines.Add("服务器上还没有该配置，保存后创建");
         values[KeyStateChip] = new[] { new { text, tip = string.Join("\n", lines), icon, severity } };
@@ -196,27 +215,20 @@ public static class RemoteUi
         values[KeySvcToggle] = p.IsRunning
             ? new { icon = UiIconNames.Stop, label = "停止", severity = (string?)null, disabled = busy }
             : new { icon = UiIconNames.Play, label = "启动", severity = (string?)"success", disabled = busy };
-        values[KeySvcRestart] = new { icon = UiIconNames.Restart, label = "重启服务", severity = (string?)null, disabled = busy };
-        values[KeySvcAutostart] = p.IsAutoStart
-            ? new { icon = UiIconNames.Power, label = "开机自启已开启，点击关闭", severity = (string?)"success", disabled = busy }
-            : new { icon = UiIconNames.Power, label = "开机自启未开启，点击开启", severity = (string?)null, disabled = busy };
-        bool updatable = v.LatestTag is { } tag && !CoreRelease.IsSameVersion(p.CoreVersion, tag);
-        values[KeySvcInstall] = updatable
-            ? new { icon = UiIconNames.Download, label = $"更新核心到 {v.LatestTag}", severity = (string?)"info", disabled = busy }
-            : new { icon = UiIconNames.Download, label = "重新安装核心", severity = (string?)null, disabled = busy };
     }
 
     /// <summary>一行模式里图标按钮对应的服务操作（<see cref="ActStart"/> 等）；不是这些按钮时返回 null。</summary>
     public static string? OneRowAction(string key, RemoteView v) => key switch
     {
         KeySvcToggle => v.Probe?.IsRunning == true ? ActStop : ActStart,
-        KeySvcRestart => ActRestart,
-        KeySvcAutostart => v.Probe?.IsAutoStart == true ? ActDisable : ActEnable,
-        KeySvcInstall => ActInstall,
         _ => null
     };
 
-    private static UiSection FormSection(ServerForm f, bool canPickFiles)
+    /// <summary>核心有新版本时的版本号（如 v2.7.1）；已是最新或不知道时为 null。</summary>
+    private static string? UpdateTag(RemoteView v) =>
+        v.Probe?.CoreVersion is { } cur && v.LatestTag is { } tag && !CoreRelease.IsSameVersion(cur, tag) ? tag : null;
+
+    private static UiSection FormSection(RemoteView v, ServerForm f, bool canPickFiles)
     {
         var d = f.Draft;
         bool key = d.Auth == ServerProfile.AuthKey;
@@ -257,13 +269,30 @@ public static class RemoteUi
         {
             items.Add(new UiItem { Key = "f_hostkey", Type = "status", Label = "主机指纹", Value = J("SHA256:" + d.HostKey) });
         }
+        // 服务器设置（编辑已有服务器）：核心更新 / 重装与删除也在这里
+        if (!f.IsNew && v.Connected && v.Probe is { IsSystemd: true, CoreVersion: { } ver })
+        {
+            items.Add(new UiItem
+            {
+                Key = "f_core", Type = "button", Label = "EasyTier 核心", Subtitle = $"当前 {ShortVersion(ver)}",
+                Value = J(UpdateTag(v) is { } tag ? $"更新到 {tag}" : "重新安装"), Icon = UiIconNames.Download
+            });
+        }
+        if (!f.IsNew)
+        {
+            items.Add(new UiItem
+            {
+                Key = "f_delete", Type = "button", Label = "删除服务器", Subtitle = "只删除本机保存的连接信息",
+                Value = J("删除"), Icon = UiIconNames.Trash, Style = "danger"
+            });
+        }
         items.Add(new UiItem { Key = "f_test", Type = "button", Label = "测试连接" });
         items.Add(new UiItem { Key = "f_cancel", Type = "button", Label = "取消" });
         items.Add(new UiItem { Key = "f_save", Type = "button", Label = "保存", Primary = true });
         return new UiSection
         {
-            Id = OverlayForm, Title = f.IsNew ? "添加服务器" : $"编辑 {d.DisplayName}", Icon = f.IsNew ? UiIconNames.Plus : UiIconNames.Edit,
-            Overlay = f.IsNew ? "btn_add" : "btn_edit", Items = items
+            Id = OverlayForm, Title = f.IsNew ? "添加服务器" : $"{d.DisplayName} 设置", Icon = f.IsNew ? UiIconNames.Plus : UiIconNames.Settings,
+            Overlay = f.IsNew ? "btn_add" : "btn_settings", Items = items
         };
     }
 
@@ -285,6 +314,8 @@ public static class RemoteUi
                 ["dev_name"] = "核心默认",
                 ["busy"] = v.Busy is not null,
                 ["restart_label"] = RestartLabel(v),
+                // 不显示“保存并重启”：保存后弹出浮层询问是否重启
+                ["restart_button"] = false,
                 // 服务器不用普通设置那组表单（网络名、Peer 等需要时在“文件编辑”里改）：只显示高级设置与运行日志
                 ["tabs"] = new[] { "advanced", "logs" }
             };
@@ -345,7 +376,7 @@ public static class RemoteUi
         string severity;
         if (p.IsRunning)
         {
-            text = $"运行中 · EasyTier {p.CoreVersion}";
+            text = $"运行中 · EasyTier {ShortVersion(p.CoreVersion)}";
             if (v.Node is { } n)
             {
                 if (n.Ipv4.Length > 0) text += $" · 虚拟 IP {n.Ipv4.Split('/')[0]}";
@@ -353,20 +384,13 @@ public static class RemoteUi
             }
             severity = "success";
             Act(ActStop, "停止");
-            Act(ActRestart, "重启");
         }
         else
         {
-            text = p.Active == "failed" ? $"启动失败 · EasyTier {p.CoreVersion}" : $"已停止 · EasyTier {p.CoreVersion}";
+            text = p.Active == "failed" ? $"启动失败 · EasyTier {ShortVersion(p.CoreVersion)}" : $"已停止 · EasyTier {ShortVersion(p.CoreVersion)}";
             severity = p.Active == "failed" ? "error" : "info";
             Act(ActStart, "启动", "accent");
         }
-        if (p.IsAutoStart) Act(ActDisable, "关闭开机自启");
-        else Act(ActEnable, "开机自启");
-        bool updatable = v.LatestTag is { } tag && !CoreRelease.IsSameVersion(p.CoreVersion, tag);
-        Act(ActInstall, updatable ? $"更新到 {v.LatestTag}" : "重新安装核心", updatable ? "accent" : null);
-
-        sub.Add(p.IsAutoStart ? "开机自启已开启" : "开机自启未开启");
         sub.Add($"服务 easytier@{v.Selected?.ConfigName}");
         if (!v.ConfigExists) sub.Add("服务器上还没有该配置，保存后创建");
         return new { text, sub = string.Join(" · ", sub), severity, actions };

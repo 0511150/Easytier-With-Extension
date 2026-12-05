@@ -149,15 +149,17 @@ public sealed class RemoteEasyTierUiHeadlessTests
         }
         // 服务状态与操作并入顶部一行：左侧状态标签，右侧全是图标按钮，没有单独的状态行
         var texts = w.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
-        Assert.Contains("运行中 · 2.4.5-1a2b3c4 · 3 个节点", texts);
+        Assert.Contains("运行中 · 2.4.5 · 3 个节点", texts); // 版本号去掉构建哈希
         Assert.DoesNotContain(w.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && b.Content is string s && (s == "停止" || s == "断开"));
         var stop = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "停止");
-        var restart = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "重启服务");
+        var settings = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "服务器设置");
         var disconnect = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "断开");
-        Assert.Contains(w.GetVisualDescendants().OfType<Button>(), b => ToolTip.GetTip(b) as string == "开机自启已开启，点击关闭");
-        Assert.Contains(w.GetVisualDescendants().OfType<Button>(), b => ToolTip.GetTip(b) as string == "更新核心到 v2.4.6");
+        // 重启、开机自启、更新核心、编辑、删除不在顶栏（在服务器设置里，或保存后询问）
+        var tips = w.GetVisualDescendants().OfType<Button>().Where(b => b.Content is Viewbox).Select(b => ToolTip.GetTip(b) as string).OfType<string>().ToList();
+        Assert.Equal(["停止", "添加服务器", "服务器设置", "刷新状态与日志", "断开"], tips.Where(t => t is "停止" or "添加服务器" or "服务器设置" or "刷新状态与日志" or "断开").ToList());
+        Assert.DoesNotContain(tips, t => t.Contains("重启") || t.Contains("自启") || t.Contains("核心") || t is "编辑服务器" or "删除服务器");
         Assert.True(Math.Abs(stop.TranslatePoint(default, w)!.Value.Y - disconnect.TranslatePoint(default, w)!.Value.Y) < 2, "操作按钮应在同一行");
-        Assert.All(new[] { stop, restart, disconnect }, b => Assert.IsType<Viewbox>(b.Content));
+        Assert.All(new[] { stop, settings, disconnect }, b => Assert.IsType<Viewbox>(b.Content));
         Shot(w, "remote-one-row");
         // 默认打开高级设置：功能开关、各项设置，下面是访问控制、端口转发（与主程序相同）
         Assert.Contains(w.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == NetworkConfigForms.AclSectionTitle);
@@ -183,10 +185,12 @@ public sealed class RemoteEasyTierUiHeadlessTests
         ClickTab(w, NetworkConfigForms.TabAdvanced);
         w.GetVisualDescendants().OfType<TextBox>().Single(t => t.Text == "1300").Text = "1280";
         Layout(w);
-        ButtonWithText(w, "保存并重启").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        // 没有“保存并重启”：保存后由插件询问是否重启
+        Assert.DoesNotContain(w.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && b.Content as string == "保存并重启");
+        ButtonWithText(w, "保存配置").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Layout(w);
         var save = Assert.Single(page.Actions, a => a.Key == RemoteUi.KeyConfig);
-        Assert.Equal(DeclarativePluginRenderer.NetworkConfigSaveRestart, save.Action);
+        Assert.Equal(DeclarativePluginRenderer.NetworkConfigSave, save.Action);
         var saved = save.Value!.Value.GetString()!;
         Assert.Contains("mtu = 1280", saved);
         Assert.Contains("network_name = \"office\"", saved); // 其他内容原样保留
@@ -231,7 +235,7 @@ public sealed class RemoteEasyTierUiHeadlessTests
         var w = page.Window;
         var select = w.GetVisualDescendants().OfType<ComboBox>().First(c => c.IsEffectivelyVisible);
         var disconnect = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "断开");
-        var chip = w.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "运行中 · 2.4.5-1a2b3c4 · 3 个节点");
+        var chip = w.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "运行中 · 2.4.5 · 3 个节点");
         double Mid(Visual v) => v.TranslatePoint(default, w)!.Value.Y + v.Bounds.Height / 2;
         Assert.True(Math.Abs(Mid(select) - Mid(disconnect)) < 3 && Math.Abs(Mid(chip) - Mid(disconnect)) < 6,
             $"下拉 {Mid(select)}、状态 {Mid(chip)}、断开 {Mid(disconnect)} 不在同一行");
@@ -239,12 +243,10 @@ public sealed class RemoteEasyTierUiHeadlessTests
 
         var v = Connected();
         Assert.Equal(RemoteUi.ActStop, RemoteUi.OneRowAction(RemoteUi.KeySvcToggle, v));
-        Assert.Equal(RemoteUi.ActDisable, RemoteUi.OneRowAction(RemoteUi.KeySvcAutostart, v));
-        Assert.Equal(RemoteUi.ActRestart, RemoteUi.OneRowAction(RemoteUi.KeySvcRestart, v));
-        Assert.Equal(RemoteUi.ActInstall, RemoteUi.OneRowAction(RemoteUi.KeySvcInstall, v));
         var stopped = v with { Probe = RemoteCommands.ParseProbe("uid=0\narch=x86_64\nhostname=hk-vps\nos=Ubuntu\ninit=systemd\nversion=easytier-core 2.4.5\nunit=1\nactive=inactive\nenabled=disabled\n") };
         Assert.Equal(RemoteUi.ActStart, RemoteUi.OneRowAction(RemoteUi.KeySvcToggle, stopped));
-        Assert.Equal(RemoteUi.ActEnable, RemoteUi.OneRowAction(RemoteUi.KeySvcAutostart, stopped));
+        Assert.Equal("2.6.4", RemoteUi.ShortVersion("2.6.4-8428a89d"));
+        Assert.Equal("2.7.1-beta", RemoteUi.ShortVersion("2.7.1-beta"));
         Assert.Null(RemoteUi.OneRowAction("btn_add", v));
     }
     [AvaloniaFact]
@@ -253,9 +255,24 @@ public sealed class RemoteEasyTierUiHeadlessTests
         var form = new ServerForm { Draft = Hk.Clone() };
         using var page = Render(Connected(RemoteUi.OverlayForm, form));
         var texts = page.Window.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
-        Assert.Contains("编辑 香港 VPS", texts);
-        Assert.Contains("测试连接", page.Window.GetVisualDescendants().OfType<Button>().Select(b => b.Content as string ?? (b.Content as TextBlock)?.Text));
+        Assert.Contains("香港 VPS 设置", texts);
+        // 服务器设置里有更新核心与删除
+        Assert.Contains("EasyTier 核心", texts);
+        Assert.Contains("当前 2.4.5", texts);
+        Assert.Contains("删除服务器", texts);
+        var buttons = page.Window.GetVisualDescendants().OfType<Button>().Select(b => b.Content as string ?? (b.Content as TextBlock)?.Text
+            ?? (b.Content as Panel)?.Children.OfType<TextBlock>().FirstOrDefault()?.Text).ToList();
+        Assert.Contains("测试连接", buttons);
         Shot(page.Window, "remote-server-form");
+    }
+
+    [AvaloniaFact]
+    public void SaveThenAsksToRestart_Overlay()
+    {
+        using var page = Render(Connected(RemoteUi.OverlayRestart));
+        var texts = page.Window.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+        Assert.Contains("配置已保存，重启服务后生效。现在重启吗？", texts);
+        Shot(page.Window, "remote-ask-restart");
     }
 
     [AvaloniaFact]

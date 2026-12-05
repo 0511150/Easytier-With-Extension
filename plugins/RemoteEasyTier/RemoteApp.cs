@@ -188,7 +188,7 @@ public sealed class RemoteApp : IAsyncDisposable
                 }
                 await RebuildAsync().ConfigureAwait(false);
                 return;
-            case "btn_edit" when View.Selected is { } sel:
+            case "btn_settings" when View.Selected is { } sel:
                 lock (_lock)
                 {
                     _form = new ServerForm { Draft = sel.Clone() };
@@ -196,9 +196,13 @@ public sealed class RemoteApp : IAsyncDisposable
                 }
                 await RebuildAsync().ConfigureAwait(false);
                 return;
-            case "btn_delete" when _selectedId is not null:
-                lock (_lock) _overlay = _overlay == RemoteUi.OverlayDelete ? null : RemoteUi.OverlayDelete;
-                await RebuildAsync().ConfigureAwait(false);
+            case "rs_later":
+                await CloseOverlayAsync().ConfigureAwait(false);
+                return;
+            case "rs_ok":
+                bool running = View.Probe?.IsRunning == true;
+                await CloseOverlayAsync().ConfigureAwait(false);
+                HandleStateAction(running ? RemoteUi.ActRestart : RemoteUi.ActStart);
                 return;
             case "del_cancel":
                 await CloseOverlayAsync().ConfigureAwait(false);
@@ -223,7 +227,7 @@ public sealed class RemoteApp : IAsyncDisposable
             case RemoteUi.KeyState:
                 HandleStateAction(ev.Action);
                 return;
-            case RemoteUi.KeySvcToggle or RemoteUi.KeySvcRestart or RemoteUi.KeySvcAutostart or RemoteUi.KeySvcInstall:
+            case RemoteUi.KeySvcToggle:
                 if (RemoteUi.OneRowAction(ev.Key, View) is { } act) HandleStateAction(act);
                 return;
             case RemoteUi.KeyConfig:
@@ -312,7 +316,10 @@ public sealed class RemoteApp : IAsyncDisposable
                         await c.ServiceAsync("restart", ct).ConfigureAwait(false);
                     }
                     await RefreshAsync(c, logs: restart, ct).ConfigureAwait(false);
-                    return restart ? "配置已保存并重启服务" : "配置已保存，重启服务后生效";
+                    if (restart) return "配置已保存并重启服务";
+                    // 保存后询问是否重启（服务没在运行时问是否启动）
+                    lock (_lock) _overlay = RemoteUi.OverlayRestart;
+                    return null;
                 });
                 break;
         }
@@ -349,6 +356,14 @@ public sealed class RemoteApp : IAsyncDisposable
                     d.KeyPath = path;
                     await RebuildAsync().ConfigureAwait(false);
                 }
+                return;
+            case "f_core":
+                await CloseOverlayAsync().ConfigureAwait(false);
+                HandleStateAction(RemoteUi.ActInstall);
+                return;
+            case "f_delete" when _selectedId is not null:
+                lock (_lock) _overlay = RemoteUi.OverlayDelete;
+                await RebuildAsync().ConfigureAwait(false);
                 return;
             case "f_cancel":
                 await CloseOverlayAsync().ConfigureAwait(false);

@@ -53,7 +53,7 @@ internal sealed class FakeServer : IRemoteShell
                 return new RemoteResult(1, string.Empty, "sudo: a password is required");
             }
         }
-        else if (!privileged && !Root && (command.Contains("systemctl start") || command.Contains("install -m")))
+        else if (!privileged && !Root && (command.Contains("systemctl enable --now") || command.Contains("install -m")))
         {
             return new RemoteResult(1, string.Empty, "Permission denied");
         }
@@ -93,6 +93,18 @@ internal sealed class FakeServer : IRemoteShell
         if (command.Contains("easytier-cli"))
         {
             return Ok("{\"ipv4_addr\":\"10.126.126.1/24\",\"hostname\":\"vps-1\"}\n" + RemoteCommands.NodeSeparator + "\n[{\"cost\":\"Local\"},{\"cost\":\"p2p\"}]");
+        }
+        if (command.Contains("systemctl enable --now "))
+        {
+            Active = "active";
+            Enabled = "enabled";
+            return Ok();
+        }
+        if (command.Contains("systemctl enable -q ") && command.Contains("systemctl restart "))
+        {
+            Active = "active";
+            Enabled = "enabled";
+            return Ok();
         }
         foreach (var verb in new[] { "start", "stop", "restart", "enable", "disable" })
         {
@@ -348,9 +360,42 @@ public sealed class RemoteEasyTierAppTests
         Assert.False(app.View.Probe!.IsRunning);
         Assert.Contains(server.Log, l => l.Command == "sudo -n sh -c 'systemctl stop '\\''easytier@default'\\'''");
 
-        await app.HandleUiActionAsync(Action(RemoteUi.KeyState, RemoteUi.ActDisable));
+        // 启动时总是开启开机自启
+        server.Enabled = "disabled";
+        await app.HandleUiActionAsync(Action(RemoteUi.KeySvcToggle, "click"));
         await app.LastBackground;
-        Assert.False(app.View.Probe!.IsAutoStart);
+        Assert.True(app.View.Probe!.IsRunning);
+        Assert.True(app.View.Probe!.IsAutoStart);
+        Assert.Contains(server.Log, l => l.Command.Contains("systemctl enable --now"));
+    }
+
+    [Fact]
+    public async Task Save_AsksToRestart_ThenRestartsOnConfirm()
+    {
+        var (app, server, host, _, _) = Create();
+        server.Sudo = "nopasswd";
+        await app.ConnectAsync();
+        server.Log.Clear();
+        const string toml = "instance_name = \"default\"\n\n[network_identity]\nnetwork_name = \"n2\"\nnetwork_secret = \"x\"\n";
+
+        await app.HandleUiActionAsync(Action(RemoteUi.KeyConfig, "save", toml));
+        await app.LastBackground;
+        Assert.Equal(toml, server.Config);
+        Assert.Equal(RemoteUi.OverlayRestart, app.View.Overlay);
+        Assert.DoesNotContain(server.Log, l => l.Command.Contains("systemctl restart"));
+
+        await app.HandleUiActionAsync(Action("rs_ok", "click"));
+        await app.LastBackground;
+        Assert.Null(app.View.Overlay);
+        Assert.Contains(server.Log, l => l.Command.Contains("systemctl restart"));
+        Assert.Contains(host.Notices, n => n.Text == "已重启");
+
+        // 稍后：只关掉浮层
+        await app.HandleUiActionAsync(Action(RemoteUi.KeyConfig, "save", toml));
+        await app.LastBackground;
+        Assert.Equal(RemoteUi.OverlayRestart, app.View.Overlay);
+        await app.HandleUiActionAsync(Action("rs_later", "click"));
+        Assert.Null(app.View.Overlay);
     }
 
     [Fact]

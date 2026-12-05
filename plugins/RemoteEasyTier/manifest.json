@@ -1,12 +1,12 @@
 {
   "id": "remote-easytier",
   "name": "远程 EasyTier",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "author": "EasyTier Extension",
   "description": "通过 SSH 管理 Linux 服务器上的 EasyTier：安装 / 更新核心，用与主程序相同的表单编辑网络配置，启动、停止、开机自启，查看状态与日志",
   "icon": "🖥️",
   "category": "网络工具",
-  "min_host_version": "2.2.14",
+  "min_host_version": "2.2.15",
   "entry": "RemoteEasyTier.exe",
   "platforms": ["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"],
   "menus": [{ "id": "main", "title": "远程 EasyTier - 服务器" }]

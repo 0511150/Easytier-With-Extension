@@ -11,7 +11,7 @@ namespace EasyTierExt.App.Controls;
 /// <summary>
 /// <c>network_config</c> 网络配置编辑器（<see cref="UiFeatures.NetworkConfig"/>）：与主程序网络配置页同一套表单
 /// （普通设置 / 高级设置 / 端口转发 / 访问控制 / 运行日志，<see cref="NetworkConfigForms"/>），编辑插件给出的一份 TOML。
-/// value 为 <c>{ toml, logs?, hostname?, dev_name?, busy?, restart_label?, tabs? }</c>（tabs 如 ["advanced","logs"]，只显示列出的标签）：toml 变化时按新配置重建表单（丢弃未保存的修改），
+/// value 为 <c>{ toml, logs?, hostname?, dev_name?, busy?, restart_label?, restart_button?, tabs? }</c>（tabs 如 ["advanced","logs"]，只显示列出的标签；restart_button 为 false 时不显示“保存并重启”，2.2.15 起）：toml 变化时按新配置重建表单（丢弃未保存的修改），
 /// 相同时只刷新日志与忙碌状态；未保存的修改在页面重建（<c>ui.setSchema</c>）后保留。
 /// 回传 <c>action: "save"</c> / <c>"save_restart"</c>（value 为编辑后的 TOML）与 <c>"refresh_logs"</c>。
 /// </summary>
@@ -33,7 +33,7 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>编辑器的 Tag（测试用）。</summary>
     internal const string NetworkConfigTag = "network-config";
 
-    private sealed record NetworkConfigValue(string Toml, string? Logs, string? Hostname, string? DevName, bool Busy, string? RestartLabel, IReadOnlyList<string>? Tabs = null)
+    private sealed record NetworkConfigValue(string Toml, string? Logs, string? Hostname, string? DevName, bool Busy, string? RestartLabel, IReadOnlyList<string>? Tabs = null, bool RestartButton = true)
     {
         public static NetworkConfigValue Parse(JsonElement? v)
         {
@@ -46,7 +46,8 @@ public sealed partial class DeclarativePluginRenderer
                 o.TryGetProperty("busy", out var b) && b.ValueKind == JsonValueKind.True, Str("restart_label"),
                 o.TryGetProperty("tabs", out var t) && t.ValueKind == JsonValueKind.Array
                     ? t.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToList()
-                    : null);
+                    : null,
+                !(o.TryGetProperty("restart_button", out var rb) && rb.ValueKind == JsonValueKind.False));
         }
     }
 
@@ -132,6 +133,13 @@ public sealed partial class DeclarativePluginRenderer
             };
             saveRestart.Click += async (_, _) => await SaveAsync(NetworkConfigSaveRestart);
             restartButtonRef[0] = saveRestart;
+            if (!v.RestartButton)
+            {
+                // 插件在保存后自己询问是否重启：只留“保存配置”，作为主按钮
+                saveRestart.IsVisible = false;
+                save.Background = saveRestart.Background;
+                save.Foreground = Brushes.White;
+            }
             var fileEdit = new Button { Content = "文件编辑", VerticalAlignment = VerticalAlignment.Bottom };
             ToolTip.SetTip(fileEdit, "在新窗口中直接编辑整份配置文件（TOML）");
             fileEdit.Click += (_, _) =>

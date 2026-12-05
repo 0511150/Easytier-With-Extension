@@ -249,12 +249,20 @@ public static partial class RemoteCommands
 
     // ---------------- 服务 ----------------
 
-    /// <summary>服务操作（需要特权）：start、stop、restart、enable、disable。</summary>
+    /// <summary>
+    /// 服务操作（需要特权）：start、stop、restart、enable、disable。启动与重启时同时开启开机自启（服务默认开机自启，界面不提供开关）。
+    /// </summary>
     public static string ServiceScript(string name, string verb)
     {
         if (verb is not ("start" or "stop" or "restart" or "enable" or "disable"))
             throw new ArgumentException($"不支持的服务操作：{verb}", nameof(verb));
-        return $"systemctl {verb} {Quote(UnitName(name))}";
+        var unit = Quote(UnitName(name));
+        return verb switch
+        {
+            "start" => $"systemctl enable --now {unit}",
+            "restart" => $"systemctl enable -q {unit} || true; systemctl restart {unit}",
+            _ => $"systemctl {verb} {unit}"
+        };
     }
 
     /// <summary>最近的服务日志（需要特权：普通用户可能读不到系统日志）。</summary>

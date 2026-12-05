@@ -114,7 +114,9 @@ public sealed class RemoteEasyTierCommandTests
         Assert.Contains("\nETX_UNIT\n", install.Replace("\r\n", "\n"));
         Assert.Contains("\n[Unit]\n", install.Replace("\r\n", "\n"));
 
-        Assert.Equal("systemctl restart 'easytier@default'", RemoteCommands.ServiceScript("default", "restart"));
+        Assert.Equal("systemctl enable -q 'easytier@default' || true; systemctl restart 'easytier@default'", RemoteCommands.ServiceScript("default", "restart"));
+        Assert.Equal("systemctl enable --now 'easytier@default'", RemoteCommands.ServiceScript("default", "start"));
+        Assert.Equal("systemctl stop 'easytier@default'", RemoteCommands.ServiceScript("default", "stop"));
         Assert.Throws<ArgumentException>(() => RemoteCommands.ServiceScript("default", "mask"));
         Assert.Contains("journalctl -u 'easytier@hk'", RemoteCommands.LogsScript("hk"));
         Assert.Contains("'/opt/easytier/config/hk.conf'", RemoteCommands.ReadConfigScript("hk"));
