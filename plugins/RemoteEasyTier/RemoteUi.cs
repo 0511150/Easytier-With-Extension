@@ -40,8 +40,9 @@ public sealed record RemoteView
 }
 
 /// <summary>
-/// 页面：顶部服务器栏（选择服务器 + 添加 / 编辑 / 删除 / 刷新 + 连接），连接后一行服务状态（核心版本、运行状态、开机自启与操作按钮），
-/// 下面是与主程序网络配置页相同的配置编辑器（<c>network_config</c>，占满剩余高度）。服务器表单与删除确认为浮层。
+/// 页面：顶部一行（服务状态标签 + 选择服务器 + 启停 / 重启 / 开机自启 / 安装核心 + 添加 / 编辑 / 删除 / 刷新 / 断开，操作都是图标按钮），
+/// 下面是与主程序网络配置页相同的配置编辑器（<c>network_config</c>，占满剩余高度）。
+/// 连接中、出错、服务器还没装 EasyTier 等情况在顶部一行下面多一行状态（转圈、重试、安装）。服务器表单与删除确认为浮层。
 /// </summary>
 public static class RemoteUi
 {
@@ -50,6 +51,14 @@ public static class RemoteUi
     public const string KeyState = "state";
     public const string KeyConfig = "config";
     public const string KeyConfigText = "config_text";
+    /// <summary>一行模式左侧的服务状态标签（<c>chips</c>，悬停显示服务器详情）。</summary>
+    public const string KeyStateChip = "state_chip";
+
+    // 一行模式的服务操作（图标按钮，图标与提示随状态更新）
+    public const string KeySvcToggle = "svc_toggle";
+    public const string KeySvcRestart = "svc_restart";
+    public const string KeySvcAutostart = "svc_autostart";
+    public const string KeySvcInstall = "svc_install";
 
     public const string OverlayForm = "server_form";
     public const string OverlayDelete = "confirm_delete";
@@ -73,8 +82,9 @@ public static class RemoteUi
 
     public static UiPageSchema BuildSchema(RemoteView v, Func<string, bool> hasFeature, bool canPickFiles)
     {
-        var sections = new List<UiSection> { Toolbar(v) };
-        if (v.Selected is not null && (v.Connected || v.Connecting || v.Error is not null))
+        bool oneRow = IsOneRow(v);
+        var sections = new List<UiSection> { Toolbar(v, oneRow) };
+        if (!oneRow && v.Selected is not null && (v.Connected || v.Connecting || v.Error is not null))
         {
             sections.Add(new UiSection { Id = "state", Items = [new UiItem { Key = KeyState, Type = "activity" }] });
         }
@@ -111,16 +121,31 @@ public static class RemoteUi
         return new UiPageSchema { Sections = sections };
     }
 
-    private static UiSection Toolbar(RemoteView v)
+    /// <summary>已连接且服务器上装好了 EasyTier（systemd）：服务状态与操作都并入顶部一行。</summary>
+    public static bool IsOneRow(RemoteView v) =>
+        v.Connected && v.Selected is not null && v.Probe is { IsSystemd: true, CoreVersion: not null };
+
+    private static UiSection Toolbar(RemoteView v, bool oneRow)
     {
-        var items = new List<UiItem> { new() { Key = KeySummary, Type = "status" } };
+        var items = new List<UiItem>
+        {
+            oneRow ? new UiItem { Key = KeyStateChip, Type = "chips" } : new UiItem { Key = KeySummary, Type = "status" }
+        };
         if (v.Servers.Count > 0)
         {
+            // 下拉只显示名称（地址在悬停提示与状态标签的提示里），一行放得下
             items.Add(new UiItem
             {
                 Key = KeyServer, Type = "select", Placeholder = "选择服务器", Value = v.SelectedId is null ? null : J(v.SelectedId),
-                Options = v.Servers.Select(s => Opt($"{s.DisplayName}（{s.Address}）", s.Id)).ToList()
+                Options = v.Servers.Select(s => Opt(s.DisplayName, s.Id)).ToList()
             });
+        }
+        if (oneRow)
+        {
+            items.Add(new UiItem { Key = KeySvcToggle, Type = "icon_button", Label = "停止", Icon = UiIconNames.Stop });
+            items.Add(new UiItem { Key = KeySvcRestart, Type = "icon_button", Label = "重启服务", Icon = UiIconNames.Restart });
+            items.Add(new UiItem { Key = KeySvcAutostart, Type = "icon_button", Label = "开机自启", Icon = UiIconNames.Power });
+            items.Add(new UiItem { Key = KeySvcInstall, Type = "icon_button", Label = "重新安装核心", Icon = UiIconNames.Download });
         }
         items.Add(new UiItem { Key = "btn_add", Type = "icon_button", Label = "添加服务器", Icon = UiIconNames.Plus });
         if (v.Selected is not null)
@@ -129,11 +154,67 @@ public static class RemoteUi
             items.Add(new UiItem { Key = "btn_delete", Type = "icon_button", Label = "删除服务器", Icon = UiIconNames.Trash });
             if (v.Connected) items.Add(new UiItem { Key = "btn_refresh", Type = "icon_button", Label = "刷新状态与日志", Icon = UiIconNames.Refresh });
             items.Add(v.Connected || v.Connecting
-                ? new UiItem { Key = "btn_connect", Type = "button", Label = "断开" }
-                : new UiItem { Key = "btn_connect", Type = "button", Label = "连接", Style = "accent" });
+                ? new UiItem { Key = "btn_connect", Type = "icon_button", Label = "断开", Icon = UiIconNames.Unlink }
+                : new UiItem { Key = "btn_connect", Type = "icon_button", Label = "连接", Icon = UiIconNames.Link, Style = "accent" });
         }
         return new UiSection { Id = "toolbar", Compact = true, Items = items };
     }
+
+    /// <summary>一行模式的状态标签与各操作按钮的值（图标、提示、着色、禁用）。</summary>
+    private static void AddOneRowValues(RemoteView v, Dictionary<string, object?> values)
+    {
+        var p = v.Probe!;
+        bool busy = v.Busy is not null;
+        string text, icon, severity;
+        if (busy)
+        {
+            text = v.Progress is { } pr and >= 0 ? $"{v.Busy} {pr:0}%" : v.Busy!;
+            icon = UiIconNames.Refresh;
+            severity = "info";
+        }
+        else if (p.IsRunning)
+        {
+            text = $"运行中 · {p.CoreVersion}" + (v.Node is { } n ? $" · {n.PeerCount} 个节点" : string.Empty);
+            icon = UiIconNames.CheckCircle;
+            severity = "success";
+        }
+        else
+        {
+            bool failed = p.Active == "failed";
+            text = $"{(failed ? "启动失败" : "已停止")} · {p.CoreVersion}";
+            icon = UiIconNames.Warning;
+            severity = failed ? "error" : "warning";
+        }
+        var tip = new List<string> { v.Selected!.Address };
+        if (p.Os.Length > 0) tip.Add(p.Os);
+        if (p.Machine.Length > 0) tip.Add(p.Machine);
+        var lines = new List<string> { string.Join(" · ", tip), $"服务 easytier@{v.Selected.ConfigName} · {(p.IsAutoStart ? "开机自启已开启" : "开机自启未开启")}" };
+        if (v.Node is { Ipv4.Length: > 0 } node) lines.Add($"虚拟 IP {node.Ipv4.Split('/')[0]}");
+        if (!v.ConfigExists) lines.Add("服务器上还没有该配置，保存后创建");
+        values[KeyStateChip] = new[] { new { text, tip = string.Join("\n", lines), icon, severity } };
+
+        values[KeySvcToggle] = p.IsRunning
+            ? new { icon = UiIconNames.Stop, label = "停止", severity = (string?)null, disabled = busy }
+            : new { icon = UiIconNames.Play, label = "启动", severity = (string?)"success", disabled = busy };
+        values[KeySvcRestart] = new { icon = UiIconNames.Restart, label = "重启服务", severity = (string?)null, disabled = busy };
+        values[KeySvcAutostart] = p.IsAutoStart
+            ? new { icon = UiIconNames.Power, label = "开机自启已开启，点击关闭", severity = (string?)"success", disabled = busy }
+            : new { icon = UiIconNames.Power, label = "开机自启未开启，点击开启", severity = (string?)null, disabled = busy };
+        bool updatable = v.LatestTag is { } tag && !CoreRelease.IsSameVersion(p.CoreVersion, tag);
+        values[KeySvcInstall] = updatable
+            ? new { icon = UiIconNames.Download, label = $"更新核心到 {v.LatestTag}", severity = (string?)"info", disabled = busy }
+            : new { icon = UiIconNames.Download, label = "重新安装核心", severity = (string?)null, disabled = busy };
+    }
+
+    /// <summary>一行模式里图标按钮对应的服务操作（<see cref="ActStart"/> 等）；不是这些按钮时返回 null。</summary>
+    public static string? OneRowAction(string key, RemoteView v) => key switch
+    {
+        KeySvcToggle => v.Probe?.IsRunning == true ? ActStop : ActStart,
+        KeySvcRestart => ActRestart,
+        KeySvcAutostart => v.Probe?.IsAutoStart == true ? ActDisable : ActEnable,
+        KeySvcInstall => ActInstall,
+        _ => null
+    };
 
     private static UiSection FormSection(ServerForm f, bool canPickFiles)
     {
@@ -193,6 +274,7 @@ public static class RemoteUi
     {
         var values = new Dictionary<string, object?> { [KeySummary] = Summary(v) };
         if (v.Selected is not null) values[KeyState] = State(v);
+        if (IsOneRow(v)) AddOneRowValues(v, values);
         if (v.Connected && v.Toml is not null && HasEditor(hasFeature))
         {
             values[KeyConfig] = new Dictionary<string, object?>

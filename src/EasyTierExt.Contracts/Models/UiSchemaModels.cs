@@ -377,6 +377,12 @@ public static class UiIconNames
     public const string Mouse = "mouse";
     /// <summary>扬声器（主程序 2.1.0 起；如“共享声音”）。</summary>
     public const string Volume = "volume";
+    /// <summary>重启（带三角的回转箭头，主程序 2.2.14 起）。</summary>
+    public const string Restart = "restart";
+    /// <summary>电源（如“开机自启”，主程序 2.2.14 起）。</summary>
+    public const string Power = "power";
+    /// <summary>断开连接（锁链 + X，主程序 2.2.14 起）。</summary>
+    public const string Unlink = "unlink";
 }
 
 /// <summary>按文件名选择 <c>file_list</c> 行图标（<see cref="UiIconNames"/>），插件与宿主共用。</summary>

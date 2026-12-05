@@ -223,6 +223,9 @@ public sealed class RemoteApp : IAsyncDisposable
             case RemoteUi.KeyState:
                 HandleStateAction(ev.Action);
                 return;
+            case RemoteUi.KeySvcToggle or RemoteUi.KeySvcRestart or RemoteUi.KeySvcAutostart or RemoteUi.KeySvcInstall:
+                if (RemoteUi.OneRowAction(ev.Key, View) is { } act) HandleStateAction(act);
+                return;
             case RemoteUi.KeyConfig:
                 HandleConfigAction(ev.Action, Str(ev.Value));
                 return;

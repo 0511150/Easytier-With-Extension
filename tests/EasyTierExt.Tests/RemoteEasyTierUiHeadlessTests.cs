@@ -147,8 +147,18 @@ public sealed class RemoteEasyTierUiHeadlessTests
         {
             Assert.Single(w.GetVisualDescendants().OfType<Border>(), b => Equals(b.Tag, "tab:" + tab));
         }
+        // 服务状态与操作并入顶部一行：左侧状态标签，右侧全是图标按钮，没有单独的状态行
         var texts = w.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
-        Assert.Contains(texts, t => t?.Contains("运行中 · EasyTier 2.4.5-1a2b3c4 · 虚拟 IP 10.126.126.1 · 3 个节点") == true);
+        Assert.Contains("运行中 · 2.4.5-1a2b3c4 · 3 个节点", texts);
+        Assert.DoesNotContain(w.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && b.Content is string s && (s == "停止" || s == "断开"));
+        var stop = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "停止");
+        var restart = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "重启服务");
+        var disconnect = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "断开");
+        Assert.Contains(w.GetVisualDescendants().OfType<Button>(), b => ToolTip.GetTip(b) as string == "开机自启已开启，点击关闭");
+        Assert.Contains(w.GetVisualDescendants().OfType<Button>(), b => ToolTip.GetTip(b) as string == "更新核心到 v2.4.6");
+        Assert.True(Math.Abs(stop.TranslatePoint(default, w)!.Value.Y - disconnect.TranslatePoint(default, w)!.Value.Y) < 2, "操作按钮应在同一行");
+        Assert.All(new[] { stop, restart, disconnect }, b => Assert.IsType<Viewbox>(b.Content));
+        Shot(w, "remote-one-row");
         // 默认打开高级设置：功能开关、各项设置，下面是访问控制、端口转发（与主程序相同）
         Assert.Contains(w.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == NetworkConfigForms.AclSectionTitle);
         Assert.Contains(w.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == NetworkConfigForms.PortForwardSectionTitle);
@@ -213,6 +223,30 @@ public sealed class RemoteEasyTierUiHeadlessTests
         }
     }
 
+    [AvaloniaFact]
+    public void OneRow_FitsNarrowWindow_AndIconsMapToServiceActions()
+    {
+        // 与截图相近的窗口宽度：服务器下拉、状态标签与图标按钮仍在一行
+        using var page = Render(Connected(), width: 920, height: 700);
+        var w = page.Window;
+        var select = w.GetVisualDescendants().OfType<ComboBox>().First(c => c.IsEffectivelyVisible);
+        var disconnect = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "断开");
+        var chip = w.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "运行中 · 2.4.5-1a2b3c4 · 3 个节点");
+        double Mid(Visual v) => v.TranslatePoint(default, w)!.Value.Y + v.Bounds.Height / 2;
+        Assert.True(Math.Abs(Mid(select) - Mid(disconnect)) < 3 && Math.Abs(Mid(chip) - Mid(disconnect)) < 6,
+            $"下拉 {Mid(select)}、状态 {Mid(chip)}、断开 {Mid(disconnect)} 不在同一行");
+        Shot(w, "remote-one-row-narrow");
+
+        var v = Connected();
+        Assert.Equal(RemoteUi.ActStop, RemoteUi.OneRowAction(RemoteUi.KeySvcToggle, v));
+        Assert.Equal(RemoteUi.ActDisable, RemoteUi.OneRowAction(RemoteUi.KeySvcAutostart, v));
+        Assert.Equal(RemoteUi.ActRestart, RemoteUi.OneRowAction(RemoteUi.KeySvcRestart, v));
+        Assert.Equal(RemoteUi.ActInstall, RemoteUi.OneRowAction(RemoteUi.KeySvcInstall, v));
+        var stopped = v with { Probe = RemoteCommands.ParseProbe("uid=0\narch=x86_64\nhostname=hk-vps\nos=Ubuntu\ninit=systemd\nversion=easytier-core 2.4.5\nunit=1\nactive=inactive\nenabled=disabled\n") };
+        Assert.Equal(RemoteUi.ActStart, RemoteUi.OneRowAction(RemoteUi.KeySvcToggle, stopped));
+        Assert.Equal(RemoteUi.ActEnable, RemoteUi.OneRowAction(RemoteUi.KeySvcAutostart, stopped));
+        Assert.Null(RemoteUi.OneRowAction("btn_add", v));
+    }
     [AvaloniaFact]
     public void ServerForm_Overlay()
     {
