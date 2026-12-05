@@ -16,7 +16,7 @@ namespace EasyTierExt.Tests;
 /// <summary>
 /// 两台“设备”（127.0.0.2 / 127.0.0.3 上的两个插件实例，各连一个假宿主）走完整流程：读取与启动时读取工具（没有单独的发布）、共享（配对）与同意、写入应用（直连对方 IP:端口，请求头带密钥）、stdio 桥、
 /// 无密钥拒绝、暂停与恢复、刷新对方的工具、添加与删除、文件监视、取消共享、完全信任网络。
-/// 需要 node，并占用 64999 起的端口，所以只在设置 <c>MCP_SHARE_E2E=1</c> 时运行；页面快照写到 <see cref="ShotDir"/>。
+/// 需要 node，并占用 65000 起的端口，所以只在设置 <c>MCP_SHARE_E2E=1</c> 时运行；页面快照写到 <see cref="ShotDir"/>。
 /// </summary>
 public sealed class McpShareEndToEndTests(ITestOutputHelper output)
 {

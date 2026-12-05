@@ -393,7 +393,7 @@ public sealed partial class MainWindow
                 var p = rows[i];
                 var displayIp = string.IsNullOrWhiteSpace(p.Ipv4) ? "-" : p.Ipv4;
                 stack.Children.Add(CreatePeerRow(p.NetworkName, p.Hostname, displayIp, p.RouteType.ToUpperInvariant(), p.LatencyMs, p.LossRate, p.NatType,
-                    isHeader: false, isSelf: p.IsSelf, isLastInGroup: i == rows.Count - 1));
+                    isHeader: false, isSelf: p.IsSelf, isFirstInGroup: i == 0, isLastInGroup: i == rows.Count - 1));
             }
             _overviewPeerRowsPanel.Children.Add(CreatePeerGroup(stack));
         }

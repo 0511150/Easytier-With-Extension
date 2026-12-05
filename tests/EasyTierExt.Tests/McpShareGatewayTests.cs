@@ -1447,9 +1447,59 @@ public sealed class McpShareGatewayTests
     }
 
     [Fact]
+    public async Task Catalog_ThroughHostGateway_DoesNotListenOnVirtualIp()
+    {
+        // 主程序有统一端口网关：目录登记为 mcp-share，经网关（先发前导一行）访问；插件自己不在虚拟 IP 上监听
+        using var cts = Timeout();
+        int port = GatewayTestNode.FreePort();
+        int catalogPort = GatewayTestNode.FreePort();
+        await using var node = new GatewayTestNode("127.0.0.1", port, "mcp-share");
+        var host = new FakeHost();
+        await using var gw = new Gateway(host, catalogPort, deferCatalog: true);
+        gw.SetAddresses([IPAddress.Loopback]);
+        await gw.StartCatalogAsync(node.Registrar);
+        Assert.True(gw.CatalogViaGateway);
+        Assert.Null(gw.CatalogError);
+        await Assert.ThrowsAnyAsync<SocketException>(async () =>
+        {
+            using var direct = new TcpClient();
+            await direct.ConnectAsync(IPAddress.Loopback, catalogPort, cts.Token);
+        });
+
+        using var socket = await EasyTierExt.PluginKit.PortGatewayClient.ConnectAsync(node.GatewayEndPoint, CatalogProtocol.GatewayService, IPAddress.Parse("127.0.0.2"), cts.Token);
+        await using var stream = new NetworkStream(socket, ownsSocket: false);
+        var id = new string('a', 32);
+        var request = $"GET /v1/catalog HTTP/1.1\r\nHost: x\r\n{CatalogProtocol.DeviceIdHeader}: {id}\r\n{CatalogProtocol.DeviceNameHeader}: b\r\nConnection: close\r\n\r\n";
+        await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(request), cts.Token);
+        using var reader = new StreamReader(stream);
+        var response = await reader.ReadToEndAsync(cts.Token);
+        Assert.StartsWith("HTTP/1.1 200", response);
+        Assert.Contains(host.CatalogClaims, c => c.Id == id);
+    }
+
+    [Fact]
+    public async Task Catalog_OldHost_ListensDirectly_OnlyAfterStart()
+    {
+        // 旧主程序（没有网关）：StartCatalogAsync(null) 之后才在虚拟 IP 上直接监听目录端口
+        using var cts = Timeout();
+        int catalogPort = GatewayTestNode.FreePort();
+        await using var gw = new Gateway(new FakeHost(), catalogPort, deferCatalog: true);
+        gw.SetAddresses([IPAddress.Loopback]);
+        await Assert.ThrowsAnyAsync<SocketException>(async () =>
+        {
+            using var early = new TcpClient();
+            await early.ConnectAsync(IPAddress.Loopback, catalogPort, cts.Token);
+        });
+        await gw.StartCatalogAsync(null);
+        Assert.False(gw.CatalogViaGateway);
+        using var resp = await McpClient.Http.GetAsync($"http://127.0.0.1:{catalogPort}/v1/catalog", cts.Token);
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+    }
+
+    [Fact]
     public async Task Gateway_CatalogClient_RoundTrip_ViaCatalogPortOverride()
     {
-        // CatalogClient 固定使用目录端口 64999，这里只验证序列化协议：用 HttpClient 以 CatalogClient 同样的 JSON 选项访问
+        // CatalogClient 固定使用目录端口 65000，这里只验证序列化协议：用 HttpClient 以 CatalogClient 同样的 JSON 选项访问
         using var cts = Timeout();
         await using var gw = new Gateway(new FakeHost(), 0);
         gw.SetAddresses([IPAddress.Loopback]);

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
+using EasyTierExt.PluginKit;
 using McpShare.Cli;
 using McpShare.Http;
 using McpShare.Mcp;
@@ -38,23 +39,104 @@ public interface IGatewayHost
 public sealed record ExposureStatus(bool Running, bool Direct, string? Error, int Sessions, IReadOnlyList<McpCaller> Callers);
 
 /// <summary>
-/// 网关：目录端口与各发布服务的监听（虚拟 IP 上）。其他设备直接访问 <c>虚拟 IP:端口</c>（带配对密钥）。只负责监听与转发，访问判断交给 <see cref="IGatewayHost"/>。
+/// 网关：目录与各发布服务的监听。发布服务在虚拟 IP 上监听，其他设备直接访问 <c>虚拟 IP:端口</c>（带配对密钥）；
+/// 目录在主程序有统一端口网关时经网关接入（服务名 <see cref="CatalogProtocol.GatewayService"/>），否则在虚拟 IP 上监听 65000。
+/// 只负责监听与转发，访问判断交给 <see cref="IGatewayHost"/>。
 /// </summary>
 public sealed class Gateway : IAsyncDisposable
 {
+    private const int MaxCatalogConnections = 128;
+
     private readonly IGatewayHost _host;
     private readonly object _lock = new();
     private readonly Dictionary<string, Exposure> _exposures = new(StringComparer.Ordinal);
     private readonly TcpListenerSet _catalog;
+    private readonly CancellationTokenSource _cts = new();
     private IReadOnlyList<IPAddress> _addresses = [];
+    private bool _catalogPending;
+    private GatewayTcpListener? _catalogGateway;
+    private string? _catalogGatewayError;
+    private int _catalogGatewayConnections;
 
-    public Gateway(IGatewayHost host, int catalogPort = CatalogProtocol.Port)
+    /// <param name="deferCatalog">先不监听目录，等 <see cref="StartCatalogAsync"/> 决定经网关还是直接监听（插件启动时用，免得抢在主程序网关之前占用 65000）。</param>
+    public Gateway(IGatewayHost host, int catalogPort = CatalogProtocol.Port, bool deferCatalog = false)
     {
         _host = host;
-        _catalog = new TcpListenerSet(catalogPort, HandleCatalogAsync, 128);
+        _catalog = new TcpListenerSet(catalogPort, HandleCatalogAsync, MaxCatalogConnections);
+        _catalogPending = deferCatalog;
     }
 
-    public string? CatalogError => _catalog.LastError;
+    /// <summary>目录是否经主程序网关接入。</summary>
+    public bool CatalogViaGateway => _catalogGateway is not null;
+
+    public string? CatalogError => _catalogGateway is not null ? null : _catalogGatewayError ?? _catalog.LastError;
+
+    /// <summary>
+    /// 决定目录的接入方式：<paramref name="registrar"/> 不为 null（主程序有统一端口网关）时在网关登记 <see cref="CatalogProtocol.GatewayService"/>，
+    /// 不在虚拟 IP 上监听（65000 属于主程序）；为 null（旧主程序）时直接在虚拟 IP 上监听目录端口。
+    /// </summary>
+    public async Task StartCatalogAsync(IGatewayRegistrar? registrar)
+    {
+        if (registrar is not null)
+        {
+            try
+            {
+                var listener = await GatewayTcpListener.StartAsync(registrar, CatalogProtocol.GatewayService).ConfigureAwait(false);
+                _catalogGateway = listener;
+                _catalogGatewayError = null;
+                _ = Task.Run(() => CatalogGatewayLoopAsync(listener, _cts.Token));
+            }
+            catch (Exception ex)
+            {
+                _catalogGatewayError = $"在主程序网关登记目录失败：{ex.Message}";
+            }
+        }
+        lock (_lock)
+        {
+            _catalogPending = false;
+            _catalog.SetAddresses(registrar is null ? _addresses : []);
+        }
+    }
+
+    private async Task CatalogGatewayLoopAsync(GatewayTcpListener listener, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            GatewayTcpAccepted accepted;
+            try
+            {
+                accepted = await listener.AcceptAsync(ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                return;
+            }
+            if (Interlocked.Increment(ref _catalogGatewayConnections) > MaxCatalogConnections)
+            {
+                Interlocked.Decrement(ref _catalogGatewayConnections);
+                accepted.Client.Dispose();
+                continue;
+            }
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using (accepted.Client)
+                    {
+                        // 访问控制与配对用网关头里的真实对端地址，不是回环地址
+                        await HandleCatalogAsync(accepted.Client, accepted.RemoteEndPoint, ct).ConfigureAwait(false);
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _catalogGatewayConnections);
+                }
+            });
+        }
+    }
 
     public int CatalogPort => _catalog.Port;
 
@@ -64,7 +146,7 @@ public sealed class Gateway : IAsyncDisposable
         lock (_lock)
         {
             _addresses = addresses;
-            _catalog.SetAddresses(addresses);
+            if (!_catalogPending && _catalogGateway is null) _catalog.SetAddresses(addresses);
             foreach (var e in _exposures.Values) e.Apply(addresses);
         }
     }
@@ -231,9 +313,11 @@ public sealed class Gateway : IAsyncDisposable
 
     // ---------------- 目录 ----------------
 
-    private async Task HandleCatalogAsync(TcpClient client, CancellationToken ct)
+    private Task HandleCatalogAsync(TcpClient client, CancellationToken ct) =>
+        HandleCatalogAsync(client, client.Client.RemoteEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.None, 0), ct);
+
+    private async Task HandleCatalogAsync(TcpClient client, IPEndPoint remote, CancellationToken ct)
     {
-        var remote = client.Client.RemoteEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.None, 0);
         var stream = client.GetStream();
         var reader = new HttpReader(stream);
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -289,7 +373,10 @@ public sealed class Gateway : IAsyncDisposable
             exposures = [.. _exposures.Values];
             _exposures.Clear();
         }
+        _cts.Cancel();
+        if (_catalogGateway is { } gw) await gw.DisposeAsync().ConfigureAwait(false);
         await _catalog.DisposeAsync().ConfigureAwait(false);
         foreach (var e in exposures) await e.DisposeAsync().ConfigureAwait(false);
+        _cts.Dispose();
     }
 }

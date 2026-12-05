@@ -42,12 +42,32 @@ public static class McpClient
         Timeout = Timeout.InfiniteTimeSpan
     };
 
+    /// <summary>
+    /// 经对方主程序统一端口网关访问目录用的客户端（连上 65000 后先发前导一行 <c>ETGW1 mcp-share</c>）。
+    /// 与 <see cref="Http"/> 分开，免得连接池把同一 <c>IP:65000</c> 上直连（旧主程序）与经网关的连接混用。
+    /// </summary>
+    public static readonly HttpClient GatewayHttp = new(new SocketsHttpHandler
+    {
+        UseProxy = false,
+        ConnectTimeout = TimeSpan.FromSeconds(8),
+        PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
+        AutomaticDecompression = DecompressionMethods.All,
+        ConnectCallback = ConnectAsync
+    })
+    {
+        Timeout = Timeout.InfiniteTimeSpan
+    };
+
     /// <summary>请求选项：连接时使用的本机地址（访问其他设备时用本机在该网络里的虚拟 IP，对方据此识别设备）。</summary>
     public static readonly HttpRequestOptionsKey<IPAddress> LocalBind = new("McpShare.LocalBind");
+
+    /// <summary>请求选项：经对方网关连接时的服务名，连上后先发前导一行（只用于 <see cref="GatewayHttp"/>）。</summary>
+    public static readonly HttpRequestOptionsKey<string> GatewayService = new("McpShare.GatewayService");
 
     private static async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken ct)
     {
         context.InitialRequestMessage.Options.TryGetValue(LocalBind, out var bind);
+        context.InitialRequestMessage.Options.TryGetValue(GatewayService, out var service);
         var socket = bind is null
             ? new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp)
             : new System.Net.Sockets.Socket(bind.AddressFamily, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
@@ -56,6 +76,7 @@ public static class McpClient
         {
             if (bind is not null) socket.Bind(new IPEndPoint(bind, 0));
             await socket.ConnectAsync(context.DnsEndPoint, ct).ConfigureAwait(false);
+            if (service is not null) await EasyTierExt.PluginKit.PortGatewayClient.SendPreambleAsync(socket, service, ct).ConfigureAwait(false);
             return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
         }
         catch

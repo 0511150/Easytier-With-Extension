@@ -42,6 +42,10 @@ public class OverviewPeerGroupsTests
             var privateRows = groups.Single(g => Hosts(g).Length == 3).GetVisualDescendants().OfType<Border>().Where(b => b.Parent is StackPanel).ToList();
             Assert.NotNull(privateRows[0].Background);
             Assert.Null(privateRows[1].Background);
+            // 首行上圆角、末行下圆角贴合分组描边内侧，底色不露直角
+            Assert.Equal(new CornerRadius(6.5, 6.5, 0, 0), privateRows[0].CornerRadius);
+            Assert.Equal(new CornerRadius(0), privateRows[1].CornerRadius);
+            Assert.Equal(new CornerRadius(0, 0, 6.5, 6.5), privateRows[2].CornerRadius);
 
             if (AvaloniaTestApp.ShotDirectory is { } shots)
             {
