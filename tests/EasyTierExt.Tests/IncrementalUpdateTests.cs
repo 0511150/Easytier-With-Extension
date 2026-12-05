@@ -48,7 +48,7 @@ public sealed class IncrementalUpdateTests : IDisposable
         """;
 
     /// <summary>模拟一个 win-x64 发布目录：主程序、运行时、core/。</summary>
-    private static void MakePublishTree(string dir, string appTag, string runtimeTag, string coreTag, string version = "2.0.0")
+    private static void MakePublishTree(string dir, string appTag, string runtimeTag, string coreTag, string version = "2.0.0", string rid = Rid)
     {
         Directory.CreateDirectory(Path.Combine(dir, "core"));
         File.WriteAllText(Path.Combine(dir, "EasyTierClient.exe"), "exe " + appTag);
@@ -61,7 +61,7 @@ public sealed class IncrementalUpdateTests : IDisposable
         }
         File.WriteAllText(Path.Combine(dir, "core", "easytier-core.exe"), "core " + coreTag);
         File.WriteAllText(Path.Combine(dir, "core", "wintun.dll"), "wintun " + coreTag);
-        UpdatePartsBuilder.WriteInstallManifest(dir, Rid, version);
+        UpdatePartsBuilder.WriteInstallManifest(dir, rid, version);
     }
 
     private string NewDir(string name)
@@ -332,6 +332,62 @@ public sealed class IncrementalUpdateTests : IDisposable
         var outDir3 = NewDir("out3");
         UpdatePartsBuilder.Build(pub, "", Rid, "2.0.1", outDir3, null, null);
         Assert.Equal(4, UpdatePartsBuilder.ReuseFromPrevious(Path.Combine(outDir3, "update.json"), null).Count);
+    }
+
+    [Theory]
+    [InlineData("win-x64")]
+    [InlineData("linux-x64")]
+    [InlineData("osx-arm64")]
+    public void UpdateSplit_FromFullPackage_MatchesInstallManifest(string rid)
+    {
+        var pub = NewDir("split-pub-" + rid);
+        var pkg = Path.Combine(_root, "split-" + rid + (rid.StartsWith("linux") ? ".tar.gz" : ".zip"));
+        string? root = null;
+        string baseDir = pub;
+        if (rid.StartsWith("osx", StringComparison.Ordinal))
+        {
+            baseDir = Path.Combine(pub, "EasyTier with Extension.app", "Contents", "MacOS");
+            Directory.CreateDirectory(baseDir);
+            File.WriteAllText(Path.Combine(pub, "EasyTier with Extension.app", "Contents", "Info.plist"), "<plist/>");
+        }
+        MakePublishTree(baseDir, "a1", "r1", "c1", "2.0.1", rid);
+        if (rid.StartsWith("linux", StringComparison.Ordinal))
+        {
+            root = "EasyTier-with-Extension-" + rid;
+            TarPackager.Create(pub, pkg, root);
+        }
+        else
+        {
+            ZipPackager.Create(pub, pkg);
+        }
+
+        var outDir = NewDir("split-out-" + rid);
+        var m = UpdateSplitter.Split(pkg, rid, "2.0.1", outDir, null);
+        var p = m.Rids[rid];
+        var install = InstallManifest.TryRead(baseDir)!;
+        Assert.Equal(install.Runtime.Fingerprint, p.Runtime!.Fingerprint);
+        Assert.Equal(install.Core.Fingerprint, p.Core!.Fingerprint);
+
+        var runtimeEntries = ZipEntries(Path.Combine(outDir, Path.GetFileName(p.Runtime.Url)));
+        var prefix = rid.StartsWith("osx", StringComparison.Ordinal) ? "EasyTier with Extension.app/Contents/MacOS/"
+            : root is null ? "" : root + "/";
+        Assert.Equal(RuntimeNames.Select(n => prefix + n).Order(StringComparer.Ordinal), runtimeEntries.Order(StringComparer.Ordinal));
+        Assert.All(ZipEntries(Path.Combine(outDir, Path.GetFileName(p.Core.Url))), e => Assert.StartsWith(prefix + "core/", e));
+        if (rid.StartsWith("osx", StringComparison.Ordinal))
+        {
+            Assert.Contains("EasyTier with Extension.app/Contents/Info.plist", ZipEntries(Path.Combine(outDir, Path.GetFileName(p.App!.Url))));
+        }
+    }
+
+    [Fact]
+    public void UpdateSplit_PackageWithoutInstallManifest_Fails()
+    {
+        var pub = NewDir("split-old");
+        MakePublishTree(pub, "a1", "r1", "c1");
+        File.Delete(Path.Combine(pub, UpdatePackages.InstallManifestFileName));
+        var pkg = Path.Combine(_root, "split-old.zip");
+        ZipPackager.Create(pub, pkg);
+        Assert.Throws<InvalidDataException>(() => UpdateSplitter.Split(pkg, Rid, "2.0.0", NewDir("split-old-out"), null));
     }
 
     [Fact]
