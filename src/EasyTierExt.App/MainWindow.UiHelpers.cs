@@ -83,42 +83,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>设置项行：左侧标题（可带一行灰色说明），右侧控件。</summary>
-    private static Grid OptionRow(string label, Control control, string? description = null)
-    {
-        var row = new Grid { MinHeight = 36, ColumnSpacing = 16 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var tb = new TextBlock
-        {
-            Text = label,
-            VerticalAlignment = VerticalAlignment.Center,
-            FontSize = 13.5,
-            Foreground = RgbBrush(229, 231, 235),
-            TextWrapping = TextWrapping.Wrap
-        };
-
-        Control labelElement = tb;
-        if (!string.IsNullOrWhiteSpace(description))
-        {
-            var labelStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-            labelStack.Children.Add(tb);
-            labelStack.Children.Add(new TextBlock
-            {
-                Text = description,
-                FontSize = 12,
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = RgbBrush(107, 114, 128)
-            });
-            labelElement = labelStack;
-        }
-
-        Grid.SetColumn(labelElement, 0);
-        Grid.SetColumn(control, 1);
-        row.Children.Add(labelElement);
-        row.Children.Add(control);
-        return row;
-    }
+    private static Grid OptionRow(string label, Control control, string? description = null) =>
+        NetworkConfigForms.OptionRow(label, control, description);
 
     private static Border CreatePeerRow(string net, string host, string ip, string mode, string lat, string loss, string nat, bool isHeader, bool isSelf = false)
     {

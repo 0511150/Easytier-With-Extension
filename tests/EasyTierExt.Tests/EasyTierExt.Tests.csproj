@@ -32,6 +32,7 @@
     <ProjectReference Include="..\..\plugins\MouseShare\MouseShare.csproj" />
     <ProjectReference Include="..\..\plugins\FileShare\FileShare.csproj" />
     <ProjectReference Include="..\..\plugins\McpShare\McpShare.csproj" />
+    <ProjectReference Include="..\..\plugins\RemoteEasyTier\RemoteEasyTier.csproj" />
   </ItemGroup>
 
   <!-- 打包工具（tar / zip 权限位、macOS .app 与 Info.plist 隐私用途说明）的测试：DistPackagerTests.cs -->
