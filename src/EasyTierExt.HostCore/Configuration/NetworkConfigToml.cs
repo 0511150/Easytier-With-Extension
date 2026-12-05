@@ -18,6 +18,10 @@ public sealed record NetworkFormValues
     public string NetworkSecret { get; init; } = string.Empty;
     public string Hostname { get; init; } = string.Empty;
     public bool Dhcp { get; init; }
+
+    /// <summary>DHCP 分配地址的网段（如 <c>10.10.10.0/24</c>）；为空时用核心默认网段。</summary>
+    public string DhcpSubnet { get; init; } = string.Empty;
+
     public string StaticIpv4 { get; init; } = string.Empty;
     public string Protocol { get; init; } = ProtocolDefault;
 
@@ -27,7 +31,7 @@ public sealed record NetworkFormValues
     public bool SamePeers(NetworkFormValues other) => Peers.ToHashSet().SetEquals(other.Peers);
 
     public bool SameAddress(NetworkFormValues other) =>
-        Dhcp == other.Dhcp && (Dhcp || StaticIpv4 == other.StaticIpv4);
+        Dhcp == other.Dhcp && (Dhcp ? DhcpSubnet == other.DhcpSubnet : StaticIpv4 == other.StaticIpv4);
 
     public bool SameAs(NetworkFormValues other) =>
         SamePeers(other) && SameAddress(other) &&
@@ -71,8 +75,83 @@ public static class NetworkConfigToml
         return v.EndsWith("/32", StringComparison.Ordinal) ? v[..^3] : v;
     }
 
+    /// <summary>核心默认的 DHCP 网段（没有指定网段、网络里也没有其他节点时从这里分配）。</summary>
+    public const string DefaultDhcpSubnet = "10.126.126.0/24";
+
+    /// <summary><c>dhcp</c> 写成网段字符串时的网段；写成布尔值或没写时为 null。</summary>
+    private static string? ReadDhcpSubnet(TomlDocumentEditor doc) =>
+        doc.GetRaw("", "dhcp") is { } raw && (raw.StartsWith('"') || raw.StartsWith('\'')) ? doc.GetString("", "dhcp") : null;
+
+    /// <summary>
+    /// 把界面输入的网段规范为 CIDR：<c>10.10.10.x</c> / <c>10.10.10</c> / <c>10.10.10.0</c> → <c>10.10.10.0/24</c>，
+    /// <c>10.10.x.x</c> → <c>10.10.0.0/16</c>，<c>10.10.10.5/24</c> → <c>10.10.10.0/24</c>。留空返回空串，无效返回 null。
+    /// 掩码最长 /30（核心要求网段内至少有可分配的地址）。
+    /// </summary>
+    public static string? NormalizeDhcpSubnet(string? value)
+    {
+        var v = (value ?? string.Empty).Trim();
+        if (v.Length == 0) return string.Empty;
+        int prefix;
+        string[] parts;
+        var slash = v.Split('/');
+        if (slash.Length == 2)
+        {
+            if (!int.TryParse(slash[1], out prefix) || prefix is < 0 or > 30) return null;
+            parts = slash[0].Split('.');
+            if (parts.Length != 4) return null;
+        }
+        else if (slash.Length == 1)
+        {
+            var list = v.Split('.').ToList();
+            while (list.Count > 0 && list[^1] is "x" or "X" or "*" or "") list.RemoveAt(list.Count - 1);
+            if (list.Count is < 1 or > 4) return null;
+            prefix = list.Count == 4 ? 24 : list.Count * 8;
+            while (list.Count < 4) list.Add("0");
+            parts = [.. list];
+        }
+        else
+        {
+            return null;
+        }
+        uint ip = 0;
+        foreach (var p in parts)
+        {
+            if (!byte.TryParse(p, out var b) || p.Length > 3) return null;
+            ip = (ip << 8) | b;
+        }
+        uint mask = prefix == 0 ? 0 : uint.MaxValue << (32 - prefix);
+        ip &= mask;
+        return $"{ip >> 24}.{(ip >> 16) & 255}.{(ip >> 8) & 255}.{ip & 255}/{prefix}";
+    }
+
+    /// <summary>界面显示网段：/24、/16、/8 写成 <c>10.10.10.x</c> 这样，其他掩码显示 CIDR；无法识别的原样返回。</summary>
+    public static string DisplayDhcpSubnet(string? value)
+    {
+        if (NormalizeDhcpSubnet(value) is not { Length: > 0 } cidr) return (value ?? string.Empty).Trim();
+        var slash = cidr.IndexOf('/');
+        var octets = cidr[..slash].Split('.');
+        int keep = cidr[(slash + 1)..] switch { "24" => 3, "16" => 2, "8" => 1, _ => -1 };
+        return keep < 0 ? cidr : string.Join('.', octets.Take(keep).Concat(Enumerable.Repeat("x", 4 - keep)));
+    }
+
+    /// <summary>配置是否把 <c>dhcp</c> 写成了网段（EasyTier 2.7.1 起支持）。语法错误时为 false。</summary>
+    public static bool HasDhcpSubnet(string toml)
+    {
+        try { return ReadDhcpSubnet(new TomlDocumentEditor(toml)) is not null; }
+        catch (FormatException) { return false; }
+    }
+
+    /// <summary>旧核心不认 <c>dhcp</c> 网段：改回 <c>dhcp = true</c>（从默认网段或已有节点的网段分配）。</summary>
+    public static string WithoutDhcpSubnet(string toml)
+    {
+        var doc = new TomlDocumentEditor(toml);
+        if (ReadDhcpSubnet(doc) is not null) doc.Set("", "dhcp", "true");
+        return doc.Text;
+    }
+
     /// <exception cref="FormatException">TOML 语法错误，消息含行号。</exception>
-    public static NetworkFormValues Read(string toml) => Read(new TomlDocumentEditor(toml));
+    public static NetworkFormValues Read(string toml)
+ => Read(new TomlDocumentEditor(toml));
 
     private static NetworkFormValues Read(TomlDocumentEditor doc) => new()
     {
@@ -80,7 +159,8 @@ public static class NetworkConfigToml
         NetworkName = doc.GetString("network_identity", "network_name") ?? string.Empty,
         NetworkSecret = doc.GetString("network_identity", "network_secret") ?? string.Empty,
         Hostname = doc.GetString("", "hostname") ?? string.Empty,
-        Dhcp = doc.GetBool("", "dhcp"),
+        Dhcp = ReadDhcpSubnet(doc) is not null || doc.GetBool("", "dhcp"),
+        DhcpSubnet = ReadDhcpSubnet(doc) ?? string.Empty,
         StaticIpv4 = NormalizeIpv4(doc.GetString("", "ipv4")),
         Protocol = doc.GetBool("flags", "enable_kcp_proxy") ? NetworkFormValues.ProtocolKcp
             : doc.GetBool("flags", "enable_quic_proxy") ? NetworkFormValues.ProtocolQuic
@@ -108,7 +188,8 @@ public static class NetworkConfigToml
 
         if (!form.SameAddress(current))
         {
-            doc.Set("", "dhcp", form.Dhcp ? "true" : "false");
+            doc.Set("", "dhcp", !form.Dhcp ? "false"
+                : form.DhcpSubnet.Length > 0 ? TomlDocumentEditor.Quote(form.DhcpSubnet) : "true");
             if (form.Dhcp || form.StaticIpv4.Length == 0) doc.Remove("", "ipv4");
             else doc.Set("", "ipv4", TomlDocumentEditor.Quote(form.StaticIpv4));
         }
@@ -342,7 +423,13 @@ public static class NetworkConfigToml
 
     private static void ValidateIpv4(NetworkFormValues values)
     {
-        if (values.Dhcp || values.StaticIpv4.Length == 0) return;
+        if (values.Dhcp)
+        {
+            if (values.DhcpSubnet.Length > 0 && NormalizeDhcpSubnet(values.DhcpSubnet) is null)
+                throw new FormatException($"DHCP 网段无效：{values.DhcpSubnet}（例如 10.10.10.x）");
+            return;
+        }
+        if (values.StaticIpv4.Length == 0) return;
         var parts = values.StaticIpv4.Split('/');
         if (parts.Length != 2 || parts[0].Split('.').Length != 4 ||
             !IPAddress.TryParse(parts[0], out var ip) || ip.AddressFamily != AddressFamily.InterNetwork ||

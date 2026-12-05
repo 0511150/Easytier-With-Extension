@@ -179,7 +179,8 @@ public sealed class EasyTierManager : IAsyncDisposable
         var devName = NetworkConfigToml.ResolveRuntimeDeviceName(
             profile.ConfigToml,
             [.. _instances.Values.Select(i => i.DevName).OfType<string>()]);
-        var configPath = WriteRuntimeConfig(profile, devName);
+        var configPath = WriteRuntimeConfig(profile.NetworkId,
+            await CompatibleRuntimeTomlAsync(NetworkConfigToml.PrepareRuntimeToml(profile.ConfigToml, devName), profile.NetworkId));
 
         var networkId = profile.NetworkId;
         var inst = new RunningInstance(profile, rpcPort, devName, new CancellationTokenSource());
@@ -465,12 +466,33 @@ public sealed class EasyTierManager : IAsyncDisposable
     }
 
     /// <summary>写入运行时配置：按平台调整网卡名（见 <see cref="NetworkConfigToml.PrepareRuntimeToml"/>），Unix 上文件权限为 0600。</summary>
-    private string WriteRuntimeConfig(NetworkProfile profile, string? devName)
+    private string WriteRuntimeConfig(string networkId, string runtimeToml)
     {
         CorePrivateFiles.CreateDirectory(_runtimeConfigDir, enforceMode: false);
-        var path = Path.Combine(_runtimeConfigDir, $"{profile.NetworkId}.toml");
-        CorePrivateFiles.WriteAllText(path, NetworkConfigToml.PrepareRuntimeToml(profile.ConfigToml, devName));
+        var path = Path.Combine(_runtimeConfigDir, $"{networkId}.toml");
+        CorePrivateFiles.WriteAllText(path, runtimeToml);
         return path;
+    }
+
+    /// <summary>
+    /// <c>dhcp</c> 写成网段需要 EasyTier 2.7.1 及以上；当前核心不认时改回 <c>dhcp = true</c>（从默认网段分配）并记日志，
+    /// 免得旧核心因此启动失败。
+    /// </summary>
+    private async Task<string> CompatibleRuntimeTomlAsync(string toml, string networkId)
+    {
+        if (!NetworkConfigToml.HasDhcpSubnet(toml)) return toml;
+        try
+        {
+            if (await CoreCheckErrorAsync(toml) is null) return toml;
+            var fallback = NetworkConfigToml.WithoutDhcpSubnet(toml);
+            if (await CoreCheckErrorAsync(fallback) is not null) return toml;
+            AppendLog(networkId, "[Host] 当前核心不支持指定 DHCP 网段（需要 EasyTier 2.7.1 及以上），本次从默认网段分配地址");
+            return fallback;
+        }
+        catch (Exception ex) when (ex is TimeoutException or InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+        {
+            return toml;
+        }
     }
 
     private void DeleteRuntimeConfig(string networkId)
@@ -482,7 +504,16 @@ public sealed class EasyTierManager : IAsyncDisposable
     public async Task<bool> CheckConfigAsync(string toml) => await CheckConfigErrorAsync(toml) is null;
 
     /// <summary>由核心检查配置；通过时返回 null，否则返回核心输出的错误说明（没有输出时为通用说明）。</summary>
+    /// <remarks>旧核心不认 <c>dhcp</c> 网段，但启动时会改回 <c>dhcp = true</c>，所以只因这一项不通过的配置视为可用。</remarks>
     public async Task<string?> CheckConfigErrorAsync(string toml)
+    {
+        if (await CoreCheckErrorAsync(toml) is not { } error) return null;
+        if (NetworkConfigToml.HasDhcpSubnet(toml) &&
+            await CoreCheckErrorAsync(NetworkConfigToml.WithoutDhcpSubnet(toml)) is null) return null;
+        return error;
+    }
+
+    private async Task<string?> CoreCheckErrorAsync(string toml)
     {
         if (!IsCoreAvailable) return null;
 

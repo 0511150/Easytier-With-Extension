@@ -60,6 +60,9 @@ internal static partial class NetworkConfigForms
         return row;
     }
 
+    /// <summary>DHCP 网段输入框的 Tag（测试用）。</summary>
+    internal const string DhcpSubnetBoxTag = "dhcp-subnet";
+
     // ================= 普通设置 =================
 
     /// <summary>
@@ -97,8 +100,19 @@ internal static partial class NetworkConfigForms
             MinWidth = 162,
             Watermark = NetworkConfigToml.DisplayIpv4(NetworkConfigToml.DefaultStaticIpv4)
         };
+        // DHCP 网段：只写前几段（10.10.10.x），留空用核心默认网段；网络里已有节点时核心跟随已有节点的网段
+        var dhcpSubnetBox = new TextBox
+        {
+            MinWidth = 162,
+            Watermark = "网段，默认 " + NetworkConfigToml.DisplayDhcpSubnet(NetworkConfigToml.DefaultDhcpSubnet),
+            Tag = DhcpSubnetBoxTag
+        };
+        ToolTip.SetTip(dhcpSubnetBox,
+            "自动从这个网段分配地址，例如 10.10.10.x（10.10.10.1 ~ 10.10.10.254）。\n" +
+            "网络里已有节点时沿用它们的网段。需要 EasyTier 2.7.1 及以上核心，旧核心从默认网段分配。");
         var addressPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         addressPanel.Children.Add(staticIpBox);
+        addressPanel.Children.Add(dhcpSubnetBox);
         addressPanel.Children.Add(ipModeCombo);
 
         var protocolCombo = new ComboBox { MinWidth = 150 };
@@ -134,6 +148,7 @@ internal static partial class NetworkConfigForms
             NetworkSecret = (secretBox.Text ?? string.Empty).Trim(),
             Hostname = (hostBox.Text ?? string.Empty).Trim(),
             Dhcp = ipModeCombo.SelectedIndex != 1,
+            DhcpSubnet = NetworkConfigToml.NormalizeDhcpSubnet(dhcpSubnetBox.Text) ?? (dhcpSubnetBox.Text ?? string.Empty).Trim(),
             StaticIpv4 = NetworkConfigToml.NormalizeIpv4(staticIpBox.Text),
             Protocol = (protocolCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? NetworkFormValues.ProtocolDefault,
             GameCompat = compatSwitch.IsChecked == true
@@ -147,7 +162,11 @@ internal static partial class NetworkConfigForms
 
         bool writingForm = false;
 
-        void UpdateAddressBox() => staticIpBox.IsVisible = ipModeCombo.SelectedIndex == 1;
+        void UpdateAddressBox()
+        {
+            staticIpBox.IsVisible = ipModeCombo.SelectedIndex == 1;
+            dhcpSubnetBox.IsVisible = !staticIpBox.IsVisible;
+        }
 
         void WriteForm(NetworkFormValues v)
         {
@@ -162,6 +181,9 @@ internal static partial class NetworkConfigForms
                 hostBox.Text = v.Hostname;
                 ipModeCombo.SelectedIndex = v.Dhcp ? 0 : 1;
                 if (!v.Dhcp || v.StaticIpv4.Length > 0) staticIpBox.Text = NetworkConfigToml.DisplayIpv4(v.StaticIpv4);
+                // 输入中的网段（如 “10.10.”）与配置等价时不改写，免得打断输入
+                if (NetworkConfigToml.NormalizeDhcpSubnet(dhcpSubnetBox.Text) != NetworkConfigToml.NormalizeDhcpSubnet(v.DhcpSubnet))
+                    dhcpSubnetBox.Text = NetworkConfigToml.DisplayDhcpSubnet(v.DhcpSubnet);
                 protocolCombo.SelectedIndex = v.Protocol switch
                 {
                     NetworkFormValues.ProtocolKcp => 1,
@@ -202,7 +224,7 @@ internal static partial class NetworkConfigForms
         }
         UpdateAddressBox();
 
-        foreach (var box in new[] { peerBox, nameBox, secretBox, hostBox, staticIpBox })
+        foreach (var box in new[] { peerBox, nameBox, secretBox, hostBox, staticIpBox, dhcpSubnetBox })
         {
             box.TextChanged += (_, _) => OnFormChanged();
         }
