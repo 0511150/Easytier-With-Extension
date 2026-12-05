@@ -330,6 +330,10 @@ internal sealed partial class McpShareApp
     private string AppNames(IEnumerable<string> ids) =>
         string.Join("、", _adapters.Where(a => ids.Contains(a.Id)).Select(a => a.Name));
 
+    /// <summary>行右侧显示的组网地址（<c>虚拟 IP:端口</c>，其他设备直接访问这里）；没有在组网里提供时为空串。</summary>
+    private string AddressOf(LocalService? s) =>
+        s is { Port: > 0 } && ServeError(s) is null && SelfIp() is var ip && ip != "-" ? $"{ip}:{s.Port}" : string.Empty;
+
     /// <summary>本机在组网里的虚拟 IP（第一个运行中的网络）。</summary>
     private string SelfIp()
     {
@@ -405,6 +409,7 @@ internal sealed partial class McpShareApp
                 ["subtitle"] = text,
                 ["tip"] = tip.Length > 0 ? tip : null,
                 ["dot"] = dot,
+                ["addr"] = AddressOf(IsServable(def) ? row.Service : null),
                 ["checks"] = ChecksFor(row.Apps).Checks,
                 ["checks_disabled"] = ChecksFor(row.Apps).Disabled,
                 ["ra"] = "apps",
@@ -487,6 +492,7 @@ internal sealed partial class McpShareApp
                 ["subtitle"] = text,
                 ["tip"] = c.Path + (tip.Length > 0 ? "\n\n" + tip : string.Empty),
                 ["dot"] = dot,
+                ["addr"] = AddressOf(s),
                 ["ra"] = "none",
                 ["menus"] = new Dictionary<string, object>
                 {
@@ -496,7 +502,7 @@ internal sealed partial class McpShareApp
         }
         if (scanning && clis.Count == 0)
         {
-            list.Add(new Dictionary<string, object?> { ["id"] = "scan", ["title"] = "正在检测命令行工具…", ["dot"] = "muted", ["ra"] = "none" });
+            list.Add(new Dictionary<string, object?> { ["id"] = "scan", ["title"] = "正在检测命令行工具…", ["dot"] = "muted", ["addr"] = string.Empty, ["ra"] = "none" });
         }
         return list;
     }
@@ -521,8 +527,9 @@ internal sealed partial class McpShareApp
                 {
                     ["id"] = "d:" + d.Id,
                     ["title"] = d.Name,
-                    ["subtitle"] = d.Ip,
+                    ["subtitle"] = d.NetworkName,
                     ["dot"] = "error",
+                    ["addr"] = string.Empty,
                     ["status"] = new { text = "读取失败：" + Shorten(d.Error ?? string.Empty, 30), tone = UiTones.Error },
                     ["ra"] = "none",
                     ["menus"] = new Dictionary<string, object> { ["more"] = Array.Empty<object>() }
@@ -532,8 +539,6 @@ internal sealed partial class McpShareApp
             foreach (var s in doc.Services)
             {
                 if (!Matches(s.Name, d.Name, d.Ip, s.ServerName, s.Kind == "cli" ? "命令行" : s.Kind)) continue;
-                Mount? mount;
-                lock (_lock) mount = _settings.Mounts.FirstOrDefault(m => m.Key == Mount.RemoteKey(d.Id, s.Id));
                 string entry = RemoteEntryName(d, s);
                 var inApps = AppsContaining(entry);
                 string rowKey = $"r:{d.Id}/{s.Id}";
@@ -548,13 +553,14 @@ internal sealed partial class McpShareApp
                     ["subtitle"] = $"{d.Name} · {text}",
                     ["tip"] = tip.Length > 0 ? tip : null,
                     ["dot"] = dot,
+                    ["addr"] = d.Ip.Length > 0 ? $"{d.Ip}:{s.Port}" : string.Empty,
                     ["checks"] = ChecksFor(inApps).Checks,
                     ["checks_disabled"] = ChecksFor(inApps).Disabled,
                     ["ra"] = "apps",
                     ["menus"] = new Dictionary<string, object>
                     {
                         ["apps"] = AppsMenu(inApps),
-                        ["more"] = RemoteMoreMenu(s, mount)
+                        ["more"] = RemoteMoreMenu()
                     }
                 });
             }
@@ -570,14 +576,13 @@ internal sealed partial class McpShareApp
         }
     }
 
-    private static object[] RemoteMoreMenu(CatalogService s, Mount? mount) =>
+    private static object[] RemoteMoreMenu() =>
     [
         new { id = "refresh", label = "刷新工具" },
-        mount is null ? new { id = "mount", label = $"挂载到 127.0.0.1:{s.Port}" } : new { id = "unmount", label = $"取消挂载（127.0.0.1:{mount.LocalPort}）" },
         new { id = "copyurl", label = "复制地址到搜索框" }
     ];
 
-    /// <summary>“共享设备”列表：组网内运行本插件的设备，以及离线的已共享设备（标题为设备名，说明为虚拟 IP 与网络，右侧为状态与操作）。</summary>
+    /// <summary>“共享设备”列表：组网内运行本插件的设备，以及离线的已共享设备（标题为设备名，说明为网络名，右侧为状态与操作）。</summary>
     private List<Dictionary<string, object?>> DeviceRows()
     {
         var rows = new List<Dictionary<string, object?>>();
@@ -597,7 +602,7 @@ internal sealed partial class McpShareApp
                 {
                     ["id"] = d.Id,
                     ["title"] = d.Name,
-                    ["subtitle"] = d.NetworkName.Length > 0 ? $"{d.Ip} · {d.NetworkName}" : d.Ip,
+                    ["subtitle"] = d.NetworkName,
                     ["status"] = state,
                     ["dot"] = paired is not null || remoteState == CatalogShareState.Shared ? UiTones.Success : UiTones.Muted,
                     ["can_share"] = compatible && !busy && (paired is null || remoteState == CatalogShareState.None),
@@ -1083,15 +1088,7 @@ internal sealed partial class McpShareApp
                 }
                 else
                 {
-                    var mount = EnsureMount(device, service);
-                    if (mount is null)
-                    {
-                        await NotifyAsync("没有可用的本机端口", UiNotifySeverities.Error);
-                        return;
-                    }
-                    SaveSettings();
-                    await SyncGatewayAsync();
-                    if (WriteToApp(appId, entry, McpDefinition.ForUrl(mount.LocalUrl), $"remote:{device.Id}/{service.Id}"))
+                    if (WriteToApp(appId, entry, RemoteDefinition(device, service), $"remote:{device.Id}/{service.Id}"))
                     {
                         await NotifyAsync($"已写入 {appName}：{entry}", UiNotifySeverities.Success);
                     }
@@ -1105,29 +1102,8 @@ internal sealed partial class McpShareApp
                         ProbeRemoteServices(device.Id, service.Id);
                         Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
                         return;
-                    case "mount":
-                        var m = EnsureMount(device, service);
-                        if (m is null)
-                        {
-                            await NotifyAsync("没有可用的本机端口", UiNotifySeverities.Error);
-                            return;
-                        }
-                        SaveSettings();
-                        await SyncGatewayAsync();
-                        var ms = _gateway.MountStatusOf(m.Key);
-                        await NotifyAsync(ms is { Listening: true } ? $"已挂载到 {m.LocalUrl}" : $"挂载失败：{ms?.Error ?? "未监听"}",
-                            ms is { Listening: true } ? UiNotifySeverities.Success : UiNotifySeverities.Error);
-                        return;
-                    case "unmount":
-                        lock (_lock) _settings.Mounts.RemoveAll(x => x.Key == Mount.RemoteKey(device.Id, service.Id));
-                        SaveSettings();
-                        await SyncGatewayAsync();
-                        await NotifyAsync($"已取消挂载 {service.Name}");
-                        return;
                     case "copyurl":
-                        Mount? mounted;
-                        lock (_lock) mounted = _settings.Mounts.FirstOrDefault(x => x.Key == Mount.RemoteKey(device.Id, service.Id));
-                        _search = mounted?.LocalUrl ?? $"http://{device.Ip}:{service.Port}{service.Path}";
+                        _search = $"http://{device.Ip}:{service.Port}{service.Path}";
                         await RebuildSchemaAsync();
                         return;
                 }

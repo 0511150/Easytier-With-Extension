@@ -447,12 +447,12 @@ public class UiScreenshotTests
         var login = new UiRowAction { Id = "login", Label = "登录", Style = UiItemStyles.Link, WhenKey = "login", WhenEquals = J(true) };
         var rows = new object[]
         {
-            new { id = "l:unity", title = "unity", subtitle = "12 个工具", dot = UiTones.Success, checks = Checks("claude", "codex") },
-            new { id = "l:fs", title = "filesystem", subtitle = "14 个工具", dot = UiTones.Success, checks = Checks("claude", "codex", "gemini", "vscode") },
-            new { id = "l:notion", title = "notion", subtitle = "", dot = UiTones.Warning, checks = Checks("claude"), login = true },
-            new { id = "r:gaming", title = "blender", subtitle = "GAMING · 8 个工具", dot = UiTones.Accent, checks = Checks() },
-            new { id = "c:gh", title = "GitHub CLI 2.62.0", subtitle = "2 个工具", dot = UiTones.Success },
-            new { id = "c:wrangler", title = "Wrangler 4.20.0", subtitle = "2 个工具", dot = UiTones.Success }
+            new { id = "l:unity", title = "unity", subtitle = "12 个工具", dot = UiTones.Success, addr = "10.10.0.1:65001", checks = Checks("claude", "codex") },
+            new { id = "l:fs", title = "filesystem", subtitle = "14 个工具", dot = UiTones.Success, addr = "10.10.0.1:65002", checks = Checks("claude", "codex", "gemini", "vscode") },
+            new { id = "l:notion", title = "notion", subtitle = "", dot = UiTones.Warning, addr = "10.10.0.1:65004", checks = Checks("claude"), login = true },
+            new { id = "r:gaming", title = "blender", subtitle = "GAMING · 8 个工具", dot = UiTones.Accent, addr = "10.10.0.9:65003", checks = Checks() },
+            new { id = "c:gh", title = "GitHub CLI 2.62.0", subtitle = "2 个工具", dot = UiTones.Success, addr = "10.10.0.1:65010" },
+            new { id = "c:wrangler", title = "Wrangler 4.20.0", subtitle = "2 个工具", dot = UiTones.Success, addr = "255.255.255.255:65535" }
         };
         Shot("mcp-share-list", new UiPageSchema
         {

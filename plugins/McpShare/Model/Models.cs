@@ -145,27 +145,6 @@ public sealed class PairedDevice
     public static bool IsValidKey(string? key) => key is { Length: 64 } && key.All(Uri.IsHexDigit);
 }
 
-/// <summary>挂载：把其他设备发布的服务映射到本机 127.0.0.1。</summary>
-public sealed class Mount
-{
-    public string DeviceId { get; set; } = string.Empty;
-    public string DeviceName { get; set; } = string.Empty;
-    public string ServiceId { get; set; } = string.Empty;
-    public string ServiceName { get; set; } = string.Empty;
-    /// <summary>对方服务的端口与路径（对方 IP 由目录随时给出）。</summary>
-    public int RemotePort { get; set; }
-    public string RemotePath { get; set; } = "/mcp";
-    /// <summary>本机 127.0.0.1 上的端口（默认与对方端口相同，被占用时顺延）。</summary>
-    public int LocalPort { get; set; }
-
-    [JsonIgnore]
-    public string Key => RemoteKey(DeviceId, ServiceId);
-
-    public string LocalUrl => $"http://127.0.0.1:{LocalPort}{RemotePath}";
-
-    public static string RemoteKey(string deviceId, string serviceId) => deviceId + "/" + serviceId;
-}
-
 /// <summary>本插件写进某个 AI 应用配置的条目（只管理这些，外部条目只在用户操作时改动）。</summary>
 public sealed class AppBinding
 {
@@ -183,7 +162,6 @@ public sealed class Settings
 {
     public List<LocalService> Services { get; set; } = [];
     public List<PairedDevice> Paired { get; set; } = [];
-    public List<Mount> Mounts { get; set; } = [];
     public List<AppBinding> Bindings { get; set; } = [];
     /// <summary>用户手动添加的命令行工具（完整路径）。</summary>
     public List<string> CustomClis { get; set; } = [];
@@ -202,7 +180,6 @@ public sealed class Settings
     {
         Services ??= [];
         Paired ??= [];
-        Mounts ??= [];
         Bindings ??= [];
         CustomClis ??= [];
         HiddenClis ??= [];

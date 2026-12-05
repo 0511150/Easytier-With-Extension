@@ -109,9 +109,27 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>勾选列列头的 Tag（测试用）。</summary>
     internal const string ItemListChecksHeaderTag = "item-list-checks-header";
 
+    /// <summary>勾选列模式下标题后的文字链接（如“登录”）容器的 Tag（测试用）。</summary>
+    internal const string ItemListTitleLinksTag = "item-list-title-links";
+
+    /// <summary>行地址（<c>addr</c>）的 Tag（测试用）。</summary>
+    internal const string ItemListAddressTag = "item-list-addr";
+
+    private static double _addressWidth;
+
+    /// <summary>地址列宽度：按 <c>255.255.255.255:65535</c> 在 12.5 号字下的宽度预留。</summary>
+    private static double AddressWidth()
+    {
+        if (_addressWidth > 0) return _addressWidth;
+        var probe = new TextBlock { Text = "255.255.255.255:65535", FontSize = 12.5 };
+        probe.Measure(Size.Infinity);
+        return _addressWidth = Math.Ceiling(probe.DesiredSize.Width) + 2;
+    }
+
     /// <summary>
     /// 紧凑列表：每行一个圆角块，左侧状态圆点 + 标题，下方说明，右侧状态文字与行操作（<c>row_actions</c>，按 <c>when_key</c> 过滤）。
-    /// value 为行数组 <c>[{ id, title, subtitle?, tip?, dot?, status?, menus?, ...条件字段 }]</c>（<c>tip</c>：说明的悬停提示，省略时为说明全文）；没有行时显示 <c>placeholder</c>（省略时什么都不显示）。
+    /// value 为行数组 <c>[{ id, title, subtitle?, tip?, dot?, status?, addr?, menus?, ...条件字段 }]</c>（<c>tip</c>：说明的悬停提示，省略时为说明全文）；没有行时显示 <c>placeholder</c>（省略时什么都不显示）。
+    /// 有勾选列时，带 <c>addr</c>（如 <c>10.10.0.9:65002</c>，主程序 2.2.16 起）的行在复选框左侧显示一个固定宽度、靠右对齐的地址（宽度按 <c>255.255.255.255:65535</c> 预留），空串只占位。
     /// </summary>
     private Control CreateItemList(string pluginId, string menuId, UiItem item, JsonElement? initial)
     {
@@ -128,7 +146,7 @@ public sealed partial class DeclarativePluginRenderer
         var checkColumns = item.Columns?.Where(c => !string.IsNullOrWhiteSpace(c.Key)).ToList() ?? [];
         const double CheckWidth = 36;
         const double ActionSpacing = 8;
-        // 文字链接（style: "link"，如“登录”）排在复选框左侧，其余行操作在最右侧的固定宽度槽里
+        // 文字链接（style: "link"，如“登录”）紧跟在标题后面（2.2.16 起；之前在复选框左侧），其余行操作在最右侧的固定宽度槽里
         static bool IsLink(UiRowAction a) => string.Equals(a.Style, UiItemStyles.Link, StringComparison.OrdinalIgnoreCase);
         var slotActions = checkColumns.Count > 0 ? actions.Where(a => !IsLink(a)).ToList() : actions;
         // 行操作槽的宽度：图标按钮 32，文字按钮至少 72；各行与列头右侧都留这么宽，复选框才能对齐
@@ -203,11 +221,17 @@ public sealed partial class DeclarativePluginRenderer
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
             };
+            // 勾选列模式下的文字链接（如“登录”）紧跟在标题后面（靠左），不挤在复选框旁边
+            var titleLinks = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 0, 0), Tag = ItemListTitleLinksTag
+            };
             Control content;
             if (inline)
             {
-                // 单行：圆点、标题、说明在同一行，说明占剩余宽度并截断（完整文字在悬停提示里）
-                var line = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*"), VerticalAlignment = VerticalAlignment.Center };
+                // 单行：圆点、标题、（链接、）说明在同一行，说明占剩余宽度并截断（完整文字在悬停提示里）
+                var line = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,*"), VerticalAlignment = VerticalAlignment.Center };
                 if (dotEl is not null)
                 {
                     dotEl.Margin = new Thickness(0, 0, 8, 0);
@@ -215,6 +239,8 @@ public sealed partial class DeclarativePluginRenderer
                 }
                 Grid.SetColumn(titleText, 1);
                 line.Children.Add(titleText);
+                Grid.SetColumn(titleLinks, 2);
+                line.Children.Add(titleLinks);
                 if (GetJsonString(row, "subtitle") is { Length: > 0 } sub)
                 {
                     var subText = new TextBlock
@@ -227,7 +253,7 @@ public sealed partial class DeclarativePluginRenderer
                         Margin = new Thickness(10, 0, 0, 0)
                     };
                     ToolTip.SetTip(subText, GetJsonString(row, "tip") is { Length: > 0 } tip ? tip : sub);
-                    Grid.SetColumn(subText, 2);
+                    Grid.SetColumn(subText, 3);
                     line.Children.Add(subText);
                 }
                 content = line;
@@ -237,6 +263,8 @@ public sealed partial class DeclarativePluginRenderer
                 var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
                 if (dotEl is not null) titleLine.Children.Add(dotEl);
                 titleLine.Children.Add(titleText);
+                titleLinks.Margin = new Thickness(0);
+                titleLine.Children.Add(titleLinks);
                 var stack = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
                 stack.Children.Add(titleLine);
                 if (GetJsonString(row, "subtitle") is { Length: > 0 } subtitle)
@@ -287,7 +315,7 @@ public sealed partial class DeclarativePluginRenderer
             if (checkColumns.Count > 0)
             {
                 // 状态文字与文字链接（可选，靠右）｜各勾选列（固定宽度）｜行操作（最右侧，固定宽度）
-                var checkGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto"), VerticalAlignment = VerticalAlignment.Center };
+                var checkGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto"), VerticalAlignment = VerticalAlignment.Center };
                 var lead = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
                 if (right.Children.Count > 0)
                 {
@@ -296,7 +324,27 @@ public sealed partial class DeclarativePluginRenderer
                     lead.Children.Add(status);
                 }
                 checkGrid.Children.Add(lead);
-                linksPanel = lead;
+                linksPanel = titleLinks;
+                if (Get("addr") is { ValueKind: JsonValueKind.String } addrEl)
+                {
+                    // 地址列：固定宽度（按最长的 IPv4:端口 预留）、靠右，各行与复选框之间对齐，不被左侧内容挤压
+                    var addr = addrEl.GetString() ?? string.Empty;
+                    var addrText = new TextBlock
+                    {
+                        Text = addr,
+                        FontSize = 12.5,
+                        Foreground = Brush(TextSecondary),
+                        TextAlignment = TextAlignment.Right,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Width = AddressWidth(),
+                        Margin = new Thickness(0, 0, 10, 0),
+                        Tag = ItemListAddressTag
+                    };
+                    if (addr.Length > 0) ToolTip.SetTip(addrText, addr);
+                    // 单独一列（文字链接如“登录”在它左侧），各行地址都紧挨复选框对齐
+                    Grid.SetColumn(addrText, 1);
+                    checkGrid.Children.Add(addrText);
+                }
                 var checks = new StackPanel { Orientation = Orientation.Horizontal };
                 var rowChecks = Get("checks");
                 var disabledChecks = Get("checks_disabled") is { ValueKind: JsonValueKind.Array } da
@@ -323,7 +371,7 @@ public sealed partial class DeclarativePluginRenderer
                     }
                     checks.Children.Add(cell);
                 }
-                Grid.SetColumn(checks, 1);
+                Grid.SetColumn(checks, 2);
                 checkGrid.Children.Add(checks);
                 // 行操作槽固定宽度、按钮靠右：各行的“⋯”对齐，列头右侧留同样宽度
                 var acts = new StackPanel
@@ -334,7 +382,7 @@ public sealed partial class DeclarativePluginRenderer
                 var actsSlot = new Panel { Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
                 if (actionSlot > 0) actsSlot.Width = actionSlot;
                 actsSlot.Children.Add(acts);
-                Grid.SetColumn(actsSlot, 2);
+                Grid.SetColumn(actsSlot, 3);
                 checkGrid.Children.Add(actsSlot);
                 right.Children.Add(checkGrid);
                 actionsPanel = acts;
@@ -347,6 +395,8 @@ public sealed partial class DeclarativePluginRenderer
                 if (!IsLink(act) && !string.Equals(act.Style, UiItemStyles.Icon, StringComparison.OrdinalIgnoreCase)) btn.MinWidth = 72;
                 (linksPanel is not null && IsLink(act) ? linksPanel : actionsPanel).Children.Add(btn);
             }
+            // 没有链接时不占位（标题与说明之间不多出空白）
+            titleLinks.IsVisible = titleLinks.Children.Count > 0;
 
             return new Border
             {

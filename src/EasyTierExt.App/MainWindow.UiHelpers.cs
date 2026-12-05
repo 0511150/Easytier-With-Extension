@@ -86,7 +86,23 @@ public sealed partial class MainWindow
     private static Grid OptionRow(string label, Control control, string? description = null) =>
         NetworkConfigForms.OptionRow(label, control, description);
 
-    private static Border CreatePeerRow(string net, string host, string ip, string mode, string lat, string loss, string nat, bool isHeader, bool isSelf = false)
+    /// <summary>节点分组（一个网络）的 Tag（测试用）。</summary>
+    internal const string PeerGroupTag = "peer-group";
+
+    /// <summary>一个网络的节点分组：主题色描边（分隔不同网络），组内行由 <see cref="CreatePeerRow"/> 生成。</summary>
+    private static Border CreatePeerGroup(Control rows) => new()
+    {
+        Tag = PeerGroupTag,
+        Margin = new Thickness(0, 4, 0, 6),
+        BorderBrush = RgbBrush(124, 92, 255),
+        BorderThickness = new Thickness(1.5),
+        CornerRadius = new CornerRadius(8),
+        ClipToBounds = true,
+        Child = rows
+    };
+
+    private static Border CreatePeerRow(string net, string host, string ip, string mode, string lat, string loss, string nat, bool isHeader,
+        bool isSelf = false, bool isLastInGroup = false)
     {
         var g = new Grid();
         string[] cols = [net, host, ip, mode, lat, loss, nat];
@@ -116,18 +132,17 @@ public sealed partial class MainWindow
             g.Children.Add(tb);
         }
 
+        if (isHeader)
+        {
+            return new Border { Padding = new Thickness(11, 7, 11, 7), Background = RgbBrush(26, 26, 30), CornerRadius = new CornerRadius(6), Child = g };
+        }
+        // 分组内的行：本机深色底，其他节点无底色；行之间是浅色主题色分隔线
         return new Border
         {
-            Padding = new Thickness(10, 7, 10, 7),
-            Margin = isSelf ? new Thickness(0, 2, 0, 4) : new Thickness(0),
-            Background = isHeader
-                ? RgbBrush(26, 26, 30)
-                : (isSelf ? RgbBrush(38, 31, 61) : null),
-            BorderBrush = isSelf ? RgbBrush(124, 92, 255) : RgbBrush(42, 42, 48),
-            BorderThickness = isHeader
-                ? new Thickness(0)
-                : (isSelf ? new Thickness(3, 1, 1, 1) : new Thickness(0, 0, 0, 1)),
-            CornerRadius = (isHeader || isSelf) ? new CornerRadius(6) : new CornerRadius(0),
+            Padding = new Thickness(10, 8, 10, 8),
+            Background = isSelf ? RgbBrush(38, 31, 61) : null,
+            BorderBrush = new ImmutableSolidColorBrush(Color.FromArgb(80, 124, 92, 255)),
+            BorderThickness = isLastInGroup ? new Thickness(0) : new Thickness(0, 0, 0, 1),
             Child = g
         };
     }

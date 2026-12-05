@@ -69,7 +69,7 @@ internal static partial class Program
         // 主程序支持全局浮层时请求直接弹在当前页面上，不跳转
         () => _host!.HasUiFeature(UiFeatures.GlobalOverlay) ? Task.CompletedTask : _host.NavigateToAsync(MenuId),
         text => UpdateValuesAsync(new() { [ConsentPrompt<PairRequestInfo>.StatusKey] = text }),
-        (r, left) => $"{r.Name}（{r.RemoteIp}）请求与你共享剪贴板：同意后双方复制的文字和图片会互相同步 · {left} 秒后自动拒绝",
+        (r, left) => $"{r.Name} 请求与你共享剪贴板：同意后双方复制的文字和图片会互相同步 · {left} 秒后自动拒绝",
         StateLock);
     private static string _lastHistoryJson = string.Empty;
     private static string _lastDevicesJson = string.Empty;
@@ -691,7 +691,6 @@ internal static partial class Program
                 {
                     ["row_id"] = p.DeviceId,
                     ["name"] = p.Name,
-                    ["ipv4"] = p.Endpoints.FirstOrDefault()?.Address.ToString() ?? "-",
                     ["network"] = p.Endpoints.Count == 0 ? "-" : string.Join(" / ", p.Endpoints.Select(e => e.NetworkName).Distinct()),
                     ["state"] = StateText(p, syncEnabled),
                     ["can_share"] = canShare,
@@ -708,7 +707,6 @@ internal static partial class Program
             {
                 ["row_id"] = $"x|{p.NetworkId}|{p.Ipv4}",
                 ["name"] = string.IsNullOrWhiteSpace(p.Hostname) ? p.Ipv4 : p.Hostname,
-                ["ipv4"] = p.Ipv4,
                 ["network"] = p.NetworkName,
                 ["state"] = "插件版本不兼容"
             });
@@ -894,7 +892,6 @@ internal static partial class Program
                         Columns =
                         [
                             new() { Key = "name", Label = "设备" },
-                            new() { Key = "ipv4", Label = "虚拟 IP" },
                             new() { Key = "network", Label = "所属网络" },
                             new() { Key = "state", Label = "状态" }
                         ],

@@ -15,7 +15,7 @@ public static class CatalogProtocol
     public const int Version = 2;
     public const string DeviceIdHeader = "X-EtMcp-Device";
     public const string DeviceNameHeader = "X-EtMcp-Name";
-    /// <summary>配对密钥：目录请求与经挂载转发的 MCP 请求都带上，服务端核对后放行（转发给本机服务前去掉）。</summary>
+    /// <summary>配对密钥：目录请求与直连其他设备的 MCP 请求（写进应用的请求头）都带上，服务端核对后放行（转发给本机服务前去掉）。</summary>
     public const string KeyHeader = "X-EtMcp-Key";
 
     /// <summary>发布端口段的默认值（可在设置中修改）。</summary>

@@ -580,10 +580,16 @@ public static class UiFeatures
     public const string ItemListChecks = "item_list_checks";
 
     /// <summary>
-    /// 勾选列的文字链接（主程序 2.2.9 起）：<c>item_list</c> 带 <c>columns</c> 时，<c>style: "link"</c> 的行操作（如“登录”）排在复选框左侧、靠右显示，
+    /// 勾选列的文字链接（主程序 2.2.9 起）：<c>item_list</c> 带 <c>columns</c> 时，<c>style: "link"</c> 的行操作（如“登录”）紧跟在行标题后面（靠左，2.2.16 起；2.2.9–2.2.15 排在复选框左侧），
     /// 不占最右侧行操作槽的宽度；其余行操作仍在最右侧。旧主程序把它排在复选框右侧的行操作槽里：插件应退回“⋯”菜单项。
     /// </summary>
     public const string ItemListCheckLinks = "item_list_check_links";
+
+    /// <summary>
+    /// 勾选列的地址（主程序 2.2.16 起）：<c>item_list</c> 带 <c>columns</c> 时，行的 <c>addr</c>（如 <c>10.10.0.9:65002</c>）显示在复选框左侧，
+    /// 固定宽度（按 <c>255.255.255.255:65535</c> 预留）、靠右对齐，空串只占位。旧主程序不显示。
+    /// </summary>
+    public const string ItemListCheckAddr = "item_list_check_addr";
 
     /// <summary>
     /// <c>network_config</c> EasyTier 网络配置编辑器（主程序 2.2.11 起）：与主程序网络配置页相同的普通设置 / 高级设置（含访问控制、端口转发）/ 运行日志标签，
@@ -597,7 +603,7 @@ public static class UiFeatures
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
         Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage,
         SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle, TitleControls, ViewportOverlay, ItemListChecks, ItemListCheckLinks,
-        NetworkConfig];
+        NetworkConfig, ItemListCheckAddr];
 }
 
 public sealed class UiSelectOption

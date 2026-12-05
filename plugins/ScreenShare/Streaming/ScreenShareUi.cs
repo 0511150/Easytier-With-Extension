@@ -164,13 +164,13 @@ public static class ScreenShareUi
     }
 
     /// <summary>
-    /// 节点缩略图网格的一格：缩略图（还没取到时“正在获取画面”，对方版本过旧等取不到时“暂无预览”）、小标签“名称 / IP / 共享内容”（画面规格在提示里）、
+    /// 节点缩略图网格的一格：缩略图（还没取到时“正在获取画面”，对方版本过旧等取不到时“暂无预览”）、小标签“名称 / 共享内容”（画面规格在提示里）、
     /// 观看 + 远控（对方允许远控时）。本机不能观看时没有按钮。
     /// </summary>
     public static Dictionary<string, object?> PeerTile(string id, string hostname, string ip, string? title, string? spec,
         bool allowsControl, bool canView, string? imageBase64, bool fetched = false)
     {
-        var chips = new List<Chip> { new(string.IsNullOrWhiteSpace(hostname) ? ip : hostname, "节点名称", null, "info"), new(ip, "虚拟 IP") };
+        var chips = new List<Chip> { new(string.IsNullOrWhiteSpace(hostname) ? ip : hostname, "节点名称", null, "info") };
         if (!string.IsNullOrWhiteSpace(title)) chips.Add(new Chip(title.Length > 24 ? title[..24] + "…" : title, $"正在共享：{title}"));
         if (!string.IsNullOrWhiteSpace(spec)) chips[^1] = chips[^1] with { Tip = $"{chips[^1].Tip} · {spec}" };
         var actions = new List<object>();

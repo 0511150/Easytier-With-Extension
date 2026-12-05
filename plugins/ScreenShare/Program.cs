@@ -569,7 +569,7 @@ internal static partial class Program
                 target.Ipv4,
                 target.Port > 0 ? target.Port : ScreenShareServer.ControlPort,
                 localIp,
-                $"{target.Hostname} ({target.Ipv4})",
+                string.IsNullOrWhiteSpace(target.Hostname) ? target.Ipv4 : target.Hostname,
                 autoRequestControl,
                 decodable);
         }
@@ -820,7 +820,7 @@ internal static partial class Program
                     target.Ipv4,
                     target.Port > 0 ? target.Port : ScreenShareServer.ControlPort,
                     localIp,
-                    $"{target.Hostname} ({target.Ipv4})",
+                    string.IsNullOrWhiteSpace(target.Hostname) ? target.Ipv4 : target.Hostname,
                     autoRequestControl: false,
                     decodable);
                 ShareLog.Write($"第 {i + 1} 次重连成功");
@@ -1516,7 +1516,6 @@ internal static partial class Program
                 ["row_id"] = JsonSerializer.SerializeToElement($"{p.NetworkId}|{p.Ipv4}"),
                 ["network_name"] = JsonSerializer.SerializeToElement(p.NetworkName),
                 ["hostname"] = JsonSerializer.SerializeToElement(p.Hostname),
-                ["ipv4"] = JsonSerializer.SerializeToElement(p.Ipv4),
                 ["route_type"] = JsonSerializer.SerializeToElement(p.RouteType.ToUpperInvariant()),
                 ["latency_ms"] = JsonSerializer.SerializeToElement(p.LatencyMs),
                 ["spec"] = JsonSerializer.SerializeToElement(spec),
@@ -1865,7 +1864,6 @@ internal static partial class Program
                     [
                         new() { Key = "network_name", Label = "所属网络" },
                         new() { Key = "hostname", Label = "节点名称" },
-                        new() { Key = "ipv4", Label = "虚拟 IP" },
                         new() { Key = "route_type", Label = "链路" },
                         new() { Key = "latency_ms", Label = "延迟" },
                         new() { Key = "spec", Label = "画面规格" },

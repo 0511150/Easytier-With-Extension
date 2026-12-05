@@ -39,7 +39,7 @@ internal sealed class RemoteDevice
 internal sealed record LocalRow(string Name, McpDefinition Definition, IReadOnlySet<string> Apps, bool Conflict, LocalService? Service);
 
 /// <summary>
-/// 插件主体：读取各 AI 应用的 MCP、在组网里提供本机服务、读取组网内其他设备的目录、挂载与写入应用。网关回调（<see cref="IGatewayHost"/>）也在这里。
+/// 插件主体：读取各 AI 应用的 MCP、在组网里提供本机服务、读取组网内其他设备的目录、把组网服务（直连地址）写入应用。网关回调（<see cref="IGatewayHost"/>）也在这里。
 /// </summary>
 internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 {
@@ -129,7 +129,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             rebuildPage: RebuildSchemaAsync,
             showPage: () => _host.HasUiFeature(UiFeatures.GlobalOverlay) ? Task.CompletedTask : _host.NavigateToAsync(MenuId),
             showStatus: text => _host.UpdateValuesAsync(MenuId, new Dictionary<string, object?> { [ConsentPrompt<PairRequest>.StatusKey] = text }),
-            statusText: (r, s) => $"{(r.DeviceName == r.Ip ? r.Ip : $"{r.DeviceName}（{r.Ip}）")} 请求与你共享 MCP：同意后双方可以使用对方的全部 MCP 与命令行工具 · {s} 秒后自动拒绝");
+            statusText: (r, s) => $"{r.DeviceName} 请求与你共享 MCP：同意后双方可以使用对方的全部 MCP 与命令行工具 · {s} 秒后自动拒绝");
     }
 
     public async Task RunAsync()
@@ -268,7 +268,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     /// 让服务与本机列表一致：各应用里的 MCP 与检测到的命令行工具各自动对应一个服务（与本机共享的设备即可使用，没有单独的“发布”），
     /// 应用里的定义变了服务跟着变，没有端口或端口不在段内的在段内分配；随后读取还没读过（或定义变了）的 MCP 的工具。
     /// </summary>
-    /// <remarks>应用里暂时没有的自动服务不删除（只是不显示、不提供），重新出现时沿用原来的端口，其他设备的挂载不用改。</remarks>
+    /// <remarks>应用里暂时没有的自动服务不删除（只是不显示、不提供），重新出现时沿用原来的端口，其他设备写入的地址不用改。</remarks>
     private void ReconcileServices()
     {
         bool changed = false;
@@ -360,7 +360,10 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     {
         if (!def.IsRemote || adapter.SupportsRemote) return def.Clone();
         var exe = Environment.ProcessPath ?? "McpShare";
-        return McpDefinition.ForCommand(exe, ["--stdio-bridge", def.Url ?? string.Empty]);
+        // 请求头（组网服务的配对密钥等）经 --header 交给桥
+        List<string> args = ["--stdio-bridge", def.Url ?? string.Empty];
+        foreach (var (k, v) in def.Headers.OrderBy(h => h.Key, StringComparer.OrdinalIgnoreCase)) args.AddRange(["--header", $"{k}: {v}"]);
+        return McpDefinition.ForCommand(exe, args);
     }
 
     private bool WriteToApp(string appId, string name, McpDefinition def, string source)
@@ -550,15 +553,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         try
         {
             IReadOnlyList<IPAddress> addresses;
-            List<Mount> mounts;
-            lock (_lock)
-            {
-                addresses = HostNetworks.RunningAddresses(_networks);
-                mounts = [.. _settings.Mounts];
-            }
+            lock (_lock) addresses = HostNetworks.RunningAddresses(_networks);
             _gateway.SetAddresses(addresses);
             await _gateway.SyncServicesAsync(ServedServices());
-            await _gateway.SyncMountsAsync(mounts, MountTarget, MountBind, m => KeyFor(m.DeviceId));
         }
         finally
         {
@@ -567,26 +564,10 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         MarkDirty();
     }
 
-    private (string Host, int Port)? MountTarget(Mount m)
-    {
-        lock (_lock)
-        {
-            return _remotes.TryGetValue(m.DeviceId, out var d) && d.Online && d.Ip.Length > 0 ? (d.Ip, m.RemotePort) : null;
-        }
-    }
-
     /// <summary>访问某台设备时使用的本机地址（本机在该网络里的虚拟 IP）。</summary>
     private IPAddress? LocalBindFor(RemoteDevice d)
     {
         lock (_lock) return HostNetworks.LocalAddressFor(_networks, d.NetworkId);
-    }
-
-    private IPAddress? MountBind(Mount m)
-    {
-        lock (_lock)
-        {
-            return _remotes.TryGetValue(m.DeviceId, out var d) ? HostNetworks.LocalAddressFor(_networks, d.NetworkId) : null;
-        }
     }
 
     /// <summary>在发布端口段里分配一个端口。</summary>
@@ -598,7 +579,6 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             {
                 if (p == CatalogProtocol.Port) continue;
                 if (_settings.Services.Any(s => s.Id != exceptServiceId && s.Port == p)) continue;
-                if (_settings.Mounts.Any(m => m.LocalPort == p)) continue;
                 if (!Gateway.IsPortFree(p)) continue;
                 return p;
             }
@@ -868,7 +848,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         await RefreshRemotesAsync(onlyChanged: false);
     }
 
-    /// <summary>取消与某台设备的共享：通知对方，删除配对、对方服务的挂载与写入应用的条目。</summary>
+    /// <summary>取消与某台设备的共享：通知对方，删除配对与写入应用的对方服务条目。</summary>
     private async Task UnpairWithAsync(string deviceId)
     {
         PairedDevice? paired;
@@ -887,7 +867,6 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         lock (_lock)
         {
             _settings.Paired.RemoveAll(p => p.DeviceId == deviceId);
-            _settings.Mounts.RemoveAll(m => m.DeviceId == deviceId);
             bindings = _settings.Bindings.Where(b => b.Source.StartsWith($"remote:{deviceId}/", StringComparison.Ordinal)).ToList();
         }
         foreach (var b in bindings) RemoveFromApp(b.AppId, b.EntryName);
@@ -972,7 +951,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                     lock (_lock) f.Device.Error = McpClient.Describe(ex);
                 }
             }));
-            await SyncMountsOnlyAsync();
+            SyncRemoteBindings();
             // 本机完全信任的网络：自动与其中未共享的设备共享（每台每次运行一次；对方不信任时静默失败）
             var auto = new List<RemoteDevice>();
             lock (_lock)
@@ -993,49 +972,38 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }
     }
 
-    private async Task SyncMountsOnlyAsync()
+    /// <summary>
+    /// 组网服务写进应用的定义：直接访问对方的 <c>http://虚拟 IP:端口/路径</c>，请求头带配对密钥（不经本机转发）。
+    /// </summary>
+    private McpDefinition RemoteDefinition(RemoteDevice device, CatalogService service)
     {
-        List<Mount> mounts;
-        lock (_lock) mounts = [.. _settings.Mounts];
-        await _gateway.SyncMountsAsync(mounts, MountTarget, MountBind, m => KeyFor(m.DeviceId));
+        var def = McpDefinition.ForUrl($"http://{device.Ip}:{service.Port}{service.Path}");
+        if (KeyFor(device.Id) is { Length: > 0 } key) def.Headers[CatalogProtocol.KeyHeader] = key;
+        return def;
     }
 
-    /// <summary>确保对方服务挂载在本机 127.0.0.1 上（默认同端口，被占用时顺延）。</summary>
-    private Mount? EnsureMount(RemoteDevice device, CatalogService service)
+    /// <summary>
+    /// 对方的地址、端口或密钥变了（或是旧版写入的 127.0.0.1 挂载地址）：把写进应用的组网服务改成当前的直连地址。
+    /// 对方离线或已不再提供该服务时保持原样。
+    /// </summary>
+    private void SyncRemoteBindings()
     {
+        List<(AppBinding Binding, McpDefinition Def)> updates = [];
         lock (_lock)
         {
-            var key = Mount.RemoteKey(device.Id, service.Id);
-            var existing = _settings.Mounts.FirstOrDefault(m => m.Key == key);
-            if (existing is not null)
+            foreach (var b in _settings.Bindings.Where(b => b.Source.StartsWith("remote:", StringComparison.Ordinal)))
             {
-                existing.RemotePort = service.Port;
-                existing.RemotePath = service.Path;
-                return existing;
+                var parts = b.Source["remote:".Length..].Split('/', 2);
+                if (parts.Length != 2 || !_remotes.TryGetValue(parts[0], out var d) || !d.Online || d.Ip.Length == 0) continue;
+                if (d.Catalog?.Services.FirstOrDefault(s => s.Id == parts[1]) is not { } svc) continue;
+                var adapter = _adapters.FirstOrDefault(a => a.Id == b.AppId);
+                if (adapter is null) continue;
+                var def = RemoteDefinition(d, svc);
+                if (DefinitionForApp(adapter, def).Fingerprint() != b.Fingerprint) updates.Add((b, def));
             }
-            int port = 0;
-            for (int p = service.Port; p < service.Port + 200 && p <= 65535; p++)
-            {
-                if (_settings.Mounts.Any(m => m.LocalPort == p)) continue;
-                if (_settings.Services.Any(s => s.Port == p) || p == CatalogProtocol.Port) continue;
-                if (!Gateway.IsPortFree(p)) continue;
-                port = p;
-                break;
-            }
-            if (port == 0) return null;
-            var mount = new Mount
-            {
-                DeviceId = device.Id,
-                DeviceName = device.Name,
-                ServiceId = service.Id,
-                ServiceName = service.Name,
-                RemotePort = service.Port,
-                RemotePath = service.Path,
-                LocalPort = port
-            };
-            _settings.Mounts.Add(mount);
-            return mount;
         }
+        foreach (var (b, def) in updates) WriteToApp(b.AppId, b.EntryName, def, b.Source);
+        if (updates.Count > 0) SaveSettings();
     }
 
     /// <summary>远端服务写进本机应用时使用的名称。</summary>

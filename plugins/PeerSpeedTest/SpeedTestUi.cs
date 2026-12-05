@@ -47,6 +47,10 @@ public sealed record SpeedPageModel(
 /// </summary>
 public static class SpeedTestUi
 {
+    /// <summary>界面上只展示节点名称；名称为空时才退回显示地址，避免空白。</summary>
+    public static string Who(string? hostname, object? address) =>
+        string.IsNullOrWhiteSpace(hostname) ? address?.ToString() ?? string.Empty : hostname.Trim();
+
     /// <summary>
     /// 主程序支持 <c>ui.notify</c> 时，“已取消 / 测速失败 / 等待超时”改为一行顶栏通知（随后回到空闲，不在页面上留结果行）；
     /// 其余状态（含测速完成的结果摘要）返回 null，照常显示在页面上。文本按通知规范精简：一行、不带句号。
@@ -290,7 +294,6 @@ public static class SpeedTestUi
                 [
                     new() { Key = "network_name", Label = "所属网络" },
                     new() { Key = "hostname", Label = "节点名称" },
-                    new() { Key = "ipv4", Label = "虚拟 IP" },
                     new() { Key = "route_type", Label = "链路" },
                     new() { Key = "latency", Label = "延迟" },
                     new() { Key = "state", Label = "状态" },
@@ -488,14 +491,14 @@ public static class SpeedTestUi
         ? new
         {
             busy = true,
-            text = $"正在被 {s.Hostname} 测速",
-            sub = $"{s.RemoteIp} · 测速流量会占用本机带宽，可随时中止",
+            text = $"正在被 {Who(s.Hostname, s.RemoteIp)} 测速",
+            sub = $"测速流量会占用本机带宽，可随时中止",
             actions = new object[] { new { id = TaskAbort, label = "中止", style = UiItemStyles.Danger } }
         }
         : new { text = string.Empty };
 
     private static string ConfigHint(SpeedTestTarget target) =>
-        $"{target.Hostname}（{target.Ipv4}）· 多线程更容易跑满带宽，单线程更接近单个应用的实际速度" +
+        $"{Who(target.Hostname, target.Ipv4)} · 多线程更容易跑满带宽，单线程更接近单个应用的实际速度" +
         (target.MaxStreams < SpeedProtocol.MaxStreams ? $" · 对方最多支持 {target.MaxStreams} 线程" : string.Empty);
 
     private static int PendingSecondsLeft(SpeedPageModel m) =>
@@ -649,7 +652,7 @@ public static class SpeedTestUi
     public static object BuildChart(SpeedPageModel m)
     {
         var t = m.Test;
-        string? label = t.Target is { } target ? $"{target.Hostname}（{target.Ipv4}）" : null;
+        string? label = t.Target is { } target ? $"{Who(target.Hostname, target.Ipv4)}" : null;
         return BuildChart(label, t.Ping?.AvgMs, t.Ping?.JitterMs, t.UpSamples, t.DownSamples, t.Up?.AverageBps, t.Down?.AverageBps,
             t.Up?.TotalBytes, t.Down?.TotalBytes);
     }
@@ -741,7 +744,7 @@ public static class SpeedTestUi
         var items = new List<object>
         {
             new { label = "时间", value = h.Time.ToString("yyyy-MM-dd HH:mm:ss") },
-            new { label = "节点", value = $"{h.Hostname}（{h.Ipv4}）" },
+            new { label = "节点", value = $"{Who(h.Hostname, h.Ipv4)}" },
             new { label = "网络 / 链路", value = $"{(string.IsNullOrEmpty(h.NetworkName) ? "-" : h.NetworkName)} · {SpeedFormat.Route(h.RouteType)}" },
             new { label = "并发线程", value = StreamsText(h.Streams) },
             new { label = "延迟 / 抖动", value = h.PingMs is { } p ? $"{SpeedFormat.Number(p)} / {SpeedFormat.Number(h.JitterMs ?? 0)} ms" : "-" },
@@ -757,7 +760,7 @@ public static class SpeedTestUi
         return new
         {
             items,
-            chart = BuildChart($"{h.Hostname}（{h.Ipv4}）", h.PingMs, h.JitterMs, HistoryEntry.FromCurve(h.UpCurve), HistoryEntry.FromCurve(h.DownCurve),
+            chart = BuildChart($"{Who(h.Hostname, h.Ipv4)}", h.PingMs, h.JitterMs, HistoryEntry.FromCurve(h.UpCurve), HistoryEntry.FromCurve(h.DownCurve),
                 h.UpMbps * 1e6, h.DownMbps * 1e6, h.SentBytes, h.ReceivedBytes),
             note = "曲线为该次测速保存的实际采样（每 100 毫秒）"
         };
@@ -768,7 +771,7 @@ public static class SpeedTestUi
         {
             ["row_id"] = h.Id,
             ["time"] = h.Time.ToString("MM-dd HH:mm:ss"),
-            ["peer"] = $"{h.Hostname} ({h.Ipv4})",
+            ["peer"] = $"{Who(h.Hostname, h.Ipv4)}",
             ["route_type"] = SpeedFormat.Route(h.RouteType),
             ["ping"] = h.PingMs is { } ping ? $"{SpeedFormat.Number(ping)} / {SpeedFormat.Number(h.JitterMs ?? 0)} ms" : "-",
             ["up"] = h.UpMbps is { } u ? SpeedFormat.Rate(u) : "-",
@@ -794,7 +797,6 @@ public static class SpeedTestUi
                 ["row_id"] = p.Id,
                 ["network_name"] = p.NetworkName,
                 ["hostname"] = p.Hostname,
-                ["ipv4"] = p.Ipv4,
                 ["route_type"] = SpeedFormat.Route(p.RouteType),
                 ["latency"] = p.Latency,
                 ["state"] = state,
@@ -807,8 +809,8 @@ public static class SpeedTestUi
     private static string LegacyStatus(SpeedPageModel m)
     {
         var t = m.Test;
-        string target = t.Target is { } tg ? $"{tg.Hostname}（{tg.Ipv4}）" : string.Empty;
-        string? incoming = m.Incoming is { } s ? $"正在被 {s.Hostname}（{s.RemoteIp}）测速，可随时中止" : null;
+        string target = t.Target is { } tg ? $"{Who(tg.Hostname, tg.Ipv4)}" : string.Empty;
+        string? incoming = m.Incoming is { } s ? $"正在被 {Who(s.Hostname, s.RemoteIp)} 测速，可随时中止" : null;
         string own = t.Phase switch
         {
             SpeedTestPhase.Configuring => $"选择并发线程后开始测速 {target}",
