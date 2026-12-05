@@ -12,7 +12,7 @@
   4. -ExtractRids 中的平台（默认 win-arm64）把刚生成的包解压到 artifacts/<包名去掉扩展名>/（与发出去的包内容完全一致），
      例如 artifacts/EasyTier-with-Extension-win-arm64-v<版本>/；
   5. 同时为每个 RID 生成增量更新包到 dist/updates/<rid>/：app-<rid>-v<版本>.zip|.tar.gz、runtime-<rid>-<指纹>.zip、
-     core-<rid>-<指纹>.zip 与该平台的 update.json，最后合并为 dist/updates/update.json（release.yml 上传到更新仓库）；
+     core-<rid>-<指纹>.zip 与该平台的 update.json，最后合并为 dist/updates/update.json（本机检查用；发布时由更新仓库从完整包拆出同样的包）；
      完整包内的 install-manifest.json 记录 runtime 与 core 的指纹（规则见 EasyTierExt.Contracts.Update.UpdatePackages）；
   6. 把四个官方插件按 RID 发布并打包到 artifacts/plugins/<id>-<版本>-<rid>.zip（只打包 manifest.platforms 包含该 RID 的插件），
      Windows 插件发布目录同样做 verify-arch 检查；

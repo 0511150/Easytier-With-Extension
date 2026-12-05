@@ -15,6 +15,7 @@ public static class Program
           DistPackager update-parts --input <目录> --rid <rid> --version <版本号> --output <目录> [--base <程序目录相对路径>] [--root <包内根目录名>] [--base-url <地址前缀>]
           DistPackager update-merge --input <dist/updates> --version <版本号> --output <update.json>
           DistPackager update-reuse --manifest <update.json> [--previous <上一版 update.json>] --upload-list <文件>
+          DistPackager update-split --package <完整客户端包> --rid <rid> --version <版本号> --output <目录> [--base-url <地址前缀>]
 
         权限规则：ELF / Mach-O 可执行文件、*.sh、无扩展名的 EasyTierClient / easytier-core / easytier-cli 为 0755，
         其余文件 0644，目录 0755。zip 把权限写入 ExternalAttributes 高 16 位。
@@ -93,6 +94,15 @@ public static class Program
             {
                 var m = UpdatePartsBuilder.Merge(Require("input"), Require("version"), Require("output"));
                 Console.WriteLine($"已合并 {m.Rids.Count} 个平台：{string.Join(", ", m.Rids.Keys)}");
+                return 0;
+            }
+            case "update-split":
+            {
+                options.TryGetValue("base-url", out string? baseUrl);
+                var m = UpdateSplitter.Split(Require("package"), Require("rid"), Require("version"), Require("output"),
+                    string.IsNullOrWhiteSpace(baseUrl) ? null : baseUrl);
+                var p = m.Rids[options["rid"]];
+                Console.WriteLine($"{options["rid"]}：app {p.App!.Size / 1048576.0:N1} MB，runtime {p.Runtime!.Size / 1048576.0:N1} MB（{p.Runtime.Fingerprint![..12]}），core {p.Core!.Size / 1048576.0:N1} MB（{p.Core.Fingerprint![..12]}）");
                 return 0;
             }
             case "update-reuse":
