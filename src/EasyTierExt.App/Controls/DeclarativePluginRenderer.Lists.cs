@@ -141,11 +141,15 @@ public sealed partial class DeclarativePluginRenderer
         var actions = item.RowActions ?? [];
         var root = new StackPanel { Spacing = 8 };
         var placeholder = WrapText(item.Placeholder ?? string.Empty, 13, TextMuted);
-        var listPanel = new StackPanel { Spacing = 8 };
+        // inline_grid：单行，宽度够时两列（3.0.4 起）
+        bool grid = string.Equals(item.Style, UiItemStyles.InlineGrid, StringComparison.OrdinalIgnoreCase);
+        Panel listPanel = grid
+            ? new UniformWrapPanel { MinItemWidth = 260, MaxColumns = 2, ColumnSpacing = 8, RowSpacing = 8 }
+            : new StackPanel { Spacing = 8 };
         root.Children.Add(placeholder);
         root.Children.Add(listPanel);
         var cache = new Dictionary<string, (string Signature, Control Element)>(StringComparer.Ordinal);
-        bool inline = string.Equals(item.Style, UiItemStyles.Inline, StringComparison.OrdinalIgnoreCase);
+        bool inline = grid || string.Equals(item.Style, UiItemStyles.Inline, StringComparison.OrdinalIgnoreCase);
 
         // 勾选列（item_list_checks）：列头一行（图标或徽标 + 勾选数量），各行按固定宽度显示复选框，行操作在最右侧（固定宽度），各行与列头天然对齐
         var checkColumns = item.Columns?.Where(c => !string.IsNullOrWhiteSpace(c.Key)).ToList() ?? [];
@@ -189,6 +193,20 @@ public sealed partial class DeclarativePluginRenderer
                 }
                 var count = new TextBlock { Text = "0", FontSize = 11, Foreground = Brush(TextSecondary), HorizontalAlignment = HorizontalAlignment.Center };
                 countTexts[col.Key] = count;
+                if (checkColumns.Count == 1)
+                {
+                    // 只有一列（如“接受”）：数量放在徽标左边，同一行、靠右（3.0.4 起；之前在徽标下方）
+                    count.VerticalAlignment = VerticalAlignment.Center;
+                    count.Margin = new Thickness(0, 0, 2, 0);
+                    badges.Children.Add(count);
+                    var single = new Panel { Width = CheckWidth, Background = Brushes.Transparent };
+                    badge.VerticalAlignment = VerticalAlignment.Center;
+                    single.Children.Add(badge);
+                    ToolTip.SetTip(single, col.Label);
+                    ToolTip.SetTip(count, col.Label);
+                    badges.Children.Add(single);
+                    continue;
+                }
                 var cell = new StackPanel { Width = CheckWidth, Spacing = 2, Background = Brushes.Transparent };
                 cell.Children.Add(badge);
                 cell.Children.Add(count);
@@ -202,7 +220,8 @@ public sealed partial class DeclarativePluginRenderer
             }
             // 地址列在复选框右侧：有行带 addr 时列头留出同样宽度
             badges.Children.Add(addrSpacer);
-            if (actionSlot > 0) badges.Children.Add(new Border { Width = actionSlot + 6 });
+            // 行的操作槽总有 6 的左边距（没有行操作时也有），列头留同样宽度才对齐
+            badges.Children.Add(new Border { Width = actionSlot + 6 });
             Grid.SetColumn(badges, 1);
             headerGrid.Children.Add(badges);
             // 与行的边框、内边距一致，列头才能与复选框对齐
@@ -285,7 +304,8 @@ public sealed partial class DeclarativePluginRenderer
                         FontSize = 12.5,
                         Foreground = Brush(TextSecondary),
                         TextTrimming = TextTrimming.CharacterEllipsis,
-                        Margin = new Thickness(titleLine.Children.Count > 1 ? 16 : 0, 0, 0, 0)
+                        // 有圆点时与标题文字对齐（标题后的链接容器不算）
+                        Margin = new Thickness(dotEl is not null ? 16 : 0, 0, 0, 0)
                     };
                     if (GetJsonString(row, "tip") is { Length: > 0 } tip) ToolTip.SetTip(subLine, tip);
                     stack.Children.Add(subLine);

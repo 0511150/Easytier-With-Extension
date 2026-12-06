@@ -113,7 +113,7 @@ public sealed class MainWindowHeadlessTests : IDisposable
         {
             Dispatcher.UIThread.RunJobs();
             var addBtn = window.ContentHost.GetLogicalDescendants().OfType<Button>()
-                .Single(b => b.Content as string == "+ 新建网络实例");
+                .Single(b => Equals(b.Tag, MainWindow.OverviewAddNetworkTag));
             addBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
 

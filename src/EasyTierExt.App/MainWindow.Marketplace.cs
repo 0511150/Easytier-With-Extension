@@ -165,9 +165,8 @@ public sealed partial class MainWindow
         filterGrid.Children.Add(refreshBtn);
         stack.Children.Add(filterGrid);
 
-        // 3. 插件卡片列表
+        // 3. 插件卡片列表：上面的切换栏与搜索栏固定，只有列表滚动（3.0.4 起）
         _marketCardsContainer = new StackPanel { Spacing = 10 };
-        stack.Children.Add(_marketCardsContainer);
 
         if (!_registryLoaded && !_registryLoading)
         {
@@ -176,8 +175,16 @@ public sealed partial class MainWindow
         MarketRefreshCardsList();
 
         ContentHost.Children.Clear();
-        ContentHost.Children.Add(new ScrollViewer { Content = stack });
+        var page = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 14 };
+        page.Children.Add(stack);
+        var listScroll = new ScrollViewer { Content = _marketCardsContainer, Tag = MarketListScrollTag };
+        Grid.SetRow(listScroll, 1);
+        page.Children.Add(listScroll);
+        ContentHost.Children.Add(page);
     }
+
+    /// <summary>插件卡片列表的滚动区（测试用）。</summary>
+    internal const string MarketListScrollTag = "market-list-scroll";
 
     private Border MarketCreateTabButton(string tabKey, string label)
     {

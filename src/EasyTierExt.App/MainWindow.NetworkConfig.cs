@@ -18,6 +18,9 @@ public sealed partial class MainWindow
     private ToggleSwitch? _runOnStartupSwitch;
     private bool _suppressStartupSwitchEvents;
     private Border? _globalSettingsHost;
+
+    /// <summary>客户端设置里“启动与授权”一节（3.0.4 起排在 EasyTier 核心下面）。</summary>
+    private Border? _startupSettingsHost;
     private TomlEditorWindow? _tomlEditorWindow;
 
     /// <summary>“文件编辑”按钮的 Tag（测试用）。</summary>
@@ -150,12 +153,16 @@ public sealed partial class MainWindow
         Grid.SetColumn(fileEditBtn, 1);
         saveRow.Children.Add(fileEditBtn);
         // 客户端设置页：开机自启动、免重复授权与 EasyTier 核心管理（与网络无关，切换即生效，不需要保存）
+        // 顺序：界面 → EasyTier 核心 → 启动与授权（3.0.4 起）
         _globalSettingsHost = new Border();
+        _startupSettingsHost = new Border();
         RefreshGlobalSettingsCard();
         var clientStack = new StackPanel { Spacing = 12 };
         clientStack.Children.Add(_globalSettingsHost);
         clientStack.Children.Add(Divider());
         clientStack.Children.Add(BuildCoreManagementSection());
+        clientStack.Children.Add(Divider());
+        clientStack.Children.Add(_startupSettingsHost);
         var clientPanel = new ScrollViewer { Content = new Border { Padding = new Thickness(18, 14, 18, 16), Child = clientStack } };
 
         // 运行日志页：日志框占满剩余高度
@@ -224,7 +231,8 @@ public sealed partial class MainWindow
         var globalStack = new StackPanel { Spacing = 12 };
         globalStack.Children.Add(SubTitle(Tr("界面", "Interface")));
         globalStack.Children.Add(CreateLanguageRow());
-        globalStack.Children.Add(Divider());
+        var interfaceStack = globalStack;
+        globalStack = new StackPanel { Spacing = 12 };
         globalStack.Children.Add(SubTitle(Tr("启动与授权", "Startup and authorization")));
         var startupSwitch = new ToggleSwitch
         {
@@ -257,7 +265,8 @@ public sealed partial class MainWindow
         }
 
         // 检查更新与更新在左上角版本号旁（MainWindow.Update.cs），这里不再重复
-        _globalSettingsHost.Child = globalStack;
+        _globalSettingsHost.Child = interfaceStack;
+        if (_startupSettingsHost is not null) _startupSettingsHost.Child = globalStack;
     }
 
     /// <summary>“开机自启动”选项标题：Windows 与原版一致；macOS 常驻菜单栏。</summary>

@@ -12,7 +12,10 @@ namespace McpShare.Cli;
 public static class ShellAccess
 {
     public const string ServiceId = "shell";
-    public const string DisplayName = "Full Shell Access For CLI";
+    public const string DisplayName = "Full Shell Access";
+
+    /// <summary>服务名与写进应用的条目名的来源（1.8.1 前的显示名）：保持不变，已写入各应用的条目和其他设备上的条目名不受改名影响。</summary>
+    public const string EntryBaseName = "Full Shell Access For CLI";
     public const string ToolName = "shell";
 
     /// <summary>本机使用的 shell：可执行文件、命令前的固定参数与名称。</summary>

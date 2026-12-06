@@ -312,6 +312,9 @@ public static class UiItemStyles
     /// <summary><c>item_list</c> 单行显示：说明（subtitle）接在标题后面同一行，放不下时截断（主程序 2.2.3 起；旧主程序仍分两行）。</summary>
     public const string Inline = "inline";
 
+    /// <summary><c>item_list</c> 单行、宽度够时两列（<see cref="UiFeatures.ItemListGrid"/>，主程序 3.0.4 起）。</summary>
+    public const string InlineGrid = "inline_grid";
+
     /// <summary>
     /// 叠在画面上（<see cref="UiFeatures.ViewportOverlay"/>，主程序 2.2.5 起）：<c>viewport</c> 所在分组里带这个样式的 <c>chips</c>
     /// 显示在画面左上角（约 2/3 不透明，不挡键鼠输入）。
@@ -609,6 +612,12 @@ public static class UiFeatures
     public const string ItemListExpand = "item_list_expand";
 
     /// <summary>
+    /// <c>item_list</c> 两列单行（主程序 3.0.4 起）：<c>style: "inline_grid"</c>（<see cref="UiItemStyles.InlineGrid"/>）的行与 <c>inline</c> 相同，
+    /// 宽度够时排成两列（每列不小于 260），不够时一列。旧主程序按普通两行显示。
+    /// </summary>
+    public const string ItemListGrid = "item_list_grid";
+
+    /// <summary>
     /// <c>network_config</c> EasyTier 网络配置编辑器（主程序 2.2.11 起）：与主程序网络配置页相同的普通设置 / 高级设置（含访问控制、端口转发）/ 运行日志标签，
     /// 编辑插件给出的一份 TOML。value 为 <c>{ toml, logs?, hostname?, dev_name?, busy?, restart_label?, tabs? }</c>（tabs 如 <c>["advanced","logs"]</c> 时只显示列出的标签，主程序 2.2.12 起）；
     /// 回传 <c>action: "save"</c> / <c>"save_restart"</c>（value 为编辑后的 TOML）与 <c>"refresh_logs"</c>。
@@ -620,7 +629,7 @@ public static class UiFeatures
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
         Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage,
         SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle, TitleControls, ViewportOverlay, ItemListChecks, ItemListCheckLinks,
-        NetworkConfig, ItemListCheckAddr, ItemListExpand];
+        NetworkConfig, ItemListCheckAddr, ItemListExpand, ItemListGrid];
 }
 
 public sealed class UiSelectOption

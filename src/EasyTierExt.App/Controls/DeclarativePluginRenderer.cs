@@ -463,11 +463,15 @@ public sealed partial class DeclarativePluginRenderer
         }
     }
 
-    /// <summary>紧凑工具栏：左侧状态文字，右侧按钮；放不下时按钮换到下一行。</summary>
+    /// <summary>
+    /// 紧凑工具栏：左侧状态文字，右侧按钮；放不下时按钮换到下一行。
+    /// <c>column: "left"</c> 的 <c>icon_button</c>（如刷新，主程序 3.0.4 起）紧跟在状态文字右边，不放到右侧。
+    /// </summary>
     private Control CreateCompactToolbar(string pluginId, string menuId, UiSection section, Dictionary<string, JsonElement>? cachedValues)
     {
         var statusStack = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         var buttons = new FlowPanel { ColumnSpacing = 8, RowSpacing = 8 };
+        StackPanel? leftButtons = null;
 
         foreach (var item in section.Items)
         {
@@ -481,6 +485,11 @@ public sealed partial class DeclarativePluginRenderer
             else if (item.Type == "button")
             {
                 buttons.Children.Add(CreateButton(pluginId, menuId, item, initial));
+            }
+            else if (item.Type == "icon_button" && string.Equals(item.Column, "left", StringComparison.OrdinalIgnoreCase))
+            {
+                leftButtons ??= new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+                leftButtons.Children.Add(CreateIconButton(pluginId, menuId, item, initial));
             }
             else if (item.Type == "icon_button")
             {
@@ -509,7 +518,15 @@ public sealed partial class DeclarativePluginRenderer
             }
         }
 
-        return new LabeledRow(statusStack, buttons) { LabelMinWidth = 160, MinRowHeight = 32 };
+        if (leftButtons is null) return new LabeledRow(statusStack, buttons) { LabelMinWidth = 160, MinRowHeight = 32 };
+        // 状态文字后面紧跟左侧按钮（文字较长时截断，按钮不被挤走）
+        var left = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto"), VerticalAlignment = VerticalAlignment.Center };
+        foreach (var tb in statusStack.Children.OfType<TextBlock>()) { tb.TextWrapping = TextWrapping.NoWrap; tb.TextTrimming = TextTrimming.CharacterEllipsis; }
+        left.Children.Add(statusStack);
+        leftButtons.Margin = new Thickness(8, 0, 0, 0);
+        Grid.SetColumn(leftButtons, 1);
+        left.Children.Add(leftButtons);
+        return new LabeledRow(left, buttons) { LabelMinWidth = 160, MinRowHeight = 32 };
     }
 
     /// <summary>左右分栏：宽屏左右排列，窄屏上下堆叠；右栏 primary 按钮固定在底部。</summary>
@@ -899,6 +916,8 @@ public sealed partial class DeclarativePluginRenderer
             Increment = item.Step is > 0 ? ToDecimal(item.Step.Value) : 1m,
             // 与原版一致：输入超出范围时取最小 / 最大值
             ClipValueToMinMax = true,
+            // 不显示上下调节按钮（3.0.4 起），直接输入；键盘上下键与滚轮仍可调节
+            ShowButtonSpinner = false,
             IsEnabled = !item.Disabled
         };
 

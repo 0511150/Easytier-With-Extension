@@ -46,7 +46,7 @@ public sealed partial class MainWindow
         for (int i = 0; i < _config.Networks.Count; i++)
         {
             var n = _config.Networks[i];
-            combo.Items.Add(new ComboBoxItem { Content = $"{n.DisplayName} ({n.NetworkName})", Tag = n.NetworkId });
+            combo.Items.Add(new ComboBoxItem { Content = n.Label, Tag = n.NetworkId });
             if (n.NetworkId == _selectedNetworkId) idx = i;
         }
         combo.SelectedIndex = idx;
@@ -89,6 +89,7 @@ public sealed partial class MainWindow
 
     /// <summary>节点分组（一个网络）的 Tag（测试用）。</summary>
     internal const string PeerGroupTag = "peer-group";
+    internal const string OverviewAddNetworkTag = "overview-add-network";
 
     /// <summary>一个网络的节点分组：主题色描边（分隔不同网络），组内行由 <see cref="CreatePeerRow"/> 生成。</summary>
     private static Border CreatePeerGroup(Control rows) => new()

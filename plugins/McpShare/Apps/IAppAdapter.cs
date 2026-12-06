@@ -38,7 +38,8 @@ public interface IAppAdapter
 }
 
 /// <summary>各应用配置所在的目录（测试时指向临时目录）。</summary>
-public sealed record AppEnvironment(string Home, string AppData, string XdgConfig, string? CodexHome)
+public sealed record AppEnvironment(string Home, string AppData, string XdgConfig, string? CodexHome,
+    string? GrokHome = null, string? KimiCodeHome = null, string? MiniMaxDataDir = null)
 {
     /// <summary>当前用户的真实目录：Windows AppData 为 %APPDATA%，macOS 为 ~/Library/Application Support，Linux 为 $XDG_CONFIG_HOME 或 ~/.config；XdgConfig 在所有系统上为 $XDG_CONFIG_HOME 或 ~/.config。</summary>
     public static AppEnvironment Current()
@@ -53,7 +54,7 @@ public sealed record AppEnvironment(string Home, string AppData, string XdgConfi
         string appData = OperatingSystem.IsWindows() ? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)
             : OperatingSystem.IsMacOS() ? Path.Combine(home, "Library", "Application Support")
             : xdg;
-        string? codexHome = Environment.GetEnvironmentVariable("CODEX_HOME") is { Length: > 0 } c ? c : null;
-        return new AppEnvironment(home, appData, xdg, codexHome);
+        static string? Env(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } v ? v : null;
+        return new AppEnvironment(home, appData, xdg, Env("CODEX_HOME"), Env("GROK_HOME"), Env("KIMI_CODE_HOME"), Env("MINIMAX_DATA_DIR"));
     }
 }

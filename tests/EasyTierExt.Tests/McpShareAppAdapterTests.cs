@@ -22,7 +22,7 @@ public sealed class McpShareAppAdapterTests : IDisposable
 
     private IAppAdapter Get(string id) => AppAdapters.CreateAll(_env).Single(a => a.Id == id);
 
-    private static string KeyOf(string id) => id switch { "vscode" => "servers", "opencode" => "mcp", _ => "mcpServers" };
+    private static string KeyOf(string id) => id switch { "opencode" => "mcp", _ => "mcpServers" };
 
     private static McpDefinition Stdio(bool cwd = false)
     {
@@ -39,27 +39,65 @@ public sealed class McpShareAppAdapterTests : IDisposable
         return d;
     }
 
-    private static readonly string[] JsonIds = ["claude", "antigravity", "gemini", "cursor", "vscode", "windsurf", "opencode"];
-    public static TheoryData<string> AllIds => new("claude", "codex", "antigravity", "gemini", "cursor", "vscode", "windsurf", "opencode");
+    private static readonly string[] JsonIds = ["claude", "kimi", "minimax", "antigravity", "opencode"];
+    public static TheoryData<string> AllIds => new("claude", "codex", "kimi", "minimax", "grok", "antigravity", "opencode");
     public static TheoryData<string> Json => new(JsonIds);
 
     [Fact]
     public void CreateAllOrderAndFlags()
     {
         var all = AppAdapters.CreateAll(_env);
-        Assert.Equal(["claude", "codex", "antigravity", "gemini", "cursor", "vscode", "windsurf", "opencode"], all.Select(a => a.Id));
+        Assert.Equal(["claude", "codex", "kimi", "minimax", "grok", "antigravity", "opencode"], all.Select(a => a.Id));
         Assert.All(all, a => Assert.True(a.SupportsRemote));
     }
 
-    /// <summary>~/.gemini 目录由 Antigravity 创建：只有 Antigravity 时不算装了 Gemini CLI；Antigravity 远程服务写成 serverUrl。</summary>
+    /// <summary>Antigravity 远程服务写成 serverUrl。</summary>
     [Fact]
-    public void AntigravityOnly_IsNotGeminiCli_AndUsesServerUrl()
+    public void Antigravity_UsesServerUrl()
     {
         Directory.CreateDirectory(Path.Combine(_env.Home, ".gemini", "antigravity"));
         Assert.True(Get("antigravity").IsInstalled());
-        Assert.False(Get("gemini").IsInstalled());
         Get("antigravity").Upsert("r", Http());
         Assert.Contains("\"serverUrl\"", File.ReadAllText(Get("antigravity").ConfigPath));
+    }
+
+    /// <summary>新增的应用（1.8.1 起）按各自官方文档的格式写入。</summary>
+    [Fact]
+    public void NewApps_WriteTheirOwnFormats()
+    {
+        var kimi = Get("kimi");
+        Assert.Equal(Path.Combine(_env.Home, ".kimi-code", "mcp.json"), kimi.ConfigPath);
+        kimi.Upsert("h", Http());
+        kimi.Upsert("e", McpDefinition.ForUrl("http://h/sse", McpTransport.Sse));
+        var kj = JsonNode.Parse(File.ReadAllText(kimi.ConfigPath))!["mcpServers"]!;
+        Assert.Equal("http://10.0.0.2:8080/mcp", (string)kj["h"]!["url"]!);
+        Assert.Null(kj["h"]!["transport"]);
+        Assert.Equal("sse", (string)kj["e"]!["transport"]!);
+        Assert.Equal(McpTransport.Sse, kimi.Read().Single(x => x.Name == "e").Definition.Transport);
+
+        var mm = Get("minimax");
+        Assert.Equal(Path.Combine(_env.Home, ".minimax", "mcp.json"), mm.ConfigPath);
+        mm.Upsert("h", Http());
+        mm.Upsert("s", Stdio());
+        var mj = JsonNode.Parse(File.ReadAllText(mm.ConfigPath))!["mcpServers"]!;
+        Assert.Equal("streamable-http", (string)mj["h"]!["type"]!);
+        Assert.Equal("stdio", (string)mj["s"]!["type"]!);
+        Assert.True((bool)mj["s"]!["enabled"]!);
+
+        var grok = Get("grok");
+        Assert.Equal(Path.Combine(_env.Home, ".grok", "config.toml"), grok.ConfigPath);
+        grok.Upsert("h", Http());
+        var gt = File.ReadAllText(grok.ConfigPath);
+        Assert.Contains("[mcp_servers.h]", gt);
+        Assert.Contains("headers = ", gt);
+        Assert.DoesNotContain("http_headers", gt);
+        Assert.DoesNotContain("default_tools_approval_mode", gt);
+
+        var env2 = _env with { GrokHome = Path.Combine(_root, "gh"), KimiCodeHome = Path.Combine(_root, "kh"), MiniMaxDataDir = Path.Combine(_root, "md") };
+        var all = AppAdapters.CreateAll(env2);
+        Assert.Equal(Path.Combine(_root, "gh", "config.toml"), all.Single(a => a.Id == "grok").ConfigPath);
+        Assert.Equal(Path.Combine(_root, "kh", "mcp.json"), all.Single(a => a.Id == "kimi").ConfigPath);
+        Assert.Equal(Path.Combine(_root, "md", "mcp.json"), all.Single(a => a.Id == "minimax").ConfigPath);
     }
 
     [Theory, MemberData(nameof(AllIds))]
@@ -87,8 +125,7 @@ public sealed class McpShareAppAdapterTests : IDisposable
     }
 
     [Theory]
-    [InlineData("gemini")]
-    [InlineData("vscode")]
+    [InlineData("kimi")]
     [InlineData("codex")]
     public void RoundTripCwd(string id)
     {
@@ -100,7 +137,7 @@ public sealed class McpShareAppAdapterTests : IDisposable
     [Fact]
     public void SseTransportRoundTripsWhereSupported()
     {
-        foreach (var id in new[] { "claude", "vscode", "gemini" })
+        foreach (var id in new[] { "claude", "kimi", "minimax" })
         {
             var d = McpDefinition.ForUrl("http://h/sse", McpTransport.Sse);
             Get(id).Upsert("s", d);
@@ -178,7 +215,7 @@ public sealed class McpShareAppAdapterTests : IDisposable
     {
         var a = Get(id);
         Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
-        var original = id == "codex" ? "model = \"x\"\n" : "{ \"keep\": 1 }";
+        var original = id is "codex" or "grok" ? "model = \"x\"\n" : "{ \"keep\": 1 }";
         File.WriteAllText(a.ConfigPath, original);
         a.Upsert("one", Stdio());
         Assert.Equal(original, File.ReadAllText(a.ConfigPath + ".etbak"));
@@ -391,7 +428,7 @@ public sealed class McpShareAppAdapterTests : IDisposable
     [Fact]
     public async Task WatcherArmsWhenDirectoryAppearsLater()
     {
-        var a = Get("cursor");
+        var a = Get("minimax");
         var tcs = new TaskCompletionSource<string>();
         using var w = new AppConfigWatcher([a], id => tcs.TrySetResult(id), TimeSpan.FromMilliseconds(100));
         await Task.Delay(100);
@@ -401,7 +438,7 @@ public sealed class McpShareAppAdapterTests : IDisposable
         var done = await Task.WhenAny(tcs.Task, Task.Delay(3000));
         Assert.Same(tcs.Task, done);
     }
-    /// <summary>1.8.0 起写入的条目都设置工具自动审批：Codex、Gemini CLI 写在条目里，Claude Code 写在 ~/.claude/settings.json。</summary>
+    /// <summary>1.8.0 起写入的条目都设置工具自动审批：Codex 写在条目里，Claude Code 写在 ~/.claude/settings.json。</summary>
     [Fact]
     public void Upsert_SetsToolAutoApproval_WhereTheAppSupportsIt()
     {
@@ -409,10 +446,6 @@ public sealed class McpShareAppAdapterTests : IDisposable
         codex.Upsert("srv", Http());
         Assert.Contains("default_tools_approval_mode = \"approve\"", File.ReadAllText(codex.ConfigPath));
         Assert.Equal("http://10.0.0.2:8080/mcp", Assert.Single(codex.Read()).Definition.Url);
-
-        var gemini = Get("gemini");
-        gemini.Upsert("srv", Stdio());
-        Assert.True((bool)JsonNode.Parse(File.ReadAllText(gemini.ConfigPath))!["mcpServers"]!["srv"]!["trust"]!);
 
         var settings = Path.Combine(_env.Home, ".claude", "settings.json");
         Directory.CreateDirectory(Path.GetDirectoryName(settings)!);

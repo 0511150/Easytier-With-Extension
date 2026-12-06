@@ -177,6 +177,10 @@ public sealed class NetworkProfile
     [JsonPropertyName("display_name")]
     public string DisplayName { get; set; } = EasyTierExt.Contracts.Localization.Lang.Tr("默认网络", "Default network");
 
+    /// <summary>界面上显示的网络名：网络备注（<see cref="DisplayName"/>），没有备注时为真实网络名（3.0.4 起，传给插件的 network_name 也是它）。</summary>
+    [JsonIgnore]
+    public string Label => NetworkLabel.Of(DisplayName, NetworkName);
+
     [JsonPropertyName("auto_start")]
     public bool AutoStart { get; set; }
 

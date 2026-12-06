@@ -373,7 +373,7 @@ public sealed class EasyTierManager : IAsyncDisposable
                         parsedPeers.Add(new HostPeerInfo
                         {
                             NetworkId = inst.Profile.NetworkId,
-                            NetworkName = inst.Profile.NetworkName,
+                            NetworkName = inst.Profile.Label,
                             PeerId = p.Id ?? string.Empty,
                             Hostname = hostName,
                             Ipv4 = peerIpv4,
@@ -393,7 +393,7 @@ public sealed class EasyTierManager : IAsyncDisposable
                         parsedPeers.Insert(0, new HostPeerInfo
                         {
                             NetworkId = inst.Profile.NetworkId,
-                            NetworkName = inst.Profile.NetworkName,
+                            NetworkName = inst.Profile.Label,
                             Hostname = inst.Hostname,
                             Ipv4 = inst.Ipv4,
                             RouteType = "local",
@@ -853,7 +853,7 @@ public sealed class EasyTierManager : IAsyncDisposable
                 new HostPeerInfo
                 {
                     NetworkId = profile.NetworkId,
-                    NetworkName = profile.NetworkName,
+                    NetworkName = profile.Label,
                     Hostname = profile.Hostname,
                     Ipv4 = string.Empty,
                     RouteType = "local",

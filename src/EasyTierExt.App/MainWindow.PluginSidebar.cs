@@ -7,6 +7,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Plugins;
 using ShapePath = Avalonia.Controls.Shapes.Path;
@@ -308,8 +309,18 @@ public sealed partial class MainWindow
         if (renaming)
         {
             name = CreateSidebarNameEditor(folder.Name ?? string.Empty,
-                commit: n => { _renamingFolderId = null; UpdateSidebarLayout(SidebarLayout.RenameFolder(folderId, n)); },
-                cancel: () => { _renamingFolderId = null; RebuildPluginMenus(); });
+                commit: n =>
+                {
+                    if (_renamingFolderId != folderId) return;
+                    _renamingFolderId = null;
+                    UpdateSidebarLayout(SidebarLayout.RenameFolder(folderId, n));
+                },
+                cancel: () =>
+                {
+                    if (_renamingFolderId != folderId) return;
+                    _renamingFolderId = null;
+                    RebuildPluginMenus();
+                });
         }
         else
         {
@@ -424,10 +435,17 @@ public sealed partial class MainWindow
         var editor = CreateSidebarNameEditor(NewFolderDefaultName,
             commit: n =>
             {
+                // 侧栏重建时旧输入框也会结束编辑：只认第一次，避免重复新建
+                if (!_creatingFolder) return;
                 _creatingFolder = false;
                 UpdateSidebarLayout(SidebarLayout.CreateFolder(n, out _));
             },
-            cancel: () => { _creatingFolder = false; RebuildPluginMenus(); });
+            cancel: () =>
+            {
+                if (!_creatingFolder) return;
+                _creatingFolder = false;
+                RebuildPluginMenus();
+            });
         Grid.SetColumn(icon, 1);
         Grid.SetColumn(editor, 2);
         row.Children.Add(icon);
@@ -436,7 +454,10 @@ public sealed partial class MainWindow
         PluginMenuPanel.Children.Add(border);
     }
 
-    /// <summary>内联名称输入框：回车确认（空名称不接受）、Esc 取消；失去焦点时有名称就确认，否则取消。</summary>
+    /// <summary>
+    /// 内联名称输入框：回车确认（空名称不接受）、Esc 取消；失去焦点、点输入框以外的任何地方或窗口失去激活时，
+    /// 有名称就确认，否则取消（3.0.4 起；之前点空白处不会失焦，输入框一直停在编辑状态）。
+    /// </summary>
     private TextBox CreateSidebarNameEditor(string initial, Action<string> commit, Action cancel)
     {
         var box = new TextBox
@@ -457,6 +478,7 @@ public sealed partial class MainWindow
             var normalized = PluginSidebarLayout.NormalizeFolderName(box.Text);
             if (accept && normalized is null) return;
             done = true;
+            Unhook();
             // 在当前输入事件处理完后再重建侧栏（重建会移除这个输入框）
             Dispatcher.UIThread.Post(() =>
             {
@@ -464,6 +486,38 @@ public sealed partial class MainWindow
                 else cancel();
             });
         }
+        // 离开编辑：有名称就确认，没有就取消
+        void Leave() => Finish(accept: PluginSidebarLayout.NormalizeFolderName(box.Text) is not null);
+
+        TopLevel? top = null;
+        void OnPointerPressedAnywhere(object? sender, PointerPressedEventArgs e)
+        {
+            if (e.Source is Visual v && (ReferenceEquals(v, box) || box.IsVisualAncestorOf(v))) return;
+            Leave();
+        }
+        void OnDeactivated(object? sender, EventArgs e) => Leave();
+        void Unhook()
+        {
+            if (top is null) return;
+            top.RemoveHandler(InputElement.PointerPressedEvent, OnPointerPressedAnywhere);
+            if (top is Window w) w.Deactivated -= OnDeactivated;
+            top = null;
+        }
+        box.AttachedToVisualTree += (_, _) =>
+        {
+            if (done || top is not null) return;
+            top = TopLevel.GetTopLevel(box);
+            if (top is null) return;
+            top.AddHandler(InputElement.PointerPressedEvent, OnPointerPressedAnywhere, RoutingStrategies.Tunnel, handledEventsToo: true);
+            if (top is Window w) w.Deactivated += OnDeactivated;
+        };
+        // 被移出界面（侧栏重建，重建后的新输入框接着编辑）：只解除挂在窗口上的事件，不确认也不取消
+        box.DetachedFromVisualTree += (_, _) =>
+        {
+            if (done) return;
+            done = true;
+            Unhook();
+        };
         box.AddHandler(InputElement.KeyDownEvent, (_, e) =>
         {
             if (e.Key == Key.Enter)
@@ -477,7 +531,11 @@ public sealed partial class MainWindow
                 Finish(accept: false);
             }
         }, RoutingStrategies.Tunnel);
-        box.LostFocus += (_, _) => Finish(accept: PluginSidebarLayout.NormalizeFolderName(box.Text) is not null);
+        // 失去焦点：等这次输入处理完，仍在界面上且焦点没有回来时才确认（被移出界面引起的失焦不算）
+        box.LostFocus += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            if (!done && box.GetVisualRoot() is not null && !box.IsKeyboardFocusWithin) Leave();
+        });
         box.AttachedToVisualTree += (_, _) => Dispatcher.UIThread.Post(() =>
         {
             if (done) return;

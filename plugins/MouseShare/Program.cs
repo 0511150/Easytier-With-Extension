@@ -128,7 +128,8 @@ internal static partial class Program
         ApplyBindings();
 
         _engine = new InputEngine(_platform.Capture, _platform.Injector, OperatingSystem.IsMacOS() ? _platform.Overlay : new HostIdentifyOverlay(() => _host, _platform.Overlay), (id, frame) => _hub.Send(id, frame));
-        _engine.StateChanged += () => MarkDirty(DirtyStatus | DirtyLayout);
+        // 设备表里的“关系”（正在控制它 / 它正在控制本机）随控制状态变化
+        _engine.StateChanged += () => MarkDirty(DirtyStatus | DirtyLayout | DirtyDevices);
         _engine.SetEnabled(_settings.Enabled);
         _platform.Displays.DisplaysChanged += OnDisplaysChanged;
         RebuildSnapshot();
@@ -863,18 +864,22 @@ internal static partial class Program
         var state = _engine?.Current;
         string text;
         var capability = _capability;
-        if (!_settings.Enabled) text = Tr("已暂停", "Paused");
+        // 状态行写清谁在控制谁（2.1.2 起）：本机 → 对方 / 对方 → 本机 / 互相控制
+        if (!_settings.Enabled) text = Tr("已暂停 · 本机不控制其他电脑，也不被控制", "Paused · This device neither controls nor is controlled");
         else if (!capability.CanControlOthers && !capability.CanBeControlled) text = Tr("当前环境无法共享键鼠，见上方提示", "Keyboard and mouse can't be shared in this environment. See the notice above");
-        else if (state is { Remote: true, TargetDevice: { } target }) text = Tr($"正在控制 {DeviceName(target)}", $"Controlling {DeviceName(target)}");
-        else if (state?.ControlledBy is { } by) text = Tr($"{DeviceName(by)} 正在控制本机", $"{DeviceName(by)} is controlling this device");
+        else if (state is { Remote: true, TargetDevice: { } target }) text = Tr($"本机 → {DeviceName(target)} · 正在用本机键鼠控制它，光标移回相接的屏幕边缘即返回", $"This device → {DeviceName(target)} · Your keyboard and mouse control it. Move back across the shared edge to return");
+        else if (state?.ControlledBy is { } by) text = Tr($"{DeviceName(by)} → 本机 · 它正在控制本机，动一下本机鼠标即可收回", $"{DeviceName(by)} → This device · It is controlling this device. Move your own mouse to take back control");
         else if (_hub?.LastBindError is { } err) text = Tr($"本机共享服务异常：{err}", $"Sharing service error on this device: {err}");
         else if (!AnyTrustedNetwork) text = TrustHint;
         else if (_peers.Count == 0) text = Tr("信任的网络里还没有其他设备", "No other devices on trusted networks yet");
         else
         {
-            int connected = _peers.Count(p => _hub?.IsConnected(p.Id) == true);
-            text = connected == 0 ? Tr("已添加的设备都不在线", "None of the added devices are online")
-                : Tr($"共享中 · 已连接 {connected} 台设备", connected == 1 ? "Sharing · 1 device connected" : $"Sharing · {connected} devices connected");
+            var online = _peers.Where(p => _hub?.IsConnected(p.Id) == true).Select(p => DeviceName(p.Id)).ToList();
+            string who = online.Count == 1 ? online[0] : Tr($"{online.Count} 台设备", $"{online.Count} devices");
+            text = online.Count == 0 ? Tr("已添加的设备都不在线", "None of the added devices are online")
+                : !capability.CanBeControlled ? Tr($"共享中 · 本机可控制 {who}（本机不能被控制）", $"Sharing · This device can control {who} (it can't be controlled)")
+                : !capability.CanControlOthers ? Tr($"共享中 · {who} 可控制本机（本机不能控制其他电脑）", $"Sharing · {who} can control this device (it can't control others)")
+                : Tr($"共享中 · 与 {who} 互相控制：哪边的光标移过相接的屏幕边缘，哪边就控制对方", $"Sharing · Mutual control with {who}: whichever side moves its cursor across the shared edge controls the other");
         }
         if (_notice is { } n && Environment.TickCount64 <= n.Until) text += $" · {n.Text}";
         return text;
@@ -954,9 +959,12 @@ internal static partial class Program
             bool blocked = _settings.Blocked.Any(b => b.Id == id);
             bool connected = peer is not null && _hub?.IsConnected(id) == true;
             bool compatible = sp is null || MetaVersion(sp) == Protocol.Version;
+            var current = _engine?.Current;
             string state = blocked ? Tr("未接受", "Not accepted")
                 : !compatible ? Tr("版本不兼容", "Incompatible version")
-                : connected ? Tr("已连接", "Connected")
+                : connected && current is { Remote: true } && current.TargetDevice == id ? Tr("本机正在控制它", "This device is controlling it")
+                : connected && current?.ControlledBy == id ? Tr("它正在控制本机", "It is controlling this device")
+                : connected ? Tr("已连接 · 互相控制", "Connected · Mutual control")
                 : sp is null ? Tr("离线", "Offline")
                 : Pairing.Contains(id) ? Tr("正在连接…", "Connecting…")
                 : PairFailures.TryGetValue(id, out var failure) ? failure

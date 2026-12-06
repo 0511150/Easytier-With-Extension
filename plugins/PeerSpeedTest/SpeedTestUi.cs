@@ -455,11 +455,12 @@ public static class SpeedTestUi
         })
     ];
 
-    private static string PeerSubtitle(PeerView p, bool multipleNetworks)
+    /// <summary>行标题：网络名在前（2.0.11 起），如 Private · OsakaStar。</summary>
+    private static string PeerTitle(PeerView p) => string.IsNullOrEmpty(p.NetworkName) ? p.Hostname : $"{p.NetworkName} · {p.Hostname}";
+
+    private static string PeerSubtitle(PeerView p)
     {
-        var parts = new List<string>();
-        if (multipleNetworks && !string.IsNullOrEmpty(p.NetworkName)) parts.Add(p.NetworkName);
-        parts.Add(SpeedFormat.Route(p.RouteType));
+        var parts = new List<string> { SpeedFormat.Route(p.RouteType) };
         if (p.Latency != "-") parts.Add(p.Latency);
         return string.Join(" · ", parts);
     }
@@ -467,7 +468,6 @@ public static class SpeedTestUi
     private static List<Dictionary<string, object?>> PeerRows(SpeedPageModel m)
     {
         var t = m.Test;
-        bool multiple = m.Peers.Select(p => p.NetworkName).Distinct().Count() > 1;
         bool canStart = !t.IsActive && !m.BusyElsewhere;
         return PeerRowsSource(m).Select(p =>
         {
@@ -482,8 +482,8 @@ public static class SpeedTestUi
             return new Dictionary<string, object?>
             {
                 ["id"] = p.Id,
-                ["title"] = p.Hostname,
-                ["subtitle"] = PeerSubtitle(p, multiple),
+                ["title"] = PeerTitle(p),
+                ["subtitle"] = PeerSubtitle(p),
                 ["dot"] = p.Compatible ? UiTones.Success : UiTones.Muted,
                 ["status"] = status,
                 ["action"] = action,

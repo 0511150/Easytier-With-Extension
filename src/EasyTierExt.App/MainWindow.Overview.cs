@@ -30,10 +30,7 @@ public sealed partial class MainWindow
         var statuses = _etManager.GetNetworkStatuses(_config.Networks);
         UpdateStatusPill(statuses);
 
-        var headerBar = new Grid { ColumnSpacing = 12 };
-        headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        headerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
+        // 核心就绪时不占一行（3.0.4 起），只在核心缺失时显示警告
         var infoText = new TextBlock
         {
             VerticalAlignment = VerticalAlignment.Center,
@@ -41,8 +38,17 @@ public sealed partial class MainWindow
         };
         _overviewCoreInfoText = infoText;
         UpdateCoreInfoText();
+        stack.Children.Add(infoText);
 
-        var addBtn = new Button { Content = Tr("+ 新建网络实例", "+ New network") };
+        // 新建网络实例：图标 + 文字，放在“组网 Peer 节点列表”标题右边（3.0.4 起）
+        var addContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        if (UiIcons.Create(UiIconNames.Plus, 14, RgbBrush(229, 231, 235)) is { } plusIcon)
+        {
+            plusIcon.VerticalAlignment = VerticalAlignment.Center;
+            addContent.Children.Add(plusIcon);
+        }
+        addContent.Children.Add(new TextBlock { Text = Tr("新建网络实例", "New network"), VerticalAlignment = VerticalAlignment.Center });
+        var addBtn = new Button { Content = addContent, VerticalAlignment = VerticalAlignment.Center, Tag = OverviewAddNetworkTag };
         addBtn.Click += (_, _) =>
         {
             var np = NetworkProfile.CreateNew(Tr($"网络 {_config.Networks.Count + 1}", $"Network {_config.Networks.Count + 1}"));
@@ -51,11 +57,6 @@ public sealed partial class MainWindow
             _configStore.Save(_config);
             RenderActiveRoute();
         };
-        Grid.SetColumn(infoText, 0);
-        Grid.SetColumn(addBtn, 1);
-        headerBar.Children.Add(infoText);
-        headerBar.Children.Add(addBtn);
-        stack.Children.Add(headerBar);
 
         _overviewToggles.Clear();
         // 网络卡片可拖动排序（按住卡片空白处上下拖），顺序决定各处的显示顺序
@@ -72,7 +73,7 @@ public sealed partial class MainWindow
 
             var titleText = new TextBlock
             {
-                Text = $"{net.DisplayName}  ({net.NetworkName})",
+                Text = net.Label,
                 FontSize = 15,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = RgbBrush(243, 244, 246),
@@ -168,7 +169,7 @@ public sealed partial class MainWindow
         filterCombo.Items.Add(new ComboBoxItem { Content = Tr("全部在线网络", "All online networks"), Tag = "__all__" });
         foreach (var n in _config.Networks)
         {
-            filterCombo.Items.Add(new ComboBoxItem { Content = $"{n.DisplayName} ({n.NetworkName})", Tag = n.NetworkId });
+            filterCombo.Items.Add(new ComboBoxItem { Content = n.Label, Tag = n.NetworkId });
         }
         filterCombo.SelectedIndex = Math.Max(0, _config.Networks.FindIndex(n => n.NetworkId == _peerFilterNetworkId) + 1);
         filterCombo.SelectionChanged += (_, _) =>
@@ -183,15 +184,17 @@ public sealed partial class MainWindow
         refreshBtn.Click += (_, _) => RefreshOverviewInPlace();
         filterBar.Children.Add(filterCombo);
         filterBar.Children.Add(refreshBtn);
-        // 标题与筛选栏同一行：标题在左，网络下拉与刷新靠右
+        // 标题与筛选栏同一行：标题在左、紧跟“新建网络实例”，网络下拉与刷新靠右
         var title = peerStack.Children[0];
         peerStack.Children.RemoveAt(0);
         title.VerticalAlignment = VerticalAlignment.Center;
         title.Margin = new Thickness(0);
         filterBar.HorizontalAlignment = HorizontalAlignment.Right;
-        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12 };
+        var headerRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"), ColumnSpacing = 12 };
         headerRow.Children.Add(title);
-        Grid.SetColumn(filterBar, 2);
+        Grid.SetColumn(addBtn, 1);
+        headerRow.Children.Add(addBtn);
+        Grid.SetColumn(filterBar, 3);
         headerRow.Children.Add(filterBar);
         peerStack.Children.Insert(0, headerRow);
 
@@ -250,6 +253,7 @@ public sealed partial class MainWindow
         }
 
         _overviewCoreInfoText.Text = text;
+        _overviewCoreInfoText.IsVisible = !available;
         _overviewCoreInfoText.Foreground = available ? RgbBrush(156, 163, 175) : RgbBrush(248, 113, 113);
         ToolTip.SetTip(_overviewCoreInfoText, text);
     }

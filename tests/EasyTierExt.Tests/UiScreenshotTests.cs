@@ -425,6 +425,52 @@ public class UiScreenshotTests
         Shot("screen-share-viewer-waiting", schema, 1100, 700);
     }
 
+    /// <summary>屏幕共享“不录制”的程序列表：单行、宽度够时两列（inline_grid）。</summary>
+    [AvaloniaFact]
+    public void ScreenShareAudioAppsGrid()
+    {
+        var actions = new List<UiRowAction>
+        {
+            new() { Id = "exclude", Label = "不录制", WhenKey = "ra", WhenEquals = J("in") },
+            new() { Id = "include", Label = "恢复录制", WhenKey = "ra", WhenEquals = J("out") }
+        };
+        var rows = new object[]
+        {
+            new { id = "oopz", title = "oopz", subtitle = "不录制 · 正在播放", dot = "error", ra = "out" },
+            new { id = "steam", title = "Steam", dot = "muted", ra = "in" },
+            new { id = "chrome", title = "Google Chrome", subtitle = "正在播放", dot = "success", ra = "in" },
+            new { id = "spotify", title = "Spotify", dot = "muted", ra = "in" },
+            new { id = "discord", title = "Discord", dot = "muted", ra = "in" }
+        };
+        Shot("screenshare-audio-apps-grid", new UiPageSchema
+        {
+            Sections = [new UiSection { Id = "audio", Title = "共享声音", Items = [new UiItem { Key = "audio_apps", Type = "item_list", Style = UiItemStyles.InlineGrid, RowActions = actions, Value = J(rows) }] }]
+        }, 760, 300);
+    }
+
+    /// <summary>把 MCP 共享端到端测试存下的页面（MCP_SHARE_SHOTS 目录里的 *.schema.json 与 *.values.json）用真实渲染器画成 PNG。</summary>
+    [AvaloniaFact]
+    public void McpShareE2ESnapshots()
+    {
+        if (AvaloniaTestApp.ShotDirectory is not { } dir || Environment.GetEnvironmentVariable("MCP_SHARE_SHOTS") is not { Length: > 0 } src || !Directory.Exists(src)) return;
+        Directory.CreateDirectory(dir);
+        foreach (var schemaFile in Directory.GetFiles(src, "*.schema.json"))
+        {
+            string name = Path.GetFileName(schemaFile)[..^".schema.json".Length];
+            var schema = JsonSerializer.Deserialize<UiPageSchema>(File.ReadAllText(schemaFile), EasyTierExt.Contracts.Ipc.IpcJsonContext.Options)!;
+            var values = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(Path.Combine(src, name + ".values.json")))!;
+            var window = new Window { Width = 1000, Height = 640, Background = new SolidColorBrush(Color.Parse("#141416")) };
+            using var viewport = new ViewportHostController(window, (_, _) => Task.CompletedTask);
+            var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, viewport);
+            window.Content = new Border { Padding = new Avalonia.Thickness(20), Child = renderer.Render("shot-mcp-" + name, "m", schema, null) };
+            window.Show();
+            renderer.ApplyValues(values);
+            for (int i = 0; i < 20; i++) { Dispatcher.UIThread.RunJobs(); AvaloniaHeadlessPlatform.ForceRenderTimerTick(); window.UpdateLayout(); System.Threading.Thread.Sleep(30); }
+            window.CaptureRenderedFrame()?.Save(Path.Combine(dir, "mcp-e2e-" + name + ".png"));
+            window.Close();
+        }
+    }
+
     /// <summary>MCP 共享：勾选列列头为应用图标、“⋯”在行最右侧；设置里的应用多选一排多个；共享设备为紧凑列表（无横向滚动条）。</summary>
     [AvaloniaFact]
     public void McpSharePage()
@@ -433,8 +479,8 @@ public class UiScreenshotTests
         string? Icon(string id) => File.Exists(Path.Combine(iconDir, id + ".png")) ? Convert.ToBase64String(File.ReadAllBytes(Path.Combine(iconDir, id + ".png"))) : null;
         var apps = new (string Id, string Name, string Badge)[]
         {
-            ("claude", "Claude Code", "CC"), ("codex", "Codex", "Cx"), ("antigravity", "Antigravity", "Ag"), ("cursor", "Cursor", "Cu"),
-            ("vscode", "VS Code", "VS"), ("windsurf", "Windsurf", "Ws"), ("opencode", "OpenCode", "OC")
+            ("claude", "Claude Code", "CC"), ("codex", "Codex", "Cx"), ("kimi", "Kimi Code", "Ki"), ("minimax", "MiniMax Code", "MM"),
+            ("grok", "Grok Build", "Gk"), ("opencode", "OpenCode", "OC")
         };
         var columns = apps.Select(a => new UiTableColumn { Key = a.Id, Label = a.Name, Badge = a.Badge, Image = Icon(a.Id) }).ToList();
         object Checks(params string[] on) => apps.ToDictionary(a => a.Id, a => on.Contains(a.Id));
@@ -502,6 +548,31 @@ public class UiScreenshotTests
                 }
             ]
         }, 640, 560);
+
+        // 设备浮层：只有“接受”一列，数量在徽标左边、同一行
+        Shot("mcp-share-devices-accept", new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "devices", Title = "设备", Icon = UiIconNames.Monitor,
+                    Items =
+                    [
+                        new UiItem
+                        {
+                            Key = "devices_table", Type = "item_list", Style = UiItemStyles.Inline,
+                            Columns = [new UiTableColumn { Key = "accept", Label = "接受", Badge = "接受", Color = "#22C55E" }],
+                            Value = J(new object[]
+                            {
+                                new { id = "d1", title = "Gaming", subtitle = "Private · 可以使用对方的 MCP", dot = UiTones.Success, checks = new { accept = true } },
+                                new { id = "d2", title = "Laptop", subtitle = "离线 · 未接受", dot = UiTones.Muted, checks = new { accept = false } }
+                            })
+                        }
+                    ]
+                }
+            ]
+        }, 640, 240);
     }
 
     [AvaloniaFact]

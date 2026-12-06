@@ -226,13 +226,12 @@ public static class FileShareUi
         options.Count == 0
             ? new UiItem
             {
-                Key = key + "_empty", Type = "text", Label = Tr("用户", "Users"),
+                Key = key + "_empty", Type = "text",
                 Value = J(Tr("暂未发现其他用户（对方也需安装本插件），可先选择“所有人”", "No other users found yet (they also need this plugin). You can choose \"Everyone\" for now"))
             }
             : new UiItem
             {
-                Key = key, Type = "checklist", Label = Tr("用户", "Users"),
-                Subtitle = Tr("按设备识别，对方换了 IP 或网络也不受影响", "Matched by device, so a changed IP or network doesn't matter"),
+                Key = key, Type = "checklist",
                 Value = J(selected),
                 Options = options.Select(o => UiValues.Option(o.Label, o.Id)).ToList()
             };

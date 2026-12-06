@@ -124,3 +124,10 @@ public sealed class ServicePeerInfo
     [JsonPropertyName("gateway_port")]
     public int GatewayPort { get; set; }
 }
+
+/// <summary>界面上显示的网络名：有网络备注时用备注，否则用真实网络名（主程序 3.0.4 起，插件收到的 network_name 也是它）。</summary>
+public static class NetworkLabel
+{
+    public static string Of(string? displayName, string? networkName) =>
+        string.IsNullOrWhiteSpace(displayName) ? networkName ?? string.Empty : displayName.Trim();
+}

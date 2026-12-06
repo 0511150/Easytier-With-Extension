@@ -1682,6 +1682,8 @@ internal static partial class Program
                 Key = AudioAppsKey,
                 Type = "item_list",
                 Column = "right",
+                // 单行、宽度够时两列（主程序 3.0.4 起），旧主程序单行
+                Style = _host?.HasUiFeature(UiFeatures.ItemListGrid) == true ? UiItemStyles.InlineGrid : UiItemStyles.Inline,
                 Placeholder = Tr("没有正在使用声音的程序", "No app is playing audio"),
                 Value = JsonSerializer.SerializeToElement(BuildAudioAppRows()),
                 RowActions =

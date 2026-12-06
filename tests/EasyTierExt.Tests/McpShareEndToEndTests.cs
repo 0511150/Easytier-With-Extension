@@ -119,8 +119,18 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         Assert.Null(a.Row("l:node_repl")); // Codex 内置项不列出
         Assert.Equal("success", Str(a.Row("l:echo-stdio"), "dot"));
         Assert.Equal("", Status(a.Row("l:local-http")));
-        // 工具列表：新主程序在展开后的详情里（item_list_expand），旧主程序在悬停提示里
-        Assert.Contains("echo", a.Row("l:echo-stdio")!.Value.TryGetProperty("detail", out var echoDetail) && echoDetail.ValueKind == JsonValueKind.Array ? echoDetail.ToString() : Str(a.Row("l:echo-stdio"), "tip"));
+        // 工具列表（1.8.1 起）：“⋯ → 查看工具”打开浮层，只显示已读取的工具，不自动重新读取
+        await a.UiAsync("rows", "more", "tools", "l:echo-stdio");
+        await WaitAsync(() => a.HasSection("tools") && a.Values.TryGetValue("tools_list", out var tl) && tl.ToString().Contains("echo"), "A 的工具浮层列出 echo", a);
+        await a.UiAsync("tools_refresh");
+        await WaitAsync(() => a.Values.TryGetValue("tools_state", out var ts) && ts.ToString() == "1 个工具", "刷新后重新读取到 1 个工具", a);
+        a.Snapshot(ShotDir, "a-tools");
+        await a.UiAsync("tools_close");
+        await WaitAsync(() => !a.HasSection("tools"), "关闭工具浮层", a);
+        await a.UiAsync("btn_settings");
+        await WaitAsync(() => a.HasSection("settings"), "打开设置", a);
+        a.Snapshot(ShotDir, "a-settings");
+        await a.UiAsync("btn_settings");
         // 手动刷新工具：结果只显示在行里，不弹通知
         int notices = a.Notifications.Count;
         await a.UiAsync("rows", "more", "refresh", "l:echo-stdio");
@@ -261,9 +271,9 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await Task.Delay(300);
         Assert.Equal(before, File.ReadAllText(codexPath));
         // 设置里取消显示 Codex：勾选列不再有 Codex；再打开恢复
-        await a.UiAsync("st_apps", "change", new[] { "claude", "gemini", "cursor", "vscode", "windsurf", "opencode" });
+        await a.UiAsync("st_apps", "change", new[] { "claude", "kimi", "minimax", "grok", "opencode" });
         await WaitAsync(() => Checked(a.Row("l:added-http"), "codex") is null && Checked(a.Row("l:added-http"), "claude") is not null, "设置中隐藏 Codex 勾选列", a);
-        await a.UiAsync("st_apps", "change", new[] { "claude", "codex", "gemini", "cursor", "vscode", "windsurf", "opencode" });
+        await a.UiAsync("st_apps", "change", new[] { "claude", "codex", "kimi", "minimax", "grok", "opencode" });
         await WaitAsync(() => Checked(a.Row("l:added-http"), "codex") == true, "设置中恢复 Codex 勾选列", a);
         string codex = File.ReadAllText(codexPath);
         Assert.Contains("model = \"gpt-x\" # keep", codex);
@@ -316,7 +326,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         Assert.DoesNotContain(Rows(b), r => Str(r, "id").StartsWith("l:full-shell", StringComparison.Ordinal)); // 写入的组网条目不算本机的 MCP
 
         // 本机：A 把自己的 shell 写进 Codex（经 127.0.0.1，带本机密钥）。换一个端口段，避免与同一台电脑上的 B 抢 127.0.0.1 的端口
-        await a.UiAsync("st_port_start", "change", 65400);
+        await a.UiAsync("st_ports", "change", "65400-65535");
         await WaitAsync(() => AddrPortOf(a.Row(aShellRow), "127.0.0.2") >= 65400 && Str(a.Row(aShellRow), "dot") == "success", "A 的 shell 换到新端口段并在 127.0.0.1 上监听", a);
         int shellPort = AddrPortOf(a.Row(aShellRow), "127.0.0.2");
         await a.UiAsync("rows", "check", new { column = "codex", @checked = true }, aShellRow);

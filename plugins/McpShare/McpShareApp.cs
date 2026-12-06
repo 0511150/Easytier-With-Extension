@@ -327,7 +327,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 _settings.Services.Add(new LocalService
                 {
                     Id = ServiceIds.Unique(ShellAccess.ServiceId, id => _settings.Services.Any(x => x.Id == id)),
-                    Name = ShellAccess.DisplayName,
+                    Name = ShellAccess.EntryBaseName,
                     Kind = ServiceKind.Shell,
                     Auto = true
                 });
@@ -999,7 +999,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     internal const string LocalShellSource = "local-shell";
 
     /// <summary>本机 shell 写进本机应用时使用的名称（与组网服务的命名相同：服务名-设备名）。</summary>
-    private string LocalShellEntryName => ServiceIds.FromName($"{ShellAccess.DisplayName}-{SelfName}");
+    private string LocalShellEntryName => ServiceIds.FromName($"{ShellAccess.EntryBaseName}-{SelfName}");
 
     /// <summary>本机 shell 写进本机应用的定义：经回环 127.0.0.1 访问，带本机密钥；还没有分配端口时为 null。</summary>
     private McpDefinition? LocalShellDefinitionLocked()

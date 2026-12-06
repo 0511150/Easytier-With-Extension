@@ -10,11 +10,10 @@ public static class AppAdapters
     [
         new ClaudeCodeAdapter(env),
         new CodexAdapter(env),
+        new KimiCodeAdapter(env),
+        new MiniMaxCodeAdapter(env),
+        new GrokBuildAdapter(env),
         new AntigravityAdapter(env),
-        new GeminiAdapter(env),
-        new CursorAdapter(env),
-        new VsCodeAdapter(env),
-        new WindsurfAdapter(env),
         new OpenCodeAdapter(env)
     ];
 }
@@ -92,25 +91,6 @@ internal sealed class ClaudeCodeAdapter(AppEnvironment env)
     }
 }
 
-internal sealed class GeminiAdapter(AppEnvironment env)
-    : JsonAppAdapter("gemini", "Gemini CLI", Path.Combine(env.Home, ".gemini", "settings.json"), "mcpServers")
-{
-    /// <summary>~/.gemini 目录也由 Antigravity 创建：只认 settings.json 或 PATH 里的 gemini。</summary>
-    public override bool IsInstalled() => File.Exists(ConfigPath) || McpShare.Mcp.ProcessLauncher.Resolve("gemini") is not null;
-
-    protected override McpDefinition? Parse(JsonObject o) =>
-        ParseStdio(o) ?? ParseRemote(o, "httpUrl", McpTransport.Http) ?? ParseRemote(o, "url", McpTransport.Sse);
-
-    protected override JsonObject Build(McpDefinition d)
-    {
-        var o = new JsonObject();
-        if (d.IsRemote) PutRemote(o, d, d.Transport == McpTransport.Sse ? "url" : "httpUrl"); else PutStdio(o, d, true);
-        // 工具自动审批（1.8.0 起）
-        o["trust"] = true;
-        return o;
-    }
-}
-
 /// <summary>Google Antigravity：~/.gemini/antigravity/mcp_config.json，远程服务用 serverUrl。</summary>
 internal sealed class AntigravityAdapter(AppEnvironment env)
     : JsonAppAdapter("antigravity", "Antigravity", Path.Combine(env.Home, ".gemini", "antigravity", "mcp_config.json"), "mcpServers")
@@ -126,48 +106,47 @@ internal sealed class AntigravityAdapter(AppEnvironment env)
     }
 }
 
-internal sealed class CursorAdapter(AppEnvironment env)
-    : JsonAppAdapter("cursor", "Cursor", Path.Combine(env.Home, ".cursor", "mcp.json"), "mcpServers")
+/// <summary>Kimi Code（Moonshot AI）：~/.kimi-code/mcp.json（或 $KIMI_CODE_HOME），远程服务按 url 识别，SSE 另写 transport: "sse"。</summary>
+internal sealed class KimiCodeAdapter(AppEnvironment env)
+    : JsonAppAdapter("kimi", "Kimi Code", Path.Combine(env.KimiCodeHome ?? Path.Combine(env.Home, ".kimi-code"), "mcp.json"), "mcpServers")
 {
-    protected override McpDefinition? Parse(JsonObject o) => ParseStdio(o) ?? ParseRemote(o, "url", McpTransport.Http);
+    public override bool IsInstalled() => base.IsInstalled() || McpShare.Mcp.ProcessLauncher.Resolve("kimi") is not null;
+
+    protected override McpDefinition? Parse(JsonObject o) =>
+        ParseStdio(o) ?? ParseRemote(o, "url", Str(o, "transport") == "sse" ? McpTransport.Sse : McpTransport.Http);
 
     protected override JsonObject Build(McpDefinition d)
     {
         var o = new JsonObject();
-        if (d.IsRemote) PutRemote(o, d, "url"); else PutStdio(o, d, false);
+        if (d.IsRemote)
+        {
+            if (d.Transport == McpTransport.Sse) o["transport"] = "sse";
+            PutRemote(o, d, "url");
+        }
+        else PutStdio(o, d, true);
         return o;
     }
 }
 
-internal sealed class VsCodeAdapter(AppEnvironment env)
-    : JsonAppAdapter("vscode", "VS Code", Path.Combine(env.AppData, "Code", "User", "mcp.json"), "servers")
+/// <summary>MiniMax Code：数据目录（~/.minimax 或 $MINIMAX_DATA_DIR）里的 mcp.json，type 为 stdio / streamable-http / sse。</summary>
+internal sealed class MiniMaxCodeAdapter(AppEnvironment env)
+    : JsonAppAdapter("minimax", "MiniMax Code", Path.Combine(env.MiniMaxDataDir ?? Path.Combine(env.Home, ".minimax"), "mcp.json"), "mcpServers")
 {
+    public override bool IsInstalled() => base.IsInstalled() || McpShare.Mcp.ProcessLauncher.Resolve("mcode") is not null;
+
     protected override McpDefinition? Parse(JsonObject o)
     {
         var type = Str(o, "type");
-        if (type is "http" or "sse" || Str(o, "command") is null)
+        if (type is "http" or "streamable-http" or "sse" || Str(o, "command") is null)
             return ParseRemote(o, "url", type == "sse" ? McpTransport.Sse : McpTransport.Http);
         return ParseStdio(o);
     }
 
     protected override JsonObject Build(McpDefinition d)
     {
-        var o = new JsonObject { ["type"] = d.Transport switch { McpTransport.Stdio => "stdio", McpTransport.Sse => "sse", _ => "http" } };
-        if (d.IsRemote) PutRemote(o, d, "url"); else PutStdio(o, d, true);
-        return o;
-    }
-}
-
-internal sealed class WindsurfAdapter(AppEnvironment env)
-    : JsonAppAdapter("windsurf", "Windsurf", Path.Combine(env.Home, ".codeium", "windsurf", "mcp_config.json"), "mcpServers")
-{
-    protected override McpDefinition? Parse(JsonObject o) =>
-        ParseStdio(o) ?? ParseRemote(o, "serverUrl", McpTransport.Http) ?? ParseRemote(o, "url", McpTransport.Http);
-
-    protected override JsonObject Build(McpDefinition d)
-    {
-        var o = new JsonObject();
-        if (d.IsRemote) PutRemote(o, d, "serverUrl"); else PutStdio(o, d, false);
+        var o = new JsonObject { ["type"] = d.Transport switch { McpTransport.Stdio => "stdio", McpTransport.Sse => "sse", _ => "streamable-http" } };
+        if (d.IsRemote) PutRemote(o, d, "url"); else PutStdio(o, d, false);
+        o["enabled"] = true;
         return o;
     }
 }

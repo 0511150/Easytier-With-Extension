@@ -98,7 +98,7 @@ public sealed class DiscoveryService : IAsyncDisposable
             if (!peers.TryGetValue(key, out var existing) || IsRelay(existing.RouteType) && !IsRelay(p.RouteType)) peers[key] = p;
         }
         var networks = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var n in _networksProvider()) networks.TryAdd(n.NetworkId, n.NetworkName);
+        foreach (var n in _networksProvider()) networks.TryAdd(n.NetworkId, NetworkLabel.Of(n.DisplayName, n.NetworkName));
 
         var result = new List<ServicePeerInfo>();
         foreach (var entry in _remoteEntries.Values)

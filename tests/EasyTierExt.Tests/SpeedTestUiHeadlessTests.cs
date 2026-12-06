@@ -287,6 +287,47 @@ public sealed class SpeedTestUiHeadlessTests
     }
 
     [AvaloniaFact]
+    public void ItemList_SingleCheckColumn_CountLeftOfBadge_OneLine()
+    {
+        var (window, viewport, renderer) = Create(new List<EventUiActionParams>(), 900, 600);
+        using var _ = viewport;
+        var schema = new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection
+                {
+                    Id = "s", Title = "设备",
+                    Items = [new UiItem { Key = "rows", Type = "item_list", Style = UiItemStyles.Inline, Columns = [new UiTableColumn { Key = "ok", Label = "接受", Badge = "接受", Color = "#22C55E" }] }]
+                }
+            ]
+        };
+        var root = renderer.Render(PluginId, MenuId, schema, null);
+        window.Content = root;
+        window.Show();
+        try
+        {
+            renderer.ApplyValues(new() { ["rows"] = J(new object[] { new { id = "d1", title = "Gaming", checks = new { ok = true } } }) });
+            Layout(window);
+            var header = Descendants<Border>(root).Single(b => Equals(b.Tag, DeclarativePluginRenderer.ItemListChecksHeaderTag));
+            Assert.Equal(["1", "接受"], Texts(header).ToArray());
+            Point P(Visual v) => v.TranslatePoint(new Point(v.Bounds.Width / 2, v.Bounds.Height / 2), root)!.Value;
+            var count = Descendants<TextBlock>(header).Single(t => t.Text == "1");
+            var badge = Descendants<TextBlock>(header).Single(t => t.Text == "接受");
+            // 同一行，数量在徽标左边
+            Assert.InRange(Math.Abs(P(count).Y - P(badge).Y), 0, 2);
+            Assert.True(P(count).X < P(badge).X);
+            // 徽标仍与复选框对齐
+            var check = Descendants<CheckBox>(root).Single();
+            Assert.InRange(Math.Abs(P(check).X - P(badge).X), 0, 1);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void Activity_And_Metrics_UpdateInPlace_AndRaiseActions()
     {
         var actions = new List<EventUiActionParams>();

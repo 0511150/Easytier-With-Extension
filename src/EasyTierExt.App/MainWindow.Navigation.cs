@@ -150,6 +150,7 @@ public sealed partial class MainWindow
         {
             _runOnStartupSwitch = null;
             _globalSettingsHost = null;
+            _startupSettingsHost = null;
         }
 
         if (!_activeRoute.StartsWith("plugin:", StringComparison.Ordinal))

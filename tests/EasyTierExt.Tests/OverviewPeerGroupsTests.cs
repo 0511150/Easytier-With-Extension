@@ -69,7 +69,7 @@ public class OverviewPeerGroupsTests
             main.Show();
             main.NavigateTo("core:overview");
             NetworkAdvancedUiTests.Pump(main);
-            main.GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "+ 新建网络实例")
+            main.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, MainWindow.OverviewAddNetworkTag))
                 .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             main.NavigateTo("core:overview");
             NetworkAdvancedUiTests.Pump(main);

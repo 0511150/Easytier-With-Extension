@@ -20,6 +20,12 @@ public partial class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
+        // 界面线程上漏掉的异常不让整个程序退出（3.0.4 起）：完整堆栈写进 client.log，便于定位
+        Avalonia.Threading.Dispatcher.UIThread.UnhandledException += (_, e) =>
+        {
+            EasyTierExt.HostCore.Diagnostics.ClientLog.Write("界面异常（已拦截，程序继续运行）：" + e.Exception);
+            e.Handled = true;
+        };
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             if (IsUiGallery)
