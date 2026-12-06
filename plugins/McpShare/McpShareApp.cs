@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
@@ -285,7 +287,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                     changed = true;
                 }
             }
-            // Full Shell Access For CLI：开启后才有对应的服务（关闭时保留，重新开启沿用原端口）
+            // Full Shell Access For CLI：1.7.0 起始终开启
             if (_settings.ShellEnabled && !_settings.Services.Any(x => x.Kind == ServiceKind.Shell))
             {
                 _settings.Services.Add(new LocalService
@@ -331,6 +333,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             if (!_apps.TryGetValue(a.Id, out var st)) continue;
             foreach (var e in st.Entries)
             {
+                if (IsManagedEntryLocked(a.Id, e.Name)) continue;
                 if (!byName.TryGetValue(e.Name, out var list)) byName[e.Name] = list = [];
                 list.Add(e);
             }
@@ -349,6 +352,11 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }
         return rows.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
+
+    /// <summary>本插件写进应用的组网服务与本机 shell 条目：不是本机的 MCP，不在本机列表里显示、不再发布。</summary>
+    private bool IsManagedEntryLocked(string appId, string name) =>
+        _settings.Bindings.Any(b => b.AppId == appId && b.EntryName == name &&
+                                    (b.Source.StartsWith("remote:", StringComparison.Ordinal) || b.Source == LocalShellSource));
 
     private List<LocalRow> LocalRows()
     {
@@ -710,13 +718,23 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         return new McpCaller(id is null ? DeviceKeys.ForIp(ip) : DeviceKeys.ForId(id), NameForIp(ip), ip);
     }
 
-    public Task<AccessDecision> AuthorizeAsync(LocalService service, IPEndPoint remote, string? key, CancellationToken ct) =>
-        Task.FromResult(ShareStateFor(remote, key, out _) switch
+    public Task<AccessDecision> AuthorizeAsync(LocalService service, IPEndPoint remote, string? key, CancellationToken ct)
+    {
+        // 本机访问本机的 shell：必须带本机密钥（本插件写进本机应用的条目带着它），本机其他程序不能借用（尤其是管理员 shell）
+        if (service.Kind == ServiceKind.Shell && IsSelf(remote.Address))
+        {
+            string expected;
+            lock (_lock) expected = _settings.ShellLocalKey;
+            bool ok = key is not null && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(expected));
+            return Task.FromResult(ok ? AccessDecision.Allow : AccessDecision.Deny("本机的 shell 只接受 MCP 共享写进本机应用的条目"));
+        }
+        return Task.FromResult(ShareStateFor(remote, key, out _) switch
         {
             CatalogShareState.Shared => AccessDecision.Allow,
             CatalogShareState.Paused => AccessDecision.Deny($"{SelfName} 没有接受这台设备"),
             _ => AccessDecision.Deny($"{SelfName} 只与完全信任的网络中的设备共享 MCP")
         });
+    }
 
     // ---------------- 目录（本机作为服务端） ----------------
 
@@ -917,6 +935,15 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         List<(AppBinding Binding, McpDefinition Def)> updates = [];
         lock (_lock)
         {
+            // 本机 shell 的端口或密钥变了：改写写进本机应用的条目
+            if (LocalShellDefinitionLocked() is { } shellDef)
+            {
+                foreach (var b in _settings.Bindings.Where(b => b.Source == LocalShellSource))
+                {
+                    if (_adapters.FirstOrDefault(a => a.Id == b.AppId) is { } shellApp && DefinitionForApp(shellApp, shellDef).Fingerprint() != b.Fingerprint)
+                        updates.Add((b, shellDef));
+                }
+            }
             foreach (var b in _settings.Bindings.Where(b => b.Source.StartsWith("remote:", StringComparison.Ordinal)))
             {
                 var parts = b.Source["remote:".Length..].Split('/', 2);
@@ -932,6 +959,32 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         if (updates.Count > 0) SaveSettings();
     }
 
+    /// <summary>写进本机应用的本机 shell 条目的来源（<see cref="AppBinding.Source"/>）。</summary>
+    internal const string LocalShellSource = "local-shell";
+
+    /// <summary>本机 shell 写进本机应用时使用的名称（与组网服务的命名相同：服务名-设备名）。</summary>
+    private string LocalShellEntryName => ServiceIds.FromName($"{ShellAccess.DisplayName}-{SelfName}");
+
+    /// <summary>本机 shell 写进本机应用的定义：经回环 127.0.0.1 访问，带本机密钥；还没有分配端口时为 null。</summary>
+    private McpDefinition? LocalShellDefinitionLocked()
+    {
+        if (_settings.Services.FirstOrDefault(x => x.Kind == ServiceKind.Shell) is not { Port: > 0 } s) return null;
+        var def = McpDefinition.ForUrl($"http://127.0.0.1:{s.Port}{s.PublicPath}");
+        def.Headers[CatalogProtocol.KeyHeader] = _settings.ShellLocalKey;
+        return def;
+    }
+
+    /// <summary>写进了本机 shell 的应用（按本插件的记录，且应用配置里还有该条目）：应用 id -> 条目名。</summary>
+    private Dictionary<string, string> LocalShellApps()
+    {
+        lock (_lock)
+        {
+            return _settings.Bindings.Where(b => b.Source == LocalShellSource)
+                .Where(b => _apps.TryGetValue(b.AppId, out var st) && st.Entries.Any(e => e.Name == b.EntryName))
+                .GroupBy(b => b.AppId).ToDictionary(g => g.Key, g => g.First().EntryName, StringComparer.Ordinal);
+        }
+    }
+
     /// <summary>远端服务写进本机应用时使用的名称。</summary>
     private static string RemoteEntryName(RemoteDevice device, CatalogService service) =>
         ServiceIds.FromName($"{service.Name}-{device.Name}");
@@ -945,7 +998,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         await _host.DisposeAsync();
     }
 
-    /// <summary>开启 / 关闭 shell 共享或管理员权限；Windows 上开启管理员权限时启动经 UAC 确认的助手。</summary>
+    /// <summary>切换 shell 的管理员权限（1.7.0 起 shell 共享始终开启）；Windows 上开启管理员权限时启动经 UAC 确认的助手。</summary>
     private async Task SetShellAsync(bool? enabled, bool? admin)
     {
         lock (_lock)

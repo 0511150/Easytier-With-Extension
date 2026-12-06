@@ -9,7 +9,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>McpShare</AssemblyName>
     <RootNamespace>McpShare</RootNamespace>
-    <Version>1.6.0</Version>
+    <Version>1.7.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

@@ -211,6 +211,7 @@ internal sealed partial class McpShareApp
 
     private UiSection? OverlaySection() => _overlay switch
     {
+        ShellConfirmOverlay when _shellConfirm is not null => ShellConfirmSection(_shellConfirm),
         "edit" when _edit is not null => EditSection(_edit),
         "devices" => DevicesSection(),
         "settings" => SettingsSection(),
@@ -494,35 +495,38 @@ internal sealed partial class McpShareApp
         return [.. items];
     }
 
-    /// <summary>特殊项 Full Shell Access For CLI：不显示工具数，默认不开启，可选管理员权限（在“⋯”中切换）。</summary>
+    /// <summary>
+    /// 特殊项 Full Shell Access For CLI：始终共享（1.7.0 起不能关闭），不显示工具数，可选管理员权限（在“⋯”中切换）。
+    /// 也可以勾选写进本机的 AI 应用（经 127.0.0.1，带本机密钥），用于应用自己拿不到（管理员）shell 的情况；写入前在浮层里警告。
+    /// </summary>
     private Dictionary<string, object?>? ShellRow()
     {
         if (!Matches(ShellAccess.DisplayName, "shell", "命令行", "终端")) return null;
-        bool enabled, admin;
+        bool admin;
         LocalService? s;
         lock (_lock)
         {
-            enabled = _settings.ShellEnabled;
             admin = _settings.ShellAdmin;
             s = _settings.Services.FirstOrDefault(x => x.Kind == ServiceKind.Shell);
         }
         var (_, _, shellName) = ShellAccess.Resolve();
-        bool helperMissing = enabled && admin && OperatingSystem.IsWindows() && !ShellAccess.IsPrivileged && ElevatedShell is not { Running: true };
-        string text = !enabled ? "未开启 · 开启后接受的设备可以在本机执行任意命令"
-            : helperMissing ? "管理员 shell 没有运行，在“⋯”中启动"
-            : $"{shellName} · {(admin ? "管理员权限" : "当前用户权限")}";
-        string dot = !enabled ? "muted" : helperMissing || admin ? "warning" : "success";
-        if (enabled && ServeError(s) is { } serveError)
+        bool helperMissing = admin && OperatingSystem.IsWindows() && !ShellAccess.IsPrivileged && ElevatedShell is not { Running: true };
+        string text = helperMissing ? "管理员 shell 没有运行，在“⋯”中启动" : $"{shellName} · {(admin ? "管理员权限" : "当前用户权限")}";
+        string dot = helperMissing || admin ? "warning" : "success";
+        if (ServeError(s) is { } serveError)
         {
             text = serveError;
             dot = "error";
         }
-        var more = new List<object>
+        else if (s is { Port: > 0 } && _gateway.StatusOf(s.Id) is { Loopback: false } st)
         {
-            enabled ? new { id = "shell_off", label = "关闭共享" } : (object)new { id = "shell_on", label = "开启共享" },
-            new { id = "shell_admin", label = "管理员权限", @checked = admin }
-        };
+            // 127.0.0.1 上没有监听（端口被本机其他程序占用）：本机的 AI 应用用不了，组网照常
+            text = $"本机 127.0.0.1:{s.Port} 监听失败" + (st.Error is { } le ? "：" + le : string.Empty);
+            dot = "warning";
+        }
+        var more = new List<object> { new { id = "shell_admin", label = "管理员权限", @checked = admin } };
         if (helperMissing) more.Add(new { id = "shell_start", label = "启动管理员 shell" });
+        var inApps = LocalShellApps().Keys.ToHashSet(StringComparer.Ordinal);
         var target = new CliTarget(ShellAccess.ServiceId, ShellAccess.DisplayName, string.Empty, shellName, string.Empty, null, SelfName, IsShell: true, Admin: admin);
         var tools = CliBackend.ToolDefinitions(target).Select(t => (JsonRpc.GetString(t, "name") ?? string.Empty, JsonRpc.GetString(t, "description"))).ToList();
         return new Dictionary<string, object?>
@@ -530,36 +534,147 @@ internal sealed partial class McpShareApp
             ["id"] = "s:" + ShellAccess.ServiceId,
             ["title"] = ShellAccess.DisplayName,
             ["subtitle"] = text,
-            ["tip"] = "等于把本机的执行权限交给接受的设备（支持管道与多条命令）" + (admin ? "；管理员权限时还可以修改系统" : string.Empty),
+            ["tip"] = "接受的设备可以在本机执行任意命令（支持管道与多条命令）" + (admin ? "；管理员权限时还可以修改系统" : string.Empty)
+                      + "。勾选应用列可把本机的 shell 写进本机的 AI 应用",
             ["dot"] = dot,
             ["detail"] = UseExpand ? ToolsDetail(tools) : null,
-            ["addr"] = enabled ? AddressOf(s) : string.Empty,
-            ["ra"] = "none",
-            ["menus"] = new Dictionary<string, object> { ["more"] = more.ToArray() }
+            ["addr"] = AddressOf(s),
+            ["checks"] = ChecksFor(inApps).Checks,
+            ["checks_disabled"] = ChecksFor(inApps).Disabled,
+            ["ra"] = "apps",
+            ["menus"] = new Dictionary<string, object>
+            {
+                ["apps"] = AppsMenu(inApps),
+                ["more"] = more.ToArray()
+            }
         };
     }
 
     private async Task HandleShellRowAsync(string action, string? menuItem)
     {
+        if (action == "apps" && menuItem is not null && menuItem.StartsWith("app:", StringComparison.Ordinal))
+        {
+            var appId = menuItem[4..];
+            if (LocalShellApps().TryGetValue(appId, out var entry))
+            {
+                var appName = _adapters.FirstOrDefault(a => a.Id == appId)?.Name ?? appId;
+                if (RemoveFromApp(appId, entry)) await NotifyAsync($"已从 {appName} 移除 {entry}");
+                SaveSettings();
+            }
+            else
+            {
+                bool admin;
+                lock (_lock) admin = _settings.ShellAdmin;
+                await AskShellConfirmAsync(new ShellConfirm("s:" + ShellAccess.ServiceId, appId, $"本机（{SelfName}）", admin));
+            }
+            return;
+        }
         if (action != "more") return;
-        bool admin;
-        lock (_lock) admin = _settings.ShellAdmin;
+        bool isAdmin;
+        lock (_lock) isAdmin = _settings.ShellAdmin;
         switch (menuItem)
         {
-            case "shell_on":
-                await SetShellAsync(true, null);
-                await NotifyAsync("已开启 Full Shell Access：接受的设备可以在本机执行命令", UiNotifySeverities.Warning);
-                return;
-            case "shell_off":
-                await SetShellAsync(false, null);
-                return;
             case "shell_admin":
-                await SetShellAsync(null, !admin);
+                await SetShellAsync(null, !isAdmin);
                 return;
             case "shell_start":
                 await StartElevatedShellAsync();
                 return;
         }
+    }
+
+    // ---------------- 写入 shell 前的警告 ----------------
+
+    /// <summary>等待确认的 shell 写入：行（本机 s: 或组网 r:）、应用、设备说明、是否管理员权限。</summary>
+    private sealed record ShellConfirm(string RowId, string AppId, string Device, bool Admin);
+
+    private ShellConfirm? _shellConfirm;
+
+    private async Task AskShellConfirmAsync(ShellConfirm confirm)
+    {
+        _shellConfirm = confirm;
+        _edit = null;
+        _overlay = ShellConfirmOverlay;
+        await RebuildSchemaAsync();
+    }
+
+    private const string ShellConfirmOverlay = "shellwarn";
+
+    private UiSection ShellConfirmSection(ShellConfirm c)
+    {
+        var appName = _adapters.FirstOrDefault(a => a.Id == c.AppId)?.Name ?? c.AppId;
+        string power = c.Admin ? "以管理员权限" : string.Empty;
+        return new UiSection
+        {
+            Id = ShellConfirmOverlay,
+            Title = "写入 Full Shell Access",
+            Icon = UiIconNames.Warning,
+            Overlay = string.Empty,
+            Items =
+            [
+                new UiItem
+                {
+                    Key = "sw_text",
+                    Type = "alert",
+                    Severity = UiNotifySeverities.Warning,
+                    Label = $"把 {c.Device} 的 shell 写入 {appName}",
+                    Value = J($"写入后，{appName} 里的 AI 可以在 {c.Device} 上{power}执行任意命令：读写、删除文件，安装软件，修改系统设置。"
+                              + "应用自动执行工具时不会再询问你。只在信任该应用时写入，不用时取消勾选即可移除。")
+                },
+                new UiItem { Key = "sw_cancel", Type = "button", Label = "取消", Icon = UiIconNames.Close },
+                new UiItem { Key = "sw_ok", Type = "button", Label = "仍然写入", Primary = true, Danger = true, Style = UiItemStyles.Danger, Icon = UiIconNames.Warning }
+            ]
+        };
+    }
+
+    /// <summary>确认后写入：本机 shell 写回环地址与本机密钥，组网的 shell 写对方的直连地址。</summary>
+    private async Task ConfirmShellWriteAsync()
+    {
+        if (_shellConfirm is not { } c) return;
+        _shellConfirm = null;
+        _overlay = null;
+        await RebuildSchemaAsync();
+        var appName = _adapters.FirstOrDefault(a => a.Id == c.AppId)?.Name ?? c.AppId;
+        if (c.RowId.StartsWith("s:", StringComparison.Ordinal))
+        {
+            McpDefinition? def;
+            LocalService? shell;
+            lock (_lock)
+            {
+                def = LocalShellDefinitionLocked();
+                shell = _settings.Services.FirstOrDefault(x => x.Kind == ServiceKind.Shell);
+            }
+            if (def is null || shell is null)
+            {
+                await NotifyAsync("Full Shell Access 还没有分配端口，稍后再试", UiNotifySeverities.Warning);
+            }
+            else if (_gateway.StatusOf(shell.Id) is not { Loopback: true })
+            {
+                await NotifyAsync($"本机 127.0.0.1:{shell.Port} 监听失败（可能被其他程序占用），没有写入；可在设置里换一个组网端口段", UiNotifySeverities.Error);
+            }
+            else if (WriteToApp(c.AppId, LocalShellEntryName, def, LocalShellSource))
+            {
+                await NotifyAsync($"已写入 {appName}：{LocalShellEntryName}", UiNotifySeverities.Success);
+            }
+        }
+        else if (c.RowId[2..].Split('/', 2) is [var deviceId, var serviceId])
+        {
+            RemoteDevice? device;
+            lock (_lock) _remotes.TryGetValue(deviceId, out device);
+            if (device?.Catalog?.Services.FirstOrDefault(s => s.Id == serviceId) is { } service)
+            {
+                string entry = RemoteEntryName(device, service);
+                if (WriteToApp(c.AppId, entry, RemoteDefinition(device, service), $"remote:{device.Id}/{service.Id}"))
+                    await NotifyAsync($"已写入 {appName}：{entry}", UiNotifySeverities.Success);
+            }
+            else
+            {
+                await NotifyAsync("对方已不再提供该 shell", UiNotifySeverities.Warning);
+            }
+        }
+        SaveSettings();
+        MarkDirty();
+        await RefreshValuesAsync(force: true);
     }
 
     private List<object> CliRows()
@@ -772,9 +887,13 @@ internal sealed partial class McpShareApp
 
     private async Task CloseOverlayAsync()
     {
+        bool shellConfirm = _shellConfirm is not null;
         _overlay = null;
         _edit = null;
+        _shellConfirm = null;
         await RebuildSchemaAsync();
+        // 取消写入 shell：勾选列恢复为未勾选
+        if (shellConfirm) await RefreshValuesAsync(force: true);
     }
 
     private async Task ToggleOverlayAsync(string name)
@@ -819,6 +938,12 @@ internal sealed partial class McpShareApp
                 return;
             case "btn_settings":
                 await ToggleOverlayAsync("settings");
+                return;
+            case "sw_cancel":
+                await CloseOverlayAsync();
+                return;
+            case "sw_ok":
+                await ConfirmShellWriteAsync();
                 return;
             case "st_port_start" or "st_port_end" when ev.Value is { ValueKind: JsonValueKind.Number } n && n.TryGetDouble(out var d):
                 await SetPortRangeAsync(ev.Key == "st_port_start", (int)d);
@@ -871,6 +996,10 @@ internal sealed partial class McpShareApp
             var row = LocalRows().FirstOrDefault(r => r.Name == rowId[2..]);
             if (row is null) return;
             present = row.Apps.Contains(appId);
+        }
+        else if (rowId.StartsWith("s:", StringComparison.Ordinal))
+        {
+            present = LocalShellApps().ContainsKey(appId);
         }
         else if (rowId.StartsWith("r:", StringComparison.Ordinal) && rowId[2..].Split('/', 2) is [var deviceId, var serviceId])
         {
@@ -1183,6 +1312,12 @@ internal sealed partial class McpShareApp
                 if (AppsContaining(entry).Contains(appId))
                 {
                     if (RemoveFromApp(appId, entry)) await NotifyAsync($"已从 {appName} 移除 {entry}");
+                }
+                else if (service.Kind == "shell")
+                {
+                    // 对方的 shell：写入前警告
+                    await AskShellConfirmAsync(new ShellConfirm(rowId, appId, device.Name, service.Admin == true));
+                    return;
                 }
                 else
                 {

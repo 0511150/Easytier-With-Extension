@@ -155,7 +155,10 @@ public sealed class AppBinding
     public string EntryName { get; set; } = string.Empty;
     /// <summary>写入的内容指纹（<see cref="McpDefinition.Fingerprint"/>），用于识别外部修改。</summary>
     public string Fingerprint { get; set; } = string.Empty;
-    /// <summary>来源：<c>remote:&lt;设备&gt;/&lt;服务&gt;</c>（组网服务）或 <c>copy</c>（从其他应用复制的本机定义）。</summary>
+    /// <summary>
+    /// 来源：<c>remote:&lt;设备&gt;/&lt;服务&gt;</c>（组网服务）、<c>local-shell</c>（本机的 Full Shell Access，1.7.0 起）
+    /// 或 <c>copy</c>（从其他应用复制的本机定义）。前两种不算本机的 MCP，不在本机列表里显示、不再发布。
+    /// </summary>
     public string Source { get; set; } = "copy";
 }
 
@@ -170,8 +173,13 @@ public sealed class Settings
     public List<string> CustomClis { get; set; } = [];
     /// <summary>不想看到的 CLI 名称（检测到也不列出）。</summary>
     public List<string> HiddenClis { get; set; } = [];
-    /// <summary>共享 Full Shell Access For CLI（默认关闭：等于把本机的执行权限交给共享的设备）。</summary>
-    public bool ShellEnabled { get; set; }
+    /// <summary>共享 Full Shell Access For CLI：1.7.0 起始终开启（读取设置时设为 true，不能关闭）。</summary>
+    public bool ShellEnabled { get; set; } = true;
+    /// <summary>
+    /// 本机写进自己 AI 应用的 shell 条目使用的密钥（1.7.0 起）：来自本机（回环或本机虚拟 IP）的 shell 请求必须带它，
+    /// 防止本机其他程序借本机 shell（尤其是管理员 shell）执行命令。组网中的设备按信任网络放行，不用它。
+    /// </summary>
+    public string ShellLocalKey { get; set; } = string.Empty;
     /// <summary>shell 以管理员权限运行（Linux / macOS 经 sudo -n，Windows 经 UAC 确认的助手进程）。</summary>
     public bool ShellAdmin { get; set; }
     /// <summary>列表里显示勾选列的应用 id（设置中选择）；为 null 时显示已安装或已有 MCP 的应用。</summary>
@@ -190,6 +198,8 @@ public sealed class Settings
         Bindings ??= [];
         CustomClis ??= [];
         HiddenClis ??= [];
+        ShellEnabled = true;
+        if (!PairedDevice.IsValidKey(ShellLocalKey)) ShellLocalKey = PairedDevice.NewKey();
         if (PortStart is < 1024 or > 65535 || PortEnd is < 1024 or > 65535 || PortStart > PortEnd)
         {
             PortStart = Net.CatalogProtocol.DefaultFirstServicePort;

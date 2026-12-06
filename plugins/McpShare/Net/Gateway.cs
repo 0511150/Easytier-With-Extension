@@ -39,7 +39,8 @@ public interface IGatewayHost
 }
 
 /// <summary>发布状态。</summary>
-public sealed record ExposureStatus(bool Running, bool Direct, string? Error, int Sessions, IReadOnlyList<McpCaller> Callers);
+/// <param name="Loopback">Full Shell Access 是否在 127.0.0.1 上监听（本机的 AI 应用经它使用，1.7.0 起）；其他服务为 false。</param>
+public sealed record ExposureStatus(bool Running, bool Direct, string? Error, int Sessions, IReadOnlyList<McpCaller> Callers, bool Loopback = false);
 
 /// <summary>
 /// 网关：目录与各发布服务的监听。发布服务在虚拟 IP 上监听，其他设备直接访问 <c>虚拟 IP:端口</c>（带配对密钥）；
@@ -296,15 +297,18 @@ public sealed class Gateway : IAsyncDisposable
                 return;
             }
             _direct = false;
-            _listener.SetAddresses(addresses);
+            // Full Shell Access 还在回环上监听：本机的 AI 应用经 127.0.0.1 使用（带本机密钥，见 McpShareApp.AuthorizeAsync）
+            _listener.SetAddresses(_service.Kind == ServiceKind.Shell ? [.. addresses, IPAddress.Loopback] : addresses);
         }
 
         public ExposureStatus Status()
         {
-            bool running = _direct || _listener.Addresses.Count > 0;
+            var bound = _listener.Addresses;
+            // 组网里能否访问只看虚拟 IP（shell 另在 127.0.0.1 上监听，见 Loopback）
+            bool running = _direct || bound.Any(a => _service.Kind != ServiceKind.Shell || !a.Equals(IPAddress.Loopback) || _owner._addresses.Contains(a));
             string? error = _direct ? null : _listener.LastError ?? (_owner._addresses.Count == 0 ? "没有运行中的网络" : null);
             int sessions = _server?.SessionCount ?? _listener.ConnectionCount;
-            return new ExposureStatus(running, _direct, error ?? _server?.LastError, sessions, _server?.Callers ?? []);
+            return new ExposureStatus(running, _direct, error ?? _server?.LastError, sessions, _server?.Callers ?? [], bound.Contains(IPAddress.Loopback));
         }
 
         public async ValueTask DisposeAsync()

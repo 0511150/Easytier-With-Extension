@@ -20,7 +20,7 @@ namespace EasyTierExt.Tests;
 /// </summary>
 public sealed class McpShareEndToEndTests(ITestOutputHelper output)
 {
-    public static readonly string ShotDir = Path.Combine(Path.GetTempPath(), "mcpe2e-shots");
+    public static readonly string ShotDir = Environment.GetEnvironmentVariable("MCP_SHARE_SHOTS") is { Length: > 0 } dir ? dir : Path.Combine(Path.GetTempPath(), "mcpe2e-shots");
 
     private const string EchoServer = """
         const rl = require('readline').createInterface({ input: process.stdin });
@@ -294,6 +294,51 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await b.UiAsync("tab", "change", "all");
         await WaitAsync(() => Str(b.Row("c:node"), "dot") == "success" && Str(b.Row($"r:{aid}/echo-stdio"), "dot") == "accent", "B 的“全部”同时列出本机与组网", b);
         b.Snapshot(ShotDir, "b-all");
+
+        // ---- Full Shell Access（1.7.0 起始终共享、不能关闭）：B 不做任何操作就能看到 A 的 shell ----
+        string aShellRow = "s:" + ShellAccess.ServiceId, bSeesShell = $"r:{aid}/{ShellAccess.ServiceId}";
+        Assert.DoesNotContain(a.Row(aShellRow)!.Value.GetProperty("menus").GetProperty("more").EnumerateArray(),
+            m => m.TryGetProperty("id", out var mid) && mid.GetString() is "shell_on" or "shell_off");
+        await WaitAsync(() => Str(b.Row(bSeesShell), "ra") == "apps", "B 直接看到 A 的 Full Shell Access", b);
+        // 写入前警告：勾选后先弹浮层，取消不写入
+        string bClaudePath = Path.Combine(b.AppHome, ".claude.json");
+        await b.UiAsync("rows", "check", new { column = "claude", @checked = true }, bSeesShell);
+        await WaitAsync(() => b.HasSection("shellwarn"), "B 写入 A 的 shell 前弹出警告", b);
+        b.Snapshot(ShotDir, "b-shell-warn");
+        await b.UiAsync("sw_cancel");
+        await WaitAsync(() => !b.HasSection("shellwarn") && Checked(b.Row(bSeesShell), "claude") == false, "B 取消后不写入", b);
+        Assert.DoesNotContain("full-shell", File.ReadAllText(bClaudePath));
+        await b.UiAsync("rows", "check", new { column = "claude", @checked = true }, bSeesShell);
+        await WaitAsync(() => b.HasSection("shellwarn"), "B 再次勾选弹出警告", b);
+        await b.UiAsync("sw_ok");
+        await WaitAsync(() => Checked(b.Row(bSeesShell), "claude") == true, "B 确认后写入 Claude Code", b);
+        Assert.Contains("full-shell", File.ReadAllText(bClaudePath));
+        Assert.DoesNotContain(Rows(b), r => Str(r, "id").StartsWith("l:full-shell", StringComparison.Ordinal)); // 写入的组网条目不算本机的 MCP
+
+        // 本机：A 把自己的 shell 写进 Codex（经 127.0.0.1，带本机密钥）。换一个端口段，避免与同一台电脑上的 B 抢 127.0.0.1 的端口
+        await a.UiAsync("st_port_start", "change", 65400);
+        await WaitAsync(() => AddrPortOf(a.Row(aShellRow), "127.0.0.2") >= 65400 && Str(a.Row(aShellRow), "dot") == "success", "A 的 shell 换到新端口段并在 127.0.0.1 上监听", a);
+        int shellPort = AddrPortOf(a.Row(aShellRow), "127.0.0.2");
+        await a.UiAsync("rows", "check", new { column = "codex", @checked = true }, aShellRow);
+        await WaitAsync(() => a.HasSection("shellwarn"), "A 写入本机 shell 前弹出警告", a);
+        a.Snapshot(ShotDir, "a-shell-warn");
+        await a.UiAsync("sw_ok");
+        await WaitAsync(() => Checked(a.Row(aShellRow), "codex") == true, "A 把本机 shell 写进 Codex", a);
+        string codexShell = File.ReadAllText(codexPath);
+        Assert.Contains($"127.0.0.1:{shellPort}/mcp", codexShell);
+        string localKey = System.Text.RegularExpressions.Regex.Match(codexShell, "[0-9a-f]{64}").Value;
+        Assert.Equal(64, localKey.Length);
+        Assert.DoesNotContain(Rows(a), r => Str(r, "id").StartsWith("l:full-shell", StringComparison.Ordinal)); // 不当作本机 MCP 再发布
+        string loopUrl = $"http://127.0.0.1:{shellPort}/mcp";
+        var keyHeader = new Dictionary<string, string> { [CatalogProtocol.KeyHeader] = localKey };
+        Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync(loopUrl, "127.0.0.1", keyHeader));
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync(loopUrl, "127.0.0.1")); // 本机其他程序不带密钥不能用
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync($"http://127.0.0.2:{shellPort}/mcp", "127.0.0.2"));
+        Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync($"http://127.0.0.2:{shellPort}/mcp", "127.0.0.3")); // 信任网络里的 B 照常
+        // 取消勾选：直接移除，不再询问
+        await a.UiAsync("rows", "check", new { column = "codex", @checked = false }, aShellRow);
+        await WaitAsync(() => Checked(a.Row(aShellRow), "codex") == false && !File.ReadAllText(codexPath).Contains(localKey), "A 从 Codex 移除本机 shell", a);
+        Assert.False(a.HasSection("shellwarn"));
 
         output.WriteLine("A notifications: " + string.Join(" | ", a.Notifications));
         output.WriteLine("B notifications: " + string.Join(" | ", b.Notifications));
