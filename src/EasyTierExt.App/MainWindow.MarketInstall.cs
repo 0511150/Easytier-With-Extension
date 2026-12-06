@@ -9,7 +9,7 @@ namespace EasyTierExt.App;
 
 /// <summary>
 /// 插件中心的安装 / 更新任务：任务属于主窗口而不是页面，切到其他页面时继续下载；
-/// 回到插件中心时卡片按任务状态显示（按钮“下载中 N%”、描述下方的进度条）。“全部更新”逐个更新所有有新版本的插件。
+/// 回到插件中心时卡片按任务状态显示（按钮“下载中 N%”、描述下方的进度条）。“全部更新”同时更新所有有新版本的插件（最多 <see cref="MarketUpdateConcurrency"/> 个并行）。
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -18,6 +18,15 @@ public sealed partial class MainWindow
 
     /// <summary>当前插件中心页面上各任务对应的按钮与进度条（页面重建时清空）。</summary>
     private readonly Dictionary<string, (Button Button, ProgressBar Bar)> _marketJobViews = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>“全部更新”同时进行的插件数：各插件的下载、校验与替换互不相关（临时文件与安装目录各自独立）。</summary>
+    internal const int MarketUpdateConcurrency = 4;
+
+    /// <summary>
+    /// 并行更新时，“停止旧版本 → 替换目录 → 重新扫描 → 启动”这一段逐个进行（下载与校验仍并行），
+    /// 免得重新扫描读到另一个插件替换到一半的目录。
+    /// </summary>
+    private readonly SemaphoreSlim _marketReplaceGate = new(1, 1);
 
     private Button? _marketUpdateAllButton;
     private bool _marketUpdatingAll;
@@ -73,7 +82,7 @@ public sealed partial class MainWindow
         {
             button.IsVisible = true;
             button.IsEnabled = false;
-            button.Content = $"正在更新 {Math.Min(_marketUpdateAllDone + 1, _marketUpdateAllTotal)}/{_marketUpdateAllTotal}";
+            button.Content = $"更新中 {_marketUpdateAllDone}/{_marketUpdateAllTotal}";
             return;
         }
         int count = MarketUpdatableItems().Count(i => !_marketJobs.ContainsKey(i.Entry.Id));
@@ -82,7 +91,7 @@ public sealed partial class MainWindow
         button.Content = $"全部更新 ({count})";
     }
 
-    /// <summary>逐个更新所有有新版本的插件；失败的在最后汇总提示，不打断其余插件。</summary>
+    /// <summary>并行更新所有有新版本的插件（最多 <see cref="MarketUpdateConcurrency"/> 个同时进行，其余排队）；失败的在最后汇总提示，不打断其余插件。</summary>
     internal async Task MarketUpdateAllAsync()
     {
         if (_marketUpdatingAll) return;
@@ -97,14 +106,26 @@ public sealed partial class MainWindow
             // 先把所有待更新的插件标成“等待更新”，切页面回来也能看到
             foreach (var item in targets) _marketJobs[item.Entry.Id] = new MarketInstallJob { Text = "等待更新", Waiting = true };
             MarketRerenderIfActive();
-            foreach (var item in targets)
+            RefreshMarketUpdateAllButton();
+            // 都在界面线程上继续（await 回到界面线程），计数与失败列表不需要加锁
+            using var gate = new SemaphoreSlim(MarketUpdateConcurrency);
+            async Task UpdateOneAsync(SourcedRegistryPlugin item)
             {
-                RefreshMarketUpdateAllButton();
-                _marketJobs.Remove(item.Entry.Id);
-                var error = await MarketInstallAsync(item, showErrorDialog: false);
-                if (error is not null) failures.Add($"{item.Entry.Name}：{error}");
-                _marketUpdateAllDone++;
+                await gate.WaitAsync();
+                try
+                {
+                    _marketJobs.Remove(item.Entry.Id);
+                    var error = await MarketInstallAsync(item, showErrorDialog: false);
+                    if (error is not null) failures.Add($"{item.Entry.Name}：{error}");
+                }
+                finally
+                {
+                    gate.Release();
+                    _marketUpdateAllDone++;
+                    RefreshMarketUpdateAllButton();
+                }
             }
+            await Task.WhenAll(targets.Select(UpdateOneAsync));
         }
         finally
         {
@@ -159,12 +180,18 @@ public sealed partial class MainWindow
 
         bool wasRunning = inst?.Running == true;
         PluginManifest? manifest = null;
+        bool holdsReplaceGate = false;
         try
         {
             // 下载与校验期间旧版本照常运行，只在替换文件前停止它（并等进程退出、释放文件）；
             // 插件源在本次读取之后重新发布过（包的 SHA256 变了）时，服务会重新读取插件源并用新条目重试一次
             async Task StopBeforeReplaceAsync(PluginManifest m)
             {
+                if (!holdsReplaceGate)
+                {
+                    await _marketReplaceGate.WaitAsync().ConfigureAwait(false);
+                    holdsReplaceGate = true;
+                }
                 Dispatcher.UIThread.Post(() =>
                 {
                     job.Text = "安装中...";
@@ -186,6 +213,7 @@ public sealed partial class MainWindow
             _configStore.SavePluginStates(_pluginStates);
             _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
             if (enable) await _pluginManager.StartPluginAsync(manifest.Id);
+            ReleaseReplaceGate();
             _marketJobs.Remove(entry.Id);
             RebuildPluginMenus();
             MarketRerenderIfActive();
@@ -210,6 +238,7 @@ public sealed partial class MainWindow
                 // 更新失败：恢复运行更新前的版本
                 try { await _pluginManager.StartPluginAsync(entry.Id); } catch { }
             }
+            ReleaseReplaceGate();
             if (manifest is not null) RebuildPluginMenus();
             MarketRerenderIfActive();
             RefreshMarketUpdateAllButton();
@@ -217,6 +246,13 @@ public sealed partial class MainWindow
             if (showErrorDialog) await ShowErrorAsync(failTitle, ex);
             else ClientLog.Write($"{failTitle}：{ex}");
             return ClientLog.Brief(ex);
+        }
+
+        void ReleaseReplaceGate()
+        {
+            if (!holdsReplaceGate) return;
+            holdsReplaceGate = false;
+            _marketReplaceGate.Release();
         }
     }
 

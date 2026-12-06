@@ -7,7 +7,7 @@ using Xunit;
 
 namespace EasyTierExt.Tests;
 
-/// <summary>远程 EasyTier 插件：shell 命令拼装、输出解析、发布包选择与默认配置（纯函数）。</summary>
+/// <summary>EasyTier 服务器管理 插件：shell 命令拼装、输出解析、发布包选择与默认配置（纯函数）。</summary>
 public sealed class RemoteEasyTierCommandTests
 {
     [Theory]

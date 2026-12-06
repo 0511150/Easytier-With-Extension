@@ -360,9 +360,9 @@ public sealed class RemoteEasyTierAppTests
         Assert.False(app.View.Probe!.IsRunning);
         Assert.Contains(server.Log, l => l.Command == "sudo -n sh -c 'systemctl stop '\\''easytier@default'\\'''");
 
-        // 启动时总是开启开机自启
+        // 启动时总是开启开机自启（界面上没有启动 / 停止按钮，保存配置后询问时启动）
         server.Enabled = "disabled";
-        await app.HandleUiActionAsync(Action(RemoteUi.KeySvcToggle, "click"));
+        await app.HandleUiActionAsync(Action(RemoteUi.KeyState, RemoteUi.ActStart));
         await app.LastBackground;
         Assert.True(app.View.Probe!.IsRunning);
         Assert.True(app.View.Probe!.IsAutoStart);

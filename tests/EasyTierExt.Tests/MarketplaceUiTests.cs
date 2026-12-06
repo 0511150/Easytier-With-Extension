@@ -485,15 +485,50 @@ public sealed class MarketplaceUiTests : IDisposable
             // 只有 alpha、beta 有新版本
             var all = Buttons(window.ContentHost).Single(b => b.Content as string == "全部更新 (2)");
             all.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            await WaitUntilAsync(() => Buttons(window.ContentHost).Any(b => b.Content as string == "正在更新 1/2"), "开始逐个更新");
-            Assert.Contains(Buttons(window.ContentHost), b => b.Content as string == "等待更新" && !b.IsEnabled);
+            await WaitUntilAsync(() => Buttons(window.ContentHost).Any(b => b.Content as string == "更新中 0/2"), "开始更新");
+            // 两个插件同时更新（并行上限 4），没有排队等待的
+            await WaitUntilAsync(() => window.MarketJobs.Count == 2 && window.MarketJobs.Values.All(j => !j.Waiting), "两个同时进行");
+            Assert.DoesNotContain(Buttons(window.ContentHost), b => b.Content as string == "等待更新");
 
-            release["test.alpha"].SetResult();
-            await WaitUntilAsync(() => Buttons(window.ContentHost).Any(b => b.Content as string == "正在更新 2/2"), "更新第二个");
+            // 后开始的先完成也可以
             release["test.beta"].SetResult();
+            await WaitUntilAsync(() => Buttons(window.ContentHost).Any(b => b.Content as string == "更新中 1/2"), "beta 先完成");
+            Assert.True(window.MarketJobs.ContainsKey("test.alpha"));
+            release["test.alpha"].SetResult();
             await WaitUntilAsync(() => window.MarketJobs.Count == 0 && Buttons(window.ContentHost).Count(b => b.Content as string == "已安装") == 3, "全部更新完成");
             Assert.DoesNotContain(Buttons(window.ContentHost), b => b.IsVisible && (b.Content as string ?? "").StartsWith("全部更新", StringComparison.Ordinal));
             Assert.Equal("已更新 2 个插件", window.Notification.DisplayText);
+        }
+        finally
+        {
+            await window.ShutdownAndExitAsync();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task UpdateAll_RunsAtMostFourAtATime()
+    {
+        var ids = Enumerable.Range(1, MainWindow.MarketUpdateConcurrency + 1).Select(i => $"test.p{i}").ToList();
+        PrepareEnvironment(
+            [.. ids.Select(id => Versioned(CrossPlatformEntry(id, id, "媒体"), "2.0.0"))],
+            installed: [.. ids.Select(id => Manifest(id, id, [CurrentRid]))]);
+        var release = ids.ToDictionary(id => id, _ => new TaskCompletionSource());
+        var window = CreateWindow();
+        window.MarketInstallOverride = FakeInstall(release);
+        window.Show();
+        try
+        {
+            await OpenMarketplaceAsync(window);
+            Buttons(window.ContentHost).Single(b => b.Content as string == $"全部更新 ({ids.Count})").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitUntilAsync(() => window.MarketJobs.Values.Count(j => !j.Waiting) == MainWindow.MarketUpdateConcurrency, "前 4 个同时进行");
+            Assert.Equal(1, window.MarketJobs.Values.Count(j => j.Waiting));
+
+            // 完成一个，排队的那个接着开始
+            var first = window.MarketJobs.First(kv => !kv.Value.Waiting).Key;
+            release[first].SetResult();
+            await WaitUntilAsync(() => window.MarketJobs.Count == MainWindow.MarketUpdateConcurrency && window.MarketJobs.Values.All(j => !j.Waiting), "排队的开始");
+            foreach (var tcs in release.Values) tcs.TrySetResult();
+            await WaitUntilAsync(() => window.MarketJobs.Count == 0 && window.Notification.DisplayText == $"已更新 {ids.Count} 个插件", "全部完成");
         }
         finally
         {

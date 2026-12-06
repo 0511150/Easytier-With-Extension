@@ -129,7 +129,7 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>
     /// 紧凑列表：每行一个圆角块，左侧状态圆点 + 标题，下方说明，右侧状态文字与行操作（<c>row_actions</c>，按 <c>when_key</c> 过滤）。
     /// value 为行数组 <c>[{ id, title, subtitle?, tip?, dot?, status?, addr?, menus?, ...条件字段 }]</c>（<c>tip</c>：说明的悬停提示，省略时为说明全文）；没有行时显示 <c>placeholder</c>（省略时什么都不显示）。
-    /// 有勾选列时，带 <c>addr</c>（如 <c>10.10.0.9:65002</c>，主程序 3.0.0 起）的行在复选框左侧显示一个固定宽度、靠右对齐的地址（宽度按 <c>255.255.255.255:65535</c> 预留），空串只占位。
+    /// 有勾选列时，带 <c>addr</c>（如 <c>10.10.0.9:65002</c>，主程序 3.0.0 起）的行在复选框右侧显示一个固定宽度、靠左对齐的地址（宽度按 <c>255.255.255.255:65535</c> 预留，3.0.2 起；之前在复选框左侧），空串只占位。
     /// </summary>
     private Control CreateItemList(string pluginId, string menuId, UiItem item, JsonElement? initial)
     {
@@ -153,6 +153,7 @@ public sealed partial class DeclarativePluginRenderer
         double actionSlot = slotActions.Count == 0 ? 0 : slotActions.Sum(a =>
             string.Equals(a.Style, UiItemStyles.Icon, StringComparison.OrdinalIgnoreCase) && UiIcons.IsKnown(a.Icon) ? 32.0 : 72.0) + (slotActions.Count - 1) * ActionSpacing;
         var countTexts = new Dictionary<string, TextBlock>(StringComparer.Ordinal);
+        var addrSpacer = new Border { Width = AddressWidth() + 10, IsVisible = false };
         if (checkColumns.Count > 0)
         {
             var badges = new StackPanel { Orientation = Orientation.Horizontal };
@@ -192,6 +193,8 @@ public sealed partial class DeclarativePluginRenderer
             {
                 headerGrid.Children.Add(new TextBlock { Text = item.Label, FontSize = 12.5, Foreground = Brush(TextSecondary), VerticalAlignment = VerticalAlignment.Center });
             }
+            // 地址列在复选框右侧：有行带 addr 时列头留出同样宽度
+            badges.Children.Add(addrSpacer);
             if (actionSlot > 0) badges.Children.Add(new Border { Width = actionSlot + 6 });
             Grid.SetColumn(badges, 1);
             headerGrid.Children.Add(badges);
@@ -314,7 +317,7 @@ public sealed partial class DeclarativePluginRenderer
             Panel? linksPanel = null;
             if (checkColumns.Count > 0)
             {
-                // 状态文字与文字链接（可选，靠右）｜各勾选列（固定宽度）｜行操作（最右侧，固定宽度）
+                // 状态文字（可选，靠右）｜各勾选列（固定宽度）｜地址（固定宽度）｜行操作（最右侧，固定宽度）
                 var checkGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto"), VerticalAlignment = VerticalAlignment.Center };
                 var lead = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
                 if (right.Children.Count > 0)
@@ -327,23 +330,23 @@ public sealed partial class DeclarativePluginRenderer
                 linksPanel = titleLinks;
                 if (Get("addr") is { ValueKind: JsonValueKind.String } addrEl)
                 {
-                    // 地址列：固定宽度（按最长的 IPv4:端口 预留）、靠右，各行与复选框之间对齐，不被左侧内容挤压
+                    // 地址列：在复选框右侧，固定宽度（按最长的 IPv4:端口 预留）、靠左，各行紧挨复选框对齐
                     var addr = addrEl.GetString() ?? string.Empty;
                     var addrText = new TextBlock
                     {
                         Text = addr,
                         FontSize = 12.5,
                         Foreground = Brush(TextSecondary),
-                        TextAlignment = TextAlignment.Right,
+                        TextAlignment = TextAlignment.Left,
                         VerticalAlignment = VerticalAlignment.Center,
                         Width = AddressWidth(),
-                        Margin = new Thickness(0, 0, 10, 0),
+                        Margin = new Thickness(10, 0, 0, 0),
                         Tag = ItemListAddressTag
                     };
                     if (addr.Length > 0) ToolTip.SetTip(addrText, addr);
-                    // 单独一列（文字链接如“登录”在它左侧），各行地址都紧挨复选框对齐
-                    Grid.SetColumn(addrText, 1);
+                    Grid.SetColumn(addrText, 2);
                     checkGrid.Children.Add(addrText);
+                    addrSpacer.IsVisible = true;
                 }
                 var checks = new StackPanel { Orientation = Orientation.Horizontal };
                 var rowChecks = Get("checks");
@@ -371,7 +374,7 @@ public sealed partial class DeclarativePluginRenderer
                     }
                     checks.Children.Add(cell);
                 }
-                Grid.SetColumn(checks, 2);
+                Grid.SetColumn(checks, 1);
                 checkGrid.Children.Add(checks);
                 // 行操作槽固定宽度、按钮靠右：各行的“⋯”对齐，列头右侧留同样宽度
                 var acts = new StackPanel

@@ -7,7 +7,7 @@ using Xunit;
 
 namespace EasyTierExt.Tests;
 
-/// <summary>远程 EasyTier：known_hosts 兼容校验与服务器信息保存（私钥只保存路径）。</summary>
+/// <summary>EasyTier 服务器管理：known_hosts 兼容校验与服务器信息保存（私钥只保存路径）。</summary>
 public sealed class RemoteEasyTierKnownHostsTests
 {
     /// <summary>构造一个 SSH 公钥数据（类型名 + 随机内容），格式与线上传输的相同。</summary>

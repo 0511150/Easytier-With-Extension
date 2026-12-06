@@ -71,7 +71,7 @@
 ### 4. 插件中心与独立进程扩展体系
 - **插件中心与多源订阅**：
   - 支持 **官方商店** 与 **第三方商店** 双标签浏览、关键词搜索与分类筛选，**来源管理** 浮层可增删改查、启停多个第三方厂商插件源，配置可选的 GitHub 下载加速前缀（插件源、插件包、主程序与核心更新的每次请求都先经加速前缀，超时等临时错误重试一次，仍失败则本次直连，下次照样先试加速；2.2.10 起），并从本地 .zip 导入插件。插件源采用 **schema v3**：每个插件按平台（`win-x64` / `win-arm64` / `linux-x64` / `osx-arm64` / `osx-x64`）提供独立的包，不支持当前系统的插件会标记为不可安装。点插件卡片上的版本号可查看历史版本，安装任一版本（包括回退到旧版本，主程序 2.2.2 起）。Windows ARM64 主程序上，没有 ARM64 包、只有 x64 包的插件仍可安装，以 x64 仿真运行。
-  - **一键更新**：有新版本时右上角显示「全部更新 (N)」，逐个更新所有插件；安装 / 更新在后台进行，切到其他页面不中断，回来时进度条与百分比照常显示。
+  - **一键更新**：有新版本时右上角显示「全部更新 (N)」，同时更新所有插件（最多 4 个并行，其余排队）；安装 / 更新在后台进行，切到其他页面不中断，回来时进度条与百分比照常显示。
   - **主程序与插件完全分离**：GitHub Releases 仅分发各平台的主程序包，不预装也不附带任何插件包；官方插件由插件源仓库的 GitHub Actions 自动构建，`registry.json` 托管于 GitHub Pages，插件包作为插件源仓库 Release 的附件发布，**仅限通过客户端内置「插件中心」（软件中心）下载安装**（同时保留客户端内「本地导入 .zip」供开发调试），安装时强制校验 `SHA256`：
     - 官方插件源订阅地址：`https://0511150.github.io/Easytier_Extension_v2_Registry/registry.json`（1.x 客户端继续使用独立的 `Easytier_Extension_Registry`，两代互不影响）
     - 官方插件源开源模板仓库：https://github.com/0511150/Easytier_Extension_v2_Registry（本仓库 [`registry/`](registry/) 目录是它的副本，含 schema v3 构建与发布脚本）
@@ -92,7 +92,7 @@
 | 共享鼠标（`mouse-share`） | 一套键盘鼠标控制组网内多台电脑：拖动排列各台设备的显示器，光标移过相接的屏幕边缘即切换，可按缩放或屏幕尺寸换算 | [查看](plugins/MouseShare/README.md) |
 | 文件分享（`file-share`） | 把本机文件挂到虚拟局域网（只记录路径，文件留在原处就在线），分享给指定设备或所有人（含以后加入的设备），对方自己点下载才接收，断点续传与 SHA-256 校验（需主程序 2.0.1） | [查看](plugins/FileShare/README.md) |
 | MCP 共享（`mcp-share`） | 统一读写本机各 AI 应用（Claude Code、Codex、Gemini 等）的 MCP；与配对的设备互用本机 MCP、stdio 命令与命令行工具（一次同意长期有效，无需逐个发布），并把其他设备的 MCP 挂载到本机 127.0.0.1、一键写入 AI 应用（需主程序 2.2.3） | [查看](plugins/McpShare/README.md) |
-| 远程 EasyTier（`remote-easytier`） | 通过 SSH 管理 Linux 服务器上的 EasyTier：安装 / 更新核心，用与主程序相同的表单编辑网络配置，启动、停止（默认开机自启），查看状态与日志（需主程序 2.2.15） | [查看](plugins/RemoteEasyTier/README.md) |
+| EasyTier 服务器管理（`remote-easytier`） | 通过 SSH 管理 Linux 服务器上的 EasyTier：安装 / 更新核心，用与主程序相同的表单编辑网络配置，保存后重启服务（默认开机自启），查看状态与日志（需主程序 2.2.15） | [查看](plugins/RemoteEasyTier/README.md) |
 | *更多官方插件* | *敬请期待* | [官方插件源](https://github.com/0511150/Easytier_Extension_v2_Registry) |
 
 <!-- 新增官方插件：在「更多官方插件」上方追加一行，链接指向 plugins/<插件目录>/README.md -->

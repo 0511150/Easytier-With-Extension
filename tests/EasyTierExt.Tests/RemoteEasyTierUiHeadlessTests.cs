@@ -20,7 +20,7 @@ using Xunit;
 namespace EasyTierExt.Tests;
 
 /// <summary>
-/// 远程 EasyTier 页面与宿主 <c>network_config</c> 控件的无界面测试；设置 <c>EASYTIER_UI_SHOTS</c> 时同时保存截图（remote-*.png）。
+/// EasyTier 服务器管理页面与宿主 <c>network_config</c> 控件的无界面测试；设置 <c>EASYTIER_UI_SHOTS</c> 时同时保存截图（remote-*.png）。
 /// </summary>
 public sealed class RemoteEasyTierUiHeadlessTests
 {
@@ -151,15 +151,16 @@ public sealed class RemoteEasyTierUiHeadlessTests
         var texts = w.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
         Assert.Contains("运行中 · 2.4.5 · 3 个节点", texts); // 版本号去掉构建哈希
         Assert.DoesNotContain(w.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && b.Content is string s && (s == "停止" || s == "断开"));
-        var stop = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "停止");
+        // 没有启动 / 停止按钮
+        Assert.DoesNotContain(w.GetVisualDescendants().OfType<Button>(), b => ToolTip.GetTip(b) as string is "停止" or "启动");
         var settings = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "服务器设置");
         var disconnect = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "断开");
         // 重启、开机自启、更新核心、编辑、删除不在顶栏（在服务器设置里，或保存后询问）
         var tips = w.GetVisualDescendants().OfType<Button>().Where(b => b.Content is Viewbox).Select(b => ToolTip.GetTip(b) as string).OfType<string>().ToList();
-        Assert.Equal(["停止", "添加服务器", "服务器设置", "刷新状态与日志", "断开"], tips.Where(t => t is "停止" or "添加服务器" or "服务器设置" or "刷新状态与日志" or "断开").ToList());
+        Assert.Equal(["添加服务器", "服务器设置", "刷新状态与日志", "断开"], tips.Where(t => t is "添加服务器" or "服务器设置" or "刷新状态与日志" or "断开").ToList());
         Assert.DoesNotContain(tips, t => t.Contains("重启") || t.Contains("自启") || t.Contains("核心") || t is "编辑服务器" or "删除服务器");
-        Assert.True(Math.Abs(stop.TranslatePoint(default, w)!.Value.Y - disconnect.TranslatePoint(default, w)!.Value.Y) < 2, "操作按钮应在同一行");
-        Assert.All(new[] { stop, settings, disconnect }, b => Assert.IsType<Viewbox>(b.Content));
+        Assert.True(Math.Abs(settings.TranslatePoint(default, w)!.Value.Y - disconnect.TranslatePoint(default, w)!.Value.Y) < 2, "操作按钮应在同一行");
+        Assert.All(new[] { settings, disconnect }, b => Assert.IsType<Viewbox>(b.Content));
         Shot(w, "remote-one-row");
         // 默认打开高级设置：功能开关、各项设置，下面是访问控制、端口转发（与主程序相同）
         Assert.Contains(w.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == NetworkConfigForms.AclSectionTitle);
@@ -241,13 +242,8 @@ public sealed class RemoteEasyTierUiHeadlessTests
             $"下拉 {Mid(select)}、状态 {Mid(chip)}、断开 {Mid(disconnect)} 不在同一行");
         Shot(w, "remote-one-row-narrow");
 
-        var v = Connected();
-        Assert.Equal(RemoteUi.ActStop, RemoteUi.OneRowAction(RemoteUi.KeySvcToggle, v));
-        var stopped = v with { Probe = RemoteCommands.ParseProbe("uid=0\narch=x86_64\nhostname=hk-vps\nos=Ubuntu\ninit=systemd\nversion=easytier-core 2.4.5\nunit=1\nactive=inactive\nenabled=disabled\n") };
-        Assert.Equal(RemoteUi.ActStart, RemoteUi.OneRowAction(RemoteUi.KeySvcToggle, stopped));
         Assert.Equal("2.6.4", RemoteUi.ShortVersion("2.6.4-8428a89d"));
         Assert.Equal("2.7.1-beta", RemoteUi.ShortVersion("2.7.1-beta"));
-        Assert.Null(RemoteUi.OneRowAction("btn_add", v));
     }
     [AvaloniaFact]
     public void ServerForm_Overlay()

@@ -1658,7 +1658,7 @@ internal static partial class Program
                 Key = AudioAppsHintKey,
                 Type = "text",
                 Column = "right",
-                Value = JsonSerializer.SerializeToElement("不录制声音的程序（如语音软件，避免对方听到自己说话）：")
+                Value = JsonSerializer.SerializeToElement("不录制声音的程序：")
             });
             rightItems.Add(new UiItem
             {

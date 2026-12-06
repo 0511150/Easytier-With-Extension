@@ -55,9 +55,6 @@ public static class RemoteUi
     /// <summary>一行模式左侧的服务状态标签（<c>chips</c>，悬停显示服务器详情）。</summary>
     public const string KeyStateChip = "state_chip";
 
-    /// <summary>一行模式的启动 / 停止（图标按钮，图标与提示随状态更新）。</summary>
-    public const string KeySvcToggle = "svc_toggle";
-
     public const string OverlayForm = "server_form";
     public const string OverlayDelete = "confirm_delete";
     /// <summary>保存配置后询问是否重启（或启动）服务。</summary>
@@ -162,10 +159,6 @@ public static class RemoteUi
                 Options = v.Servers.Select(s => Opt(s.DisplayName, s.Id)).ToList()
             });
         }
-        if (oneRow)
-        {
-            items.Add(new UiItem { Key = KeySvcToggle, Type = "icon_button", Label = "停止", Icon = UiIconNames.Stop });
-        }
         items.Add(new UiItem { Key = "btn_add", Type = "icon_button", Label = "添加服务器", Icon = UiIconNames.Plus });
         if (v.Selected is not null)
         {
@@ -210,18 +203,7 @@ public static class RemoteUi
         var lines = new List<string> { string.Join(" · ", tip), $"服务 easytier@{v.Selected.ConfigName} · 开机自启" };
         if (!v.ConfigExists) lines.Add("服务器上还没有该配置，保存后创建");
         values[KeyStateChip] = new[] { new { text, tip = string.Join("\n", lines), icon, severity } };
-
-        values[KeySvcToggle] = p.IsRunning
-            ? new { icon = UiIconNames.Stop, label = "停止", severity = (string?)null, disabled = busy }
-            : new { icon = UiIconNames.Play, label = "启动", severity = (string?)"success", disabled = busy };
     }
-
-    /// <summary>一行模式里图标按钮对应的服务操作（<see cref="ActStart"/> 等）；不是这些按钮时返回 null。</summary>
-    public static string? OneRowAction(string key, RemoteView v) => key switch
-    {
-        KeySvcToggle => v.Probe?.IsRunning == true ? ActStop : ActStart,
-        _ => null
-    };
 
     /// <summary>核心有新版本时的版本号（如 v2.7.1）；已是最新或不知道时为 null。</summary>
     private static string? UpdateTag(RemoteView v) =>
@@ -387,13 +369,11 @@ public static class RemoteUi
                 text += $" · {n.PeerCount} 个节点";
             }
             severity = "success";
-            Act(ActStop, "停止");
         }
         else
         {
             text = p.Active == "failed" ? $"启动失败 · EasyTier {ShortVersion(p.CoreVersion)}" : $"已停止 · EasyTier {ShortVersion(p.CoreVersion)}";
             severity = p.Active == "failed" ? "error" : "info";
-            Act(ActStart, "启动", "accent");
         }
         sub.Add($"服务 easytier@{v.Selected?.ConfigName}");
         if (!v.ConfigExists) sub.Add("服务器上还没有该配置，保存后创建");
