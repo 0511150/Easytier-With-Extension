@@ -389,3 +389,63 @@ internal sealed class AspectBox : Decorator
         return finalSize;
     }
 }
+
+/// <summary>
+/// 单行排列：子项保持自然宽度从左到右排，放不下的子项（及其后的子项）不显示，从不换行。
+/// 第一个子项（如名称）始终显示，超宽时截断到整行宽度。
+/// </summary>
+internal sealed class SingleLineOverflowPanel : Panel
+{
+    public SingleLineOverflowPanel() => ClipToBounds = true;
+
+    public double Spacing { get; set; } = 6;
+
+    /// <summary>最近一次测量中显示出来的子项数（含第一个）。</summary>
+    internal int ShownCount { get; private set; }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        double maxW = availableSize.Width, x = 0, h = 0;
+        ShownCount = 0;
+        bool full = false;
+        foreach (var child in Children)
+        {
+            if (!child.IsVisible) continue;
+            bool first = ShownCount == 0 && x == 0;
+            child.Measure(new Size(first ? maxW : double.PositiveInfinity, availableSize.Height));
+            if (full) continue;
+            double cw = first ? Math.Min(child.DesiredSize.Width, maxW) : child.DesiredSize.Width;
+            double next = first ? cw : x + Spacing + cw;
+            if (!first && next > maxW + 0.5)
+            {
+                full = true;
+                continue;
+            }
+            x = next;
+            h = Math.Max(h, child.DesiredSize.Height);
+            ShownCount++;
+        }
+        return new Size(x, h);
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        double x = 0;
+        int shown = 0;
+        foreach (var child in Children)
+        {
+            if (!child.IsVisible) continue;
+            if (shown >= ShownCount)
+            {
+                // 放不下：排到面板外并裁掉（不占位、不可点）
+                child.Arrange(new Rect(finalSize.Width + 10000, 0, child.DesiredSize.Width, child.DesiredSize.Height));
+                continue;
+            }
+            double cw = shown == 0 ? Math.Min(child.DesiredSize.Width, finalSize.Width) : child.DesiredSize.Width;
+            child.Arrange(new Rect(x, (finalSize.Height - child.DesiredSize.Height) / 2, cw, child.DesiredSize.Height));
+            x += cw + Spacing;
+            shown++;
+        }
+        return finalSize;
+    }
+}

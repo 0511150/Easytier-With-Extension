@@ -25,6 +25,10 @@ public sealed class PluginManifest
     [JsonPropertyName("category")]
     public string Category { get; set; } = "扩展工具";
 
+    /// <summary>插件中心卡片标题行的标签（如“公用网络”“专用网络”“无需内网”），3.0.2 起；放不下的不显示。</summary>
+    [JsonPropertyName("tags")]
+    public List<string>? Tags { get; set; }
+
     [JsonPropertyName("homepage")]
     public string Homepage { get; set; } = string.Empty;
 
@@ -149,6 +153,10 @@ public sealed class RegistryPluginEntry
     [JsonPropertyName("category")]
     public string Category { get; set; } = "扩展工具";
 
+    /// <summary>插件中心卡片标题行的标签（如“公用网络”“专用网络”“无需内网”），3.0.2 起；放不下的不显示。</summary>
+    [JsonPropertyName("tags")]
+    public List<string>? Tags { get; set; }
+
     [JsonPropertyName("homepage")]
     public string Homepage { get; set; } = string.Empty;
 
@@ -182,6 +190,7 @@ public sealed class RegistryPluginEntry
         Description = Description,
         Icon = Icon,
         Category = Category,
+        Tags = Tags,
         Homepage = Homepage,
         MinHostVersion = string.IsNullOrWhiteSpace(version.MinHostVersion) ? MinHostVersion : version.MinHostVersion,
         PublishedAt = version.PublishedAt,
@@ -194,7 +203,7 @@ public sealed class RegistryPluginEntry
     {
         var current = new RegistryPluginEntry
         {
-            Id = Id, Name = Name, Version = Version, Author = Author, Description = Description, Icon = Icon, Category = Category,
+            Id = Id, Name = Name, Version = Version, Author = Author, Description = Description, Icon = Icon, Category = Category, Tags = Tags,
             Homepage = Homepage, MinHostVersion = MinHostVersion, PublishedAt = PublishedAt, Platforms = Platforms, Packages = Packages
         };
         var list = new List<RegistryPluginEntry> { current };

@@ -536,6 +536,60 @@ public sealed class MarketplaceUiTests : IDisposable
         }
     }
 
+    [AvaloniaFact]
+    public async Task Tags_ShowBesideName_AndHideWhenTheyDoNotFit()
+    {
+        var pub = CrossPlatformEntry("test.pub", "屏幕分享", "远程协作");
+        pub.Tags = ["公用网络"];
+        var many = CrossPlatformEntry("test.many", "名字比较长的插件名称", "网络工具");
+        many.Tags = ["专用网络", "无需内网", "其他标签", "专用网络", " "];
+        // 插件源没有标签时用已安装清单的
+        var local = CrossPlatformEntry("test.local", "远程管理", "网络工具");
+        var localManifest = Manifest("test.local", "远程管理", [CurrentRid]);
+        localManifest.Tags = ["无需内网"];
+        PrepareEnvironment([pub, many, local], installed: [localManifest]);
+        var window = CreateWindow();
+        window.Show();
+        try
+        {
+            await OpenMarketplaceAsync(window);
+            var rows = window.ContentHost.GetLogicalDescendants().OfType<EasyTierExt.App.Controls.SingleLineOverflowPanel>()
+                .Where(p => Equals(p.Tag, MainWindow.MarketTitleRowTag)).ToList();
+            Assert.Equal(3, rows.Count);
+            string NameOf(Panel p) => ((TextBlock)p.Children[0]).Text!;
+            List<string> TagsOf(Panel p) => p.Children.Skip(1).Select(c => c.GetLogicalDescendants().OfType<TextBlock>().Single().Text!).ToList();
+            var rowPub = rows.Single(r => NameOf(r) == "屏幕分享");
+            var rowMany = rows.Single(r => NameOf(r) == "名字比较长的插件名称");
+            Assert.Equal(["公用网络"], TagsOf(rowPub));
+            Assert.Equal(["专用网络", "无需内网", "其他标签"], TagsOf(rowMany));
+            Assert.Equal(["无需内网"], TagsOf(rows.Single(r => NameOf(r) == "远程管理")));
+            Assert.All(rows, r => Assert.Equal(r.Children.Count, r.ShownCount));
+            if (AvaloniaTestApp.ShotDirectory is { } shots)
+            {
+                Directory.CreateDirectory(shots);
+                window.CaptureRenderedFrame()?.Save(Path.Combine(shots, "market-tags.png"));
+            }
+
+            // 窄窗口：放不下的标签不显示，不换行（行高不变），名称始终显示
+            double height = rowMany.Bounds.Height;
+            window.Width = 760;
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            Assert.InRange(rowMany.ShownCount, 1, rowMany.Children.Count - 1);
+            Assert.Equal(height, rowMany.Bounds.Height, 1);
+            foreach (var hidden in rowMany.Children.Skip(rowMany.ShownCount))
+                Assert.True(hidden.Bounds.X >= rowMany.Bounds.Width, "放不下的标签排在行外");
+            var name = rowMany.Children[0];
+            Assert.True(name.Bounds.Width > 0);
+            if (AvaloniaTestApp.ShotDirectory is { } shots2)
+                window.CaptureRenderedFrame()?.Save(Path.Combine(shots2, "market-tags-narrow.png"));
+        }
+        finally
+        {
+            await window.ShutdownAndExitAsync();
+        }
+    }
+
     private MainWindow CreateWindow(string? marketplaceRid = null) =>
         new(new MainWindowOptions { DataRootDirectory = DataDir, StartBackgroundServices = false, MarketplaceRid = marketplaceRid });
 

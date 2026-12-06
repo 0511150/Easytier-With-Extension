@@ -6,6 +6,7 @@
   "description": "基于 EasyTier 虚拟局域网的低延迟多人屏幕共享插件，支持程序/屏幕缩略图选源、系统音频同步与远程键鼠协助",
   "icon": "🖥️",
   "category": "远程协作",
+  "tags": ["公用网络"],
   "min_host_version": "2.0.0",
   "entry": "ScreenShare.exe",
   "platforms": ["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"],

@@ -361,6 +361,12 @@ public static class UiIconNames
     public const string Wifi = "wifi";
     /// <summary>带 X 的无线信号（如“共享已暂停”，配合 <c>severity: error</c> 显示为红色）。</summary>
     public const string WifiOff = "wifi_off";
+    /// <summary>地球（主程序 3.0.2 起；插件中心“公用网络”标签）。</summary>
+    public const string Globe = "globe";
+    /// <summary>锁（主程序 3.0.2 起；插件中心“专用网络”标签）。</summary>
+    public const string Lock = "lock";
+    /// <summary>云（主程序 3.0.2 起；插件中心“无需内网”标签）。</summary>
+    public const string Cloud = "cloud";
     /// <summary>向右箭头（主程序 2.1.0 起；<c>tree</c> 的收起状态）。</summary>
     public const string ChevronRight = "chevron_right";
     /// <summary>向下箭头（主程序 2.1.0 起；<c>tree</c> 的展开状态）。</summary>

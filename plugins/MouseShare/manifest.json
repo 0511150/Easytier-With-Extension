@@ -6,6 +6,7 @@
   "description": "用一套键盘鼠标控制虚拟局域网内的多台电脑：拖动排列各台设备的显示器，光标移到相接的屏幕边缘即切换过去，支持按缩放或屏幕尺寸换算",
   "icon": "🖱️",
   "category": "远程协作",
+  "tags": ["专用网络"],
   "min_host_version": "2.0.0",
   "entry": "MouseShare.exe",
   "platforms": ["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"],

@@ -6,6 +6,7 @@
   "description": "把本机文件挂到虚拟局域网上：只记录路径不复制，文件留在原处就一直在线；可分享给指定设备或所有人（含以后加入的设备），对方自己点下载才接收，支持断点续传与 SHA-256 校验",
   "icon": "📁",
   "category": "效率工具",
+  "tags": ["公用网络"],
   "min_host_version": "2.0.1",
   "entry": "FileShare.exe",
   "platforms": ["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"],

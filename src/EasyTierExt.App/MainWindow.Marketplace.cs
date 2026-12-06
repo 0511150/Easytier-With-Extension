@@ -363,6 +363,7 @@ public sealed partial class MainWindow
                             Description = inst.Manifest.Description,
                             Icon = inst.Manifest.Icon,
                             Category = inst.Manifest.Category,
+                            Tags = inst.Manifest.Tags,
                             Platforms = inst.Manifest.Platforms
                         },
                         SourceId = "local",
@@ -404,13 +405,20 @@ public sealed partial class MainWindow
         };
 
         var info = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
-        info.Children.Add(new TextBlock
+        // 名称与标签（3.0.2 起）在同一行，放不下的标签不显示、不换行；插件源没有标签时用已安装清单的
+        var titleRow = new SingleLineOverflowPanel { Spacing = 8, Tag = MarketTitleRowTag };
+        titleRow.Children.Add(new TextBlock
         {
             Text = entry.Name,
             FontSize = 15,
             FontWeight = FontWeight.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
             Foreground = MarketBrush(243, 244, 246)
         });
+        foreach (var label in MarketTagsOf(entry, inst))
+            titleRow.Children.Add(MarketCreateTagChip(label));
+        info.Children.Add(titleRow);
 
         var authorPart = string.IsNullOrWhiteSpace(entry.Author) ? "Unknown" : entry.Author;
         var metaPrefix = item.IsOfficial || isLocalOnly ? $"{authorPart} · " : $"{item.SourceName} · {authorPart} · ";
@@ -639,6 +647,46 @@ public sealed partial class MainWindow
     }
 
     /// <summary>平台小标签行；当前平台要用的包（<paramref name="usedRid"/>）以强调色显示。</summary>
+    /// <summary>插件卡片的名称与标签那一行（测试用）。</summary>
+    internal const string MarketTitleRowTag = "market-title-row";
+
+    /// <summary>卡片上显示的标签：插件源条目的，没有时用已安装清单的；去掉空白与重复，最多 4 个。</summary>
+    internal static IReadOnlyList<string> MarketTagsOf(RegistryPluginEntry entry, InstalledPluginInfo? inst) =>
+        ((entry.Tags is { Count: > 0 } ? entry.Tags : inst?.Manifest.Tags) ?? [])
+            .Select(t => t?.Trim() ?? string.Empty)
+            .Where(t => t.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(4)
+            .ToList();
+
+    /// <summary>标签外观：已知标签有固定的图标与颜色，其余为中性色。</summary>
+    private static (string Icon, Color Color) MarketTagStyle(string label) => label switch
+    {
+        "公用网络" => (UiIconNames.Globe, Color.FromRgb(96, 165, 250)),
+        "专用网络" => (UiIconNames.Lock, Color.FromRgb(192, 132, 252)),
+        "无需内网" => (UiIconNames.Cloud, Color.FromRgb(52, 211, 153)),
+        _ => (UiIconNames.Link, Color.FromRgb(156, 163, 175))
+    };
+
+    private static Border MarketCreateTagChip(string label)
+    {
+        var (icon, color) = MarketTagStyle(label);
+        var fg = new SolidColorBrush(color);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        if (UiIcons.Create(icon, 12, fg) is { } iconControl) row.Children.Add(iconControl);
+        row.Children.Add(new TextBlock { Text = label, FontSize = 11, Foreground = fg, VerticalAlignment = VerticalAlignment.Center });
+        return new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 1, 7, 2),
+            BorderThickness = new Thickness(1),
+            Background = new SolidColorBrush(color, 0.12),
+            BorderBrush = new SolidColorBrush(color, 0.40),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = row
+        };
+    }
+
     private WrapPanel MarketCreatePlatformTags(IReadOnlyList<string> rids, string? usedRid)
     {
         var panel = new WrapPanel
