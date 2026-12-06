@@ -216,6 +216,8 @@ public sealed class PluginManager : IAsyncDisposable
             UseShellExecute = false,
             CreateNoWindow = true
         };
+        // 界面语言（3.0.3 起）：插件按它显示中文或 English
+        psi.Environment[EasyTierExt.Contracts.Localization.Lang.EnvVar] = EasyTierExt.Contracts.Localization.Lang.Current;
         var pluginDataDir = AppDataPaths.PluginDataDirectory(_dataRootDirectory, pluginId);
         Directory.CreateDirectory(pluginDataDir);
 

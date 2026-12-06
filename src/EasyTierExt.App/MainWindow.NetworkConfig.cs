@@ -220,6 +220,7 @@ public sealed partial class MainWindow
 
         // 客户端设置页的第一节（与网络无关，切换即生效，不需要保存）
         var globalStack = new StackPanel { Spacing = 12 };
+        globalStack.Children.Add(CreateLanguageRow());
         globalStack.Children.Add(SubTitle("启动与授权"));
         var startupSwitch = new ToggleSwitch
         {

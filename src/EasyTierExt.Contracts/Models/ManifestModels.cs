@@ -10,6 +10,10 @@ public sealed class PluginManifest
     [JsonPropertyName("name")]
     public string Name { get; set; } = string.Empty;
 
+    /// <summary>英文名称（3.0.3 起，可选）：界面为 English 时显示，没有时显示 <see cref="Name"/>。</summary>
+    [JsonPropertyName("name_en")]
+    public string? NameEn { get; set; }
+
     [JsonPropertyName("version")]
     public string Version { get; set; } = "1.0.0";
 
@@ -18,6 +22,10 @@ public sealed class PluginManifest
 
     [JsonPropertyName("description")]
     public string Description { get; set; } = string.Empty;
+
+    /// <summary>英文说明（3.0.3 起，可选）。</summary>
+    [JsonPropertyName("description_en")]
+    public string? DescriptionEn { get; set; }
 
     [JsonPropertyName("icon")]
     public string Icon { get; set; } = "🧩";
@@ -34,6 +42,14 @@ public sealed class PluginManifest
 
     [JsonPropertyName("min_host_version")]
     public string MinHostVersion { get; set; } = "1.0.0";
+
+    /// <summary>当前界面语言下的名称。</summary>
+    [JsonIgnore]
+    public string DisplayName => Localization.Lang.Pick(Name, NameEn);
+
+    /// <summary>当前界面语言下的说明。</summary>
+    [JsonIgnore]
+    public string DisplayDescription => Localization.Lang.Pick(Description, DescriptionEn);
 
     /// <summary>入口程序文件名。可写 <c>Name.exe</c> 或不带扩展名；非 Windows 平台自动去掉 .exe（见 <see cref="PluginPlatforms.ResolveEntryFileName"/>）。</summary>
     [JsonPropertyName("entry")]
@@ -58,6 +74,14 @@ public sealed class PluginMenuSpec
 
     [JsonPropertyName("title")]
     public string Title { get; set; } = string.Empty;
+
+    /// <summary>英文菜单标题（3.0.3 起，可选）。</summary>
+    [JsonPropertyName("title_en")]
+    public string? TitleEn { get; set; }
+
+    /// <summary>当前界面语言下的菜单标题。</summary>
+    [JsonIgnore]
+    public string DisplayTitle => Localization.Lang.Pick(Title, TitleEn);
 }
 
 public static class MenuNamingValidator
@@ -138,6 +162,10 @@ public sealed class RegistryPluginEntry
     [JsonPropertyName("name")]
     public string Name { get; set; } = string.Empty;
 
+    /// <summary>英文名称（3.0.3 起，可选，来自插件清单的 name_en）。</summary>
+    [JsonPropertyName("name_en")]
+    public string? NameEn { get; set; }
+
     [JsonPropertyName("version")]
     public string Version { get; set; } = string.Empty;
 
@@ -146,6 +174,18 @@ public sealed class RegistryPluginEntry
 
     [JsonPropertyName("description")]
     public string Description { get; set; } = string.Empty;
+
+    /// <summary>英文说明（3.0.3 起，可选）。</summary>
+    [JsonPropertyName("description_en")]
+    public string? DescriptionEn { get; set; }
+
+    /// <summary>当前界面语言下的名称。</summary>
+    [JsonIgnore]
+    public string DisplayName => Localization.Lang.Pick(Name, NameEn);
+
+    /// <summary>当前界面语言下的说明。</summary>
+    [JsonIgnore]
+    public string DisplayDescription => Localization.Lang.Pick(Description, DescriptionEn);
 
     [JsonPropertyName("icon")]
     public string Icon { get; set; } = "🧩";
@@ -185,9 +225,11 @@ public sealed class RegistryPluginEntry
     {
         Id = Id,
         Name = Name,
+        NameEn = NameEn,
         Version = version.Version,
         Author = Author,
         Description = Description,
+        DescriptionEn = DescriptionEn,
         Icon = Icon,
         Category = Category,
         Tags = Tags,
@@ -203,7 +245,7 @@ public sealed class RegistryPluginEntry
     {
         var current = new RegistryPluginEntry
         {
-            Id = Id, Name = Name, Version = Version, Author = Author, Description = Description, Icon = Icon, Category = Category, Tags = Tags,
+            Id = Id, Name = Name, NameEn = NameEn, Version = Version, Author = Author, Description = Description, DescriptionEn = DescriptionEn, Icon = Icon, Category = Category, Tags = Tags,
             Homepage = Homepage, MinHostVersion = MinHostVersion, PublishedAt = PublishedAt, Platforms = Platforms, Packages = Packages
         };
         var list = new List<RegistryPluginEntry> { current };

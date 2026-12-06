@@ -83,6 +83,17 @@ public sealed class ClientConfig
     [JsonPropertyName("core_include_beta")]
     public bool CoreIncludeBeta { get; set; }
 
+    /// <summary>
+    /// 界面语言（3.0.3 起）：<c>auto</c>（跟随系统）/ <c>zh</c> / <c>en</c>。新建的配置为 <c>auto</c>；
+    /// 之前版本的配置没有该字段（null），按简体中文，避免升级后界面突然换成 English。
+    /// </summary>
+    [JsonPropertyName("language")]
+    public string? Language { get; set; }
+
+    /// <summary>实际使用的语言设置：没有设置（旧配置）时为 <c>zh</c>。</summary>
+    [JsonIgnore]
+    public string EffectiveLanguage => string.IsNullOrWhiteSpace(Language) ? EasyTierExt.Contracts.Localization.Lang.Zh : Language;
+
     [JsonPropertyName("networks")]
     public List<NetworkProfile> Networks { get; set; } = [];
 
@@ -243,6 +254,27 @@ public sealed class ClientConfigStore
             os switch { HostOs.Windows => PluginPlatforms.WinX64, HostOs.Linux => PluginPlatforms.LinuxX64, _ => PluginPlatforms.OsxArm64 },
             windowsAppData, xdgConfigHome, homeDirectory);
 
+    /// <summary>
+    /// 启动时读取界面语言设置（不创建、不迁移任何文件）：没有配置文件（第一次运行）为 <c>auto</c>，
+    /// 配置里没有该字段（旧版本的配置）为 <c>zh</c>，读取失败按 <c>zh</c>。
+    /// </summary>
+    public static string ReadLanguageSetting(string dataRootDirectory)
+    {
+        var path = Path.Combine(dataRootDirectory, "config", "client.json");
+        try
+        {
+            if (!File.Exists(path)) return EasyTierExt.Contracts.Localization.Lang.Auto;
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            return doc.RootElement.TryGetProperty("language", out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } s
+                ? s
+                : EasyTierExt.Contracts.Localization.Lang.Zh;
+        }
+        catch
+        {
+            return EasyTierExt.Contracts.Localization.Lang.Zh;
+        }
+    }
+
     public ClientConfigStore(string dataRootDirectory, string? legacyAppBaseDirectory = null)
     {
         _legacyAppBaseDirectory = legacyAppBaseDirectory;
@@ -340,6 +372,7 @@ public sealed class ClientConfigStore
             var defaultConfig = new ClientConfig
             {
                 ConfigVersion = ClientConfig.CurrentConfigVersion,
+                Language = EasyTierExt.Contracts.Localization.Lang.Auto,
                 Networks = [NetworkProfile.CreateNew()]
             };
             Save(defaultConfig);

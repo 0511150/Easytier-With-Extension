@@ -358,6 +358,8 @@ public sealed partial class MainWindow
                         {
                             Id = inst.Manifest.Id,
                             Name = inst.Manifest.Name,
+                            NameEn = inst.Manifest.NameEn,
+                            DescriptionEn = inst.Manifest.DescriptionEn,
                             Version = inst.Manifest.Version,
                             Author = string.IsNullOrWhiteSpace(inst.Manifest.Author) ? "本地导入" : inst.Manifest.Author,
                             Description = inst.Manifest.Description,

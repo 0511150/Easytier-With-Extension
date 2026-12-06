@@ -16,9 +16,14 @@ internal static partial class Program
             return CoreHelperEntry.Run(args);
         }
 
+        // 切换语言后的重启（3.0.3 起）：等旧进程退出（释放单实例锁）后再继续
+        WaitForPreviousInstance(args);
+
         App.IsAutoStartLaunch = args.Any(a => string.Equals(a, AutoStartService.AutoStartArg, StringComparison.OrdinalIgnoreCase));
         App.IsUiGallery = args.Any(a => string.Equals(a, App.UiGalleryArg, StringComparison.OrdinalIgnoreCase));
         string dataRoot = ClientConfigStore.GetDefaultAppDataRoot();
+        // 界面语言在创建任何界面之前确定，插件进程经环境变量继承
+        EasyTierExt.Contracts.Localization.Lang.Set(ClientConfigStore.ReadLanguageSetting(dataRoot));
 
         // 已有实例在运行：先唤醒它再退出（Windows 上不必再弹 UAC）
         if (!App.IsUiGallery && SingleInstanceGuard.IsHeldByAnother(dataRoot)
@@ -44,6 +49,22 @@ internal static partial class Program
         finally
         {
             InstanceGuard?.Dispose();
+        }
+    }
+
+    /// <summary><c>--wait-pid &lt;pid&gt;</c>：最多等 20 秒，直到该进程退出。</summary>
+    private static void WaitForPreviousInstance(string[] args)
+    {
+        int i = Array.IndexOf(args, MainWindow.WaitPidArg);
+        if (i < 0 || i + 1 >= args.Length || !int.TryParse(args[i + 1], out var pid)) return;
+        try
+        {
+            using var previous = System.Diagnostics.Process.GetProcessById(pid);
+            previous.WaitForExit(TimeSpan.FromSeconds(20));
+        }
+        catch
+        {
+            // 已经退出
         }
     }
 

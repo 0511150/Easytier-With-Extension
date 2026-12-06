@@ -11,12 +11,15 @@ public static class PluginMenuTitles
     /// </summary>
     public static string Display(PluginManifest manifest, PluginMenuSpec menu)
     {
-        var name = manifest.Name?.Trim() ?? string.Empty;
-        var title = menu.Title?.Trim() ?? string.Empty;
+        // 界面为 English 时用清单的 name_en / title_en（3.0.3 起，没有时用中文）
+        var zhName = manifest.Name?.Trim() ?? string.Empty;
+        var name = manifest.DisplayName?.Trim() ?? string.Empty;
+        var title = menu.DisplayTitle?.Trim() ?? string.Empty;
         if (manifest.Menus.Count <= 1 && name.Length > 0)
         {
             return name;
         }
+        if (zhName.Length > 0 && title.StartsWith($"{zhName} - ", StringComparison.Ordinal)) name = zhName;
         var prefix = $"{name} - ";
         if (name.Length > 0 && title.StartsWith(prefix, StringComparison.Ordinal) && title.Length > prefix.Length)
         {
