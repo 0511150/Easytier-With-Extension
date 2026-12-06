@@ -4,6 +4,8 @@
 // 文案风格：标题短句，内容说明原因与解决办法，中文全角标点。
 // =====================================================================================
 
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace MouseShare.Platform.Linux;
 
 /// <summary>
@@ -43,12 +45,15 @@ public static class LinuxCapabilities
     public static PlatformCapability? ForSession(LinuxSessionInfo session) => session.Kind switch
     {
         LinuxSessionKind.Wayland => PlatformCapability.Unsupported(
-            "需要 X11 会话",
-            "当前是 Wayland 会话，系统不允许普通程序全局读取或模拟键盘鼠标，共享鼠标无法工作。" +
-            "请注销后在登录界面选择 X11 会话（如“Ubuntu on Xorg”“GNOME on Xorg”“Plasma (X11)”）再重新登录。"),
+            Tr("需要 X11 会话", "X11 session required"),
+            Tr("当前是 Wayland 会话，系统不允许普通程序全局读取或模拟键盘鼠标，共享鼠标无法工作。" +
+               "请注销后在登录界面选择 X11 会话（如“Ubuntu on Xorg”“GNOME on Xorg”“Plasma (X11)”）再重新登录。",
+               "This is a Wayland session, which doesn't let regular apps read or simulate the keyboard and mouse globally, so Mouse Share can't work. " +
+               "Log out, choose an X11 session on the login screen (e.g. \"Ubuntu on Xorg\", \"GNOME on Xorg\", \"Plasma (X11)\") and log in again.")),
         LinuxSessionKind.None => PlatformCapability.Unsupported(
-            "未检测到图形界面",
-            "未检测到 X11 显示（DISPLAY 环境变量为空），共享鼠标需要在 X11 图形会话中运行。"),
+            Tr("未检测到图形界面", "No graphical session detected"),
+            Tr("未检测到 X11 显示（DISPLAY 环境变量为空），共享鼠标需要在 X11 图形会话中运行。",
+               "No X11 display was detected (DISPLAY is empty). Mouse Share needs to run in an X11 graphical session.")),
         _ => null
     };
 
@@ -69,33 +74,46 @@ public static class LinuxCapabilities
 
     /// <summary>缺少依赖库时的提示。</summary>
     public static PlatformIssue MissingLibrariesIssue(IReadOnlyList<string> missing) => new(
-        "缺少 X11 依赖库",
-        $"无法加载 {string.Join("、", missing)}。" +
-        "Debian / Ubuntu：sudo apt install libx11-6 libxtst6 libxi6 libxfixes3 libxrandr2；" +
-        "Fedora：sudo dnf install libX11 libXtst libXi libXfixes libXrandr；" +
-        "Arch：sudo pacman -S libx11 libxtst libxi libxfixes libxrandr。安装后重新启用本插件。");
+        Tr("缺少 X11 依赖库", "Missing X11 libraries"),
+        Tr($"无法加载 {string.Join("、", missing)}。" +
+           "Debian / Ubuntu：sudo apt install libx11-6 libxtst6 libxi6 libxfixes3 libxrandr2；" +
+           "Fedora：sudo dnf install libX11 libXtst libXi libXfixes libXrandr；" +
+           "Arch：sudo pacman -S libx11 libxtst libxi libxfixes libxrandr。安装后重新启用本插件。",
+           $"Can't load {string.Join(", ", missing)}. " +
+           "Debian / Ubuntu: sudo apt install libx11-6 libxtst6 libxi6 libxfixes3 libxrandr2; " +
+           "Fedora: sudo dnf install libX11 libXtst libXi libXfixes libXrandr; " +
+           "Arch: sudo pacman -S libx11 libxtst libxi libxfixes libxrandr. Then enable this plugin again."));
 
     /// <summary>无法连接 X 服务器（DISPLAY / XAUTHORITY 不对，或以其他用户身份运行）。</summary>
     public static PlatformIssue DisplayUnavailableIssue(string? displayName) => new(
-        "无法连接 X11 显示",
-        $"无法打开 X11 显示 {(string.IsNullOrEmpty(displayName) ? "（默认）" : displayName)}，共享鼠标无法读取或模拟键鼠。" +
-        "请确认主程序由当前登录的用户在图形会话中直接启动（不要用 sudo 或其他用户运行），" +
-        "且 DISPLAY、XAUTHORITY 环境变量正确；修正后重新启用本插件。");
+        Tr("无法连接 X11 显示", "Can't connect to the X11 display"),
+        Tr($"无法打开 X11 显示 {(string.IsNullOrEmpty(displayName) ? "（默认）" : displayName)}，共享鼠标无法读取或模拟键鼠。" +
+           "请确认主程序由当前登录的用户在图形会话中直接启动（不要用 sudo 或其他用户运行），" +
+           "且 DISPLAY、XAUTHORITY 环境变量正确；修正后重新启用本插件。",
+           $"Can't open X11 display {(string.IsNullOrEmpty(displayName) ? "(default)" : displayName)}, so Mouse Share can't read or simulate the keyboard and mouse. " +
+           "Make sure the main app was started directly by the logged-in user in the graphical session (not with sudo or as another user) " +
+           "and that DISPLAY and XAUTHORITY are correct. Then enable this plugin again."));
 
     /// <summary>服务器没有 XTEST 扩展：不能被控制。</summary>
     public static PlatformIssue XTestUnavailableIssue(bool canControlOthers) => new(
-        "无法模拟键鼠",
-        "X 服务器未启用 XTEST 扩展，本机无法被其他电脑控制" + (canControlOthers ? "（仍可以控制其他电脑）" : string.Empty) + "。" +
-        "请检查 Xorg 配置中是否禁用了 XTEST（Option \"XTEST\" \"Disable\"）。",
+        Tr("无法模拟键鼠", "Can't simulate keyboard and mouse"),
+        Tr("X 服务器未启用 XTEST 扩展，本机无法被其他电脑控制" + (canControlOthers ? "（仍可以控制其他电脑）" : string.Empty) + "。" +
+           "请检查 Xorg 配置中是否禁用了 XTEST（Option \"XTEST\" \"Disable\"）。",
+           "The X server doesn't have the XTEST extension enabled, so other computers can't control this device" + (canControlOthers ? " (you can still control other computers)" : string.Empty) + ". " +
+           "Check whether XTEST is disabled in your Xorg config (Option \"XTEST\" \"Disable\")."),
         canControlOthers ? PlatformIssue.SeverityWarning : PlatformIssue.SeverityError);
 
     /// <summary>XInput 版本过旧或不可用：不能控制其他电脑。</summary>
     public static PlatformIssue XInputUnavailableIssue(X11ServerInfo server, bool canBeControlled) => new(
-        "无法读取全局键鼠",
-        (server.XInputMajor > 0
-            ? $"X 服务器的 XInput 版本为 {server.XInputMajor}.{server.XInputMinor}，需要 2.2 及以上"
-            : "X 服务器未启用 XInput 扩展") +
-        "，本机无法控制其他电脑" + (canBeControlled ? "（仍可以被其他电脑控制）" : string.Empty) + "。请升级 Xorg 后重新启用本插件。",
+        Tr("无法读取全局键鼠", "Can't read global keyboard and mouse input"),
+        Tr((server.XInputMajor > 0
+                ? $"X 服务器的 XInput 版本为 {server.XInputMajor}.{server.XInputMinor}，需要 2.2 及以上"
+                : "X 服务器未启用 XInput 扩展") +
+            "，本机无法控制其他电脑" + (canBeControlled ? "（仍可以被其他电脑控制）" : string.Empty) + "。请升级 Xorg 后重新启用本插件。",
+            (server.XInputMajor > 0
+                ? $"The X server has XInput {server.XInputMajor}.{server.XInputMinor}, but 2.2 or later is needed"
+                : "The X server doesn't have the XInput extension enabled") +
+            ", so this device can't control other computers" + (canBeControlled ? " (other computers can still control it)" : string.Empty) + ". Upgrade Xorg, then enable this plugin again."),
         canBeControlled ? PlatformIssue.SeverityWarning : PlatformIssue.SeverityError);
 
     /// <summary>

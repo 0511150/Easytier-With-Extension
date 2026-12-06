@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Native;
 
@@ -41,22 +42,22 @@ public static class PlatformShell
     }
 
     /// <summary>选择本地插件 .zip 包，返回本地路径；取消时返回 null。</summary>
-    public static async Task<string?> PickZipFileAsync(TopLevel owner, string title = "选择插件压缩包 (.zip)")
+    public static async Task<string?> PickZipFileAsync(TopLevel owner, string? title = null)
     {
         var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = title,
+            Title = title ?? Tr("选择插件压缩包 (.zip)", "Choose a plugin package (.zip)"),
             AllowMultiple = false,
             FileTypeFilter =
             [
-                new FilePickerFileType("插件压缩包 (*.zip)")
+                new FilePickerFileType(Tr("插件压缩包 (*.zip)", "Plugin package (*.zip)"))
                 {
                     Patterns = ["*.zip"],
                     MimeTypes = ["application/zip"],
                     AppleUniformTypeIdentifiers = ["public.zip-archive"]
                 },
                 // 与原版一致保留“所有文件”筛选（扩展名大小写不规范的压缩包也能选中）
-                new FilePickerFileType("所有文件 (*.*)")
+                new FilePickerFileType(Tr("所有文件 (*.*)", "All files (*.*)"))
                 {
                     Patterns = ["*"],
                     MimeTypes = ["*/*"],
@@ -152,7 +153,7 @@ public static class PlatformShell
         bool isDir = Directory.Exists(full);
         if (!isDir && !File.Exists(full))
         {
-            throw new FileNotFoundException("文件或文件夹不存在（可能已被移动或删除）。", full);
+            throw new FileNotFoundException(Tr("文件或文件夹不存在（可能已被移动或删除）。", "The file or folder doesn't exist (it may have been moved or deleted)."), full);
         }
 
         bool doReveal = reveal || !(isDir ? IsSafeToOpenDirectory(full) && IsSafeToOpenDirectory(ResolveFinalTarget(full, true)) : IsSafeFile(full));

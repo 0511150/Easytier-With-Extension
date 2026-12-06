@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.Contracts.Models;
 
@@ -90,22 +91,22 @@ public static class MenuNamingValidator
     {
         if (string.IsNullOrWhiteSpace(manifest.Id))
         {
-            return (false, "manifest.id 不能为空。");
+            return (false, Tr("manifest.id 不能为空。", "manifest.id must not be empty."));
         }
 
         if (string.IsNullOrWhiteSpace(manifest.Name))
         {
-            return (false, "manifest.name 不能为空。");
+            return (false, Tr("manifest.name 不能为空。", "manifest.name must not be empty."));
         }
 
         if (string.IsNullOrWhiteSpace(manifest.Entry))
         {
-            return (false, "manifest.entry 不能为空。");
+            return (false, Tr("manifest.entry 不能为空。", "manifest.entry must not be empty."));
         }
 
         if (manifest.Menus.Count == 0)
         {
-            return (false, "manifest.menus 至少需要声明一个菜单项。");
+            return (false, Tr("manifest.menus 至少需要声明一个菜单项。", "manifest.menus must declare at least one menu item."));
         }
 
         var expectedPrefix = $"{manifest.Name} - ";
@@ -114,12 +115,12 @@ public static class MenuNamingValidator
         {
             if (string.IsNullOrWhiteSpace(menu.Id))
             {
-                return (false, "菜单项 id 不能为空。");
+                return (false, Tr("菜单项 id 不能为空。", "Menu item id must not be empty."));
             }
 
             if (!seenIds.Add(menu.Id))
             {
-                return (false, $"菜单项 id '{menu.Id}' 重复。");
+                return (false, Tr($"菜单项 id '{menu.Id}' 重复。", $"Menu item id '{menu.Id}' is duplicated."));
             }
 
             // 2.0.3 起：标题只需非空（单菜单插件在侧栏显示插件名称，多菜单显示菜单标题）；
@@ -128,7 +129,7 @@ public static class MenuNamingValidator
                 (menu.Title.StartsWith(expectedPrefix, StringComparison.Ordinal) &&
                  string.IsNullOrWhiteSpace(menu.Title[expectedPrefix.Length..])))
             {
-                return (false, $"菜单项 '{menu.Id}' 的标题不能为空。");
+                return (false, Tr($"菜单项 '{menu.Id}' 的标题不能为空。", $"Menu item '{menu.Id}' must have a title."));
             }
         }
 

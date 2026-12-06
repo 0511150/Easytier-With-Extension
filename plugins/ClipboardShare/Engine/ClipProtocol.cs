@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ClipboardShare.Engine;
 
@@ -80,7 +81,7 @@ public static class ClipProtocol
     public static async Task WriteAsync(Stream stream, ClipMessage message, CancellationToken ct)
     {
         var json = JsonSerializer.SerializeToUtf8Bytes(message, JsonOptions);
-        if (json.Length > MaxFrameBytes) throw new InvalidDataException("消息过大");
+        if (json.Length > MaxFrameBytes) throw new InvalidDataException(Tr("消息过大", "Message too large"));
         var frame = new byte[4 + json.Length];
         BinaryPrimitives.WriteInt32LittleEndian(frame, json.Length);
         json.CopyTo(frame, 4);
@@ -111,15 +112,15 @@ public static class ClipProtocol
         }
 
         int length = BinaryPrimitives.ReadInt32LittleEndian(header);
-        if (length <= 0 || length > Math.Min(maxFrameBytes, MaxFrameBytes)) throw new InvalidDataException("消息长度无效");
+        if (length <= 0 || length > Math.Min(maxFrameBytes, MaxFrameBytes)) throw new InvalidDataException(Tr("消息长度无效", "Invalid message length"));
         var body = await ReadBodyAsync(stream, length, ct);
         try
         {
-            return JsonSerializer.Deserialize<ClipMessage>(body, JsonOptions) ?? throw new InvalidDataException("消息为空");
+            return JsonSerializer.Deserialize<ClipMessage>(body, JsonOptions) ?? throw new InvalidDataException(Tr("消息为空", "Empty message"));
         }
         catch (JsonException ex)
         {
-            throw new InvalidDataException("消息格式错误", ex);
+            throw new InvalidDataException(Tr("消息格式错误", "Malformed message"), ex);
         }
     }
 

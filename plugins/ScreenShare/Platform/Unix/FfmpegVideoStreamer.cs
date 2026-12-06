@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using ScreenShare.Media;
 using ScreenShare.Streaming;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Platform.Unix;
 
@@ -327,7 +328,7 @@ public sealed class FfmpegVideoStreamer : IVideoStreamer
         }
         if (inputResult.Input is not { } input)
         {
-            return VideoStreamResult.Unavailable(inputResult.Error ?? "无法开始采集。");
+            return VideoStreamResult.Unavailable(inputResult.Error ?? Tr("无法开始采集。", "Can't start capture."));
         }
 
         string? lastError = null;

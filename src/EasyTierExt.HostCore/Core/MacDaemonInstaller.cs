@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security;
 using System.Text;
 using EasyTierExt.HostCore.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Core;
 
@@ -13,7 +14,8 @@ public static class CoreDaemonVersion
 }
 
 public sealed class CoreDaemonVersionMismatchException(string installedVersion, string expectedVersion)
-    : InvalidOperationException($"常驻特权助手版本（{installedVersion}）与客户端（{expectedVersion}）不一致，需要重新安装。")
+    : InvalidOperationException(Tr($"常驻特权助手版本（{installedVersion}）与客户端（{expectedVersion}）不一致，需要重新安装。",
+        $"The persistent privileged helper version ({installedVersion}) doesn't match the app ({expectedVersion}). It needs to be reinstalled."))
 {
     public string InstalledVersion { get; } = installedVersion;
     public string ExpectedVersion { get; } = expectedVersion;
@@ -30,7 +32,7 @@ public sealed record CorePrivilegeSetupResult(bool Success, string Message);
 /// </summary>
 public static class MacDaemonInstaller
 {
-    public const string AdminPrompt = "EasyTier with Extension 需要安装常驻的管理员助手（之后启动不再询问密码）";
+    public static string AdminPrompt => Tr("EasyTier with Extension 需要安装常驻的管理员助手（之后启动不再询问密码）", "EasyTier with Extension needs to install a persistent admin helper (you won't be asked for the password on later starts)");
 
     /// <summary>生成 LaunchDaemon plist（单行 XML，参数做 XML 转义）。</summary>
     public static string BuildPlist(string executablePath, uint uid, string version)
@@ -82,7 +84,7 @@ public static class MacDaemonInstaller
             $"/usr/sbin/chown -R root:wheel {q(stage)}",
             $"/bin/chmod -R go-w {q(stage)}",
             $"/bin/chmod 755 {q(stage)}",
-            $"[ -f {q(installedExe.Replace('\\', '/'))} ] && [ -x {q(installedExe.Replace('\\', '/'))} ] && [ -f {q(installedCore)} ] && [ -x {q(installedCore)} ] || {{ echo '程序目录缺少 EasyTierClient 或 core/easytier-core' >&2; exit 1; }}",
+            $"[ -f {q(installedExe.Replace('\\', '/'))} ] && [ -x {q(installedExe.Replace('\\', '/'))} ] && [ -f {q(installedCore)} ] && [ -x {q(installedCore)} ] || {{ echo '{Tr("程序目录缺少 EasyTierClient 或 core/easytier-core", "The app folder is missing EasyTierClient or core/easytier-core")}' >&2; exit 1; }}",
             $"/bin/rm -rf {q(dest)}",
             $"/bin/mv {q(stage)} {q(dest)}",
             $"/usr/bin/printf '%s\\n' {q(plistXml)} > {q(plist)}",
@@ -108,8 +110,8 @@ public static class MacDaemonInstaller
     }
 
     /// <summary><c>osascript -e</c> 的脚本：以管理员权限执行 <paramref name="shellScript"/>。</summary>
-    public static string BuildAdminAppleScript(string shellScript, string prompt = AdminPrompt) =>
-        $"do shell script {CoreHelperLaunchers.AppleScriptQuote(shellScript)} with administrator privileges with prompt {CoreHelperLaunchers.AppleScriptQuote(prompt)}";
+    public static string BuildAdminAppleScript(string shellScript, string? prompt = null) =>
+        $"do shell script {CoreHelperLaunchers.AppleScriptQuote(shellScript)} with administrator privileges with prompt {CoreHelperLaunchers.AppleScriptQuote(prompt ?? AdminPrompt)}";
 
     /// <summary>
     /// 要复制进安装目录的程序目录：主程序必须是名为 EasyTierClient 的可执行文件（不是 <c>dotnet xxx.dll</c>），
@@ -135,18 +137,20 @@ public static class MacDaemonInstaller
     /// <summary>安装（或升级）常驻助手：一次管理员授权。</summary>
     public static Task<CorePrivilegeSetupResult> InstallAsync(string sourceDirectory, uint uid, string version, CancellationToken ct = default,
         Func<ProcessStartInfo, CancellationToken, Task<CoreHelperLaunchResult>>? runner = null) =>
-        RunAdminScriptAsync(BuildInstallScript(sourceDirectory, uid, version), "已安装常驻特权助手，之后启动不再询问管理员密码。", "安装常驻特权助手", ct, runner);
+        RunAdminScriptAsync(BuildInstallScript(sourceDirectory, uid, version),
+            Tr("已安装常驻特权助手，之后启动不再询问管理员密码。", "The persistent privileged helper is installed. You won't be asked for the admin password on later starts."),
+            "安装常驻特权助手", "install", ct, runner);
 
     /// <summary>卸载常驻助手：一次管理员授权。</summary>
     public static Task<CorePrivilegeSetupResult> UninstallDetailedAsync(CancellationToken ct = default,
         Func<ProcessStartInfo, CancellationToken, Task<CoreHelperLaunchResult>>? runner = null) =>
-        RunAdminScriptAsync(BuildUninstallScript(), "已卸载常驻特权助手。", "卸载常驻特权助手", ct, runner);
+        RunAdminScriptAsync(BuildUninstallScript(), Tr("已卸载常驻特权助手。", "The persistent privileged helper is uninstalled."), "卸载常驻特权助手", "uninstall", ct, runner);
 
     /// <summary>卸载常驻助手；成功返回 true（供界面开关调用）。</summary>
     public static async Task<bool> UninstallMacDaemonAsync(CancellationToken ct = default) =>
         (await UninstallDetailedAsync(ct).ConfigureAwait(false)).Success;
 
-    private static async Task<CorePrivilegeSetupResult> RunAdminScriptAsync(string shellScript, string successMessage, string what,
+    private static async Task<CorePrivilegeSetupResult> RunAdminScriptAsync(string shellScript, string successMessage, string what, string verbEn,
         CancellationToken ct, Func<ProcessStartInfo, CancellationToken, Task<CoreHelperLaunchResult>>? runner)
     {
         runner ??= CoreHelperLaunchers.RunLauncherAsync;
@@ -163,9 +167,9 @@ public static class MacDaemonInstaller
             if (result.ErrorOutput.Contains("(-128)", StringComparison.Ordinal) ||
                 result.ErrorOutput.Contains("User canceled", StringComparison.OrdinalIgnoreCase))
             {
-                return new CorePrivilegeSetupResult(false, $"已取消管理员授权，未{what}。");
+                return new CorePrivilegeSetupResult(false, Tr($"已取消管理员授权，未{what}。", $"Admin authorization was canceled. The persistent privileged helper was not {verbEn}ed."));
             }
-            return new CorePrivilegeSetupResult(false, CoreHelperLaunchers.AppendDetail($"{what}失败（osascript 返回 {result.ExitCode}）。", result.ErrorOutput));
+            return new CorePrivilegeSetupResult(false, CoreHelperLaunchers.AppendDetail(Tr($"{what}失败（osascript 返回 {result.ExitCode}）。", $"Failed to {verbEn} the persistent privileged helper (osascript returned {result.ExitCode})."), result.ErrorOutput));
         }
         catch (OperationCanceledException)
         {
@@ -173,7 +177,7 @@ public static class MacDaemonInstaller
         }
         catch (Exception ex)
         {
-            return new CorePrivilegeSetupResult(false, $"{what}失败：{ex.Message}");
+            return new CorePrivilegeSetupResult(false, Tr($"{what}失败：{ex.Message}", $"Failed to {verbEn} the persistent privileged helper: {ex.Message}"));
         }
     }
 }

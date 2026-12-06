@@ -152,12 +152,15 @@ public sealed class PlayoutBufferTests
     }
 
     [Fact]
-    public void Options_AreOneTwoThreeFiveSeconds_DefaultOne()
+    public void Options_AreZeroOneTwoThreeFiveSeconds_DefaultOne()
     {
-        Assert.Equal([1, 2, 3, 5], PlayoutBufferSeconds.Options);
+        Assert.Equal([0, 1, 2, 3, 5], PlayoutBufferSeconds.Options);
         Assert.Equal(1, PlayoutBufferSeconds.Default);
         Assert.Equal(1, PlayoutBufferSeconds.Normalize(4));
+        Assert.Equal(0, PlayoutBufferSeconds.Normalize(0));
+        Assert.True(PlayoutBufferSeconds.IsValid(0));
         Assert.Equal("缓存 2s", PlayoutBufferSeconds.Label(2));
+        Assert.Equal("缓存 0s", PlayoutBufferSeconds.Label(0));
     }
 
     [Fact]

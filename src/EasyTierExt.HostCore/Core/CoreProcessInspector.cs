@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Core;
 
@@ -194,7 +195,7 @@ public static partial class CoreProcessInspector
         }
         if (error is not null)
         {
-            throw new InvalidOperationException($"无法结束核心进程（PID {identity.Pid}）：{error.Message}", error);
+            throw new InvalidOperationException(Tr($"无法结束核心进程（PID {identity.Pid}）：{error.Message}", $"Can't end the core process (PID {identity.Pid}): {error.Message}"), error);
         }
         return !Matches(identity);
     }

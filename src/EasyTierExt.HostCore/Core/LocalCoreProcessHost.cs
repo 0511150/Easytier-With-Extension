@@ -1,4 +1,5 @@
 using EasyTierExt.HostCore.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Core;
 
@@ -9,7 +10,7 @@ namespace EasyTierExt.HostCore.Core;
 /// </summary>
 public sealed class LocalCoreProcessHost : ICoreProcessHost
 {
-    public const string DefaultDescription = "本机直接启动";
+    public static string DefaultDescription => Tr("本机直接启动", "started directly on this device");
 
     private readonly Func<DetachedLaunchSpec, StartedDetachedProcess> _launcher;
 

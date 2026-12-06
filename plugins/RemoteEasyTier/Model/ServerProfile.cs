@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Serialization;
 using EasyTierExt.PluginKit;
 using RemoteEasyTier.Remote;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace RemoteEasyTier.Model;
 
@@ -69,12 +70,12 @@ public sealed class ServerProfile
     /// <summary>表单校验：返回第一个问题，没有问题时为 null。</summary>
     public string? Validate()
     {
-        if (string.IsNullOrWhiteSpace(Host)) return "请填写主机";
-        if (Host.Any(char.IsWhiteSpace)) return "主机不能包含空格";
-        if (Port is < 1 or > 65535) return "端口应在 1–65535 之间";
-        if (string.IsNullOrWhiteSpace(User)) return "请填写用户名";
-        if (Auth == AuthKey && string.IsNullOrWhiteSpace(KeyPath)) return "请选择私钥文件";
-        if (Auth == AuthPassword && string.IsNullOrEmpty(SecretProtector.Unprotect(Password))) return "请填写密码";
+        if (string.IsNullOrWhiteSpace(Host)) return Tr("请填写主机", "Enter the host");
+        if (Host.Any(char.IsWhiteSpace)) return Tr("主机不能包含空格", "The host can't contain spaces");
+        if (Port is < 1 or > 65535) return Tr("端口应在 1–65535 之间", "The port must be between 1 and 65535");
+        if (string.IsNullOrWhiteSpace(User)) return Tr("请填写用户名", "Enter the username");
+        if (Auth == AuthKey && string.IsNullOrWhiteSpace(KeyPath)) return Tr("请选择私钥文件", "Choose a private key file");
+        if (Auth == AuthPassword && string.IsNullOrEmpty(SecretProtector.Unprotect(Password))) return Tr("请填写密码", "Enter the password");
         return null;
     }
 }

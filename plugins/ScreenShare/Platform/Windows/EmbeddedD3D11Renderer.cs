@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static EasyTierExt.Contracts.Localization.Lang;
 using Vortice.D3DCompiler;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -103,7 +104,7 @@ float4 PSCursor(VSOut i) : SV_TARGET {
             if (result.Failure)
             {
                 bytecode?.Dispose();
-                throw new InvalidOperationException($"{entryPoint} 编译失败（{result}） {diagnostics?.AsString()}");
+                throw new InvalidOperationException(Tr($"{entryPoint} 编译失败（{result}） {diagnostics?.AsString()}", $"{entryPoint} failed to compile ({result}) {diagnostics?.AsString()}"));
             }
         }
         return bytecode;
@@ -226,7 +227,7 @@ float4 PSCursor(VSOut i) : SV_TARGET {
     private string? _deviceInfo;
 
     /// <summary>渲染设备的诊断信息（显卡名、特性级别、视频支持、NV12 采样、初始化错误；写入日志用）。</summary>
-    public string DeviceDiagnostics => $"设备={(_device is not null ? "有" : "无")} 交换链={(_swapChain is not null ? "有" : "无")} {_deviceInfo}".TrimEnd();
+    public string DeviceDiagnostics => Tr($"设备={(_device is not null ? "有" : "无")} 交换链={(_swapChain is not null ? "有" : "无")} {_deviceInfo}", $"Device={(_device is not null ? "yes" : "no")} Swap chain={(_swapChain is not null ? "yes" : "no")} {_deviceInfo}").TrimEnd();
 
     /// <summary>窗口线程最近一次应用的光标显示方式（诊断 / 测试用）。</summary>
     public RemoteCursorDisplay CursorDisplay
@@ -602,7 +603,7 @@ float4 PSCursor(VSOut i) : SV_TARGET {
                 }
                 catch (Exception ex)
                 {
-                    _deviceInfo += $" 初始化失败={ex.GetType().Name} {ex.Message}";
+                    _deviceInfo += Tr($" 初始化失败={ex.GetType().Name} {ex.Message}", $" Init failed={ex.GetType().Name} {ex.Message}");
                     // 没有可用的 D3D11 设备：窗口照常存在（不能解码，观看前的硬解检查会给出提示）
                     lock (_renderLock)
                     {
@@ -658,7 +659,7 @@ float4 PSCursor(VSOut i) : SV_TARGET {
         _videoSupport = videoResult.Success;
         if (!_videoSupport)
         {
-            _deviceInfo = $"视频设备创建失败 0x{videoResult.Code:X8}";
+            _deviceInfo = Tr($"视频设备创建失败 0x{videoResult.Code:X8}", $"Video device creation failed 0x{videoResult.Code:X8}");
             D3D11.D3D11CreateDevice(
                 null,
                 DriverType.Hardware,
@@ -679,7 +680,7 @@ float4 PSCursor(VSOut i) : SV_TARGET {
         using var adapter = dxgiDevice.GetAdapter();
         try
         {
-            _deviceInfo = $"显卡={adapter.Description.Description} 特性级别={_device.FeatureLevel} 视频支持={_videoSupport} NV12采样={_nv12Sampleable}" +
+            _deviceInfo = Tr($"显卡={adapter.Description.Description} 特性级别={_device.FeatureLevel} 视频支持={_videoSupport} NV12采样={_nv12Sampleable}", $"GPU={adapter.Description.Description} Feature level={_device.FeatureLevel} Video support={_videoSupport} NV12 sampling={_nv12Sampleable}") +
                           (_deviceInfo is null ? "" : $" {_deviceInfo}");
         }
         catch

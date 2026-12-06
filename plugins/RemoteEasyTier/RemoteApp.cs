@@ -5,6 +5,7 @@ using EasyTierExt.Contracts.Models;
 using RemoteEasyTier.Model;
 using RemoteEasyTier.Remote;
 using RemoteEasyTier.Ssh;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace RemoteEasyTier;
 
@@ -259,7 +260,7 @@ public sealed class RemoteApp : IAsyncDisposable
                 TrustChangedHostKey();
                 break;
             case RemoteUi.ActInstall:
-                StartOperation("正在准备安装 EasyTier…", InstallCoreAsync);
+                StartOperation(Tr("正在准备安装 EasyTier…", "Preparing to install EasyTier…"), InstallCoreAsync);
                 break;
             case RemoteUi.ActStart or RemoteUi.ActStop or RemoteUi.ActRestart or RemoteUi.ActEnable or RemoteUi.ActDisable:
                 StartOperation(ServiceText(action), async (c, ct) =>
@@ -274,20 +275,20 @@ public sealed class RemoteApp : IAsyncDisposable
 
     private static string ServiceText(string verb) => verb switch
     {
-        "start" => "正在启动…",
-        "stop" => "正在停止…",
-        "restart" => "正在重启…",
-        "enable" => "正在开启开机自启…",
-        _ => "正在关闭开机自启…"
+        "start" => Tr("正在启动…", "Starting…"),
+        "stop" => Tr("正在停止…", "Stopping…"),
+        "restart" => Tr("正在重启…", "Restarting…"),
+        "enable" => Tr("正在开启开机自启…", "Turning on start at boot…"),
+        _ => Tr("正在关闭开机自启…", "Turning off start at boot…")
     };
 
     private static string ServiceDone(string verb) => verb switch
     {
-        "start" => "已启动",
-        "stop" => "已停止",
-        "restart" => "已重启",
-        "enable" => "已开启开机自启",
-        _ => "已关闭开机自启"
+        "start" => Tr("已启动", "Started"),
+        "stop" => Tr("已停止", "Stopped"),
+        "restart" => Tr("已重启", "Restarted"),
+        "enable" => Tr("已开启开机自启", "Start at boot is on"),
+        _ => Tr("已关闭开机自启", "Start at boot is off")
     };
 
     private void HandleConfigAction(string action, string? toml)
@@ -300,7 +301,7 @@ public sealed class RemoteApp : IAsyncDisposable
                 break;
             case "save" or "save_restart" when !string.IsNullOrWhiteSpace(toml):
                 bool restart = action == "save_restart";
-                StartOperation("正在保存配置…", async (c, ct) =>
+                StartOperation(Tr("正在保存配置…", "Saving config…"), async (c, ct) =>
                 {
                     await c.WriteConfigAsync(toml, ct).ConfigureAwait(false);
                     lock (_lock)
@@ -311,11 +312,11 @@ public sealed class RemoteApp : IAsyncDisposable
                     }
                     if (restart)
                     {
-                        SetBusy("正在重启服务…");
+                        SetBusy(Tr("正在重启服务…", "Restarting service…"));
                         await c.ServiceAsync("restart", ct).ConfigureAwait(false);
                     }
                     await RefreshAsync(c, logs: restart, ct).ConfigureAwait(false);
-                    if (restart) return "配置已保存并重启服务";
+                    if (restart) return Tr("配置已保存并重启服务", "Config saved and service restarted");
                     // 保存后询问是否重启（服务没在运行时问是否启动）
                     lock (_lock) _overlay = RemoteUi.OverlayRestart;
                     return null;
@@ -348,7 +349,7 @@ public sealed class RemoteApp : IAsyncDisposable
                 await RebuildAsync().ConfigureAwait(false);
                 return;
             case "f_pick":
-                if (await _host.PickFileAsync("选择私钥文件").ConfigureAwait(false) is { } path)
+                if (await _host.PickFileAsync(Tr("选择私钥文件", "Choose private key file")).ConfigureAwait(false) is { } path)
                 {
                     d.KeyPath = path;
                     f.KeyEncrypted = KeyFiles.IsEncrypted(path);
@@ -399,7 +400,7 @@ public sealed class RemoteApp : IAsyncDisposable
             await NotifyAsync(problem, UiNotifySeverities.Warning).ConfigureAwait(false);
             return;
         }
-        await NotifyAsync($"正在连接 {p.Address}…").ConfigureAwait(false);
+        await NotifyAsync(Tr($"正在连接 {p.Address}…", $"Connecting to {p.Address}…")).ConfigureAwait(false);
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -408,9 +409,14 @@ public sealed class RemoteApp : IAsyncDisposable
             {
                 var probe = await RemoteEasyTierClient.ProbeAsync(shell, p.ConfigName, cts.Token).ConfigureAwait(false);
                 f.Draft.HostKey ??= fingerprint;
-                string core = probe.CoreVersion is { } ver ? $"EasyTier {ver}" : "未安装 EasyTier";
-                string sudo = probe.IsRoot ? "root" : probe.Sudo switch { "nopasswd" => "免密 sudo", "password" => "sudo 需要密码", _ => "没有 sudo" };
-                await NotifyAsync($"连接成功 · {probe.Os} · {core} · {sudo}", UiNotifySeverities.Success).ConfigureAwait(false);
+                string core = probe.CoreVersion is { } ver ? $"EasyTier {ver}" : Tr("未安装 EasyTier", "EasyTier not installed");
+                string sudo = probe.IsRoot ? "root" : probe.Sudo switch
+                {
+                    "nopasswd" => Tr("免密 sudo", "Passwordless sudo"),
+                    "password" => Tr("sudo 需要密码", "sudo needs a password"),
+                    _ => Tr("没有 sudo", "No sudo")
+                };
+                await NotifyAsync(Tr($"连接成功 · {probe.Os} · {core} · {sudo}", $"Connected · {probe.Os} · {core} · {sudo}"), UiNotifySeverities.Success).ConfigureAwait(false);
                 if (!probe.IsRoot && probe.Sudo == "password" && p.Auth == ServerProfile.AuthKey && !f.SudoNeedsPassword)
                 {
                     // 私钥登录且 sudo 需要密码：显示“sudo 密码”
@@ -425,7 +431,7 @@ public sealed class RemoteApp : IAsyncDisposable
         }
         catch (Exception ex) when (ex is RemoteOperationException or OperationCanceledException)
         {
-            await NotifyAsync(ex is OperationCanceledException ? "连接超时" : Shorten(ex.Message), UiNotifySeverities.Error).ConfigureAwait(false);
+            await NotifyAsync(ex is OperationCanceledException ? Tr("连接超时", "Connection timed out") : Shorten(ex.Message), UiNotifySeverities.Error).ConfigureAwait(false);
         }
     }
 
@@ -455,7 +461,7 @@ public sealed class RemoteApp : IAsyncDisposable
         SaveServers();
         if (reconnect) await DisconnectAsync().ConfigureAwait(false);
         await RebuildAsync().ConfigureAwait(false);
-        await NotifyAsync(f.IsNew ? "已添加服务器" : "已保存服务器", UiNotifySeverities.Success).ConfigureAwait(false);
+        await NotifyAsync(f.IsNew ? Tr("已添加服务器", "Server added") : Tr("已保存服务器", "Server saved"), UiNotifySeverities.Success).ConfigureAwait(false);
         if (reconnect) StartConnect();
     }
 
@@ -470,7 +476,7 @@ public sealed class RemoteApp : IAsyncDisposable
         }
         SaveServers();
         await RebuildAsync().ConfigureAwait(false);
-        await NotifyAsync("已删除服务器", UiNotifySeverities.Success).ConfigureAwait(false);
+        await NotifyAsync(Tr("已删除服务器", "Server deleted"), UiNotifySeverities.Success).ConfigureAwait(false);
     }
 
     private async Task CloseOverlayAsync()
@@ -542,19 +548,19 @@ public sealed class RemoteApp : IAsyncDisposable
                 }
                 SaveServers();
                 await NotifyAsync(knownHostsMatch
-                    ? $"主机指纹与 known_hosts 一致，已记住 SHA256:{Shorten(fingerprint, 16)}"
-                    : $"已信任 {server.Host} 的主机指纹 SHA256:{Shorten(fingerprint, 16)}", UiNotifySeverities.Info).ConfigureAwait(false);
+                    ? Tr($"主机指纹与 known_hosts 一致，已记住 SHA256:{Shorten(fingerprint, 16)}", $"Host fingerprint matches known_hosts. Remembered SHA256:{Shorten(fingerprint, 16)}")
+                    : Tr($"已信任 {server.Host} 的主机指纹 SHA256:{Shorten(fingerprint, 16)}", $"Trusted the host fingerprint of {server.Host}: SHA256:{Shorten(fingerprint, 16)}"), UiNotifySeverities.Info).ConfigureAwait(false);
             }
 
             var probe = await RemoteEasyTierClient.ProbeAsync(shell, server.ConfigName, cts.Token).ConfigureAwait(false);
             var mode = RemoteCommands.ChoosePrivilege(probe)
-                ?? throw new RemoteOperationException($"用户 {server.User} 不是 root，服务器上也没有 sudo，无法管理 EasyTier");
+                ?? throw new RemoteOperationException(Tr($"用户 {server.User} 不是 root，服务器上也没有 sudo，无法管理 EasyTier", $"User {server.User} isn't root and the server has no sudo, so EasyTier can't be managed"));
             string? sudoPassword = server.Auth == ServerProfile.AuthPassword
                 ? SecretProtector.Unprotect(server.Password)
                 : SecretProtector.Unprotect(server.SudoPassword);
             if (mode == PrivilegeMode.SudoPassword) lock (_lock) _sudoNeedsPassword.Add(server.Id);
             if (mode == PrivilegeMode.SudoPassword && string.IsNullOrEmpty(sudoPassword))
-                throw new RemoteOperationException("sudo 需要密码：请在服务器设置中填写 sudo 密码");
+                throw new RemoteOperationException(Tr("sudo 需要密码：请在服务器设置中填写 sudo 密码", "sudo needs a password: enter the sudo password in server settings"));
             var client = new RemoteEasyTierClient(shell, server.ConfigName, mode, sudoPassword);
 
             var config = probe.IsSystemd ? await client.ReadConfigAsync(cts.Token).ConfigureAwait(false) : null;
@@ -602,7 +608,7 @@ public sealed class RemoteApp : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            lock (_lock) _error = ex is RemoteOperationException ? ex.Message : $"连接失败：{ex.Message}";
+            lock (_lock) _error = ex is RemoteOperationException ? ex.Message : Tr($"连接失败：{ex.Message}", $"Connection failed: {ex.Message}");
         }
         finally
         {
@@ -672,7 +678,7 @@ public sealed class RemoteApp : IAsyncDisposable
             if (client is null) return;
             if (_busy is not null)
             {
-                Quietly(() => NotifyAsync("请等当前操作完成", UiNotifySeverities.Warning));
+                Quietly(() => NotifyAsync(Tr("请等当前操作完成", "Please wait for the current operation to finish"), UiNotifySeverities.Warning));
                 return;
             }
             _busy = text;
@@ -690,7 +696,7 @@ public sealed class RemoteApp : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            error = ex is RemoteOperationException ? ex.Message : $"操作失败：{ex.Message}";
+            error = ex is RemoteOperationException ? ex.Message : Tr($"操作失败：{ex.Message}", $"Operation failed: {ex.Message}");
         }
         finally
         {
@@ -771,16 +777,17 @@ public sealed class RemoteApp : IAsyncDisposable
     {
         RemoteProbe probe;
         lock (_lock) probe = _probe!;
-        if (!probe.IsSystemd) throw new RemoteOperationException("目前只支持使用 systemd 的 Linux");
+        if (!probe.IsSystemd) throw new RemoteOperationException(Tr("目前只支持使用 systemd 的 Linux", "Only Linux with systemd is supported for now"));
         var arch = CoreRelease.MapArch(probe.Machine, probe.ArmHardFloat)
-            ?? throw new RemoteOperationException($"不支持的服务器架构：{probe.Machine}");
-        SetBusy("正在获取 EasyTier 最新版本…");
+            ?? throw new RemoteOperationException(Tr($"不支持的服务器架构：{probe.Machine}", $"Unsupported server architecture: {probe.Machine}"));
+        SetBusy(Tr("正在获取 EasyTier 最新版本…", "Getting the latest EasyTier version…"));
         var tag = await _releases.GetLatestTagAsync(ct).ConfigureAwait(false);
         lock (_lock) _latestTag = tag;
-        SetBusy($"正在下载 EasyTier {tag}（{arch}）…", 0);
-        var progress = new Progress<double>(p => SetBusy($"正在下载 EasyTier {tag}（{arch}）…", p));
+        string downloading = Tr($"正在下载 EasyTier {tag}（{arch}）…", $"Downloading EasyTier {tag} ({arch})…");
+        SetBusy(downloading, 0);
+        var progress = new Progress<double>(p => SetBusy(downloading, p));
         var (core, cli) = await _releases.GetBinariesAsync(arch, tag, progress, ct).ConfigureAwait(false);
-        SetBusy($"正在上传并安装 EasyTier {tag}…", -1);
+        SetBusy(Tr($"正在上传并安装 EasyTier {tag}…", $"Uploading and installing EasyTier {tag}…"), -1);
         var version = await c.InstallCoreAsync(core, cli, ct).ConfigureAwait(false);
 
         // 第一次安装：服务器上还没有配置时写入当前（默认）配置，服务可以直接启动
@@ -791,7 +798,7 @@ public sealed class RemoteApp : IAsyncDisposable
             exists = _configExists;
             toml = _toml;
         }
-        string done = $"已安装 EasyTier {version}";
+        string done = Tr($"已安装 EasyTier {version}", $"Installed EasyTier {version}");
         if (!exists && toml is not null)
         {
             try
@@ -801,7 +808,7 @@ public sealed class RemoteApp : IAsyncDisposable
             }
             catch (RemoteOperationException)
             {
-                done += "，请填写网络配置后保存";
+                done += Tr("，请填写网络配置后保存", ". Fill in the network config and save");
             }
         }
         await RefreshAsync(c, logs: true, ct).ConfigureAwait(false);

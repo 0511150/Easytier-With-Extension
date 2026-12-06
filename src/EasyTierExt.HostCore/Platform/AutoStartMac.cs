@@ -1,6 +1,7 @@
 using System.Security;
 using System.Xml;
 using System.Xml.Linq;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Platform;
 
@@ -139,7 +140,7 @@ public static class MacAutoStart
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new InvalidOperationException($"写入登录启动项失败（{path}）：{ex.Message}", ex);
+            throw new InvalidOperationException(Tr($"写入登录启动项失败（{path}）：{ex.Message}", $"Failed to write the login item ({path}): {ex.Message}"), ex);
         }
     }
 
@@ -158,7 +159,7 @@ public static class MacAutoStart
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new InvalidOperationException($"删除登录启动项失败（{path}）：{ex.Message}", ex);
+            throw new InvalidOperationException(Tr($"删除登录启动项失败（{path}）：{ex.Message}", $"Failed to delete the login item ({path}): {ex.Message}"), ex);
         }
     }
 }

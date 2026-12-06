@@ -333,6 +333,27 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
         Assert.Equal(TimeSpan.Zero, TimeSpanWhileControlling(client));
     }
 
+    /// <summary>2.0.23 起：共享端同意远控时触发一次 ControlStarted（插件据此把缓存切到 0s 并通知），重复同意不再触发。</summary>
+    [Fact]
+    public async Task Client_ControlStarted_FiresOnceWhenControlGranted()
+    {
+        await using var client = new ScreenShareClient(new KeyFrameAwareViewer(), new NullAudioPlayer()) { BufferSeconds = 2 };
+        int started = 0;
+        client.ControlStarted += () => started++;
+        client.ApplyControlResult(true);
+        Assert.Equal(0, started); // 对方没开放被控
+        typeof(ScreenShareClient).GetProperty(nameof(ScreenShareClient.RemoteAllowsControl))!.SetValue(client, true);
+        client.ApplyControlResult(true);
+        client.ApplyControlResult(true);
+        Assert.Equal(1, started);
+        Assert.True(client.IsControlling);
+        client.ApplyControlResult(false);
+        client.ApplyControlResult(true);
+        Assert.Equal(2, started);
+        client.BufferSeconds = 0;
+        Assert.Equal(0, client.BufferSeconds);
+    }
+
     /// <summary>远控中的生效缓存时长（通过与 ControlResult 相同的路径设置 IsControlling）。</summary>
     private static TimeSpan TimeSpanWhileControlling(ScreenShareClient client)
     {

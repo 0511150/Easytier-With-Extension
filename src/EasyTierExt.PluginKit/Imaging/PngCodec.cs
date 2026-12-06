@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.PluginKit.Imaging;
 
@@ -56,7 +57,7 @@ public static class PngCodec
     {
         ArgumentNullException.ThrowIfNull(png);
         var image = Parse(png);
-        if ((long)image.Width * image.Height > maxPixels) throw new NotSupportedException("图片过大");
+        if ((long)image.Width * image.Height > maxPixels) throw new NotSupportedException(Tr("图片过大", "Image is too large"));
         var pixels = new byte[checked(image.Width * image.Height * 4)];
         int stride = image.Width * 4;
         bool swap = layout == PngPixelLayout.Bgra;
@@ -132,10 +133,10 @@ public static class PngCodec
         ReadOnlySpan<byte> pixels, int width, int height, int stride, PngPixelLayout layout, bool includeAlpha,
         CompressionLevel level = CompressionLevel.Optimal, bool fastFilters = false)
     {
-        if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width), "图像尺寸必须为正数。");
+        if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width), Tr("图像尺寸必须为正数。", "Image size must be positive."));
         if (stride < width * 4 || pixels.Length < (long)stride * (height - 1) + width * 4L)
         {
-            throw new ArgumentException("像素数据长度不足。", nameof(pixels));
+            throw new ArgumentException(Tr("像素数据长度不足。", "Pixel data is too short."), nameof(pixels));
         }
 
         int channels = includeAlpha ? 4 : 3;
@@ -213,26 +214,26 @@ public static class PngCodec
 
     private static PngImage Parse(byte[] png)
     {
-        if (!IsPng(png)) throw new InvalidDataException("不是 PNG 图片");
+        if (!IsPng(png)) throw new InvalidDataException(Tr("不是 PNG 图片", "Not a PNG image"));
         PngImage? image = null;
         int pos = SignatureBytes.Length;
         bool ended = false;
         while (pos + 12 <= png.Length && !ended)
         {
             int length = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(pos));
-            if (length < 0 || pos + 12L + length > png.Length) throw new InvalidDataException("PNG 数据块长度无效");
+            if (length < 0 || pos + 12L + length > png.Length) throw new InvalidDataException(Tr("PNG 数据块长度无效", "Invalid PNG chunk length"));
             string type = Encoding.ASCII.GetString(png, pos + 4, 4);
             var data = png.AsSpan(pos + 8, length);
-            if (image is null && type != "IHDR") throw new InvalidDataException("PNG 缺少 IHDR");
+            if (image is null && type != "IHDR") throw new InvalidDataException(Tr("PNG 缺少 IHDR", "PNG is missing IHDR"));
 
             switch (type)
             {
                 case "IHDR":
-                    if (image is not null || length < 13) throw new InvalidDataException("PNG IHDR 无效");
+                    if (image is not null || length < 13) throw new InvalidDataException(Tr("PNG IHDR 无效", "Invalid PNG IHDR"));
                     image = ParseHeader(png, data);
                     break;
                 case "PLTE":
-                    if (length % 3 != 0 || length == 0 || length > 256 * 3) throw new InvalidDataException("PNG 调色板无效");
+                    if (length % 3 != 0 || length == 0 || length > 256 * 3) throw new InvalidDataException(Tr("PNG 调色板无效", "Invalid PNG palette"));
                     image!.Palette = data.ToArray();
                     break;
                 case "tRNS":
@@ -246,14 +247,14 @@ public static class PngCodec
                     break;
                 default:
                     // 首字母大写为关键数据块，不认识就无法正确解码；辅助数据块（gAMA、iCCP、pHYs 等）直接忽略
-                    if (char.IsAsciiLetterUpper(type[0])) throw new NotSupportedException($"不支持的 PNG 数据块 {type}");
+                    if (char.IsAsciiLetterUpper(type[0])) throw new NotSupportedException(Tr($"不支持的 PNG 数据块 {type}", $"Unsupported PNG chunk {type}"));
                     break;
             }
             pos += 12 + length;
         }
 
-        if (image is null || image.Idat.Count == 0) throw new InvalidDataException("PNG 缺少图像数据");
-        if (image.ColorType == 3 && image.Palette is null) throw new InvalidDataException("PNG 缺少调色板");
+        if (image is null || image.Idat.Count == 0) throw new InvalidDataException(Tr("PNG 缺少图像数据", "PNG has no image data"));
+        if (image.ColorType == 3 && image.Palette is null) throw new InvalidDataException(Tr("PNG 缺少调色板", "PNG is missing its palette"));
         return image;
     }
 
@@ -262,8 +263,8 @@ public static class PngCodec
         int width = BinaryPrimitives.ReadInt32BigEndian(data);
         int height = BinaryPrimitives.ReadInt32BigEndian(data[4..]);
         int bitDepth = data[8], colorType = data[9], compression = data[10], filter = data[11], interlace = data[12];
-        if (width <= 0 || height <= 0) throw new InvalidDataException("PNG 尺寸无效");
-        if (compression != 0 || filter != 0 || interlace > 1) throw new NotSupportedException("不支持的 PNG 压缩 / 过滤方式");
+        if (width <= 0 || height <= 0) throw new InvalidDataException(Tr("PNG 尺寸无效", "Invalid PNG size"));
+        if (compression != 0 || filter != 0 || interlace > 1) throw new NotSupportedException(Tr("不支持的 PNG 压缩 / 过滤方式", "Unsupported PNG compression / filter method"));
         bool valid = colorType switch
         {
             0 => bitDepth is 1 or 2 or 4 or 8 or 16,
@@ -271,9 +272,9 @@ public static class PngCodec
             3 => bitDepth is 1 or 2 or 4 or 8,
             _ => false
         };
-        if (!valid) throw new InvalidDataException("PNG 颜色类型或位深无效");
+        if (!valid) throw new InvalidDataException(Tr("PNG 颜色类型或位深无效", "Invalid PNG color type or bit depth"));
         long pixels = (long)width * height;
-        if (pixels > MaxPixels || (interlace == 1 && pixels > MaxInterlacedPixels)) throw new NotSupportedException("图片过大");
+        if (pixels > MaxPixels || (interlace == 1 && pixels > MaxInterlacedPixels)) throw new NotSupportedException(Tr("图片过大", "Image is too large"));
         return new PngImage
         {
             Data = png,
@@ -377,7 +378,7 @@ public static class PngCodec
         }
         catch (EndOfStreamException ex)
         {
-            throw new InvalidDataException("PNG 图像数据不完整", ex);
+            throw new InvalidDataException(Tr("PNG 图像数据不完整", "PNG image data is incomplete"), ex);
         }
     }
 
@@ -411,7 +412,7 @@ public static class PngCodec
                 }
                 break;
             default:
-                throw new InvalidDataException("PNG 过滤类型无效");
+                throw new InvalidDataException(Tr("PNG 过滤类型无效", "Invalid PNG filter type"));
         }
     }
 

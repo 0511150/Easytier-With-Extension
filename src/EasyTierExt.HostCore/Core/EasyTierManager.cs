@@ -8,6 +8,7 @@ using System.Text.Json.Serialization;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Core;
 
@@ -74,8 +75,8 @@ public sealed class EasyTierManager : IAsyncDisposable
         {
             await _coreHost.PrepareAsync(ct).ConfigureAwait(false);
             var note = _coreHost is HelperCoreProcessHost { DaemonFailure: { } failure }
-                ? $"常驻特权助手不可用（{failure}），已改用{_coreHost.Description}。"
-                : $"核心启动方式：{_coreHost.Description}。";
+                ? Tr($"常驻特权助手不可用（{failure}），已改用{_coreHost.Description}。", $"The persistent privileged helper is unavailable ({failure}). Using {_coreHost.Description} instead.")
+                : Tr($"核心启动方式：{_coreHost.Description}。", $"Core launch method: {_coreHost.Description}.");
             return new CoreHostPrepareResult(true, note);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -84,7 +85,7 @@ public sealed class EasyTierManager : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            return new CoreHostPrepareResult(false, $"未能获得管理员权限：{ex.Message}（启动网络时会再次询问）");
+            return new CoreHostPrepareResult(false, Tr($"未能获得管理员权限：{ex.Message}（启动网络时会再次询问）", $"Couldn't get admin rights: {ex.Message} (you'll be asked again when a network starts)"));
         }
     }
 
@@ -165,7 +166,7 @@ public sealed class EasyTierManager : IAsyncDisposable
     {
         if (!IsCoreAvailable)
         {
-            throw new FileNotFoundException($"找不到核心程序: {_coreExePath}");
+            throw new FileNotFoundException(Tr($"找不到核心程序: {_coreExePath}", $"Core program not found: {_coreExePath}"));
         }
 
         NetworkConfigToml.EnsureGenerated(profile);
@@ -187,7 +188,7 @@ public sealed class EasyTierManager : IAsyncDisposable
 
         if (_coreHost is HelperCoreProcessHost { RequiresElevationPrompt: true })
         {
-            AppendLog(networkId, $"[Host] 正在通过{_coreHost.Description}请求管理员授权以启动核心…");
+            AppendLog(networkId, Tr($"[Host] 正在通过{_coreHost.Description}请求管理员授权以启动核心…", $"[Host] Requesting admin authorization through {_coreHost.Description} to start the core..."));
         }
 
         ICoreProcess core;
@@ -210,7 +211,7 @@ public sealed class EasyTierManager : IAsyncDisposable
             inst.CancelPolling();
             inst.Cts.Dispose();
             DeleteRuntimeConfig(networkId);
-            AppendLog(networkId, $"[Host] 启动实例失败：{ex.Message}");
+            AppendLog(networkId, Tr($"[Host] 启动实例失败：{ex.Message}", $"[Host] Failed to start instance: {ex.Message}"));
             throw;
         }
 
@@ -236,7 +237,7 @@ public sealed class EasyTierManager : IAsyncDisposable
             .Select(i => new NetworkStartConflicts.RunningNetwork(i.Profile.DisplayName, i.StartedConfigToml, i.Cidr));
         var conflicts = NetworkStartConflicts.Find(profile.ConfigToml, running);
         if (conflicts.Count == 0) return;
-        foreach (var c in conflicts) AppendLog(profile.NetworkId, $"[Host] 未启动：{c}");
+        foreach (var c in conflicts) AppendLog(profile.NetworkId, Tr($"[Host] 未启动：{c}", $"[Host] Not started: {c}"));
         throw new NetworkStartConflictException(profile.DisplayName, conflicts);
     }
 
@@ -246,13 +247,15 @@ public sealed class EasyTierManager : IAsyncDisposable
     /// </summary>
     public static string FormatStartLogLine(string displayName, string? devName, int rpcPort, int pid, string launchDescription, bool isWindows) =>
         isWindows
-            ? $"[Host] 启动实例 {displayName} (网卡 {devName ?? "系统分配"}, RPC 127.0.0.1:{rpcPort}, PID={pid})"
-            : $"[Host] 启动实例 {displayName} (网卡 {devName ?? "系统分配"}, RPC 127.0.0.1:{rpcPort}, PID={pid}, 启动方式 {launchDescription})";
+            ? Tr($"[Host] 启动实例 {displayName} (网卡 {devName ?? "系统分配"}, RPC 127.0.0.1:{rpcPort}, PID={pid})",
+                $"[Host] Started instance {displayName} (adapter {devName ?? "system-assigned"}, RPC 127.0.0.1:{rpcPort}, PID={pid})")
+            : Tr($"[Host] 启动实例 {displayName} (网卡 {devName ?? "系统分配"}, RPC 127.0.0.1:{rpcPort}, PID={pid}, 启动方式 {launchDescription})",
+                $"[Host] Started instance {displayName} (adapter {devName ?? "system-assigned"}, RPC 127.0.0.1:{rpcPort}, PID={pid}, launch method {launchDescription})");
 
     private void OnCoreExited(RunningInstance inst, int? exitCode, Func<IReadOnlyList<NetworkProfile>> allProfilesProvider)
     {
         var networkId = inst.Profile.NetworkId;
-        AppendLog(networkId, exitCode is { } code ? $"[Host] 核心进程已退出 (Code={code})" : "[Host] 核心进程已退出（退出码未知）");
+        AppendLog(networkId, exitCode is { } code ? Tr($"[Host] 核心进程已退出 (Code={code})", $"[Host] Core process exited (Code={code})") : Tr("[Host] 核心进程已退出（退出码未知）", "[Host] Core process exited (exit code unknown)"));
         inst.CancelPolling();
         // 只移除本实例：同一网络可能已经重新启动。移除成功说明不是用户停止的（停止时先移除实例）
         bool unexpected = _instances.TryRemove(new KeyValuePair<string, RunningInstance>(networkId, inst));
@@ -305,13 +308,13 @@ public sealed class EasyTierManager : IAsyncDisposable
         {
             // 没能结束（例如拒绝了管理员授权）：保留运行记录，下次启动时接管，可以再次停止
             inst.Core?.Detach();
-            AppendLog(networkId, "[Host] 未能结束核心进程，它仍在运行；重新启动本程序后可以再次停止");
+            AppendLog(networkId, Tr("[Host] 未能结束核心进程，它仍在运行；重新启动本程序后可以再次停止", "[Host] Couldn't end the core process. It's still running; restart this app to try stopping it again"));
         }
         else
         {
             CoreRunFiles.Delete(_coresDir, networkId);
         }
-        AppendLog(networkId, "[Host] 实例已停止");
+        AppendLog(networkId, Tr("[Host] 实例已停止", "[Host] Instance stopped"));
         NetworksChanged?.Invoke(GetNetworkStatuses(allProfilesProvider()));
         PeersUpdated?.Invoke(networkId, []);
     }
@@ -486,7 +489,7 @@ public sealed class EasyTierManager : IAsyncDisposable
             if (await CoreCheckErrorAsync(toml) is null) return toml;
             var fallback = NetworkConfigToml.WithoutDhcpSubnet(toml);
             if (await CoreCheckErrorAsync(fallback) is not null) return toml;
-            AppendLog(networkId, "[Host] 当前核心不支持指定 DHCP 网段（需要 EasyTier 2.7.1 及以上），本次从默认网段分配地址");
+            AppendLog(networkId, Tr("[Host] 当前核心不支持指定 DHCP 网段（需要 EasyTier 2.7.1 及以上），本次从默认网段分配地址", "[Host] This core doesn't support a custom DHCP range (needs EasyTier 2.7.1 or later). Assigning an address from the default range this time"));
             return fallback;
         }
         catch (Exception ex) when (ex is TimeoutException or InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
@@ -536,7 +539,7 @@ public sealed class EasyTierManager : IAsyncDisposable
             psi.ArgumentList.Add("--disable-env-parsing");
             psi.ArgumentList.Add("--check-config");
 
-            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动核心检查配置");
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException(Tr("无法启动核心检查配置", "Can't start the core to check the config"));
             _jobObject.AssignProcess(proc);
             var stdout = proc.StandardOutput.ReadToEndAsync();
             var stderr = proc.StandardError.ReadToEndAsync();
@@ -547,11 +550,11 @@ public sealed class EasyTierManager : IAsyncDisposable
             catch (TimeoutException)
             {
                 proc.Kill(entireProcessTree: true);
-                throw new TimeoutException("核心检查配置超时");
+                throw new TimeoutException(Tr("核心检查配置超时", "The core config check timed out"));
             }
             if (proc.ExitCode == 0) return null;
             string output = ((await stderr) + "\n" + (await stdout)).Replace(path, "config").Trim();
-            return output.Length > 0 ? output : "EasyTier 核心无法解析该配置";
+            return output.Length > 0 ? output : Tr("EasyTier 核心无法解析该配置", "The EasyTier core can't parse this config");
         }
         finally
         {
@@ -675,7 +678,7 @@ public sealed class EasyTierManager : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            AppendLog(inst.Profile.NetworkId, $"[Host] 写入运行记录失败（本程序退出后将无法接管该核心）：{ex.Message}");
+            AppendLog(inst.Profile.NetworkId, Tr($"[Host] 写入运行记录失败（本程序退出后将无法接管该核心）：{ex.Message}", $"[Host] Failed to write the run record (this app won't be able to take over the core after it exits): {ex.Message}"));
         }
     }
 
@@ -728,7 +731,7 @@ public sealed class EasyTierManager : IAsyncDisposable
                         }
                         catch (Exception ex)
                         {
-                            notes.Add($"已删除的网络仍有核心在运行（PID {record!.Pid}），未能结束：{ex.Message}");
+                            notes.Add(Tr($"已删除的网络仍有核心在运行（PID {record!.Pid}），未能结束：{ex.Message}", $"A deleted network still has a core running (PID {record!.Pid}) that couldn't be ended: {ex.Message}"));
                         }
                         CoreRunFiles.Delete(_coresDir, record!.NetworkId);
                         DeleteRuntimeConfig(record.NetworkId);
@@ -738,7 +741,7 @@ public sealed class EasyTierManager : IAsyncDisposable
                         DeleteRuntimeConfig(record.NetworkId);
                         if (profile is not null)
                         {
-                            AppendLog(record.NetworkId, "[Host] 上次运行的核心已不在运行，已清理运行记录");
+                            AppendLog(record.NetworkId, Tr("[Host] 上次运行的核心已不在运行，已清理运行记录", "[Host] The core from the last run is no longer running. Its run record was cleaned up"));
                         }
                         break;
                     case CoreAdoptAction.DiscardInvalid:
@@ -752,7 +755,7 @@ public sealed class EasyTierManager : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                notes.Add($"接管运行中的核心失败：{ex.Message}");
+                notes.Add(Tr($"接管运行中的核心失败：{ex.Message}", $"Failed to take over the running core: {ex.Message}"));
             }
         }
 
@@ -785,14 +788,15 @@ public sealed class EasyTierManager : IAsyncDisposable
         inst.Core = core;
         _instances[networkId] = inst;
 
-        AppendLog(networkId, $"[Host] 已接管运行中的核心 {profile.DisplayName} (网卡 {record.DevName ?? "系统分配"}, RPC 127.0.0.1:{record.RpcPort}, PID={record.Pid}, 启动方式 {record.LaunchMode}, 启动于 {record.StartedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss})");
+        AppendLog(networkId, Tr($"[Host] 已接管运行中的核心 {profile.DisplayName} (网卡 {record.DevName ?? "系统分配"}, RPC 127.0.0.1:{record.RpcPort}, PID={record.Pid}, 启动方式 {record.LaunchMode}, 启动于 {record.StartedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss})",
+            $"[Host] Took over the running core {profile.DisplayName} (adapter {record.DevName ?? "system-assigned"}, RPC 127.0.0.1:{record.RpcPort}, PID={record.Pid}, launch method {record.LaunchMode}, started at {record.StartedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss})"));
         if (decision.ConfigChanged)
         {
-            AppendLog(networkId, "[Host] 该网络的配置在核心运行期间已修改，重新连接该网络后生效");
+            AppendLog(networkId, Tr("[Host] 该网络的配置在核心运行期间已修改，重新连接该网络后生效", "[Host] This network's config changed while the core was running. Reconnect the network to apply it"));
         }
         if (decision.CoreUpdated)
         {
-            AppendLog(networkId, "[Host] 核心已更新：当前运行的仍是旧版本核心，重新启动该网络后生效");
+            AppendLog(networkId, Tr("[Host] 核心已更新：当前运行的仍是旧版本核心，重新启动该网络后生效", "[Host] The core was updated, but the old core is still running. Restart the network to use the new one"));
         }
         core.Begin();
         inst.OpenGate();
@@ -1036,5 +1040,5 @@ public sealed record UnexpectedCoreExit(string NetworkId, string DisplayName, in
     /// <summary>提示文案里的退出码部分：“退出码 3”或“退出码未知”。</summary>
     public string ExitCodeText => DescribeExitCode(ExitCode);
 
-    public static string DescribeExitCode(int? exitCode) => exitCode is { } code ? $"退出码 {code}" : "退出码未知";
+    public static string DescribeExitCode(int? exitCode) => exitCode is { } code ? Tr($"退出码 {code}", $"exit code {code}") : Tr("退出码未知", "exit code unknown");
 }

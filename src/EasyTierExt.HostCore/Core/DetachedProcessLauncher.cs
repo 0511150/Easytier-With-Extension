@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Core;
 
@@ -58,7 +59,7 @@ public static partial class DetachedProcessLauncher
         {
             psi.ArgumentList.Add(arg);
         }
-        var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动核心进程");
+        var proc = Process.Start(psi) ?? throw new InvalidOperationException(Tr("无法启动核心进程", "Can't start the core process"));
         int pid = proc.Id;
         // exec 不改变 PID 与启动时间；此刻进程名可能还是 sh，记录的是最终的程序名
         long start = CoreProcessInspector.TryGetStartTime(pid) ?? 0;
@@ -88,7 +89,7 @@ public static partial class DetachedProcessLauncher
         if (SetHandleInformation(logHandle, HandleFlagInherit, HandleFlagInherit) == 0 ||
             SetHandleInformation(nulHandle, HandleFlagInherit, HandleFlagInherit) == 0)
         {
-            throw new Win32Exception(Marshal.GetLastPInvokeError(), "无法准备核心日志文件句柄");
+            throw new Win32Exception(Marshal.GetLastPInvokeError(), Tr("无法准备核心日志文件句柄", "Can't prepare the core log file handle"));
         }
 
         nuint attrSize = 0;
@@ -100,12 +101,12 @@ public static partial class DetachedProcessLauncher
         {
             if (InitializeProcThreadAttributeList((void*)attrList, 1, 0, &attrSize) == 0)
             {
-                throw new Win32Exception(Marshal.GetLastPInvokeError(), "无法初始化进程属性");
+                throw new Win32Exception(Marshal.GetLastPInvokeError(), Tr("无法初始化进程属性", "Can't initialize process attributes"));
             }
             attrInitialized = true;
             if (UpdateProcThreadAttribute((void*)attrList, 0, ProcThreadAttributeHandleList, handles, (nuint)(2 * sizeof(nint)), null, null) == 0)
             {
-                throw new Win32Exception(Marshal.GetLastPInvokeError(), "无法设置继承句柄列表");
+                throw new Win32Exception(Marshal.GetLastPInvokeError(), Tr("无法设置继承句柄列表", "Can't set the inherited handle list"));
             }
 
             var si = new STARTUPINFOEXW();
@@ -125,7 +126,7 @@ public static partial class DetachedProcessLauncher
                 if (error != ErrorAccessDenied ||
                     !TryCreate(commandLine, flags, spec.WorkingDirectory, &si, out pi, out error))
                 {
-                    throw new Win32Exception(error, $"无法启动核心进程：{new Win32Exception(error).Message}");
+                    throw new Win32Exception(error, Tr($"无法启动核心进程：{new Win32Exception(error).Message}", $"Can't start the core process: {new Win32Exception(error).Message}"));
                 }
             }
 

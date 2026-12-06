@@ -10,6 +10,7 @@
 // =====================================================================================
 
 using System.Runtime.Versioning;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace MouseShare.Platform.Linux;
 
@@ -86,7 +87,7 @@ public sealed class LinuxPlatform : IMouseSharePlatform
             }
             catch (Exception ex)
             {
-                return PlatformCapability.Unsupported("无法检测系统支持情况", ex.Message);
+                return PlatformCapability.Unsupported(Tr("无法检测系统支持情况", "Can't check system support"), ex.Message);
             }
         }
     }

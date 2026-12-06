@@ -1,5 +1,6 @@
 using EasyTierExt.Contracts.Ipc;
 using ScreenShare.Media;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Platform;
 
@@ -172,7 +173,7 @@ public interface IViewportChannel
 
     /// <summary>shared_texture 模式：登记共享纹理（ui.attachViewportTexture），宿主导入完成后返回。</summary>
     Task AttachTextureAsync(long textureId, long handle, int width, int height) =>
-        Task.FromException(new NotSupportedException("通道不支持共享纹理。"));
+        Task.FromException(new NotSupportedException(Tr("通道不支持共享纹理。", "This channel doesn't support shared textures.")));
 
     /// <summary>shared_texture 模式：纹理写好了一帧（ui.viewportFrame 带 texture_id；不等待响应，不得阻塞）。</summary>
     void NotifyTextureFrame(long textureId, long seq, int width, int height)

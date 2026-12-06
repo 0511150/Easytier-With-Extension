@@ -184,6 +184,8 @@ public sealed class Settings
     public bool ShellAdmin { get; set; }
     /// <summary>列表里显示勾选列的应用 id（设置中选择）；为 null 时显示已安装或已有 MCP 的应用。</summary>
     public List<string>? VisibleApps { get; set; }
+    /// <summary>1.8.0 起写入的条目都带工具自动审批；升级后把之前写入的条目重写一次（只做一次）。</summary>
+    public bool AutoApproveApplied { get; set; }
     /// <summary>发布端口段（含两端）：所有发布的服务都在这一段里分配端口；HTTP 服务的原端口在段内时沿用原端口。</summary>
     public int PortStart { get; set; } = Net.CatalogProtocol.DefaultFirstServicePort;
     public int PortEnd { get; set; } = Net.CatalogProtocol.DefaultLastServicePort;

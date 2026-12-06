@@ -1,4 +1,5 @@
 using ScreenShare.Media;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Platform.Windows;
 
@@ -130,14 +131,14 @@ public sealed class WindowsVideoViewer : IVideoViewer, IViewportInputSink
             string result;
             try
             {
-                result = _renderer.DecoderDevice == IntPtr.Zero ? "没有解码设备"
-                    : !_renderer.SupportsDecoderProfile(profile) ? "显卡没有解码配置"
-                    : MfVideoDecoder.ProbeD3D11Error(_renderer.DecoderDevice, codec) is { } error ? $"解码器不可用：{error}"
-                    : "可用";
+                result = _renderer.DecoderDevice == IntPtr.Zero ? Tr("没有解码设备", "no decoding device")
+                    : !_renderer.SupportsDecoderProfile(profile) ? Tr("显卡没有解码配置", "GPU has no decoder profile")
+                    : MfVideoDecoder.ProbeD3D11Error(_renderer.DecoderDevice, codec) is { } error ? Tr($"解码器不可用：{error}", $"decoder unavailable: {error}")
+                    : Tr("可用", "available");
             }
             catch (Exception ex)
             {
-                result = $"检查出错：{ex.GetType().Name} {ex.Message}";
+                result = Tr($"检查出错：{ex.GetType().Name} {ex.Message}", $"check failed: {ex.GetType().Name} {ex.Message}");
             }
             parts.Add($"{VideoCodecs.WireName(codec)} {result}");
         }

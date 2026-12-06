@@ -2,6 +2,7 @@ using System.Net.Sockets;
 using RemoteEasyTier.Remote;
 using Renci.SshNet;
 using Renci.SshNet.Common;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace RemoteEasyTier.Ssh;
 
@@ -21,8 +22,10 @@ public sealed record SshTarget
 
 /// <summary>主机指纹与已信任的不同（可能是服务器重装，也可能是中间人）。</summary>
 public sealed class HostKeyMismatchException(string actual, bool knownHosts = false) : Exception(knownHosts
-    ? $"服务器的主机指纹（SHA256:{actual}）与 ~/.ssh/known_hosts 中的记录不符，为安全起见已拒绝连接"
-    : $"服务器的主机指纹已改变（SHA256:{actual}），为安全起见已拒绝连接")
+    ? Tr($"服务器的主机指纹（SHA256:{actual}）与 ~/.ssh/known_hosts 中的记录不符，为安全起见已拒绝连接",
+        $"The server's host fingerprint (SHA256:{actual}) doesn't match ~/.ssh/known_hosts. The connection was refused for safety")
+    : Tr($"服务器的主机指纹已改变（SHA256:{actual}），为安全起见已拒绝连接",
+        $"The server's host fingerprint has changed (SHA256:{actual}). The connection was refused for safety"))
 {
     public string Actual { get; } = actual;
 
@@ -61,7 +64,7 @@ public sealed class SshNetShell : IRemoteShell
             }
             catch (Exception ex) when (ex is SshException or IOException or UnauthorizedAccessException or ArgumentException)
             {
-                throw new RemoteOperationException($"无法读取私钥：{ex.Message}");
+                throw new RemoteOperationException(Tr($"无法读取私钥：{ex.Message}", $"Can't read the private key: {ex.Message}"));
             }
             methods.Add(new PrivateKeyAuthenticationMethod(target.User, key));
         }
@@ -76,7 +79,7 @@ public sealed class SshNetShell : IRemoteShell
             };
             methods.Add(kbd);
         }
-        if (methods.Count == 0) throw new RemoteOperationException("请填写密码或选择私钥");
+        if (methods.Count == 0) throw new RemoteOperationException(Tr("请填写密码或选择私钥", "Enter a password or choose a private key"));
 
         var info = new ConnectionInfo(target.Host, target.Port, target.User, [.. methods]) { Timeout = TimeSpan.FromSeconds(15) };
         var client = new SshClient(info);
@@ -102,11 +105,11 @@ public sealed class SshNetShell : IRemoteShell
             if (mismatch && fingerprint is not null) throw new HostKeyMismatchException(fingerprint, known == KnownHostResult.Mismatch);
             throw ex switch
             {
-                SshAuthenticationException => new RemoteOperationException("认证失败：用户名、密码或私钥不正确"),
-                SocketException se => new RemoteOperationException($"无法连接 {target.Host}:{target.Port}：{se.Message}"),
-                SshOperationTimeoutException or TimeoutException => new RemoteOperationException($"连接 {target.Host}:{target.Port} 超时"),
+                SshAuthenticationException => new RemoteOperationException(Tr("认证失败：用户名、密码或私钥不正确", "Authentication failed: wrong username, password or private key")),
+                SocketException se => new RemoteOperationException(Tr($"无法连接 {target.Host}:{target.Port}：{se.Message}", $"Can't connect to {target.Host}:{target.Port}: {se.Message}")),
+                SshOperationTimeoutException or TimeoutException => new RemoteOperationException(Tr($"连接 {target.Host}:{target.Port} 超时", $"Connection to {target.Host}:{target.Port} timed out")),
                 OperationCanceledException => ex,
-                _ => new RemoteOperationException($"连接失败：{ex.Message}")
+                _ => new RemoteOperationException(Tr($"连接失败：{ex.Message}", $"Connection failed: {ex.Message}"))
             };
         }
         client.KeepAliveInterval = TimeSpan.FromSeconds(30);

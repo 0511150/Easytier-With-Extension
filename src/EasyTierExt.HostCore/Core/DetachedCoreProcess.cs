@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Core;
 
@@ -50,7 +51,7 @@ public sealed class DetachedCoreProcess : ICoreProcess
     {
         if (monitor == CoreExitMonitor.WaitHandle && process is null)
         {
-            throw new ArgumentException("等待退出需要进程对象", nameof(process));
+            throw new ArgumentException(Tr("等待退出需要进程对象", "Waiting for exit needs a process object"), nameof(process));
         }
         Identity = identity;
         LogPath = logPath;

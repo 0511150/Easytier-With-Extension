@@ -7,6 +7,7 @@ using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Discovery;
 using EasyTierExt.HostCore.Gateway;
 using EasyTierExt.HostCore.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Plugins;
 
@@ -151,20 +152,20 @@ public sealed class PluginManager : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _lastFailure[pluginId] = $"启动失败：{ex.Message}";
+            _lastFailure[pluginId] = Tr($"启动失败：{ex.Message}", $"Failed to start: {ex.Message}");
             throw;
         }
     }
 
     /// <summary>退出代码的说明：.NET 未处理异常（0xE0434352）等以十六进制显示。</summary>
     internal static string DescribeExit(int exitCode) =>
-        exitCode == 0 ? "插件已退出" : $"插件已退出（退出代码 0x{exitCode:X8}）";
+        exitCode == 0 ? Tr("插件已退出", "Plugin exited") : Tr($"插件已退出（退出代码 0x{exitCode:X8}）", $"Plugin exited (exit code 0x{exitCode:X8})");
 
     private async Task StartPluginCoreAsync(string pluginId)
     {
         if (!_installed.TryGetValue(pluginId, out var info))
         {
-            throw new KeyNotFoundException($"插件 {pluginId} 未安装。");
+            throw new KeyNotFoundException(Tr($"插件 {pluginId} 未安装。", $"Plugin {pluginId} is not installed."));
         }
 
         if (_running.ContainsKey(pluginId))
@@ -176,14 +177,14 @@ public sealed class PluginManager : IAsyncDisposable
         if (!PluginPlatforms.Supports(info.Manifest.Platforms, rid))
         {
             var declared = PluginPlatforms.DescribeDeclared(info.Manifest.Platforms);
-            throw new PlatformNotSupportedException($"插件“{info.Manifest.Name}”暂不支持当前平台（{rid}），插件声明支持：{declared}。");
+            throw new PlatformNotSupportedException(Tr($"插件“{info.Manifest.Name}”暂不支持当前平台（{rid}），插件声明支持：{declared}。", $"Plugin \"{info.Manifest.Name}\" doesn't support this platform ({rid}) yet. Supported: {declared}."));
         }
 
         // entry 是文件名，可写 X.exe：非 Windows 平台启动插件目录内的 X
         var entryExe = PluginEntryResolver.ResolveFullPath(info.DirectoryPath, info.Manifest.Entry, rid);
         if (!File.Exists(entryExe))
         {
-            throw new FileNotFoundException($"插件入口程序不存在: {entryExe}");
+            throw new FileNotFoundException(Tr($"插件入口程序不存在: {entryExe}", $"Plugin entry program not found: {entryExe}"));
         }
         try
         {
@@ -230,7 +231,7 @@ public sealed class PluginManager : IAsyncDisposable
         psi.ArgumentList.Add("--data-dir");
         psi.ArgumentList.Add(pluginDataDir);
 
-        var proc = Process.Start(psi) ?? throw new InvalidOperationException($"无法启动插件 {pluginId}");
+        var proc = Process.Start(psi) ?? throw new InvalidOperationException(Tr($"无法启动插件 {pluginId}", $"Can't start plugin {pluginId}"));
         _jobObject.AssignProcess(proc);
 
         var runtime = new ActivePluginRuntime(pluginId, proc);
@@ -469,12 +470,12 @@ public sealed class PluginManager : IAsyncDisposable
             if (method == IpcMethods.PluginHello)
             {
                 var hello = @params?.Deserialize<PluginHelloParams>(IpcJsonContext.Options)
-                    ?? throw new ArgumentException("无效的握手参数。");
+                    ?? throw new ArgumentException(Tr("无效的握手参数。", "Invalid handshake parameters."));
 
                 if (!_expectedTokens.TryGetValue(hello.PluginId, out var expected) ||
                     !string.Equals(expected, hello.Token, StringComparison.Ordinal))
                 {
-                    throw new UnauthorizedAccessException("插件握手 Token 无效。");
+                    throw new UnauthorizedAccessException(Tr("插件握手 Token 无效。", "Invalid plugin handshake token."));
                 }
 
                 authenticatedPluginId = hello.PluginId;
@@ -491,7 +492,7 @@ public sealed class PluginManager : IAsyncDisposable
 
             if (authenticatedPluginId is null)
             {
-                throw new UnauthorizedAccessException("请先完成 plugin.hello 握手。");
+                throw new UnauthorizedAccessException(Tr("请先完成 plugin.hello 握手。", "Complete the plugin.hello handshake first."));
             }
 
             switch (method)
@@ -508,7 +509,7 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.DiscoveryRegister:
                 {
                     var req = @params?.Deserialize<DiscoveryRegisterParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少注册参数。");
+                        ?? throw new ArgumentException(Tr("缺少注册参数。", "Missing registration parameters."));
                     _discovery.RegisterService(authenticatedPluginId, req.Port, req.Proto, req.Meta, req.NetworkIds);
                     return new { ok = true };
                 }
@@ -516,7 +517,7 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.DiscoveryUpdateMeta:
                 {
                     var req = @params?.Deserialize<DiscoveryUpdateMetaParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少元数据参数。");
+                        ?? throw new ArgumentException(Tr("缺少元数据参数。", "Missing metadata parameters."));
                     _discovery.UpdateMeta(authenticatedPluginId, req.Meta, req.NetworkIds);
                     return new { ok = true };
                 }
@@ -530,7 +531,7 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.UiSetSchema:
                 {
                     var req = @params?.Deserialize<UiSetSchemaParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少 Schema 参数。");
+                        ?? throw new ArgumentException(Tr("缺少 Schema 参数。", "Missing schema parameters."));
                     if (_running.TryGetValue(authenticatedPluginId, out var rt))
                     {
                         rt.Schemas[req.MenuId] = req.Schema;
@@ -542,7 +543,7 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.UiUpdateValues:
                 {
                     var req = @params?.Deserialize<UiUpdateValuesParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少 Values 参数。");
+                        ?? throw new ArgumentException(Tr("缺少 Values 参数。", "Missing values parameters."));
                     if (_running.TryGetValue(authenticatedPluginId, out var rt))
                     {
                         var dict = rt.Values.GetOrAdd(req.MenuId, _ => new Dictionary<string, JsonElement>());
@@ -561,11 +562,11 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.UiNavigateTo:
                 {
                     var req = @params?.Deserialize<UiNavigateToParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少目标菜单参数。");
+                        ?? throw new ArgumentException(Tr("缺少目标菜单参数。", "Missing target menu parameters."));
                     // 只能跳转到本插件清单声明的菜单（其他菜单没有页面，跳过去只会显示空白页）
                     if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
                     {
-                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                        throw new ArgumentException(Tr($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。", $"Menu {req.MenuId} doesn't belong to plugin {authenticatedPluginId}."));
                     }
                     _uiBridge.OnPluginNavigateRequested(authenticatedPluginId, req.MenuId);
                     return new { ok = true };
@@ -574,11 +575,11 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.UiGetViewportHost:
                 {
                     var req = @params?.Deserialize<UiGetViewportHostParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少菜单 ID。");
+                        ?? throw new ArgumentException(Tr("缺少菜单 ID。", "Missing menu ID."));
                     // 与 attachViewportSurface 一致：只为本插件声明的菜单创建槽位（hwnd 模式下是原生子窗口）
                     if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
                     {
-                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                        throw new ArgumentException(Tr($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。", $"Menu {req.MenuId} doesn't belong to plugin {authenticatedPluginId}."));
                     }
                     var modes = req.Modes?.Where(m => !string.IsNullOrWhiteSpace(m)).Take(8).ToArray();
                     return await _uiBridge.GetViewportHostAsync(authenticatedPluginId, req.MenuId, modes);
@@ -587,15 +588,15 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.UiAttachViewportTexture:
                 {
                     var req = @params?.Deserialize<UiAttachViewportTextureParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少 viewport 共享纹理参数。");
+                        ?? throw new ArgumentException(Tr("缺少 viewport 共享纹理参数。", "Missing viewport shared texture parameters."));
                     if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
                     {
-                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                        throw new ArgumentException(Tr($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。", $"Menu {req.MenuId} doesn't belong to plugin {authenticatedPluginId}."));
                     }
                     if (req.Handle == 0 || req.TextureId <= 0 ||
                         req.Width is <= 0 or > MaxViewportTextureSize || req.Height is <= 0 or > MaxViewportTextureSize)
                     {
-                        throw new ArgumentException("viewport 共享纹理参数无效。");
+                        throw new ArgumentException(Tr("viewport 共享纹理参数无效。", "Invalid viewport shared texture parameters."));
                     }
                     await _uiBridge.AttachViewportTextureAsync(authenticatedPluginId, req);
                     return new { ok = true };
@@ -604,10 +605,10 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.UiAttachViewportSurface:
                 {
                     var req = @params?.Deserialize<UiAttachViewportSurfaceParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少 viewport 共享内存参数。");
+                        ?? throw new ArgumentException(Tr("缺少 viewport 共享内存参数。", "Missing viewport shared memory parameters."));
                     if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
                     {
-                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                        throw new ArgumentException(Tr($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。", $"Menu {req.MenuId} doesn't belong to plugin {authenticatedPluginId}."));
                     }
                     var path = ValidateViewportSurfacePath(req.Path);
                     await _uiBridge.AttachViewportSurfaceAsync(authenticatedPluginId, req.MenuId, path);
@@ -617,10 +618,10 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.UiSetViewportPopout:
                 {
                     var req = @params?.Deserialize<UiSetViewportPopoutParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少独立窗口参数。");
+                        ?? throw new ArgumentException(Tr("缺少独立窗口参数。", "Missing pop-out window parameters."));
                     if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
                     {
-                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                        throw new ArgumentException(Tr($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。", $"Menu {req.MenuId} doesn't belong to plugin {authenticatedPluginId}."));
                     }
                     var title = SanitizeViewportPopoutTitle(req.Title);
                     bool poppedOut = await _uiBridge.SetViewportPopoutAsync(authenticatedPluginId, req.MenuId, req.PoppedOut, title);
@@ -630,10 +631,10 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.UiPickFiles:
                 {
                     var req = @params?.Deserialize<UiPickFilesParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少选择文件参数。");
+                        ?? throw new ArgumentException(Tr("缺少选择文件参数。", "Missing choose-file parameters."));
                     if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
                     {
-                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                        throw new ArgumentException(Tr($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。", $"Menu {req.MenuId} doesn't belong to plugin {authenticatedPluginId}."));
                     }
                     var paths = await _uiBridge.PickFilesAsync(authenticatedPluginId, req.MenuId, SanitizeViewportPopoutTitle(req.Title), req.AllowMultiple);
                     return new UiPickFilesResult { Paths = paths };
@@ -642,10 +643,10 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.UiPickFolder:
                 {
                     var req = @params?.Deserialize<UiPickFolderParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少选择文件夹参数。");
+                        ?? throw new ArgumentException(Tr("缺少选择文件夹参数。", "Missing choose-folder parameters."));
                     if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
                     {
-                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                        throw new ArgumentException(Tr($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。", $"Menu {req.MenuId} doesn't belong to plugin {authenticatedPluginId}."));
                     }
                     var path = await _uiBridge.PickFolderAsync(authenticatedPluginId, req.MenuId, SanitizeViewportPopoutTitle(req.Title));
                     return new UiPickFolderResult { Path = path };
@@ -654,10 +655,10 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.UiOpenPath:
                 {
                     var req = @params?.Deserialize<UiOpenPathParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少打开路径参数。");
+                        ?? throw new ArgumentException(Tr("缺少打开路径参数。", "Missing open-path parameters."));
                     if (!PluginOwnsMenu(authenticatedPluginId, req.MenuId))
                     {
-                        throw new ArgumentException($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。");
+                        throw new ArgumentException(Tr($"菜单 {req.MenuId} 不属于插件 {authenticatedPluginId}。", $"Menu {req.MenuId} doesn't belong to plugin {authenticatedPluginId}."));
                     }
                     var path = ValidateOpenPath(req.Path);
                     bool revealed = await _uiBridge.OpenPathAsync(authenticatedPluginId, req.MenuId, path, req.Reveal);
@@ -667,12 +668,12 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.UiNotify:
                 {
                     var req = @params?.Deserialize<UiNotifyParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少通知参数。");
+                        ?? throw new ArgumentException(Tr("缺少通知参数。", "Missing notification parameters."));
                     if (!_uiBridge.HostFeatureList.Contains(HostFeatures.Notify))
                     {
-                        throw new NotSupportedException("当前宿主不支持通知。");
+                        throw new NotSupportedException(Tr("当前宿主不支持通知。", "This host doesn't support notifications."));
                     }
-                    var text = SanitizeNotifyText(req.Text) ?? throw new ArgumentException("通知文本不能为空。");
+                    var text = SanitizeNotifyText(req.Text) ?? throw new ArgumentException(Tr("通知文本不能为空。", "Notification text must not be empty."));
                     var severity = UiNotifySeverities.Normalize(req.Severity);
                     int durationMs = UiNotifyParams.ResolveDurationMs(severity, req.DurationMs);
                     var name = _installed.TryGetValue(authenticatedPluginId, out var owner) && !string.IsNullOrWhiteSpace(owner.Manifest.Name)
@@ -696,15 +697,15 @@ public sealed class PluginManager : IAsyncDisposable
                 case IpcMethods.UiPutAssets:
                 {
                     var req = @params?.Deserialize<UiPutAssetsParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少资源参数。");
+                        ?? throw new ArgumentException(Tr("缺少资源参数。", "Missing asset parameters."));
                     if (!_uiBridge.HostFeatureList.Contains(HostFeatures.Assets))
                     {
-                        throw new NotSupportedException("当前宿主不支持图片资源。");
+                        throw new NotSupportedException(Tr("当前宿主不支持图片资源。", "This host doesn't support image assets."));
                     }
                     var decoded = new List<(string Id, byte[] Data)>();
                     foreach (var asset in req.Assets)
                     {
-                        if (!UiAsset.IsValidId(asset.Id)) throw new ArgumentException($"资源 id 无效：{asset.Id}");
+                        if (!UiAsset.IsValidId(asset.Id)) throw new ArgumentException(Tr($"资源 id 无效：{asset.Id}", $"Invalid asset id: {asset.Id}"));
                         byte[] data;
                         try
                         {
@@ -712,11 +713,11 @@ public sealed class PluginManager : IAsyncDisposable
                         }
                         catch (FormatException)
                         {
-                            throw new ArgumentException($"资源 {asset.Id} 不是有效的 base64。");
+                            throw new ArgumentException(Tr($"资源 {asset.Id} 不是有效的 base64。", $"Asset {asset.Id} is not valid base64."));
                         }
                         if (data.Length == 0 || data.Length > UiPutAssetsParams.MaxAssetBytes)
                         {
-                            throw new ArgumentException($"资源 {asset.Id} 为空或超过 {UiPutAssetsParams.MaxAssetBytes / 1024 / 1024} MB。");
+                            throw new ArgumentException(Tr($"资源 {asset.Id} 为空或超过 {UiPutAssetsParams.MaxAssetBytes / 1024 / 1024} MB。", $"Asset {asset.Id} is empty or larger than {UiPutAssetsParams.MaxAssetBytes / 1024 / 1024} MB."));
                         }
                         decoded.Add((asset.Id, data));
                     }
@@ -729,7 +730,7 @@ public sealed class PluginManager : IAsyncDisposable
                     var req = @params?.Deserialize<UiRemoveAssetsParams>(IpcJsonContext.Options) ?? new UiRemoveAssetsParams();
                     if (!_uiBridge.HostFeatureList.Contains(HostFeatures.Assets))
                     {
-                        throw new NotSupportedException("当前宿主不支持图片资源。");
+                        throw new NotSupportedException(Tr("当前宿主不支持图片资源。", "This host doesn't support image assets."));
                     }
                     _uiBridge.RemoveAssets(authenticatedPluginId, req.Ids?.Where(UiAsset.IsValidId).ToList());
                     return new { ok = true };
@@ -740,7 +741,7 @@ public sealed class PluginManager : IAsyncDisposable
                     var req = @params?.Deserialize<UiShowScreenLabelsParams>(IpcJsonContext.Options) ?? new UiShowScreenLabelsParams();
                     if (!_uiBridge.HostFeatureList.Contains(HostFeatures.ScreenLabels))
                     {
-                        throw new NotSupportedException("当前宿主不支持屏幕标签。");
+                        throw new NotSupportedException(Tr("当前宿主不支持屏幕标签。", "This host doesn't support screen labels."));
                     }
                     var labels = SanitizeScreenLabels(req.Labels);
                     int duration = Math.Clamp(req.DurationMs ?? 2500, 500, UiShowScreenLabelsParams.MaxDurationMs);
@@ -750,22 +751,22 @@ public sealed class PluginManager : IAsyncDisposable
 
                 case IpcMethods.GatewayRegister:
                 {
-                    var gateway = _gateway ?? throw new NotSupportedException("当前宿主没有统一端口网关。");
+                    var gateway = _gateway ?? throw new NotSupportedException(Tr("当前宿主没有统一端口网关。", "This host has no unified port gateway."));
                     var req = @params?.Deserialize<GatewayRegisterParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少网关登记参数。");
+                        ?? throw new ArgumentException(Tr("缺少网关登记参数。", "Missing gateway registration parameters."));
                     return gateway.Register(authenticatedPluginId, req);
                 }
 
                 case IpcMethods.GatewayUnregister:
                 {
                     var req = @params?.Deserialize<GatewayUnregisterParams>(IpcJsonContext.Options)
-                        ?? throw new ArgumentException("缺少网关注销参数。");
+                        ?? throw new ArgumentException(Tr("缺少网关注销参数。", "Missing gateway unregistration parameters."));
                     _gateway?.Unregister(authenticatedPluginId, req.Service, req.Kind is "tcp" or "udp" ? req.Kind : null);
                     return new { ok = true };
                 }
 
                 default:
-                    throw new MissingMethodException($"未知的 IPC 方法: {method}");
+                    throw new MissingMethodException(Tr($"未知的 IPC 方法: {method}", $"Unknown IPC method: {method}"));
             }
         },
         notificationHandler: (method, @params) =>
@@ -1020,7 +1021,7 @@ public sealed class PluginManager : IAsyncDisposable
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
         {
-            throw new ArgumentException("viewport 共享内存文件路径必须是绝对路径。");
+            throw new ArgumentException(Tr("viewport 共享内存文件路径必须是绝对路径。", "The viewport shared memory file path must be absolute."));
         }
         var fullPath = Path.GetFullPath(path);
         var info = new FileInfo(fullPath);
@@ -1030,7 +1031,7 @@ public sealed class PluginManager : IAsyncDisposable
             (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0 ||
             info.Length < ViewportSharedBuffer.HeaderSize)
         {
-            throw new ArgumentException($"viewport 共享内存文件不存在或不是普通文件：{fullPath}");
+            throw new ArgumentException(Tr($"viewport 共享内存文件不存在或不是普通文件：{fullPath}", $"The viewport shared memory file doesn't exist or isn't a regular file: {fullPath}"));
         }
         return fullPath;
     }
@@ -1045,16 +1046,16 @@ public sealed class PluginManager : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(path) || path.Length > UiOpenPathParams.MaxPathLength || path.Any(char.IsControl) ||
             !Path.IsPathFullyQualified(path))
         {
-            throw new ArgumentException("路径必须是本地绝对路径。");
+            throw new ArgumentException(Tr("路径必须是本地绝对路径。", "The path must be a local absolute path."));
         }
         if (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal) && OperatingSystem.IsWindows())
         {
-            throw new ArgumentException("不支持打开网络路径或设备路径。");
+            throw new ArgumentException(Tr("不支持打开网络路径或设备路径。", "Network paths and device paths can't be opened."));
         }
         var fullPath = Path.GetFullPath(path);
         if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
         {
-            throw new ArgumentException("文件或文件夹不存在（可能已被移动或删除）。");
+            throw new ArgumentException(Tr("文件或文件夹不存在（可能已被移动或删除）。", "The file or folder doesn't exist (it may have been moved or deleted)."));
         }
         return fullPath;
     }

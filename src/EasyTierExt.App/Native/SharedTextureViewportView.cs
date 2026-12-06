@@ -4,6 +4,7 @@ using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Rendering.Composition;
 using Avalonia.Threading;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Native;
 
@@ -133,10 +134,10 @@ internal sealed class SharedTextureViewportView : Control
     public async Task<bool> AttachAsync(long textureId, long handle, int width, int height)
     {
         Dispatcher.UIThread.VerifyAccess();
-        var interop = SharedTextureSupport.Interop ?? throw new NotSupportedException("主程序当前的渲染方式不支持共享纹理画面。");
+        var interop = SharedTextureSupport.Interop ?? throw new NotSupportedException(Tr("主程序当前的渲染方式不支持共享纹理画面。", "The app's current renderer doesn't support shared texture video."));
         if (handle == 0 || width <= 0 || height <= 0)
         {
-            throw new ArgumentException("共享纹理参数无效。");
+            throw new ArgumentException(Tr("共享纹理参数无效。", "Invalid shared texture parameters."));
         }
         long request = ++_attachRequests;
         var image = interop.ImportImage(
@@ -152,12 +153,12 @@ internal sealed class SharedTextureViewportView : Control
         try
         {
             await image.ImportCompleted;
-            if (image.IsLost) throw new InvalidOperationException("共享纹理导入后不可用。");
+            if (image.IsLost) throw new InvalidOperationException(Tr("共享纹理导入后不可用。", "The shared texture is unusable after import."));
         }
         catch (Exception ex)
         {
             _ = image.DisposeAsync();
-            throw new InvalidOperationException($"无法导入共享纹理：{ex.Message}", ex);
+            throw new InvalidOperationException(Tr($"无法导入共享纹理：{ex.Message}", $"Can't import the shared texture: {ex.Message}"), ex);
         }
 
         if (request < _appliedAttach)

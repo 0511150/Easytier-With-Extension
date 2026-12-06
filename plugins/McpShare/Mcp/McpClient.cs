@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using McpShare.Http;
 using McpShare.Model;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Mcp;
 
@@ -104,7 +105,7 @@ public static class McpClient
             if (first.Ok || first.Error is not { } err || !err.StartsWith("HTTP 4", StringComparison.Ordinal)) return first;
             if (err.StartsWith("HTTP 401", StringComparison.Ordinal) || err.StartsWith("HTTP 403", StringComparison.Ordinal))
             {
-                return first with { Error = err.StartsWith("HTTP 401", StringComparison.Ordinal) ? "需要登录授权（401）" : "没有访问权限（403）" };
+                return first with { Error = err.StartsWith("HTTP 401", StringComparison.Ordinal) ? Tr("需要登录授权（401）", "Sign-in required (401)") : Tr("没有访问权限（403）", "Access denied (403)") };
             }
             var legacy = await TryProbeAsync(() => Task.FromResult<IMcpClientTransport>(new LegacySseClientTransport(url, headers)), cts.Token).ConfigureAwait(false);
             return legacy.Ok ? legacy : first;
@@ -138,7 +139,7 @@ public static class McpClient
         }
         catch (OperationCanceledException)
         {
-            return McpProbeResult.Fail("超时");
+            return McpProbeResult.Fail(Tr("超时", "Timed out"));
         }
         catch (Exception ex)
         {
@@ -157,9 +158,9 @@ public static class McpClient
     {
         HttpRequestException { InnerException: System.Net.Sockets.SocketException se } => se.SocketErrorCode switch
         {
-            System.Net.Sockets.SocketError.ConnectionRefused => "连接被拒绝（服务未运行）",
-            System.Net.Sockets.SocketError.TimedOut => "连接超时",
-            System.Net.Sockets.SocketError.HostUnreachable or System.Net.Sockets.SocketError.NetworkUnreachable => "网络不可达",
+            System.Net.Sockets.SocketError.ConnectionRefused => Tr("连接被拒绝（服务未运行）", "Connection refused (the service isn't running)"),
+            System.Net.Sockets.SocketError.TimedOut => Tr("连接超时", "Connection timed out"),
+            System.Net.Sockets.SocketError.HostUnreachable or System.Net.Sockets.SocketError.NetworkUnreachable => Tr("网络不可达", "Network unreachable"),
             _ => se.Message
         },
         FileNotFoundException => ex.Message,
@@ -230,14 +231,14 @@ public sealed class SessionClientTransport : IMcpClientTransport
                 else if (JsonRpc.IsRequest(msg))
                 {
                     // 探测客户端不支持服务器发起的请求
-                    await _session.SendAsync(JsonRpc.Error(msg["id"], JsonRpc.MethodNotFound, "客户端不支持"), CancellationToken.None).ConfigureAwait(false);
+                    await _session.SendAsync(JsonRpc.Error(msg["id"], JsonRpc.MethodNotFound, Tr("客户端不支持", "Not supported by the client")), CancellationToken.None).ConfigureAwait(false);
                 }
             }
         }
         catch
         {
         }
-        foreach (var kv in _pending) kv.Value.TrySetException(new IOException(_session.ExitReason ?? "MCP 服务器已退出"));
+        foreach (var kv in _pending) kv.Value.TrySetException(new IOException(_session.ExitReason ?? Tr("MCP 服务器已退出", "The MCP server has exited")));
     }
 
     public async Task<JsonObject> RequestAsync(string method, JsonNode? @params, CancellationToken ct)
@@ -315,7 +316,7 @@ public sealed class StreamableHttpClientTransport(string url, IReadOnlyDictionar
             var nodes = JsonRpc.ParseBatch(Encoding.UTF8.GetBytes(text), out _) ?? [];
             found = nodes.OfType<JsonObject>().FirstOrDefault(n => JsonRpc.IsResponse(n) && JsonRpc.IdKey(n) == idKey);
         }
-        if (found is null) throw new InvalidDataException("服务器没有返回响应");
+        if (found is null) throw new InvalidDataException(Tr("服务器没有返回响应", "The server returned no response"));
         var result = UnwrapResult(found);
         if (method == "initialize") _protocolVersion = JsonRpc.GetString(result, "protocolVersion");
         return result;
@@ -326,7 +327,7 @@ public sealed class StreamableHttpClientTransport(string url, IReadOnlyDictionar
         if (response["error"] is JsonObject err)
         {
             int code = err["code"] is JsonValue c && c.TryGetValue<int>(out var n) ? n : 0;
-            throw new McpRpcException(code, JsonRpc.GetString(err, "message") ?? "服务器返回错误");
+            throw new McpRpcException(code, JsonRpc.GetString(err, "message") ?? Tr("服务器返回错误", "The server returned an error"));
         }
         return response["result"] as JsonObject ?? new JsonObject();
     }
@@ -414,7 +415,7 @@ public sealed class LegacySseClientTransport : IMcpClientTransport
                 try { node = JsonNode.Parse(ev.Data); } catch { continue; }
                 if (JsonRpc.IsResponse(node) && _pending.TryRemove(JsonRpc.IdKey(node), out var tcs)) tcs.TrySetResult((JsonObject)node!);
             }
-            throw new IOException("事件流已结束");
+            throw new IOException(Tr("事件流已结束", "The event stream ended"));
         }
         catch (Exception ex)
         {

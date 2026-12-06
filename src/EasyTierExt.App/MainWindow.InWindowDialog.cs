@@ -6,6 +6,7 @@ using Avalonia.Media;
 using Avalonia.VisualTree;
 using EasyTierExt.App.Controls;
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -39,7 +40,7 @@ public sealed partial class MainWindow
         {
             Tag = InWindowDialogCancelTag, MinWidth = 88, HorizontalContentAlignment = HorizontalAlignment.Center
         };
-        UiIcons.SetLabeledContent(cancel, UiIconNames.Close, "取消");
+        UiIcons.SetLabeledContent(cancel, UiIconNames.Close, Tr("取消", "Cancel"));
         var confirm = new Button
         {
             Tag = InWindowDialogConfirmTag, MinWidth = 88, HorizontalContentAlignment = HorizontalAlignment.Center,

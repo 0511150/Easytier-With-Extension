@@ -32,6 +32,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace MouseShare.Platform.MacOS;
 
@@ -241,7 +242,7 @@ public sealed unsafe class MacInputCapture : IInputCapture, IIdentifyOverlay
                 Perform = (IntPtr)(delegate* unmanaged<IntPtr, void>)&PerformCallback
             };
             source = MacNative.CFRunLoopSourceCreate(IntPtr.Zero, 0, &context);
-            if (runLoop == IntPtr.Zero || source == IntPtr.Zero) throw new InvalidOperationException("无法创建运行循环源");
+            if (runLoop == IntPtr.Zero || source == IntPtr.Zero) throw new InvalidOperationException(Tr("无法创建运行循环源", "Can't create the run loop source"));
             MacNative.CFRetain(runLoop);
             MacNative.CFRunLoopAddSource(runLoop, source, MacNative.RunLoopCommonModes);
             lock (_postLock)

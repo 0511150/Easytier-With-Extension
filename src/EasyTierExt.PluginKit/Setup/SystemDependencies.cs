@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.PluginKit.Setup;
 
@@ -124,9 +125,9 @@ public static class SystemDependencyPlanner
     public static string DisplayName(SystemDependency dep) => dep switch
     {
         SystemDependency.Ffmpeg => "ffmpeg",
-        SystemDependency.VaapiIntel => "Intel 显卡 VA-API 驱动",
-        SystemDependency.VaapiIntelLegacy => "Intel 老显卡 VA-API 驱动",
-        SystemDependency.VaapiAmd => "AMD 显卡 VA-API 驱动",
+        SystemDependency.VaapiIntel => Tr("Intel 显卡 VA-API 驱动", "Intel GPU VA-API driver"),
+        SystemDependency.VaapiIntelLegacy => Tr("Intel 老显卡 VA-API 驱动", "Intel legacy GPU VA-API driver"),
+        SystemDependency.VaapiAmd => Tr("AMD 显卡 VA-API 驱动", "AMD GPU VA-API driver"),
         SystemDependency.LibXfixes => "libXfixes",
         SystemDependency.LibXtst => "libXtst",
         SystemDependency.LibXi => "libXi",
@@ -160,11 +161,13 @@ public static class SystemDependencyPlanner
             }
             else if (pm == LinuxPackageManager.Dnf && dep == SystemDependency.Ffmpeg)
             {
-                manual.Add("Fedora 官方源的 ffmpeg-free 不含硬件编码，请先启用 RPM Fusion，再执行 sudo dnf install ffmpeg --allowerasing。");
+                manual.Add(Tr("Fedora 官方源的 ffmpeg-free 不含硬件编码，请先启用 RPM Fusion，再执行 sudo dnf install ffmpeg --allowerasing。",
+                    "ffmpeg-free from the official Fedora repos has no hardware encoding. Enable RPM Fusion first, then run sudo dnf install ffmpeg --allowerasing."));
             }
             else
             {
-                manual.Add($"{DisplayName(dep)}：未识别本机的包管理器，请用发行版的软件管理器安装。");
+                manual.Add(Tr($"{DisplayName(dep)}：未识别本机的包管理器，请用发行版的软件管理器安装。",
+                    $"{DisplayName(dep)}: no known package manager found on this device. Install it with your distribution's software manager."));
             }
         }
 
@@ -194,11 +197,12 @@ public static class SystemDependencyPlanner
         steps.RemoveAll(string.IsNullOrEmpty);
 
         var summary = new StringBuilder();
-        if (packages.Count > 0) summary.Append("安装 ").Append(string.Join("、", packages));
+        if (packages.Count > 0) summary.Append(Tr("安装 ", "Install ")).Append(string.Join(Tr("、", ", "), packages));
         if (groups.Count > 0 && validUser)
         {
-            if (summary.Length > 0) summary.Append("；");
-            summary.Append($"把当前用户加入 {string.Join("、", groups)} 组（重新登录后生效）");
+            if (summary.Length > 0) summary.Append(Tr("；", "; "));
+            summary.Append(Tr($"把当前用户加入 {string.Join("、", groups)} 组（重新登录后生效）",
+                $"add the current user to the {string.Join(", ", groups)} group{(groups.Count == 1 ? "" : "s")} (takes effect after you log in again)"));
         }
 
         IReadOnlyList<string> command = steps.Count == 0 ? [] : ["pkexec", "sh", "-c", string.Join(" && ", steps)];
@@ -214,15 +218,16 @@ public static class SystemDependencyPlanner
         foreach (var dep in deps)
         {
             if (dep == SystemDependency.Ffmpeg) packages.Add("ffmpeg");
-            else manual.Add($"{DisplayName(dep)}：macOS 不需要安装。");
+            else manual.Add(Tr($"{DisplayName(dep)}：macOS 不需要安装。", $"{DisplayName(dep)}: not needed on macOS."));
         }
         if (packages.Count > 0 && brewPath is null)
         {
-            manual.Add("未找到 Homebrew：请先按 https://brew.sh 的说明安装 Homebrew，再回到这里一键安装 ffmpeg（或执行 brew install ffmpeg）。");
+            manual.Add(Tr("未找到 Homebrew：请先按 https://brew.sh 的说明安装 Homebrew，再回到这里一键安装 ffmpeg（或执行 brew install ffmpeg）。",
+                "Homebrew not found. Install Homebrew as described at https://brew.sh, then come back here to install ffmpeg in one click (or run brew install ffmpeg)."));
             return new InstallPlan(packages, [], false, string.Empty, manual);
         }
         IReadOnlyList<string> command = packages.Count == 0 ? [] : [brewPath!, "install", .. packages];
-        return new InstallPlan(packages, command, false, packages.Count == 0 ? string.Empty : $"用 Homebrew 安装 {string.Join("、", packages)}", manual);
+        return new InstallPlan(packages, command, false, packages.Count == 0 ? string.Empty : Tr($"用 Homebrew 安装 {string.Join("、", packages)}", $"Install {string.Join(", ", packages)} with Homebrew"), manual);
     }
 
     /// <summary>用户名 / 组名只允许常见的安全字符（用于拼进 shell 命令）。</summary>
@@ -285,7 +290,7 @@ public static class SystemDependencyInstaller
     {
         if (!plan.CanRun)
         {
-            return new InstallResult(false, plan.Manual.Count > 0 ? string.Join("\n", plan.Manual) : "没有需要自动安装的组件。");
+            return new InstallResult(false, plan.Manual.Count > 0 ? string.Join("\n", plan.Manual) : Tr("没有需要自动安装的组件。", "Nothing needs to be installed automatically."));
         }
         var exe = plan.Command[0];
         if (exe == "pkexec")
@@ -293,7 +298,7 @@ public static class SystemDependencyInstaller
             exe = FindExecutable("pkexec") ?? string.Empty;
             if (exe.Length == 0)
             {
-                return new InstallResult(false, "未找到 pkexec（polkit），无法自动安装。请在终端用 sudo 安装：" + string.Join(" ", plan.Packages));
+                return new InstallResult(false, Tr("未找到 pkexec（polkit），无法自动安装。请在终端用 sudo 安装：", "pkexec (polkit) not found, so automatic install isn't possible. Install with sudo in a terminal: ") + string.Join(" ", plan.Packages));
             }
         }
 
@@ -313,7 +318,7 @@ public static class SystemDependencyInstaller
         try
         {
             using var proc = Process.Start(psi);
-            if (proc is null) return new InstallResult(false, "无法启动安装程序。");
+            if (proc is null) return new InstallResult(false, Tr("无法启动安装程序。", "Can't start the installer."));
             proc.StandardInput.Close();
             var tail = new Queue<string>();
             void Line(string? l)
@@ -343,24 +348,25 @@ public static class SystemDependencyInstaller
             // pkexec：126 = 用户取消授权，127 = 未授权
             if (exe.EndsWith("pkexec", StringComparison.Ordinal) && proc.ExitCode is 126 or 127)
             {
-                return new InstallResult(false, "已取消授权，没有安装。");
+                return new InstallResult(false, Tr("已取消授权，没有安装。", "Authorization was canceled. Nothing was installed."));
             }
             if (proc.ExitCode != 0)
             {
                 string detail;
                 lock (tail) detail = string.Join("\n", tail);
-                return new InstallResult(false, $"安装失败（退出码 {proc.ExitCode}）：\n{detail}");
+                return new InstallResult(false, Tr($"安装失败（退出码 {proc.ExitCode}）：\n{detail}", $"Install failed (exit code {proc.ExitCode}):\n{detail}"));
             }
-            string done = "安装完成。" + (plan.Summary.Contains("重新登录", StringComparison.Ordinal) ? "加入用户组需要注销并重新登录后生效。" : string.Empty);
-            return new InstallResult(true, plan.Manual.Count > 0 ? done + "\n另外：" + string.Join("\n", plan.Manual) : done);
+            bool relogin = plan.Summary.Contains("重新登录", StringComparison.Ordinal) || plan.Summary.Contains("log in again", StringComparison.Ordinal);
+            string done = Tr("安装完成。", "Installed.") + (relogin ? Tr("加入用户组需要注销并重新登录后生效。", " Joining the user group takes effect after you log out and log in again.") : string.Empty);
+            return new InstallResult(true, plan.Manual.Count > 0 ? done + Tr("\n另外：", "\nAlso: ") + string.Join("\n", plan.Manual) : done);
         }
         catch (OperationCanceledException)
         {
-            return new InstallResult(false, "安装已取消。");
+            return new InstallResult(false, Tr("安装已取消。", "Install canceled."));
         }
         catch (Exception ex)
         {
-            return new InstallResult(false, $"无法运行安装程序：{ex.Message}");
+            return new InstallResult(false, Tr($"无法运行安装程序：{ex.Message}", $"Can't run the installer: {ex.Message}"));
         }
     }
 }

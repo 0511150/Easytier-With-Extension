@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace RemoteEasyTier.Remote;
 
@@ -93,7 +94,7 @@ public static partial class RemoteCommands
     public static string UnitName(string name) => $"easytier@{RequireName(name)}";
 
     private static string RequireName(string name) =>
-        IsValidConfigName(name) ? name : throw new ArgumentException($"配置名无效：{name}", nameof(name));
+        IsValidConfigName(name) ? name : throw new ArgumentException(Tr($"配置名无效：{name}", $"Invalid config name: {name}"), nameof(name));
 
     /// <summary>单引号转义：任意字符串都作为一个参数传给 sh。</summary>
     public static string Quote(string value) => "'" + value.Replace("'", "'\\''") + "'";
@@ -170,7 +171,7 @@ public static partial class RemoteCommands
     {
         var m = VersionPattern().Match(line);
         if (m.Success) return m.Value;
-        return line.Trim() is { Length: > 0 } t ? t : "未知版本";
+        return line.Trim() is { Length: > 0 } t ? t : Tr("未知版本", "Unknown version");
     }
 
     /// <summary>非 root 时选择提权方式；没有 sudo 时为 null（无法管理）。</summary>
@@ -255,7 +256,7 @@ public static partial class RemoteCommands
     public static string ServiceScript(string name, string verb)
     {
         if (verb is not ("start" or "stop" or "restart" or "enable" or "disable"))
-            throw new ArgumentException($"不支持的服务操作：{verb}", nameof(verb));
+            throw new ArgumentException(Tr($"不支持的服务操作：{verb}", $"Unsupported service action: {verb}"), nameof(verb));
         var unit = Quote(UnitName(name));
         return verb switch
         {

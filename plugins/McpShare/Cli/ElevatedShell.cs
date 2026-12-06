@@ -5,6 +5,7 @@ using System.IO.Pipes;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Cli;
 
@@ -35,7 +36,7 @@ public sealed class ElevatedShell : IAsyncDisposable
     /// <summary>启动助手（会弹出 UAC 提示）；用户取消或超时返回原因，成功返回 null。</summary>
     public async Task<string?> StartAsync(CancellationToken ct)
     {
-        if (!OperatingSystem.IsWindows()) return "只在 Windows 上需要管理员助手";
+        if (!OperatingSystem.IsWindows()) return Tr("只在 Windows 上需要管理员助手", "The admin helper is only needed on Windows");
         await _startGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -57,12 +58,12 @@ public sealed class ElevatedShell : IAsyncDisposable
             catch (Win32Exception)
             {
                 await pipe.DisposeAsync().ConfigureAwait(false);
-                return "已取消系统提示（UAC），管理员 shell 没有启动";
+                return Tr("已取消系统提示（UAC），管理员 shell 没有启动", "The system prompt (UAC) was canceled, so the admin shell didn't start");
             }
             if (helper is null)
             {
                 await pipe.DisposeAsync().ConfigureAwait(false);
-                return "无法启动管理员助手";
+                return Tr("无法启动管理员助手", "Can't start the admin helper");
             }
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
             wait.CancelAfter(TimeSpan.FromSeconds(60));
@@ -73,7 +74,7 @@ public sealed class ElevatedShell : IAsyncDisposable
                 var hello = await reader.ReadLineAsync(wait.Token).ConfigureAwait(false);
                 if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(hello ?? string.Empty), Encoding.ASCII.GetBytes(secret)))
                 {
-                    throw new InvalidOperationException("管理员助手校验失败");
+                    throw new InvalidOperationException(Tr("管理员助手校验失败", "Admin helper verification failed"));
                 }
                 _pipe = pipe;
                 _helper = helper;
@@ -86,7 +87,7 @@ public sealed class ElevatedShell : IAsyncDisposable
                 try { if (!helper.HasExited) helper.Kill(); } catch { }
                 helper.Dispose();
                 await pipe.DisposeAsync().ConfigureAwait(false);
-                return ex is OperationCanceledException ? "等待管理员助手超时" : ex.Message;
+                return ex is OperationCanceledException ? Tr("等待管理员助手超时", "Timed out waiting for the admin helper") : ex.Message;
             }
         }
         finally
@@ -113,13 +114,13 @@ public sealed class ElevatedShell : IAsyncDisposable
         }
         foreach (var kv in _pending)
         {
-            if (_pending.TryRemove(kv.Key, out var tcs)) tcs.TrySetResult(new CliResult(-1, string.Empty, "管理员 shell 已退出", false, false, 0));
+            if (_pending.TryRemove(kv.Key, out var tcs)) tcs.TrySetResult(new CliResult(-1, string.Empty, Tr("管理员 shell 已退出", "The admin shell has exited"), false, false, 0));
         }
     }
 
     public async Task<CliResult> RunAsync(string path, List<string> args, string? cwd, string? stdin, TimeSpan timeout, CancellationToken ct)
     {
-        var writer = _writer ?? throw new InvalidOperationException("管理员 shell 没有运行");
+        var writer = _writer ?? throw new InvalidOperationException(Tr("管理员 shell 没有运行", "The admin shell isn't running"));
         int id = Interlocked.Increment(ref _nextId);
         var tcs = new TaskCompletionSource<CliResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = tcs;

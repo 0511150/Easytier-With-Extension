@@ -4,6 +4,7 @@
 // =====================================================================================
 
 using ClipboardShare.Clipboard;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ClipboardShare.Platform.Linux;
 
@@ -111,19 +112,21 @@ public sealed record LinuxClipboardPlan(LinuxClipboardMode Mode, LinuxClipboardM
 /// <summary>按会话与已安装的工具选择实现，并给出界面提示文案。</summary>
 public static class LinuxClipboardPlanner
 {
-    public const string WlClipboardName = "wl-clipboard（Wayland）";
-    public const string XclipName = "xclip（X11）";
-    public const string XclipXWaylandName = "xclip（经 XWayland）";
-    public const string XselName = "xsel（X11）";
-    public const string XselXWaylandName = "xsel（经 XWayland）";
+    public static string WlClipboardName => Tr("wl-clipboard（Wayland）", "wl-clipboard (Wayland)");
+    public static string XclipName => Tr("xclip（X11）", "xclip (X11)");
+    public static string XclipXWaylandName => Tr("xclip（经 XWayland）", "xclip (via XWayland)");
+    public static string XselName => Tr("xsel（X11）", "xsel (X11)");
+    public static string XselXWaylandName => Tr("xsel（经 XWayland）", "xsel (via XWayland)");
 
     /// <summary>Wayland 会话的安装命令（GNOME 等不允许后台读取 Wayland 剪贴板的桌面需要 xclip 经 XWayland 读取）。</summary>
-    public const string WaylandInstallHint =
-        "Debian / Ubuntu：sudo apt install wl-clipboard xclip；Fedora：sudo dnf install wl-clipboard xclip；Arch：sudo pacman -S wl-clipboard xclip";
+    public static string WaylandInstallHint => Tr(
+        "Debian / Ubuntu：sudo apt install wl-clipboard xclip；Fedora：sudo dnf install wl-clipboard xclip；Arch：sudo pacman -S wl-clipboard xclip",
+        "Debian / Ubuntu: sudo apt install wl-clipboard xclip; Fedora: sudo dnf install wl-clipboard xclip; Arch: sudo pacman -S wl-clipboard xclip");
 
     /// <summary>X11 会话（或经 XWayland 读取）的安装命令。</summary>
-    public const string X11InstallHint =
-        "Debian / Ubuntu：sudo apt install xclip；Fedora：sudo dnf install xclip；Arch：sudo pacman -S xclip";
+    public static string X11InstallHint => Tr(
+        "Debian / Ubuntu：sudo apt install xclip；Fedora：sudo dnf install xclip；Arch：sudo pacman -S xclip",
+        "Debian / Ubuntu: sudo apt install xclip; Fedora: sudo dnf install xclip; Arch: sudo pacman -S xclip");
 
     public static LinuxClipboardPlan Plan(LinuxClipboardSession session, LinuxClipboardTools tools)
     {
@@ -149,7 +152,8 @@ public static class LinuxClipboardPlanner
                 {
                     return new LinuxClipboardPlan(LinuxClipboardMode.Xclip, LinuxClipboardMode.Unavailable, XclipCapabilities(true) with
                     {
-                        Notice = "未找到 wl-clipboard，已改用 xclip 通过 XWayland 访问剪贴板，部分只支持 Wayland 的程序复制的内容可能无法同步。",
+                        Notice = Tr("未找到 wl-clipboard，已改用 xclip 通过 XWayland 访问剪贴板，部分只支持 Wayland 的程序复制的内容可能无法同步。",
+                            "wl-clipboard wasn't found, so xclip is used through XWayland instead. Content copied in some Wayland-only apps may not sync."),
                         InstallHint = WaylandInstallHint
                     });
                 }
@@ -157,12 +161,14 @@ public static class LinuxClipboardPlanner
                 {
                     return new LinuxClipboardPlan(LinuxClipboardMode.Xsel, LinuxClipboardMode.Unavailable, XselCapabilities(true) with
                     {
-                        Notice = "未找到 wl-clipboard 与 xclip，已改用 xsel 通过 XWayland 访问剪贴板，只能同步文字，图片不会同步。",
+                        Notice = Tr("未找到 wl-clipboard 与 xclip，已改用 xsel 通过 XWayland 访问剪贴板，只能同步文字，图片不会同步。",
+                            "wl-clipboard and xclip weren't found, so xsel is used through XWayland instead. Only text syncs, images don't."),
                         InstallHint = WaylandInstallHint
                     });
                 }
                 return Unavailable(WlClipboardName,
-                    "未找到 wl-clipboard（wl-paste / wl-copy），无法读写剪贴板，复制的内容不会同步，也无法写入收到的内容。",
+                    Tr("未找到 wl-clipboard（wl-paste / wl-copy），无法读写剪贴板，复制的内容不会同步，也无法写入收到的内容。",
+                        "wl-clipboard (wl-paste / wl-copy) wasn't found, so the clipboard can't be read or written. Copied content won't sync and received content can't be written."),
                     WaylandInstallHint);
             }
             case LinuxDisplayServer.X11:
@@ -176,17 +182,19 @@ public static class LinuxClipboardPlanner
                 {
                     return new LinuxClipboardPlan(LinuxClipboardMode.Xsel, LinuxClipboardMode.Unavailable, XselCapabilities(false) with
                     {
-                        Notice = "未找到 xclip，已改用 xsel，只能同步文字，图片不会同步。",
+                        Notice = Tr("未找到 xclip，已改用 xsel，只能同步文字，图片不会同步。", "xclip wasn't found, so xsel is used instead. Only text syncs, images don't."),
                         InstallHint = X11InstallHint
                     });
                 }
                 return Unavailable(XclipName,
-                    "未找到 xclip 或 xsel，无法读写剪贴板，复制的内容不会同步，也无法写入收到的内容。",
+                    Tr("未找到 xclip 或 xsel，无法读写剪贴板，复制的内容不会同步，也无法写入收到的内容。",
+                        "Neither xclip nor xsel was found, so the clipboard can't be read or written. Copied content won't sync and received content can't be written."),
                     X11InstallHint);
             }
             default:
-                return Unavailable("Linux 剪贴板",
-                    "未检测到图形界面（DISPLAY 与 WAYLAND_DISPLAY 环境变量均为空），无法访问剪贴板。请在桌面会话中直接启动主程序（不要用 sudo 或其他用户运行）。",
+                return Unavailable(Tr("Linux 剪贴板", "Linux clipboard"),
+                    Tr("未检测到图形界面（DISPLAY 与 WAYLAND_DISPLAY 环境变量均为空），无法访问剪贴板。请在桌面会话中直接启动主程序（不要用 sudo 或其他用户运行）。",
+                        "No graphical session was detected (DISPLAY and WAYLAND_DISPLAY are both empty), so the clipboard can't be accessed. Start the main app directly in your desktop session (not with sudo or as another user)."),
                     null);
         }
     }
@@ -198,16 +206,16 @@ public static class LinuxClipboardPlanner
     public static ClipboardCapabilities AfterWaylandProbeFailed(LinuxClipboardMode fallback, bool noDataControl, string? error, bool hasX11Display)
     {
         string reason = noDataControl
-            ? "当前桌面（如 GNOME）不允许后台程序直接读取 Wayland 剪贴板"
-            : $"wl-paste 无法运行（{(string.IsNullOrWhiteSpace(error) ? "未知错误" : error.Trim())}）";
+            ? Tr("当前桌面（如 GNOME）不允许后台程序直接读取 Wayland 剪贴板", "This desktop (e.g. GNOME) doesn't let background apps read the Wayland clipboard")
+            : Tr($"wl-paste 无法运行（{(string.IsNullOrWhiteSpace(error) ? "未知错误" : error.Trim())}）", $"wl-paste can't run ({(string.IsNullOrWhiteSpace(error) ? "unknown error" : error.Trim())})");
         switch (fallback)
         {
             case LinuxClipboardMode.Xclip:
-                return XclipCapabilities(true) with { Notice = $"{reason}，已改用 xclip 通过 XWayland 同步剪贴板。" };
+                return XclipCapabilities(true) with { Notice = Tr($"{reason}，已改用 xclip 通过 XWayland 同步剪贴板。", $"{reason}, so xclip is used through XWayland to sync the clipboard.") };
             case LinuxClipboardMode.Xsel:
                 return XselCapabilities(true) with
                 {
-                    Notice = $"{reason}，已改用 xsel 通过 XWayland 同步剪贴板，只能同步文字，图片不会同步。",
+                    Notice = Tr($"{reason}，已改用 xsel 通过 XWayland 同步剪贴板，只能同步文字，图片不会同步。", $"{reason}, so xsel is used through XWayland to sync the clipboard. Only text syncs, images don't."),
                     InstallHint = X11InstallHint
                 };
         }
@@ -222,8 +230,10 @@ public static class LinuxClipboardPlanner
                 CanWrite = true,
                 SupportsImages = true,
                 Problem = hasX11Display
-                    ? $"{reason}，本机复制的内容无法自动同步（仍可接收其他设备的内容）。安装 xclip 后可通过 XWayland 读取。"
-                    : $"{reason}，本机复制的内容无法自动同步（仍可接收其他设备的内容）。",
+                    ? Tr($"{reason}，本机复制的内容无法自动同步（仍可接收其他设备的内容）。安装 xclip 后可通过 XWayland 读取。",
+                        $"{reason}, so what you copy on this device can't sync automatically (you can still receive from other devices). Install xclip to read it through XWayland.")
+                    : Tr($"{reason}，本机复制的内容无法自动同步（仍可接收其他设备的内容）。",
+                        $"{reason}, so what you copy on this device can't sync automatically (you can still receive from other devices)."),
                 InstallHint = hasX11Display ? X11InstallHint : null
             };
         }
@@ -231,7 +241,7 @@ public static class LinuxClipboardPlanner
         return new ClipboardCapabilities
         {
             BackendName = WlClipboardName,
-            Problem = $"{reason}，无法访问剪贴板。",
+            Problem = Tr($"{reason}，无法访问剪贴板。", $"{reason}, so the clipboard can't be accessed."),
             InstallHint = WaylandInstallHint
         };
     }

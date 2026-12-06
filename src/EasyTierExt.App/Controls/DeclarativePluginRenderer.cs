@@ -13,6 +13,7 @@ using Avalonia.Threading;
 using EasyTierExt.App.Native;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Controls;
 
@@ -751,8 +752,8 @@ public sealed partial class DeclarativePluginRenderer
         var toggle = new ToggleSwitch
         {
             IsChecked = initial?.ValueKind == JsonValueKind.True,
-            OnContent = "开启",
-            OffContent = "关闭",
+            OnContent = Tr("开启", "On"),
+            OffContent = Tr("关闭", "Off"),
             MinWidth = 0,
             IsEnabled = !item.Disabled
         };
@@ -1295,7 +1296,7 @@ public sealed partial class DeclarativePluginRenderer
 
     private Control CreateLink(string pluginId, string menuId, UiItem item, JsonElement? initial)
     {
-        string text = initial is { ValueKind: JsonValueKind.String } s ? s.GetString() ?? item.Url ?? "打开" : item.Url ?? "打开";
+        string text = initial is { ValueKind: JsonValueKind.String } s ? s.GetString() ?? item.Url ?? Tr("打开", "Open") : item.Url ?? Tr("打开", "Open");
         var label = new TextBlock { Text = text, TextTrimming = TextTrimming.CharacterEllipsis };
         var link = new HyperlinkButton { Content = label, Padding = new Thickness(0), MinWidth = 0, IsEnabled = !item.Disabled };
         if (!string.IsNullOrWhiteSpace(item.Url)) ToolTip.SetTip(link, item.Url);
@@ -1627,8 +1628,8 @@ public sealed partial class DeclarativePluginRenderer
             ? item.Tabs
             :
             [
-                new UiSelectOption { Label = "程序", Value = JsonSerializer.SerializeToElement("window") },
-                new UiSelectOption { Label = "屏幕", Value = JsonSerializer.SerializeToElement("fullscreen") }
+                new UiSelectOption { Label = Tr("程序", "App"), Value = JsonSerializer.SerializeToElement("window") },
+                new UiSelectOption { Label = Tr("屏幕", "Screen"), Value = JsonSerializer.SerializeToElement("fullscreen") }
             ];
 
         var tabPanel = new FlowPanel { ColumnSpacing = 18, RowSpacing = 4 };
@@ -1673,7 +1674,7 @@ public sealed partial class DeclarativePluginRenderer
         }
         UpdateTabVisuals();
 
-        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, "刷新", bordered: false, size: 32);
+        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, Tr("刷新", "Refresh"), bordered: false, size: 32);
         refreshBtn.Click += async (_, _) => await RaiseAsync(pluginId, menuId, item.Key, "refresh", null);
         root.Children.Add(new LabeledRow(tabPanel, refreshBtn) { LabelMinWidth = 100, MinRowHeight = 32, Spacing = 12 });
 
@@ -1711,7 +1712,7 @@ public sealed partial class DeclarativePluginRenderer
 
             if (cards.Count == 0)
             {
-                var empty = WrapText("暂无可捕获的窗口，请打开目标程序后点击右上角“刷新”", 13, TextMuted);
+                var empty = WrapText(Tr("暂无可捕获的窗口，请打开目标程序后点击右上角“刷新”", "No windows to capture. Open the app you want, then click \"Refresh\" at the top right"), 13, TextMuted);
                 empty.HorizontalAlignment = HorizontalAlignment.Center;
                 empty.TextAlignment = TextAlignment.Center;
                 empty.Margin = new Thickness(12, 60, 12, 60);
@@ -1844,7 +1845,7 @@ public sealed partial class DeclarativePluginRenderer
         var actions = item.RowActions ?? [];
         var root = new StackPanel { Spacing = 10 };
         var legendPanel = new FlowPanel { ColumnSpacing = 16, RowSpacing = 6, IsVisible = false };
-        var placeholder = WrapText(string.IsNullOrWhiteSpace(item.Placeholder) ? "暂无内容" : item.Placeholder!, 13, TextMuted);
+        var placeholder = WrapText(string.IsNullOrWhiteSpace(item.Placeholder) ? Tr("暂无内容", "Nothing here yet") : item.Placeholder!, 13, TextMuted);
         placeholder.Margin = new Thickness(4, 4, 4, 4);
         var listPanel = new StackPanel { Spacing = 8 };
         var moreText = new TextBlock { FontSize = 13 };
@@ -2010,7 +2011,7 @@ public sealed partial class DeclarativePluginRenderer
             int rest = cards.Count - wanted.Count;
             placeholder.IsVisible = cards.Count == 0;
             moreButton.IsVisible = rest > 0;
-            moreText.Text = $"显示更多（还有 {rest} 条）";
+            moreText.Text = Tr($"显示更多（还有 {rest} 条）", $"Show more ({rest} more)");
         }
 
         void RenderLegend(JsonElement? legend)
@@ -2155,7 +2156,7 @@ public sealed partial class DeclarativePluginRenderer
             if (actions.Count > 0)
             {
                 header.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(actionsWidth)));
-                var opText = Cell("操作", true);
+                var opText = Cell(Tr("操作", "Actions"), true);
                 Grid.SetColumn(opText, columns.Count);
                 header.Children.Add(opText);
             }
@@ -2172,7 +2173,7 @@ public sealed partial class DeclarativePluginRenderer
                 container.Children.Add(new TextBlock
                 {
                     // 未指定时沿用旧版默认文字，保持已发布插件的显示不变
-                    Text = string.IsNullOrWhiteSpace(item.Placeholder) ? "暂无发现组网内同插件在线节点" : item.Placeholder,
+                    Text = string.IsNullOrWhiteSpace(item.Placeholder) ? Tr("暂无发现组网内同插件在线节点", "No online peers with this plugin found on the network") : item.Placeholder,
                     FontSize = 13,
                     Margin = new Thickness(10, 8, 10, 4),
                     Foreground = Brush(TextMuted),
@@ -2336,8 +2337,8 @@ public sealed partial class DeclarativePluginRenderer
         return el.Value.ValueKind switch
         {
             JsonValueKind.String => el.Value.GetString() ?? string.Empty,
-            JsonValueKind.True => "是",
-            JsonValueKind.False => "否",
+            JsonValueKind.True => Tr("是", "Yes"),
+            JsonValueKind.False => Tr("否", "No"),
             JsonValueKind.Null or JsonValueKind.Undefined => string.Empty,
             _ => el.Value.ToString()
         };

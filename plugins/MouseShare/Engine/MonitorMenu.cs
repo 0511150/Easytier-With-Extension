@@ -1,4 +1,5 @@
 using System.Globalization;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace MouseShare.Engine;
 
@@ -31,19 +32,19 @@ public static class MonitorMenu
             Header(title),
             Header(resolution),
             new() { ["separator"] = true },
-            Item("scale:auto", "跟随系统", setting.Mode is not MonitorSetting.ModeSize and not MonitorSetting.ModeScale),
+            Item("scale:auto", Tr("跟随系统", "Follow system"), setting.Mode is not MonitorSetting.ModeSize and not MonitorSetting.ModeScale),
             new()
             {
-                ["label"] = size ? $"按屏幕尺寸（{Format(currentInches)} 英寸）" : "按屏幕尺寸",
+                ["label"] = size ? Tr($"按屏幕尺寸（{Format(currentInches)} 英寸）", $"By screen size ({Format(currentInches)}\")") : Tr("按屏幕尺寸", "By screen size"),
                 ["checked"] = size,
                 ["items"] = inches.Select(x => Item(
                     "inches:" + x.ToString("0.0", CultureInfo.InvariantCulture),
-                    Math.Abs(x - defaultInches) < 0.05 && !CommonInches.Contains(x) ? $"{Format(x)} 英寸（按分辨率估计）" : $"{Format(x)} 英寸",
+                    Math.Abs(x - defaultInches) < 0.05 && !CommonInches.Contains(x) ? Tr($"{Format(x)} 英寸（按分辨率估计）", $"{Format(x)}\" (estimated from resolution)") : Tr($"{Format(x)} 英寸", $"{Format(x)}\""),
                     size && Math.Abs(x - currentInches) < 0.05)).ToList()
             },
             new()
             {
-                ["label"] = scale ? $"按比例（{Math.Round(setting.ScalePercent)}%）" : "按比例",
+                ["label"] = scale ? Tr($"按比例（{Math.Round(setting.ScalePercent)}%）", $"By percentage ({Math.Round(setting.ScalePercent)}%)") : Tr("按比例", "By percentage"),
                 ["checked"] = scale,
                 ["items"] = scalePercents.Select(p => Item($"scale:{p}", $"{p}%", scale && Math.Abs(setting.ScalePercent - p) < 0.5)).ToList()
             }

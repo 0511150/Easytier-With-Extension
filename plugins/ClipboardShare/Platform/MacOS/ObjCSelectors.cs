@@ -5,6 +5,7 @@
 
 using System.Text;
 using EasyTierExt.PluginKit.MacOS;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ClipboardShare.Platform.MacOS;
 
@@ -60,7 +61,7 @@ internal sealed class ObjCSelectors
             result = ObjC.SendPtrBytesUInt(instance, InitWithBytesLengthEncoding,
                 bytes.Length > 0 ? (IntPtr)p : (IntPtr)(&dummy), (nuint)bytes.Length, ObjC.NSUTF8StringEncoding);
         }
-        return result != IntPtr.Zero ? result : throw new InvalidOperationException("无法创建 NSString");
+        return result != IntPtr.Zero ? result : throw new InvalidOperationException(Tr("无法创建 NSString", "Can't create NSString"));
     }
 
     /// <summary>NSString 转为 .NET 字符串（nil 返回 null）。</summary>
@@ -90,7 +91,7 @@ internal sealed class ObjCSelectors
         if (nsData == IntPtr.Zero) return [];
         nuint length = ObjC.SendUInt(nsData, Length);
         if (length == 0) return [];
-        if (length > int.MaxValue) throw new InvalidDataException("剪贴板内容过大");
+        if (length > int.MaxValue) throw new InvalidDataException(Tr("剪贴板内容过大", "Clipboard content is too large"));
         IntPtr bytes = ObjC.SendPtr(nsData, Bytes);
         if (bytes == IntPtr.Zero) return [];
         var result = new byte[(int)length];

@@ -1,4 +1,5 @@
 using PeerSpeedTest.Engine;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace PeerSpeedTest;
 
@@ -58,7 +59,11 @@ public sealed record SpeedTestSnapshot(
     public bool IsTerminal => Phase is SpeedTestPhase.Completed or SpeedTestPhase.Cancelled or SpeedTestPhase.Failed;
 
     /// <summary>线程数被对端上限降低时的说明。</summary>
-    public string? StreamsNote => Streams < RequestedStreams ? $"对方最多支持 {Streams} 线程，已按 {Streams} 线程测速" : null;
+    public string? StreamsNote => Streams < RequestedStreams
+        ? Tr($"对方最多支持 {Streams} 线程，已按 {Streams} 线程测速", Streams == 1
+            ? "The other device supports only 1 stream, so 1 stream was used"
+            : $"The other device supports up to {Streams} streams, so {Streams} streams were used")
+        : null;
 }
 
 /// <summary>
@@ -221,7 +226,7 @@ public sealed class SpeedTestStateMachine
         if (Phase == SpeedTestPhase.Configuring && runId is null) return CancelConfigure();
         if (!IsActive || (runId is { } id && id != RunId)) return false;
         Phase = SpeedTestPhase.Cancelled;
-        Message = "已取消";
+        Message = Tr("已取消", "Canceled");
         PendingSince = null;
         return true;
     }
@@ -230,7 +235,7 @@ public sealed class SpeedTestStateMachine
     {
         if (!IsActive || runId != RunId) return false;
         Phase = SpeedTestPhase.Failed;
-        Message = string.IsNullOrWhiteSpace(message) ? "测速失败" : message;
+        Message = string.IsNullOrWhiteSpace(message) ? Tr("测速失败", "Speed test failed") : message;
         PendingSince = null;
         return true;
     }
@@ -241,14 +246,14 @@ public sealed class SpeedTestStateMachine
         if (!IsCurrent(runId, SpeedTestPhase.Pending)) return false;
         Phase = SpeedTestPhase.Failed;
         TimedOut = true;
-        Message = message ?? "对方 30 秒内未同意，请求已失效";
+        Message = message ?? Tr("对方 30 秒内未同意，请求已失效", "The other device didn't accept within 30 seconds, the request expired");
         PendingSince = null;
         return true;
     }
 
     /// <summary>兜底超时检查：等待超过 <see cref="PendingTimeout"/> 时转为失败并返回 true（调用方随后取消后台任务）。</summary>
     public bool CheckTimeout(DateTime now) =>
-        Phase == SpeedTestPhase.Pending && PendingSince is { } since && now - since >= PendingTimeout && Timeout(RunId, "等待对方响应超时");
+        Phase == SpeedTestPhase.Pending && PendingSince is { } since && now - since >= PendingTimeout && Timeout(RunId, Tr("等待对方响应超时", "Timed out waiting for the other device"));
 
     /// <summary>关闭结果 / 错误提示，回到空闲。</summary>
     public bool Dismiss()

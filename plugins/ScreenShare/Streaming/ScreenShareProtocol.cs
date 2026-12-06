@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Streaming;
 
@@ -39,54 +40,86 @@ public static class ScreenShareProtocol
         EasyTierExt.Contracts.Ipc.PortGatewayProtocol.IsValidServiceName(channel) &&
         channel!.StartsWith(ViewerChannelPrefix, StringComparison.Ordinal) && channel.Length > ViewerChannelPrefix.Length;
 
-    /// <summary>共享端拒绝旧版观众时发出的 error。</summary>
-    public const string ViewerTooOldMessage = "对方的屏幕共享插件版本过旧，请升级到 2.0 或更高版本。";
+    /// <summary>共享端拒绝旧版观众时发出的 error（按共享端的语言发出）。</summary>
+    public static string ViewerTooOldMessage => Tr(ViewerTooOldMessageZh, ViewerTooOldMessageEn);
+    private const string ViewerTooOldMessageZh = "对方的屏幕共享插件版本过旧，请升级到 2.0 或更高版本。";
+    private const string ViewerTooOldMessageEn = "The other device's Screen Share plugin is too old. Update it to 2.0 or later.";
 
-    /// <summary>观看端连上旧版共享端时的提示。</summary>
+    /// <summary>观看端连上旧版共享端时的提示。常量同时用作识别原因的键，显示前经 <see cref="Localize"/> 换成当前语言。</summary>
     public const string SharerTooOldMessage = "对方的屏幕共享插件版本过旧（需要 2.0 或更高版本）。";
 
     /// <summary>本机 H.265 与 H.264 都不能解码（H.265 / H.264 硬件解码与 H.264 软件解码都不可用）时的提示（连接前检查，不连接）。</summary>
-    public const string NoDecoderMessage = "本机不支持 H.265 / H.264 解码（硬件与软件均不可用），无法观看。";
+    public static string NoDecoderMessage => Tr("本机不支持 H.265 / H.264 解码（硬件与软件均不可用），无法观看。",
+        "This device can't decode H.265 / H.264 (neither hardware nor software decoding is available), so you can't watch.");
 
-    /// <summary>观看中硬件解码器反复故障、重建 3 次仍失败时的提示（H.265）。</summary>
+    /// <summary>观看中硬件解码器反复故障、重建 3 次仍失败时的提示（H.265）。常量同时用作识别原因的键，显示前经 <see cref="Localize"/> 换成当前语言。</summary>
     public const string HardwareDecodeFailedMessage = "H.265 硬件解码失败，已断开。";
 
     /// <summary>观看中硬件解码器反复故障时的提示。</summary>
-    public static string HardwareDecodeFailedMessageFor(Media.VideoCodec codec) => $"{Media.VideoCodecs.DisplayName(codec)} 硬件解码失败，已断开。";
+    public static string HardwareDecodeFailedMessageFor(Media.VideoCodec codec) =>
+        Tr($"{Media.VideoCodecs.DisplayName(codec)} 硬件解码失败，已断开。", $"{Media.VideoCodecs.DisplayName(codec)} hardware decoding failed. Disconnected.");
 
     /// <summary>观看中解码器反复故障时的提示：软件解码器为“H.264 软件解码失败，已断开。”。</summary>
     public static string DecodeFailedMessageFor(Media.VideoCodec codec, bool software) =>
-        software ? $"{Media.VideoCodecs.DisplayName(codec)} 软件解码失败，已断开。" : HardwareDecodeFailedMessageFor(codec);
+        software
+            ? Tr($"{Media.VideoCodecs.DisplayName(codec)} 软件解码失败，已断开。", $"{Media.VideoCodecs.DisplayName(codec)} software decoding failed. Disconnected.")
+            : HardwareDecodeFailedMessageFor(codec);
 
     /// <summary>对方发送的格式本机不能解码（如 2.0.0 共享端只发 H.265，而本机只能解 H.264）。</summary>
-    public static string SharerCodecUnsupportedMessage(Media.VideoCodec codec) =>
-        $"对方使用 {Media.VideoCodecs.DisplayName(codec)}，本机不支持 {Media.VideoCodecs.DisplayName(codec)} " +
-        (codec == Media.VideoCodecs.SoftwareCodec ? "解码" : "硬件解码") + "，无法观看。" +
-        (codec == Media.VideoCodec.Hevc ? "对方升级屏幕共享插件到 2.0.1 或更高版本后可改用 H.264。" : string.Empty);
+    public static string SharerCodecUnsupportedMessage(Media.VideoCodec codec)
+    {
+        string name = Media.VideoCodecs.DisplayName(codec);
+        bool software = codec == Media.VideoCodecs.SoftwareCodec;
+        bool hevc = codec == Media.VideoCodec.Hevc;
+        return Tr(
+            $"对方使用 {name}，本机不支持 {name} " + (software ? "解码" : "硬件解码") + "，无法观看。" +
+            (hevc ? "对方升级屏幕共享插件到 2.0.1 或更高版本后可改用 H.264。" : string.Empty),
+            $"The other device uses {name}, but this device doesn't support {name} " + (software ? "decoding" : "hardware decoding") + ", so you can't watch." +
+            (hevc ? " After the other device updates Screen Share to 2.0.1 or later, it can switch to H.264." : string.Empty));
+    }
 
     /// <summary>观看中迟迟收不全关键帧（丢包严重）时状态栏的提示（不断开，收到关键帧后恢复）。</summary>
-    public const string WaitingForKeyFrameHint = "网络丢包较多，正在等待关键帧";
+    public static string WaitingForKeyFrameHint => Tr("网络丢包较多，正在等待关键帧", "Heavy packet loss, waiting for a key frame");
     /// <summary>连上后一直没收到任何视频包时的状态提示。</summary>
-    public const string NoVideoYetHint = "还没收到对方的画面：对方屏幕可能已锁定、关闭或休眠，或网络拦截了 UDP";
+    public static string NoVideoYetHint => Tr("还没收到对方的画面：对方屏幕可能已锁定、关闭或休眠，或网络拦截了 UDP",
+        "No video from the other device yet: its screen may be locked, off or asleep, or the network may be blocking UDP");
 
     /// <summary>画面中间的提示（宿主支持 viewport_message）：已连上、还没出画面。</summary>
-    public const string WaitingForVideoMessage = "已连接，正在等待画面…";
+    public static string WaitingForVideoMessage => Tr("已连接，正在等待画面…", "Connected, waiting for video…");
 
     /// <summary>画面中间的提示：连上后一直没收到任何视频包。</summary>
-    public const string NoVideoYetCenterMessage = "还没收到对方的画面\n对方屏幕可能已锁定、关闭或休眠，或网络拦截了 UDP";
+    public static string NoVideoYetCenterMessage => Tr("还没收到对方的画面\n对方屏幕可能已锁定、关闭或休眠，或网络拦截了 UDP",
+        "No video from the other device yet\nIts screen may be locked, off or asleep, or the network may be blocking UDP");
 
     /// <summary>画面中间的提示：收到了媒体包，但来源地址不是共享端（组网转发改了来源地址），已按安全规则丢弃。</summary>
     public static string ForeignSourceMessage(string source, string sharer) =>
-        $"收到了画面数据，但来自 {source}，不是对方的地址 {sharer}\n地址校验没通过，画面已丢弃";
+        Tr($"收到了画面数据，但来自 {source}，不是对方的地址 {sharer}\n地址校验没通过，画面已丢弃",
+            $"Video data arrived from {source}, not from the other device's address {sharer}\nThe address check failed, so the video was dropped");
 
-    /// <summary>远端关闭连接（停止共享、退出或网络中断）时的提示。</summary>
+    /// <summary>远端关闭连接（停止共享、退出或网络中断）时的提示。常量同时用作识别原因的键，显示前经 <see cref="Localize"/> 换成当前语言。</summary>
     public const string RemoteClosedMessage = "与对方的连接已断开（对方可能已停止共享）。";
 
-    /// <summary>共享端停止共享时发给观众的 error（插件 2.0.20 起）：观看端直接退出，不重连。</summary>
-    public const string SharerStoppedMessage = "对方已停止共享。";
+    /// <summary>共享端停止共享时发给观众的 error（插件 2.0.20 起，按共享端的语言发出）：观看端直接退出，不重连。</summary>
+    public static string SharerStoppedMessage => Tr("对方已停止共享。", "The other device stopped sharing.");
 
-    /// <summary>连不上对方时的提示。</summary>
+    /// <summary>连不上对方时的提示。常量同时用作识别原因的键，显示前经 <see cref="Localize"/> 换成当前语言。</summary>
     public const string ConnectFailedMessage = "无法连接到对方的屏幕共享，请确认对方仍在共享且网络畅通后重试。";
+
+    /// <summary>
+    /// 显示用：上面用作键的常量（中文）换成当前语言的文字；其他消息原样返回（已是当前语言，或来自对方）。
+    /// </summary>
+    public static string Localize(string message) => !IsEnglish ? message : message switch
+    {
+        SharerTooOldMessage => "The other device's Screen Share plugin is too old (2.0 or later is required).",
+        HardwareDecodeFailedMessage => "H.265 hardware decoding failed. Disconnected.",
+        RemoteClosedMessage => "The connection to the other device was closed (it may have stopped sharing).",
+        ConnectFailedMessage => "Can't connect to the other device's Screen Share. Make sure it's still sharing and the network is working, then try again.",
+        ViewerTooOldMessageZh => ViewerTooOldMessageEn,
+        _ => message
+    };
+
+    /// <summary>对方发来的“插件过旧”拒绝原因（任一语言）。</summary>
+    internal static bool IsViewerTooOld(string message) => message is ViewerTooOldMessageZh or ViewerTooOldMessageEn;
 
     /// <summary>光标消息的最高频率（次/秒）。</summary>
     public const int MaxCursorRate = 60;

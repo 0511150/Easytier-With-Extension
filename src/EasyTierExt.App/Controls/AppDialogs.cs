@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Controls;
 
@@ -22,16 +23,16 @@ public static class AppDialogs
     private static readonly IBrush ButtonBrush = new SolidColorBrush(Color.FromRgb(46, 46, 54));
 
     public static Task ShowMessageAsync(Window? owner, string title, string message) =>
-        ShowCustomAsync(owner, title, CreateMessageText(message), primaryText: null, closeText: "确定");
+        ShowCustomAsync(owner, title, CreateMessageText(message), primaryText: null, closeText: Tr("确定", "OK"));
 
     public static Task<bool> ShowConfirmAsync(
         Window? owner,
         string title,
         string message,
-        string primaryText = "确定",
-        string closeText = "取消",
+        string? primaryText = null,
+        string? closeText = null,
         bool danger = false) =>
-        ShowCustomAsync(owner, title, CreateMessageText(message), primaryText, closeText, danger: danger);
+        ShowCustomAsync(owner, title, CreateMessageText(message), primaryText ?? Tr("确定", "OK"), closeText, danger: danger);
 
     /// <summary>
     /// 显示自定义内容的对话框。点击主按钮时若提供了 <paramref name="onPrimary"/>，其返回 false 则保持对话框打开（用于校验输入）。
@@ -42,7 +43,7 @@ public static class AppDialogs
         string title,
         Control content,
         string? primaryText,
-        string closeText = "取消",
+        string? closeText = null,
         Func<Task<bool>>? onPrimary = null,
         bool danger = false,
         double width = 460)
@@ -120,7 +121,7 @@ public static class AppDialogs
 
         var close = new Button
         {
-            Content = closeText,
+            Content = closeText ?? Tr("取消", "Cancel"),
             MinWidth = 96,
             Background = ButtonBrush,
             Foreground = BodyBrush,

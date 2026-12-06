@@ -6,6 +6,7 @@ using Avalonia.Threading;
 using EasyTierExt.App.Controls;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Plugins;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -18,9 +19,9 @@ public sealed partial class MainWindow
 
     private void BuildStaticMenus()
     {
-        AddNavButton(CoreMenuPanel, "core:overview", "网络概览");
-        AddNavButton(CoreMenuPanel, "core:quick", "网络配置");
-        AddNavButton(MarketMenuPanel, "market:main", "插件中心");
+        AddNavButton(CoreMenuPanel, "core:overview", Tr("网络概览", "Overview"));
+        AddNavButton(CoreMenuPanel, "core:quick", Tr("网络配置", "Network Config"));
+        AddNavButton(MarketMenuPanel, "market:main", Tr("插件中心", "Plugin Center"));
     }
 
     private void AddNavButton(StackPanel parent, string route, string title)
@@ -125,7 +126,7 @@ public sealed partial class MainWindow
     private void UpdateStatusPill(List<HostNetworkStatus> networks)
     {
         int online = networks.Count(n => n.Running);
-        StatusPillText.Text = $"在线网络: {online}";
+        StatusPillText.Text = Tr($"在线网络: {online}", $"Online networks: {online}");
         StatusDot.Fill = online > 0 ? RgbBrush(34, 197, 94) : RgbBrush(107, 114, 128);
     }
 
@@ -162,17 +163,17 @@ public sealed partial class MainWindow
         {
             if (_activeRoute == "core:overview")
             {
-                PageTitleText.Text = "网络概览";
+                PageTitleText.Text = Tr("网络概览", "Overview");
                 RenderOverviewPage();
             }
             else if (_activeRoute == "core:quick")
             {
-                PageTitleText.Text = "网络配置";
+                PageTitleText.Text = Tr("网络配置", "Network Config");
                 RenderNetworkConfigPage();
             }
             else if (_activeRoute == "market:main")
             {
-                PageTitleText.Text = "插件中心";
+                PageTitleText.Text = Tr("插件中心", "Plugin Center");
                 RenderMarketplacePage();
             }
             else if (_activeRoute.StartsWith("plugin:", StringComparison.Ordinal))
@@ -194,7 +195,7 @@ public sealed partial class MainWindow
             ContentHost.Children.Clear();
             ContentHost.Children.Add(new TextBlock
             {
-                Text = $"页面渲染异常: {ex.Message}",
+                Text = Tr($"页面渲染异常: {ex.Message}", $"Couldn't show this page: {ex.Message}"),
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = RgbBrush(248, 113, 113),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -263,7 +264,7 @@ public sealed partial class MainWindow
         };
         if (running is { } elapsed && elapsed < PluginUiTimeout)
         {
-            panel.Children.Add(new TextBlock { Text = "正在等待插件初始化界面...", Foreground = RgbBrush(156, 163, 175) });
+            panel.Children.Add(new TextBlock { Text = Tr("正在等待插件初始化界面...", "Waiting for the plugin to load its page..."), Foreground = RgbBrush(156, 163, 175) });
             string route = $"plugin:{pluginId}:{menuId}";
             DispatcherTimer.RunOnce(() =>
             {
@@ -272,7 +273,7 @@ public sealed partial class MainWindow
             return panel;
         }
 
-        string reason = running is not null ? "插件长时间没有响应" : _pluginManager.GetLastFailure(pluginId) ?? "插件未运行";
+        string reason = running is not null ? Tr("插件长时间没有响应", "The plugin isn't responding") : _pluginManager.GetLastFailure(pluginId) ?? Tr("插件未运行", "The plugin isn't running");
         panel.Children.Add(new TextBlock
         {
             Text = reason,
@@ -282,7 +283,7 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Center,
             Foreground = RgbBrush(248, 113, 113)
         });
-        var restart = new Button { Content = "重新启动", Tag = PluginRestartButtonTag, HorizontalAlignment = HorizontalAlignment.Center };
+        var restart = new Button { Content = Tr("重新启动", "Restart"), Tag = PluginRestartButtonTag, HorizontalAlignment = HorizontalAlignment.Center };
         restart.Click += async (_, _) =>
         {
             restart.IsEnabled = false;

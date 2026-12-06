@@ -8,6 +8,7 @@ using EasyTierExt.App.Native;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Update;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -29,7 +30,7 @@ public sealed partial class MainWindow
         // 普通设置页的内容（配置名称 + 网络表单）
         var cardStack = new StackPanel { Spacing = 12 };
         var displayBox = new TextBox { Text = profile.DisplayName, MinWidth = 320 };
-        cardStack.Children.Add(OptionRow("配置名称", displayBox));
+        cardStack.Children.Add(OptionRow(Tr("配置名称", "Config name"), displayBox));
 
         // 当前网络的配置文件（TOML）是唯一数据源：普通设置与高级设置都直接改写它，“文件编辑”窗口编辑全文
         string currentToml = profile.ConfigToml;
@@ -39,7 +40,7 @@ public sealed partial class MainWindow
         // 完全信任该网络（本程序的设置，切换即保存）：放在普通设置最后，勾选前弹出警告
         cardStack.Children.Add(BuildTrustNetworkBox(profile));
 
-        var autoCheck = new CheckBox { Content = "软件启动后自动开启该网络", IsChecked = profile.AutoStart, MinWidth = 0 };
+        var autoCheck = new CheckBox { Content = Tr("软件启动后自动开启该网络", "Connect this network when the app starts"), IsChecked = profile.AutoStart, MinWidth = 0 };
 
         // 校验并保存一份配置文件；成功返回 null，否则返回原因
         async Task<string?> SaveTomlAsync(string toml)
@@ -49,7 +50,7 @@ public sealed partial class MainWindow
                 NetworkConfigToml.Read(toml);
                 if (await _etManager.CheckConfigErrorAsync(toml) is { } coreError)
                 {
-                    return $"EasyTier 核心无法解析该配置。{coreError}";
+                    return Tr($"EasyTier 核心无法解析该配置。{coreError}", $"The EasyTier core can't parse this config. {coreError}");
                 }
                 NetworkConfigToml.Store(profile, toml);
             }
@@ -70,7 +71,7 @@ public sealed partial class MainWindow
         {
             if (await SaveTomlAsync(GetToml()) is { } error)
             {
-                await ShowMessageAsync("配置有误，未保存", error);
+                await ShowMessageAsync(Tr("配置有误，未保存", "Config has errors and wasn't saved"), error);
                 return false;
             }
             return true;
@@ -80,7 +81,7 @@ public sealed partial class MainWindow
         {
             if (await SaveAsync())
             {
-                ShowNotification("网络配置已保存", UiNotifySeverities.Success);
+                ShowNotification(Tr("网络配置已保存", "Network config saved"), UiNotifySeverities.Success);
             }
         }
 
@@ -94,7 +95,7 @@ public sealed partial class MainWindow
             }
             catch (Exception ex)
             {
-                await ShowErrorAsync("启动失败", ex);
+                await ShowErrorAsync(Tr("启动失败", "Couldn't start"), ex);
             }
         }
 
@@ -111,7 +112,7 @@ public sealed partial class MainWindow
                 var error = await SaveTomlAsync(toml);
                 if (error is null)
                 {
-                    ShowNotification("配置文件已保存", UiNotifySeverities.Success);
+                    ShowNotification(Tr("配置文件已保存", "Config file saved"), UiNotifySeverities.Success);
                     if (_activeRoute == "core:quick") RenderActiveRoute();
                 }
                 return error;
@@ -124,11 +125,11 @@ public sealed partial class MainWindow
         StackPanel CreateSaveBar()
         {
             var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 6, 0, 0) };
-            var saveBtn = new Button { Content = "保存配置" };
+            var saveBtn = new Button { Content = Tr("保存配置", "Save config") };
             saveBtn.Click += async (_, _) => await SaveAndNotifyAsync();
             var saveAndStartBtn = new Button
             {
-                Content = "保存并连接",
+                Content = Tr("保存并连接", "Save and connect"),
                 Background = RgbBrush(124, 92, 255),
                 Foreground = Brushes.White
             };
@@ -141,8 +142,8 @@ public sealed partial class MainWindow
         var btnBar = CreateSaveBar();
         autoCheck.VerticalAlignment = VerticalAlignment.Center;
         btnBar.Children.Add(autoCheck);
-        var fileEditBtn = new Button { Content = "文件编辑", Tag = FileEditButtonTag, VerticalAlignment = VerticalAlignment.Bottom };
-        ToolTip.SetTip(fileEditBtn, "在新窗口中直接编辑这个网络的配置文件（TOML）");
+        var fileEditBtn = new Button { Content = Tr("文件编辑", "Edit file"), Tag = FileEditButtonTag, VerticalAlignment = VerticalAlignment.Bottom };
+        ToolTip.SetTip(fileEditBtn, Tr("在新窗口中直接编辑这个网络的配置文件（TOML）", "Edit this network's config file (TOML) in a new window"));
         fileEditBtn.Click += (_, _) => OpenFileEditor();
         var saveRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         saveRow.Children.Add(btnBar);
@@ -158,7 +159,7 @@ public sealed partial class MainWindow
         var clientPanel = new ScrollViewer { Content = new Border { Padding = new Thickness(18, 14, 18, 16), Child = clientStack } };
 
         // 运行日志页：日志框占满剩余高度
-        var clearLogBtn = new Button { Content = "清空日志", HorizontalAlignment = HorizontalAlignment.Right };
+        var clearLogBtn = new Button { Content = Tr("清空日志", "Clear logs"), HorizontalAlignment = HorizontalAlignment.Right };
         clearLogBtn.Click += (_, _) =>
         {
             _etManager.ClearLogs(profile.NetworkId);
@@ -188,10 +189,11 @@ public sealed partial class MainWindow
         ContentHost.Children.Add(page);
     }
 
-    internal const string NetworkTabGeneral = NetworkConfigForms.TabGeneral;
-    internal const string NetworkTabAdvanced = NetworkConfigForms.TabAdvanced;
-    internal const string NetworkTabClient = "客户端设置";
-    internal const string NetworkTabLogs = NetworkConfigForms.TabLogs;
+    // 标签标题兼作标签的键（按当前语言；切换语言会重启界面，运行中不变）
+    internal static string NetworkTabGeneral => NetworkConfigForms.TabGeneral;
+    internal static string NetworkTabAdvanced => NetworkConfigForms.TabAdvanced;
+    internal static string NetworkTabClient => Tr("客户端设置", "App Settings");
+    internal static string NetworkTabLogs => NetworkConfigForms.TabLogs;
 
     /// <summary>网络配置页当前的标签（重新渲染页面时保持）。</summary>
     private string _networkConfigTab = NetworkTabGeneral;
@@ -220,13 +222,15 @@ public sealed partial class MainWindow
 
         // 客户端设置页的第一节（与网络无关，切换即生效，不需要保存）
         var globalStack = new StackPanel { Spacing = 12 };
+        globalStack.Children.Add(SubTitle(Tr("界面", "Interface")));
         globalStack.Children.Add(CreateLanguageRow());
-        globalStack.Children.Add(SubTitle("启动与授权"));
+        globalStack.Children.Add(Divider());
+        globalStack.Children.Add(SubTitle(Tr("启动与授权", "Startup and authorization")));
         var startupSwitch = new ToggleSwitch
         {
             IsChecked = _config.RunOnStartup,
-            OnContent = "开启",
-            OffContent = "关闭",
+            OnContent = Tr("开启", "On"),
+            OffContent = Tr("关闭", "Off"),
             MinWidth = 0
         };
         _runOnStartupSwitch = startupSwitch;
@@ -241,7 +245,7 @@ public sealed partial class MainWindow
         if (!OperatingSystem.IsWindows())
         {
             // Linux / macOS：说明 easytier-core 的启动方式（直接启动 / 经特权助手提权）
-            globalStack.Children.Add(OptionRow("EasyTier 核心启动方式", new TextBlock
+            globalStack.Children.Add(OptionRow(Tr("EasyTier 核心启动方式", "How the EasyTier core starts"), new TextBlock
             {
                 Text = _etManager.CoreLaunchDescription,
                 FontSize = 12.5,
@@ -259,20 +263,22 @@ public sealed partial class MainWindow
     /// <summary>“开机自启动”选项标题：Windows 与原版一致；macOS 常驻菜单栏。</summary>
     private static string GetAutoStartLabel() =>
         OperatingSystem.IsMacOS()
-            ? "开机自启动 (登录系统后静默驻留菜单栏)"
-            : "开机自启动 (登录系统后静默驻留托盘)";
+            ? Tr("开机自启动 (登录系统后静默驻留菜单栏)", "Start at login (stays quietly in the menu bar)")
+            : Tr("开机自启动 (登录系统后静默驻留托盘)", "Start at login (stays quietly in the tray)");
 
     /// <summary>“开机自启动”的实现方式说明（按平台）。</summary>
     private static string GetAutoStartDescription()
     {
         if (OperatingSystem.IsWindows())
         {
-            return "通过 Windows 任务计划程序在登录时以管理员权限启动，无需每次确认 UAC";
+            return Tr("通过 Windows 任务计划程序在登录时以管理员权限启动，无需每次确认 UAC",
+                "Starts as administrator at login through Windows Task Scheduler, without a UAC prompt each time");
         }
         if (OperatingSystem.IsMacOS())
         {
-            return "添加到 macOS 登录项，登录后自动在后台启动";
+            return Tr("添加到 macOS 登录项，登录后自动在后台启动", "Added to macOS Login Items; starts in the background after you log in");
         }
-        return "添加到桌面环境的登录自启动项（XDG Autostart），登录桌面后自动启动";
+        return Tr("添加到桌面环境的登录自启动项（XDG Autostart），登录桌面后自动启动",
+            "Added to your desktop's autostart entries (XDG Autostart); starts after you log in");
     }
 }

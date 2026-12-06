@@ -2,6 +2,7 @@ using System.Text.Json;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.PluginKit;
 using PeerSpeedTest.Engine;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace PeerSpeedTest;
 
@@ -57,9 +58,9 @@ public static class SpeedTestUi
     /// </summary>
     public static (string Text, string Severity)? OutcomeNotice(SpeedTestSnapshot t) => t.Phase switch
     {
-        SpeedTestPhase.Cancelled => ("已取消测速", "info"),
-        SpeedTestPhase.Failed when t.TimedOut => (BriefReason(t.Message, "对方未响应测速请求"), "warning"),
-        SpeedTestPhase.Failed => ($"测速失败：{BriefReason(t.Message, "未知错误")}", "error"),
+        SpeedTestPhase.Cancelled => (Tr("已取消测速", "Speed test canceled"), "info"),
+        SpeedTestPhase.Failed when t.TimedOut => (BriefReason(t.Message, Tr("对方未响应测速请求", "The other device didn't respond to the speed test request")), "warning"),
+        SpeedTestPhase.Failed => (Tr($"测速失败：{BriefReason(t.Message, "未知错误")}", $"Speed test failed: {BriefReason(t.Message, "unknown error")}"), "error"),
         _ => null
     };
 
@@ -67,7 +68,8 @@ public static class SpeedTestUi
     public static string BriefReason(string? message, string fallback)
     {
         string text = (message ?? string.Empty).Replace('\r', ' ').Replace('\n', ' ').Trim();
-        int cut = text.IndexOfAny(['（', '，', '。', '(']);
+        // 英文原因按 ( , . 截断（与中文的（ ， 。对应）
+        int cut = IsEnglish ? text.IndexOfAny(['(', ',', '.']) : text.IndexOfAny(['（', '，', '。', '(']);
         if (cut > 0) text = text[..cut];
         text = text.Trim();
         return text.Length == 0 ? fallback : text;
@@ -195,12 +197,12 @@ public static class SpeedTestUi
             new UiSection
             {
                 Id = SectionSpeed,
-                Title = "网络测速",
+                Title = Tr("网络测速", "Network speed test"),
                 HeaderItems =
                 [
-                    new UiItem { Key = KeyRefresh, Type = "icon_button", Label = "刷新节点", Icon = UiIconNames.Refresh },
+                    new UiItem { Key = KeyRefresh, Type = "icon_button", Label = Tr("刷新节点", "Refresh peers"), Icon = UiIconNames.Refresh },
                     // 测速记录收在按钮里（浮层），页面上只有节点与当前测速
-                    new UiItem { Key = KeyHistoryButton, Type = "button", Label = "测速记录", Icon = UiIconNames.Document }
+                    new UiItem { Key = KeyHistoryButton, Type = "button", Label = HistoryTitle, Icon = UiIconNames.Document }
                 ],
                 Items =
                 [
@@ -214,12 +216,12 @@ public static class SpeedTestUi
                         [
                             new UiRowAction
                             {
-                                Id = ActionTest, Label = "测速", Style = UiItemStyles.Accent,
+                                Id = ActionTest, Label = TestLabel, Style = UiItemStyles.Accent,
                                 WhenKey = "action", WhenEquals = UiValues.Json(ActionTest), Menu = UiValues.Json(StreamsMenu(m.DefaultStreams, SpeedProtocol.MaxStreams))
                             },
                             new UiRowAction
                             {
-                                Id = ActionTest, Label = "重新测速", Style = UiItemStyles.Link,
+                                Id = ActionTest, Label = RetestLabel, Style = UiItemStyles.Link,
                                 WhenKey = "action", WhenEquals = UiValues.Json("retest"), Menu = UiValues.Json(StreamsMenu(m.DefaultStreams, SpeedProtocol.MaxStreams))
                             }
                         ]
@@ -246,24 +248,24 @@ public static class SpeedTestUi
             new UiSection
             {
                 Id = SectionHistory,
-                Title = "测速记录",
+                Title = HistoryTitle,
                 Overlay = KeyHistoryButton,
-                HeaderItems = [new UiItem { Key = KeyClearHistory, Type = "button", Label = "清空" }],
+                HeaderItems = [new UiItem { Key = KeyClearHistory, Type = "button", Label = Tr("清空", "Clear") }],
                 Items =
                 [
                     new UiItem
                     {
                         Key = KeyHistory,
                         Type = "table",
-                        Placeholder = "暂无测速记录",
+                        Placeholder = NoHistoryText,
                         Expandable = true,
                         PageSize = HistoryPageSize,
                         Columns =
                         [
-                            new() { Key = "peer", Label = "节点" },
-                            new() { Key = "up", Label = "↑ 上行" },
-                            new() { Key = "down", Label = "↓ 下行" },
-                            new() { Key = "time", Label = "时间" }
+                            new() { Key = "peer", Label = PeerLabel },
+                            new() { Key = "up", Label = Tr("↑ 上行", "↑ Upload") },
+                            new() { Key = "down", Label = Tr("↓ 下行", "↓ Download") },
+                            new() { Key = "time", Label = TimeLabel }
                         ],
                         Rows = []
                     }
@@ -289,39 +291,39 @@ public static class SpeedTestUi
             {
                 Key = KeyPeersTable,
                 Type = "table",
-                Label = "在线节点",
+                Label = Tr("在线节点", "Online peers"),
                 Columns =
                 [
-                    new() { Key = "network_name", Label = "所属网络" },
-                    new() { Key = "hostname", Label = "节点名称" },
-                    new() { Key = "route_type", Label = "链路" },
-                    new() { Key = "latency", Label = "延迟" },
-                    new() { Key = "state", Label = "状态" },
-                    new() { Key = "last_result", Label = "最近结果" }
+                    new() { Key = "network_name", Label = Tr("所属网络", "Network") },
+                    new() { Key = "hostname", Label = Tr("节点名称", "Hostname") },
+                    new() { Key = "route_type", Label = RouteLabel },
+                    new() { Key = "latency", Label = LatencyLabel },
+                    new() { Key = "state", Label = Tr("状态", "Status") },
+                    new() { Key = "last_result", Label = Tr("最近结果", "Last result") }
                 ],
-                RowActions = [new() { Id = ActionTest, Label = "测速", WhenKey = "can_test", WhenEquals = UiValues.Json(true) }],
+                RowActions = [new() { Id = ActionTest, Label = TestLabel, WhenKey = "can_test", WhenEquals = UiValues.Json(true) }],
                 Rows = []
             });
         }
-        sections.Add(new UiSection { Id = SectionSpeed, Title = "组网内可测速节点", Items = peerItems });
+        sections.Add(new UiSection { Id = SectionSpeed, Title = Tr("组网内可测速节点", "Peers on the network you can test"), Items = peerItems });
 
         if (t.Phase == SpeedTestPhase.Configuring && t.Target is { } cfgTarget)
         {
             sections.Add(new UiSection
             {
                 Id = SectionConfig,
-                Title = $"测速配置 · {cfgTarget.Hostname}",
+                Title = Tr($"测速配置 · {cfgTarget.Hostname}", $"Test settings · {cfgTarget.Hostname}"),
                 Compact = true,
                 Items =
                 [
                     new UiItem { Key = KeyConfigStatus, Type = "status" },
                     new UiItem
                     {
-                        Key = KeyStreams, Type = "segmented", Label = "并发线程",
+                        Key = KeyStreams, Type = "segmented", Label = StreamsLabel,
                         Options = SpeedProtocol.StreamOptions.Select(n => UiValues.Option(StreamsText(n), n)).ToList()
                     },
-                    new UiItem { Key = KeyStart, Type = "button", Label = "开始测速", Style = UiItemStyles.Accent },
-                    new UiItem { Key = KeyCancel, Type = "button", Label = "取消" }
+                    new UiItem { Key = KeyStart, Type = "button", Label = Tr("开始测速", "Start test"), Style = UiItemStyles.Accent },
+                    new UiItem { Key = KeyCancel, Type = "button", Label = CancelLabel }
                 ]
             });
         }
@@ -329,66 +331,66 @@ public static class SpeedTestUi
         bool console = m.Incoming is not null || t.IsActive || t.IsTerminal;
         if (console)
         {
-            var items = new List<UiItem> { new() { Key = KeyStatus, Type = "status", Label = "当前状态" } };
+            var items = new List<UiItem> { new() { Key = KeyStatus, Type = "status", Label = Tr("当前状态", "Current status") } };
             switch (t.Phase)
             {
                 case SpeedTestPhase.Pending:
-                    items.Add(new UiItem { Key = KeyPhase, Type = "progress", Label = "等待对方同意" });
+                    items.Add(new UiItem { Key = KeyPhase, Type = "progress", Label = Tr("等待对方同意", "Waiting for the other device to accept") });
                     break;
                 case SpeedTestPhase.Running:
                     items.Add(new UiItem { Key = KeyLive, Type = "stats" });
-                    if (ChartVisible(m)) items.Add(new UiItem { Key = KeyChart, Type = "chart", Label = "速率曲线" });
-                    items.Add(new UiItem { Key = KeyPhase, Type = "progress", Label = "阶段进度" });
+                    if (ChartVisible(m)) items.Add(new UiItem { Key = KeyChart, Type = "chart", Label = ChartLabel });
+                    items.Add(new UiItem { Key = KeyPhase, Type = "progress", Label = Tr("阶段进度", "Stage progress") });
                     break;
                 case SpeedTestPhase.Completed:
                     items.Add(new UiItem { Key = KeyLive, Type = "stats" });
-                    if (ChartVisible(m)) items.Add(new UiItem { Key = KeyChart, Type = "chart", Label = "速率曲线" });
+                    if (ChartVisible(m)) items.Add(new UiItem { Key = KeyChart, Type = "chart", Label = ChartLabel });
                     break;
             }
             if (t.Phase is SpeedTestPhase.Running or SpeedTestPhase.Completed)
             {
-                items.Add(new UiItem { Key = KeyToggleChart, Type = "button", Label = ChartVisible(m) ? "收起曲线" : "查看曲线" });
+                items.Add(new UiItem { Key = KeyToggleChart, Type = "button", Label = ChartVisible(m) ? Tr("收起曲线", "Hide chart") : Tr("查看曲线", "Show chart") });
             }
             if (t.IsActive)
             {
-                items.Add(new UiItem { Key = KeyCancel, Type = "button", Label = t.Phase == SpeedTestPhase.Pending ? "取消" : "停止测速", Danger = true });
+                items.Add(new UiItem { Key = KeyCancel, Type = "button", Label = t.Phase == SpeedTestPhase.Pending ? CancelLabel : Tr("停止测速", "Stop test"), Danger = true });
             }
             else if (m.Incoming is not null)
             {
-                items.Add(new UiItem { Key = KeyCancel, Type = "button", Label = "中止被测速", Danger = true });
+                items.Add(new UiItem { Key = KeyCancel, Type = "button", Label = Tr("中止被测速", "Stop incoming test"), Danger = true });
             }
             if (t.IsTerminal)
             {
-                items.Add(new UiItem { Key = KeyDismiss, Type = "button", Label = "关闭" });
+                items.Add(new UiItem { Key = KeyDismiss, Type = "button", Label = CloseLabel });
             }
-            sections.Add(new UiSection { Id = SectionConsole, Title = "测速", Items = items });
+            sections.Add(new UiSection { Id = SectionConsole, Title = Tr("测速", "Speed test"), Items = items });
         }
 
         sections.Add(new UiSection
         {
             Id = SectionHistory,
-            Title = "测速记录",
+            Title = HistoryTitle,
             Items =
             [
                 new UiItem
                 {
                     Key = KeyHistory,
                     Type = "table",
-                    Label = "最近记录",
-                    Placeholder = "暂无测速记录",
+                    Label = Tr("最近记录", "Recent tests"),
+                    Placeholder = NoHistoryText,
                     Columns =
                     [
-                        new() { Key = "time", Label = "时间" },
-                        new() { Key = "peer", Label = "节点" },
-                        new() { Key = "route_type", Label = "链路" },
-                        new() { Key = "ping", Label = "延迟 / 抖动" },
-                        new() { Key = "up", Label = "上传（后 5 秒）" },
-                        new() { Key = "down", Label = "下载（后 5 秒）" },
-                        new() { Key = "note", Label = "备注" }
+                        new() { Key = "time", Label = TimeLabel },
+                        new() { Key = "peer", Label = PeerLabel },
+                        new() { Key = "route_type", Label = RouteLabel },
+                        new() { Key = "ping", Label = PingJitterLabel },
+                        new() { Key = "up", Label = UpLast5Label },
+                        new() { Key = "down", Label = DownLast5Label },
+                        new() { Key = "note", Label = Tr("备注", "Note") }
                     ],
                     Rows = []
                 },
-                new UiItem { Key = KeyClearHistory, Type = "button", Label = "清空记录" }
+                new UiItem { Key = KeyClearHistory, Type = "button", Label = Tr("清空记录", "Clear history") }
             ]
         });
         return sections;
@@ -427,24 +429,27 @@ public static class SpeedTestUi
     }
 
     private static string NoticeText(SpeedPageModel m) =>
-        m.ServiceNotice ?? (PeerRowsSource(m).Count == 0 ? "暂无可测速节点 · 组网内其他节点安装并启用“对端测速”后会显示在这里" : string.Empty);
+        m.ServiceNotice ?? (PeerRowsSource(m).Count == 0
+            ? Tr("暂无可测速节点 · 组网内其他节点安装并启用“对端测速”后会显示在这里",
+                "No peers to test yet · Other devices on the network show up here once they install and enable Peer Speed Test")
+            : string.Empty);
 
     /// <summary>线程数的显示文字：1 为“单线程”，多条为“多线程”，未知为“-”。</summary>
-    public static string StreamsText(int streams) => streams <= 0 ? "-" : streams == 1 ? "单线程" : "多线程";
+    public static string StreamsText(int streams) => streams <= 0 ? "-" : streams == 1 ? Tr("单线程", "Single stream") : Tr("多线程", "Multi-stream");
 
     /// <summary>线程选择菜单：标题行 + 单线程 / 多线程（勾选上次的选择；对方只支持单线程时多线程不可选）。</summary>
     public static object[] StreamsMenu(int selected, int maxStreams) =>
     [
-        new { label = "并发线程", disabled = true },
+        new { label = StreamsLabel, disabled = true },
         new { separator = true },
         .. SpeedProtocol.StreamOptions.Select(n => (object)new
         {
             id = n.ToString(),
             label = n switch
             {
-                1 => "单线程 · 接近单个应用",
-                _ => "多线程 · 更易跑满带宽"
-            } + (n > 1 && maxStreams <= 1 ? "（对方不支持）" : string.Empty),
+                1 => Tr("单线程 · 接近单个应用", "Single stream · Close to a single app"),
+                _ => Tr("多线程 · 更易跑满带宽", "Multi-stream · Fills the bandwidth more easily")
+            } + (n > 1 && maxStreams <= 1 ? Tr("（对方不支持）", " (not supported by the other device)") : string.Empty),
             @checked = n == selected,
             disabled = n > 1 && maxStreams <= 1
         })
@@ -468,9 +473,9 @@ public static class SpeedTestUi
         {
             bool isTarget = t.Target?.PeerId == p.Id;
             object? status = null;
-            if (isTarget && t.Phase == SpeedTestPhase.Pending) status = new { text = "等待确认", tone = UiTones.Accent };
-            else if (isTarget && t.Phase == SpeedTestPhase.Running) status = new { text = "测速中", tone = UiTones.Accent };
-            else if (!p.Compatible) status = new { text = "对方版本过旧", tone = UiTones.Warning };
+            if (isTarget && t.Phase == SpeedTestPhase.Pending) status = new { text = WaitingLabel, tone = UiTones.Accent };
+            else if (isTarget && t.Phase == SpeedTestPhase.Running) status = new { text = TestingLabel, tone = UiTones.Accent };
+            else if (!p.Compatible) status = new { text = OutdatedLabel, tone = UiTones.Warning };
             else if (!string.IsNullOrEmpty(p.LastResult)) status = new { text = p.LastResult, tone = UiTones.Muted };
 
             string action = !p.Compatible || !canStart ? "none" : isTarget && t.IsTerminal ? "retest" : ActionTest;
@@ -491,15 +496,18 @@ public static class SpeedTestUi
         ? new
         {
             busy = true,
-            text = $"正在被 {Who(s.Hostname, s.RemoteIp)} 测速",
-            sub = $"测速流量会占用本机带宽，可随时中止",
-            actions = new object[] { new { id = TaskAbort, label = "中止", style = UiItemStyles.Danger } }
+            text = Tr($"正在被 {Who(s.Hostname, s.RemoteIp)} 测速", $"{Who(s.Hostname, s.RemoteIp)} is testing speed with this device"),
+            sub = Tr("测速流量会占用本机带宽，可随时中止", "Test traffic uses this device's bandwidth. You can stop it at any time"),
+            actions = new object[] { new { id = TaskAbort, label = Tr("中止", "Stop"), style = UiItemStyles.Danger } }
         }
         : new { text = string.Empty };
 
     private static string ConfigHint(SpeedTestTarget target) =>
-        $"{Who(target.Hostname, target.Ipv4)} · 多线程更容易跑满带宽，单线程更接近单个应用的实际速度" +
-        (target.MaxStreams < SpeedProtocol.MaxStreams ? $" · 对方最多支持 {target.MaxStreams} 线程" : string.Empty);
+        Tr($"{Who(target.Hostname, target.Ipv4)} · 多线程更容易跑满带宽，单线程更接近单个应用的实际速度",
+            $"{Who(target.Hostname, target.Ipv4)} · Multi-stream fills the bandwidth more easily, single stream is closer to what one app gets") +
+        (target.MaxStreams < SpeedProtocol.MaxStreams
+            ? Tr($" · 对方最多支持 {target.MaxStreams} 线程", target.MaxStreams == 1 ? " · The other device supports only 1 stream" : $" · The other device supports up to {target.MaxStreams} streams")
+            : string.Empty);
 
     private static int PendingSecondsLeft(SpeedPageModel m) =>
         m.Test.PendingSince is { } since
@@ -514,15 +522,15 @@ public static class SpeedTestUi
             case SpeedTestStage.Upload:
             {
                 double s = t.UpSamples.Count > 0 ? t.UpSamples[^1].Seconds : 0;
-                return ($"上传阶段 · {Math.Floor(s):0} / {total:0} 秒", Math.Clamp(s / total * 100, 0, 100));
+                return (Tr($"上传阶段 · {Math.Floor(s):0} / {total:0} 秒", $"Upload · {Math.Floor(s):0} / {total:0} s"), Math.Clamp(s / total * 100, 0, 100));
             }
             case SpeedTestStage.Download:
             {
                 double s = t.DownSamples.Count > 0 ? t.DownSamples[^1].Seconds : 0;
-                return ($"下载阶段 · {Math.Floor(s):0} / {total:0} 秒", Math.Clamp(s / total * 100, 0, 100));
+                return (Tr($"下载阶段 · {Math.Floor(s):0} / {total:0} 秒", $"Download · {Math.Floor(s):0} / {total:0} s"), Math.Clamp(s / total * 100, 0, 100));
             }
             default:
-                return ("延迟测试", -1);
+                return (Tr("延迟测试", "Latency test"), -1);
         }
     }
 
@@ -538,15 +546,15 @@ public static class SpeedTestUi
     {
         var t = m.Test;
         object[] RetryActions() => t.Target is not null && m.Peers.Any(p => p.Id == t.Target.PeerId && p.Compatible) && !m.BusyElsewhere
-            ? [new { id = TaskRetry, label = "重新测速", style = UiItemStyles.Accent }, new { id = TaskDismiss, label = "关闭" }]
-            : [new { id = TaskDismiss, label = "关闭" }];
+            ? [new { id = TaskRetry, label = RetestLabel, style = UiItemStyles.Accent }, new { id = TaskDismiss, label = CloseLabel }]
+            : [new { id = TaskDismiss, label = CloseLabel }];
 
         switch (t.Phase)
         {
             case SpeedTestPhase.Configuring when t.Target is { } target:
                 return new
                 {
-                    text = $"选择并发线程 · {target.Hostname}",
+                    text = Tr($"选择并发线程 · {target.Hostname}", $"Choose streams · {target.Hostname}"),
                     sub = ConfigHint(target),
                     actions = SpeedProtocol.StreamOptions
                         .Select(n => (object)new
@@ -556,16 +564,17 @@ public static class SpeedTestUi
                             style = n == m.DefaultStreams ? UiItemStyles.Accent : null,
                             disabled = n > 1 && target.MaxStreams <= 1
                         })
-                        .Append(new { id = TaskCancel, label = "取消" })
+                        .Append(new { id = TaskCancel, label = CancelLabel })
                         .ToArray()
                 };
             case SpeedTestPhase.Pending:
                 return new
                 {
                     busy = true,
-                    text = "等待对端接受测速请求",
-                    sub = $"{TargetLine(t)} · 对方同意后自动开始（{PendingSecondsLeft(m)} 秒后失效）",
-                    actions = new object[] { new { id = TaskCancel, label = "取消" } }
+                    text = Tr("等待对端接受测速请求", "Waiting for the peer to accept the speed test request"),
+                    sub = Tr($"{TargetLine(t)} · 对方同意后自动开始（{PendingSecondsLeft(m)} 秒后失效）",
+                        $"{TargetLine(t)} · Starts once they accept (expires in {PendingSecondsLeft(m)} s)"),
+                    actions = new object[] { new { id = TaskCancel, label = CancelLabel } }
                 };
             case SpeedTestPhase.Running:
             {
@@ -575,16 +584,20 @@ public static class SpeedTestUi
                     text,
                     sub = TargetLine(t),
                     progress = percent,
-                    actions = new object[] { new { id = TaskStop, label = "停止" } }
+                    actions = new object[] { new { id = TaskStop, label = Tr("停止", "Stop") } }
                 };
             }
             case SpeedTestPhase.Cancelled:
-                return new { severity = "warning", text = "已取消测速", sub = $"{t.Target?.Hostname} · 测速连接已释放", actions = RetryActions() };
+                return new
+                {
+                    severity = "warning", text = Tr("已取消测速", "Speed test canceled"),
+                    sub = Tr($"{t.Target?.Hostname} · 测速连接已释放", $"{t.Target?.Hostname} · Test connections closed"), actions = RetryActions()
+                };
             case SpeedTestPhase.Failed:
                 return new
                 {
                     severity = "error",
-                    text = t.TimedOut ? "等待超时" : "测速失败",
+                    text = t.TimedOut ? TimedOutLabel : FailedLabel,
                     sub = string.IsNullOrEmpty(t.Target?.Hostname) ? t.Message : $"{t.Target!.Hostname} · {t.Message}",
                     actions = RetryActions()
                 };
@@ -607,7 +620,7 @@ public static class SpeedTestUi
     {
         var t = m.Test;
         bool chart = ChartVisible(m);
-        var toggle = new object[] { new { id = TaskToggleChart, label = chart ? "收起曲线 ⌃" : "查看曲线 ⌄" } };
+        var toggle = new object[] { new { id = TaskToggleChart, label = chart ? Tr("收起曲线 ⌃", "Hide chart ⌃") : Tr("查看曲线 ⌄", "Show chart ⌄") } };
         switch (t.Phase)
         {
             case SpeedTestPhase.Running:
@@ -616,30 +629,30 @@ public static class SpeedTestUi
                     actions = toggle,
                     items = new[]
                     {
-                        MetricItem(t.Up is null ? "实时上传" : "上传（后 5 秒）", LiveMbps(t.UpSamples, t.Up), UiTones.Accent),
-                        MetricItem(t.Down is null ? "实时下载" : "下载（后 5 秒）", t.Stage == SpeedTestStage.Download || t.Down is not null ? LiveMbps(t.DownSamples, t.Down) : null, UiTones.Success)
+                        MetricItem(t.Up is null ? Tr("实时上传", "Live upload") : UpLast5Label, LiveMbps(t.UpSamples, t.Up), UiTones.Accent),
+                        MetricItem(t.Down is null ? Tr("实时下载", "Live download") : DownLast5Label, t.Stage == SpeedTestStage.Download || t.Down is not null ? LiveMbps(t.DownSamples, t.Down) : null, UiTones.Success)
                     },
-                    note = t.Ping is { } livePing ? $"延迟 {SpeedFormat.Number(livePing.AvgMs)} ms · 抖动 {SpeedFormat.Number(livePing.JitterMs)} ms" : null
+                    note = t.Ping is { } livePing ? PingJitterText(livePing.AvgMs, livePing.JitterMs) : null
                 };
             case SpeedTestPhase.Completed:
             {
                 var ping = t.Ping;
                 return new
                 {
-                    title = "测速完成",
+                    title = Tr("测速完成", "Speed test complete"),
                     severity = "success",
                     actions = toggle,
                     items = new object[]
                     {
-                        MetricItem("上传", t.Up?.AverageBps / 1e6, UiTones.Accent),
-                        MetricItem("下载", t.Down?.AverageBps / 1e6, UiTones.Success),
-                        new { label = "延迟", value = ping is null ? "—" : SpeedFormat.Number(ping.AvgMs), unit = ping is null ? string.Empty : "ms", tone = (string?)null }
+                        MetricItem(UploadLabel, t.Up?.AverageBps / 1e6, UiTones.Accent),
+                        MetricItem(DownloadLabel, t.Down?.AverageBps / 1e6, UiTones.Success),
+                        new { label = LatencyLabel, value = ping is null ? "—" : SpeedFormat.Number(ping.AvgMs), unit = ping is null ? string.Empty : "ms", tone = (string?)null }
                     },
                     note = string.Join(" · ", new[]
                     {
                         TargetLine(t),
-                        ping is null ? null : $"抖动 {SpeedFormat.Number(ping.JitterMs)} ms",
-                        "结果取每个方向最后 5 秒均值"
+                        ping is null ? null : Tr($"抖动 {SpeedFormat.Number(ping.JitterMs)} ms", $"Jitter {SpeedFormat.Number(ping.JitterMs)} ms"),
+                        Tr("结果取每个方向最后 5 秒均值", "Results are the average of the last 5 seconds in each direction")
                     }.Where(s => !string.IsNullOrEmpty(s)))
                 };
             }
@@ -682,15 +695,19 @@ public static class SpeedTestUi
         string subtitle;
         if (string.IsNullOrEmpty(peerLabel))
         {
-            subtitle = "上传 15 秒 + 下载 15 秒，每 100 毫秒采样；结果取每个方向最后 5 秒的平均值";
+            subtitle = Tr("上传 15 秒 + 下载 15 秒，每 100 毫秒采样；结果取每个方向最后 5 秒的平均值",
+                "15 s upload + 15 s download, sampled every 100 ms. Results are the average of the last 5 seconds in each direction");
         }
         else
         {
             var parts = new List<string> { peerLabel };
-            if (pingMs is { } p) parts.Add($"延迟 {SpeedFormat.Number(p)} ms · 抖动 {SpeedFormat.Number(jitterMs ?? 0)} ms");
+            if (pingMs is { } p) parts.Add(PingJitterText(p, jitterMs ?? 0));
             double upPeak = up.Count > 0 ? up.Max(s => s.Bps) : 0;
             double downPeak = down.Count > 0 ? down.Max(s => s.Bps) : 0;
-            if (upPeak > 0 || downPeak > 0) parts.Add($"峰值 ↑ {SpeedFormat.Bps(upPeak)} ↓ {SpeedFormat.Bps(downPeak)}");
+            if (upPeak > 0 || downPeak > 0)
+            {
+                parts.Add(Tr($"峰值 ↑ {SpeedFormat.Bps(upPeak)} ↓ {SpeedFormat.Bps(downPeak)}", $"Peak ↑ {SpeedFormat.Bps(upPeak)} ↓ {SpeedFormat.Bps(downPeak)}"));
+            }
             subtitle = string.Join(" · ", parts);
         }
 
@@ -704,16 +721,16 @@ public static class SpeedTestUi
             y_format = "bps",
             series = new object[]
             {
-                new { name = "上传", icon = "↑", color = UpColor, mark = upAvgBps, legend = Legend(up, upAvgBps), points = up.Select(s => new[] { s.Seconds, s.Bps }).ToList() },
-                new { name = "下载", icon = "↓", color = DownColor, mark = downAvgBps, legend = Legend(down, downAvgBps), points = down.Select(s => new[] { s.Seconds, s.Bps }).ToList() }
+                new { name = UploadLabel, icon = "↑", color = UpColor, mark = upAvgBps, legend = Legend(up, upAvgBps), points = up.Select(s => new[] { s.Seconds, s.Bps }).ToList() },
+                new { name = DownloadLabel, icon = "↓", color = DownColor, mark = downAvgBps, legend = Legend(down, downAvgBps), points = down.Select(s => new[] { s.Seconds, s.Bps }).ToList() }
             },
             stats = new object[]
             {
-                new { label = "已发送", weight = 1, value = sent is { } sb ? SpeedFormat.Bytes(sb) : "-" },
-                new { label = "已接收", weight = 1, value = received is { } rb ? SpeedFormat.Bytes(rb) : "-" },
+                new { label = Tr("已发送", "Sent"), weight = 1, value = sent is { } sb ? SpeedFormat.Bytes(sb) : "-" },
+                new { label = Tr("已接收", "Received"), weight = 1, value = received is { } rb ? SpeedFormat.Bytes(rb) : "-" },
                 new
                 {
-                    label = "后 5 秒均值",
+                    label = Tr("后 5 秒均值", "Last 5 s average"),
                     weight = 2,
                     value = $"↑ {(upAvgBps is { } ua ? SpeedFormat.Bps(ua) : "-")}  ↓ {(downAvgBps is { } da ? SpeedFormat.Bps(da) : "-")}"
                 }
@@ -729,7 +746,7 @@ public static class SpeedTestUi
             var row = new Dictionary<string, object?>
             {
                 ["row_id"] = h.Id,
-                ["peer"] = h.Error is null ? h.Hostname : $"{h.Hostname}（{h.Error}）",
+                ["peer"] = h.Error is null ? h.Hostname : Tr($"{h.Hostname}（{h.Error}）", $"{h.Hostname} ({h.Error})"),
                 ["up"] = h.UpMbps is { } u ? $"↑ {SpeedFormat.Rate(u)}" : "—",
                 ["down"] = h.DownMbps is { } d ? $"↓ {SpeedFormat.Rate(d)}" : "—",
                 ["time"] = h.Time.ToString("MM-dd HH:mm")
@@ -743,26 +760,26 @@ public static class SpeedTestUi
     {
         var items = new List<object>
         {
-            new { label = "时间", value = h.Time.ToString("yyyy-MM-dd HH:mm:ss") },
-            new { label = "节点", value = $"{Who(h.Hostname, h.Ipv4)}" },
-            new { label = "网络 / 链路", value = $"{(string.IsNullOrEmpty(h.NetworkName) ? "-" : h.NetworkName)} · {SpeedFormat.Route(h.RouteType)}" },
-            new { label = "并发线程", value = StreamsText(h.Streams) },
-            new { label = "延迟 / 抖动", value = h.PingMs is { } p ? $"{SpeedFormat.Number(p)} / {SpeedFormat.Number(h.JitterMs ?? 0)} ms" : "-" },
-            new { label = "上传（后 5 秒）", value = h.UpMbps is { } u ? SpeedFormat.Rate(u) : "-" },
-            new { label = "下载（后 5 秒）", value = h.DownMbps is { } d ? SpeedFormat.Rate(d) : "-" },
-            new { label = "已发送 / 已接收", value = $"{(h.SentBytes is { } s ? SpeedFormat.Bytes(s) : "-")} / {(h.ReceivedBytes is { } r ? SpeedFormat.Bytes(r) : "-")}" },
-            new { label = "结果", value = h.Error ?? "完成" }
+            new { label = TimeLabel, value = h.Time.ToString("yyyy-MM-dd HH:mm:ss") },
+            new { label = PeerLabel, value = $"{Who(h.Hostname, h.Ipv4)}" },
+            new { label = Tr("网络 / 链路", "Network / Route"), value = $"{(string.IsNullOrEmpty(h.NetworkName) ? "-" : h.NetworkName)} · {SpeedFormat.Route(h.RouteType)}" },
+            new { label = StreamsLabel, value = StreamsText(h.Streams) },
+            new { label = PingJitterLabel, value = h.PingMs is { } p ? $"{SpeedFormat.Number(p)} / {SpeedFormat.Number(h.JitterMs ?? 0)} ms" : "-" },
+            new { label = UpLast5Label, value = h.UpMbps is { } u ? SpeedFormat.Rate(u) : "-" },
+            new { label = DownLast5Label, value = h.DownMbps is { } d ? SpeedFormat.Rate(d) : "-" },
+            new { label = Tr("已发送 / 已接收", "Sent / Received"), value = $"{(h.SentBytes is { } s ? SpeedFormat.Bytes(s) : "-")} / {(h.ReceivedBytes is { } r ? SpeedFormat.Bytes(r) : "-")}" },
+            new { label = Tr("结果", "Result"), value = h.Error ?? Tr("完成", "Completed") }
         };
         if (!h.HasCurve)
         {
-            return new { items, note = "无曲线数据（该记录未保存采样）" };
+            return new { items, note = Tr("无曲线数据（该记录未保存采样）", "No chart data (samples weren't saved for this test)") };
         }
         return new
         {
             items,
             chart = BuildChart($"{Who(h.Hostname, h.Ipv4)}", h.PingMs, h.JitterMs, HistoryEntry.FromCurve(h.UpCurve), HistoryEntry.FromCurve(h.DownCurve),
                 h.UpMbps * 1e6, h.DownMbps * 1e6, h.SentBytes, h.ReceivedBytes),
-            note = "曲线为该次测速保存的实际采样（每 100 毫秒）"
+            note = Tr("曲线为该次测速保存的实际采样（每 100 毫秒）", "The chart shows the actual samples saved for this test (every 100 ms)")
         };
     }
 
@@ -788,10 +805,10 @@ public static class SpeedTestUi
         return PeerRowsSource(m).Select(p =>
         {
             bool isTarget = t.Target?.PeerId == p.Id;
-            string state = isTarget && t.Phase == SpeedTestPhase.Pending ? "等待确认"
-                : isTarget && t.Phase == SpeedTestPhase.Running ? "测速中"
-                : isTarget && t.Phase == SpeedTestPhase.Configuring ? "配置中"
-                : p.Compatible ? "可测速" : "对方版本过旧";
+            string state = isTarget && t.Phase == SpeedTestPhase.Pending ? WaitingLabel
+                : isTarget && t.Phase == SpeedTestPhase.Running ? TestingLabel
+                : isTarget && t.Phase == SpeedTestPhase.Configuring ? Tr("配置中", "Setting up")
+                : p.Compatible ? Tr("可测速", "Ready") : OutdatedLabel;
             return new Dictionary<string, object?>
             {
                 ["row_id"] = p.Id,
@@ -810,15 +827,19 @@ public static class SpeedTestUi
     {
         var t = m.Test;
         string target = t.Target is { } tg ? $"{Who(tg.Hostname, tg.Ipv4)}" : string.Empty;
-        string? incoming = m.Incoming is { } s ? $"正在被 {Who(s.Hostname, s.RemoteIp)} 测速，可随时中止" : null;
+        string? incoming = m.Incoming is { } s
+            ? Tr($"正在被 {Who(s.Hostname, s.RemoteIp)} 测速，可随时中止", $"{Who(s.Hostname, s.RemoteIp)} is testing speed with this device, you can stop it at any time")
+            : null;
         string own = t.Phase switch
         {
-            SpeedTestPhase.Configuring => $"选择并发线程后开始测速 {target}",
-            SpeedTestPhase.Pending => $"等待 {target} 同意（{PendingSecondsLeft(m)} 秒后失效）· {StreamsText(t.Streams)}",
-            SpeedTestPhase.Running => $"正在测速 {target} · {StageProgress(t).Text} · {StreamsText(t.Streams)}" + (t.StreamsNote is { } n ? $" · {n}" : string.Empty),
-            SpeedTestPhase.Completed => $"测速完成 {target} · {StreamsText(t.Streams)}",
-            SpeedTestPhase.Cancelled => $"已取消 {target}",
-            SpeedTestPhase.Failed => $"{(t.TimedOut ? "等待超时" : "测速失败")}：{t.Message}",
+            SpeedTestPhase.Configuring => Tr($"选择并发线程后开始测速 {target}", $"Choose streams to start testing {target}"),
+            SpeedTestPhase.Pending => Tr($"等待 {target} 同意（{PendingSecondsLeft(m)} 秒后失效）· {StreamsText(t.Streams)}",
+                $"Waiting for {target} to accept (expires in {PendingSecondsLeft(m)} s) · {StreamsText(t.Streams)}"),
+            SpeedTestPhase.Running => Tr($"正在测速 {target} · {StageProgress(t).Text} · {StreamsText(t.Streams)}", $"Testing {target} · {StageProgress(t).Text} · {StreamsText(t.Streams)}")
+                + (t.StreamsNote is { } n ? $" · {n}" : string.Empty),
+            SpeedTestPhase.Completed => Tr($"测速完成 {target} · {StreamsText(t.Streams)}", $"Test complete {target} · {StreamsText(t.Streams)}"),
+            SpeedTestPhase.Cancelled => Tr($"已取消 {target}", $"Canceled {target}"),
+            SpeedTestPhase.Failed => Tr($"{(t.TimedOut ? "等待超时" : "测速失败")}：{t.Message}", $"{(t.TimedOut ? TimedOutLabel : FailedLabel)}: {t.Message}"),
             _ => string.Empty
         };
         return incoming is null ? own : own.Length == 0 ? incoming : $"{own} · {incoming}";
@@ -827,7 +848,7 @@ public static class SpeedTestUi
     private static object LegacyPhase(SpeedPageModel m)
     {
         var t = m.Test;
-        if (t.Phase == SpeedTestPhase.Pending) return new { value = -1, text = $"{PendingSecondsLeft(m)} 秒" };
+        if (t.Phase == SpeedTestPhase.Pending) return new { value = -1, text = Tr($"{PendingSecondsLeft(m)} 秒", $"{PendingSecondsLeft(m)} s") };
         var (text, percent) = StageProgress(t);
         return new { value = percent, text };
     }
@@ -840,15 +861,44 @@ public static class SpeedTestUi
         {
             return new object[]
             {
-                new { label = "上传", value = Rate(t.Up?.AverageBps / 1e6), severity = "info" },
-                new { label = "下载", value = Rate(t.Down?.AverageBps / 1e6), severity = "success" },
-                new { label = "延迟", value = t.Ping is { } p ? $"{SpeedFormat.Number(p.AvgMs)} ms" : "—" }
+                new { label = UploadLabel, value = Rate(t.Up?.AverageBps / 1e6), severity = "info" },
+                new { label = DownloadLabel, value = Rate(t.Down?.AverageBps / 1e6), severity = "success" },
+                new { label = LatencyLabel, value = t.Ping is { } p ? $"{SpeedFormat.Number(p.AvgMs)} ms" : "—" }
             };
         }
         return new object[]
         {
-            new { label = "实时上传", value = Rate(LiveMbps(t.UpSamples, t.Up)), severity = "info" },
-            new { label = "实时下载", value = Rate(t.Stage == SpeedTestStage.Download || t.Down is not null ? LiveMbps(t.DownSamples, t.Down) : null), severity = "success" }
+            new { label = Tr("实时上传", "Live upload"), value = Rate(LiveMbps(t.UpSamples, t.Up)), severity = "info" },
+            new { label = Tr("实时下载", "Live download"), value = Rate(t.Stage == SpeedTestStage.Download || t.Down is not null ? LiveMbps(t.DownSamples, t.Down) : null), severity = "success" }
         };
     }
+
+    // ---------------- 共用文字 ----------------
+
+    private static string HistoryTitle => Tr("测速记录", "Test history");
+    private static string NoHistoryText => Tr("暂无测速记录", "No tests yet");
+    private static string TestLabel => Tr("测速", "Test");
+    private static string RetestLabel => Tr("重新测速", "Test again");
+    private static string CancelLabel => Tr("取消", "Cancel");
+    private static string CloseLabel => Tr("关闭", "Close");
+    private static string PeerLabel => Tr("节点", "Peer");
+    private static string TimeLabel => Tr("时间", "Time");
+    private static string RouteLabel => Tr("链路", "Route");
+    private static string LatencyLabel => Tr("延迟", "Latency");
+    private static string UploadLabel => Tr("上传", "Upload");
+    private static string DownloadLabel => Tr("下载", "Download");
+    private static string StreamsLabel => Tr("并发线程", "Streams");
+    private static string ChartLabel => Tr("速率曲线", "Speed chart");
+    private static string PingJitterLabel => Tr("延迟 / 抖动", "Latency / Jitter");
+    private static string UpLast5Label => Tr("上传（后 5 秒）", "Upload (last 5 s)");
+    private static string DownLast5Label => Tr("下载（后 5 秒）", "Download (last 5 s)");
+    private static string WaitingLabel => Tr("等待确认", "Waiting to accept");
+    private static string TestingLabel => Tr("测速中", "Testing");
+    private static string OutdatedLabel => Tr("对方版本过旧", "Outdated version");
+    private static string TimedOutLabel => Tr("等待超时", "Timed out");
+    private static string FailedLabel => Tr("测速失败", "Speed test failed");
+
+    private static string PingJitterText(double pingMs, double jitterMs) =>
+        Tr($"延迟 {SpeedFormat.Number(pingMs)} ms · 抖动 {SpeedFormat.Number(jitterMs)} ms",
+            $"Latency {SpeedFormat.Number(pingMs)} ms · Jitter {SpeedFormat.Number(jitterMs)} ms");
 }

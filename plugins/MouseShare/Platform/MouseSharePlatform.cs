@@ -4,6 +4,8 @@ using MouseShare.Platform.MacOS;
 using MouseShare.Platform.Windows;
 #endif
 
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace MouseShare.Platform;
 
 public enum PlatformKind
@@ -57,11 +59,11 @@ public static class MouseSharePlatform
         }
         catch (Exception ex)
         {
-            return new UnsupportedPlatform(kind.ToString(), $"初始化键鼠共享失败：{ex.Message}");
+            return new UnsupportedPlatform(kind.ToString(), Tr($"初始化键鼠共享失败：{ex.Message}", $"Failed to set up keyboard and mouse sharing: {ex.Message}"));
         }
 
         return OperatingSystem.IsWindows()
-            ? new UnsupportedPlatform("Windows", "当前安装的是 Linux / macOS 版本的共享鼠标，请在插件中心重新安装 Windows 版。")
-            : new UnsupportedPlatform("Unknown", "共享鼠标只支持 Windows、Linux（X11 会话）与 macOS。");
+            ? new UnsupportedPlatform("Windows", Tr("当前安装的是 Linux / macOS 版本的共享鼠标，请在插件中心重新安装 Windows 版。", "The Linux / macOS build of Mouse Share is installed. Reinstall the Windows build from the Plugin Center."))
+            : new UnsupportedPlatform("Unknown", Tr("共享鼠标只支持 Windows、Linux（X11 会话）与 macOS。", "Mouse Share only supports Windows, Linux (X11 session) and macOS."));
     }
 }

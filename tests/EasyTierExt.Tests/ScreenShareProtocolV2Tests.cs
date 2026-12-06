@@ -361,8 +361,8 @@ public class ScreenShareProtocolV2Tests
         var buffer = Assert.Single(toolbar.Items, i => i.Key == "buffer");
         Assert.Equal(("select", "缓存"), (buffer.Type, buffer.Label));
         Assert.Equal(1, buffer.Value!.Value.GetInt32());
-        Assert.Equal(["缓存 1s", "缓存 2s", "缓存 3s", "缓存 5s"], buffer.Options!.Select(o => o.Label));
-        Assert.Equal([1, 2, 3, 5], buffer.Options!.Select(o => o.Value.GetInt32()));
+        Assert.Equal(["缓存 0s", "缓存 1s", "缓存 2s", "缓存 3s", "缓存 5s"], buffer.Options!.Select(o => o.Label));
+        Assert.Equal([0, 1, 2, 3, 5], buffer.Options!.Select(o => o.Value.GetInt32()));
         Assert.Equal(toolbar.Items.IndexOf(bitrate) + 1, toolbar.Items.IndexOf(buffer));
         Assert.Equal(5, ScreenShareUi.BuildViewerSchema(false, 8, bufferSeconds: 5).Sections[0].Items.Single(i => i.Key == "buffer").Value!.Value.GetInt32());
         Assert.Equal("使用主控端鼠标：跟手性更好，部分软件或游戏不兼容。", Assert.Single(toolbar.Items, i => i.Key == "control_hint").Value!.Value.GetString());

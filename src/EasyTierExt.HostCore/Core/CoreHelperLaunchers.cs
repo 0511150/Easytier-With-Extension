@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Core;
 
@@ -36,8 +37,8 @@ public static class CoreHelperLaunchers
     public const string PkexecName = "pkexec";
     public const string OsascriptName = "osascript";
     public const string OsascriptPath = "/usr/bin/osascript";
-    public const string MacPrompt = "EasyTier with Extension 需要管理员权限来创建虚拟网卡";
-    public const string UserCanceledMessage = "已取消管理员授权，网络未启动。";
+    public static string MacPrompt => Tr("EasyTier with Extension 需要管理员权限来创建虚拟网卡", "EasyTier with Extension needs admin rights to create the virtual network adapter");
+    public static string UserCanceledMessage => Tr("已取消管理员授权，网络未启动。", "Admin authorization was canceled. The network was not started.");
 
     /// <summary>Linux（及其他 Unix）用 pkexec，macOS 用 osascript。</summary>
     public static ICoreHelperLauncher CreateForCurrentPlatform() =>
@@ -113,8 +114,10 @@ public static class CoreHelperLaunchers
     }
 
     internal static string NoPkexecMessage(string coreExePath) =>
-        "找不到 pkexec，无法以管理员权限启动 EasyTier 核心。可以安装 polkit（提供 pkexec）、以 sudo 运行本程序，" +
-        $"或执行 sudo setcap cap_net_admin,cap_net_raw+ep {ShellQuote(coreExePath)} 后重启本程序。";
+        Tr("找不到 pkexec，无法以管理员权限启动 EasyTier 核心。可以安装 polkit（提供 pkexec）、以 sudo 运行本程序，" +
+           $"或执行 sudo setcap cap_net_admin,cap_net_raw+ep {ShellQuote(coreExePath)} 后重启本程序。",
+           "pkexec not found, so the EasyTier core can't be started with admin rights. Install polkit (provides pkexec), run this app with sudo, " +
+           $"or run sudo setcap cap_net_admin,cap_net_raw+ep {ShellQuote(coreExePath)} and restart this app.");
 
     /// <summary>运行启动器进程，收集 stderr 末尾若干行；取消时结束启动器。</summary>
     internal static async Task<CoreHelperLaunchResult> RunLauncherAsync(ProcessStartInfo psi, CancellationToken ct)
@@ -126,7 +129,7 @@ public static class CoreHelperLaunchers
         psi.StandardOutputEncoding = Encoding.UTF8;
         psi.StandardErrorEncoding = Encoding.UTF8;
 
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"无法启动 {psi.FileName}");
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException(Tr($"无法启动 {psi.FileName}", $"Can't start {psi.FileName}"));
         var errorLines = new Queue<string>();
         var errTask = CollectAsync(proc.StandardError, errorLines);
         var outTask = DrainAsync(proc.StandardOutput);
@@ -253,16 +256,17 @@ public sealed class PkexecCoreHelperLauncher : ICoreHelperLauncher
             if (result.ErrorOutput.Contains("authentication agent", StringComparison.OrdinalIgnoreCase))
             {
                 return CoreHelperLaunchers.AppendDetail(
-                    "未找到 polkit 认证代理，无法弹出管理员授权对话框。请在桌面会话中运行本程序，或改用 sudo 运行。",
+                    Tr("未找到 polkit 认证代理，无法弹出管理员授权对话框。请在桌面会话中运行本程序，或改用 sudo 运行。",
+                        "No polkit authentication agent found, so the admin authorization dialog can't be shown. Run this app in a desktop session, or run it with sudo."),
                     result.ErrorOutput);
             }
-            return CoreHelperLaunchers.AppendDetail("未获得管理员授权（pkexec 返回 127），网络未启动。", result.ErrorOutput);
+            return CoreHelperLaunchers.AppendDetail(Tr("未获得管理员授权（pkexec 返回 127），网络未启动。", "Admin authorization was not granted (pkexec returned 127). The network was not started."), result.ErrorOutput);
         }
         if (result.ExitCode == 0)
         {
-            return CoreHelperLaunchers.AppendDetail("特权助手未连接到主程序就已退出。", result.ErrorOutput);
+            return CoreHelperLaunchers.AppendDetail(Tr("特权助手未连接到主程序就已退出。", "The privileged helper exited before connecting to the app."), result.ErrorOutput);
         }
-        return CoreHelperLaunchers.AppendDetail($"特权助手启动失败（pkexec 返回 {result.ExitCode}）。", result.ErrorOutput);
+        return CoreHelperLaunchers.AppendDetail(Tr($"特权助手启动失败（pkexec 返回 {result.ExitCode}）。", $"The privileged helper failed to start (pkexec returned {result.ExitCode})."), result.ErrorOutput);
     }
 }
 
@@ -279,7 +283,7 @@ public sealed class OsascriptCoreHelperLauncher : ICoreHelperLauncher
     {
         if (!File.Exists(CoreHelperLaunchers.OsascriptPath))
         {
-            throw new InvalidOperationException($"找不到 {CoreHelperLaunchers.OsascriptPath}，无法以管理员权限启动 EasyTier 核心。");
+            throw new InvalidOperationException(Tr($"找不到 {CoreHelperLaunchers.OsascriptPath}，无法以管理员权限启动 EasyTier 核心。", $"{CoreHelperLaunchers.OsascriptPath} not found, so the EasyTier core can't be started with admin rights."));
         }
         var psi = new ProcessStartInfo { FileName = CoreHelperLaunchers.OsascriptPath };
         psi.ArgumentList.Add("-e");
@@ -294,6 +298,6 @@ public sealed class OsascriptCoreHelperLauncher : ICoreHelperLauncher
         {
             return CoreHelperLaunchers.UserCanceledMessage;
         }
-        return CoreHelperLaunchers.AppendDetail($"获取管理员权限失败（osascript 返回 {result.ExitCode}）。", result.ErrorOutput);
+        return CoreHelperLaunchers.AppendDetail(Tr($"获取管理员权限失败（osascript 返回 {result.ExitCode}）。", $"Failed to get admin rights (osascript returned {result.ExitCode})."), result.ErrorOutput);
     }
 }

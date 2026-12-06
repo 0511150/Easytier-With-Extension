@@ -1,4 +1,5 @@
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Platform;
 
@@ -38,6 +39,6 @@ public static class HostOsInfo
         {
             return HostOs.Linux;
         }
-        throw new ArgumentException($"无法识别的平台标识：{rid}", nameof(rid));
+        throw new ArgumentException(Tr($"无法识别的平台标识：{rid}", $"Unknown platform identifier: {rid}"), nameof(rid));
     }
 }

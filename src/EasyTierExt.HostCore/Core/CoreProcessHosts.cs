@@ -1,5 +1,6 @@
 using EasyTierExt.HostCore.Platform;
 using EasyTierExt.HostCore.Update;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Core;
 
@@ -24,7 +25,7 @@ public static class CoreProcessHosts
     /// <summary>环境变量：<c>local</c> 强制直接启动，<c>helper</c> 强制经特权助手启动（仅 Linux / macOS 生效）。</summary>
     public const string ModeEnvironmentVariable = "EASYTIER_EXT_CORE_MODE";
 
-    public const string DaemonDescription = "常驻特权助手（launchd）";
+    public static string DaemonDescription => Tr("常驻特权助手（launchd）", "persistent privileged helper (launchd)");
 
     /// <summary>
     /// Windows → 直接启动；Unix 且已是 root → 直接启动；Linux 且 easytier-core 带文件能力（security.capability）→ 直接启动；
@@ -69,18 +70,18 @@ public static class CoreProcessHosts
         switch (modeOverride?.Trim().ToLowerInvariant())
         {
             case "local":
-                return new CoreLaunchDecision(CoreLaunchMode.Local, $"{LocalCoreProcessHost.DefaultDescription}（{ModeEnvironmentVariable}=local）");
+                return new CoreLaunchDecision(CoreLaunchMode.Local, Tr($"{LocalCoreProcessHost.DefaultDescription}（{ModeEnvironmentVariable}=local）", $"{LocalCoreProcessHost.DefaultDescription} ({ModeEnvironmentVariable}=local)"));
             case "helper":
                 return helper;
         }
 
         if (isPrivileged)
         {
-            return new CoreLaunchDecision(CoreLaunchMode.Local, $"{LocalCoreProcessHost.DefaultDescription}（root）");
+            return new CoreLaunchDecision(CoreLaunchMode.Local, Tr($"{LocalCoreProcessHost.DefaultDescription}（root）", $"{LocalCoreProcessHost.DefaultDescription} (root)"));
         }
         if (isLinux && coreHasFileCapability())
         {
-            return new CoreLaunchDecision(CoreLaunchMode.Local, $"{LocalCoreProcessHost.DefaultDescription}（核心带 cap_net_admin 文件能力）");
+            return new CoreLaunchDecision(CoreLaunchMode.Local, Tr($"{LocalCoreProcessHost.DefaultDescription}（核心带 cap_net_admin 文件能力）", $"{LocalCoreProcessHost.DefaultDescription} (core has the cap_net_admin file capability)"));
         }
         if (!isLinux && daemonAvailable?.Invoke() == true)
         {
@@ -89,5 +90,5 @@ public static class CoreProcessHosts
         return helper;
     }
 
-    internal static string HelperDescription(string launcherName) => $"特权助手（{launcherName}）";
+    internal static string HelperDescription(string launcherName) => Tr($"特权助手（{launcherName}）", $"privileged helper ({launcherName})");
 }

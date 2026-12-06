@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace MouseShare.Engine;
 
@@ -82,7 +83,7 @@ public static class Protocol
         var header = new byte[5];
         await stream.ReadExactlyAsync(header, ct);
         uint len = BinaryPrimitives.ReadUInt32LittleEndian(header);
-        if (len < 1 || len > MaxFrame) throw new InvalidDataException("帧长度无效");
+        if (len < 1 || len > MaxFrame) throw new InvalidDataException(Tr("帧长度无效", "Invalid frame length"));
         var payload = new byte[len - 1];
         if (payload.Length > 0) await stream.ReadExactlyAsync(payload, ct);
         return ((MsgType)header[4], payload);

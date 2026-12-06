@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Core;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -105,23 +106,26 @@ public sealed partial class MainWindow
         {
             sw.IsChecked = _config.PersistentPrivilege;
         }
-        await ShowMessageAsync("设置失败", error);
+        await ShowMessageAsync(Tr("设置失败", "Couldn't change the setting"), error);
     }
 
     private static string PersistentPrivilegeDescription() =>
         OperatingSystem.IsWindows()
-            ? "开启后只在第一次启动时弹出“用户账户控制”，之后经计划任务以管理员身份启动，不再弹出。关闭则每次启动都弹出一次。"
+            ? Tr("开启后只在第一次启动时弹出“用户账户控制”，之后经计划任务以管理员身份启动，不再弹出。关闭则每次启动都弹出一次。",
+                "When on, User Account Control asks only on the first start; after that the app starts as administrator through Task Scheduler. When off, it asks on every start.")
             : OperatingSystem.IsLinux()
-                ? "开启后第一次启动时授权一次，为 EasyTier 核心设置网卡管理能力（setcap），之后不再询问（程序更新后会再询问一次）。关闭则每次启动询问一次。"
-                : "开启后第一次启动时输入一次管理员密码，安装常驻的特权助手，之后不再询问（程序更新后会再询问一次）。关闭会卸载该助手，之后每次启动询问一次。";
+                ? Tr("开启后第一次启动时授权一次，为 EasyTier 核心设置网卡管理能力（setcap），之后不再询问（程序更新后会再询问一次）。关闭则每次启动询问一次。",
+                    "When on, you authorize once on the first start to give the EasyTier core network admin capability (setcap); after that you won't be asked again (once more after app updates). When off, you're asked on every start.")
+                : Tr("开启后第一次启动时输入一次管理员密码，安装常驻的特权助手，之后不再询问（程序更新后会再询问一次）。关闭会卸载该助手，之后每次启动询问一次。",
+                    "When on, you enter your admin password once on the first start to install a privileged helper; after that you won't be asked again (once more after app updates). Turning it off removes the helper, and you're asked on every start.");
 
     private Control CreatePersistentPrivilegeRow()
     {
         var sw = new ToggleSwitch
         {
             IsChecked = _config.PersistentPrivilege,
-            OnContent = "开启",
-            OffContent = "关闭",
+            OnContent = Tr("开启", "On"),
+            OffContent = Tr("关闭", "Off"),
             MinWidth = 0
         };
         _persistentPrivilegeSwitch = sw;
@@ -132,6 +136,6 @@ public sealed partial class MainWindow
             if (enabled == _config.PersistentPrivilege) return;
             _ = ApplyPersistentPrivilegeAsync(enabled);
         };
-        return OptionRow("免重复授权", sw, PersistentPrivilegeDescription());
+        return OptionRow(Tr("免重复授权", "Remember admin authorization"), sw, PersistentPrivilegeDescription());
     }
 }

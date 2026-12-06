@@ -12,6 +12,7 @@
 // ============================================================================================
 
 using ScreenShare.Platform.Unix;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Platform.Linux;
 
@@ -103,7 +104,7 @@ public sealed record LinuxCapturePlan(
         LinuxCapturePlanKind.Region or LinuxCapturePlanKind.Placeholder =>
             FfmpegCaptureInputResult.Success(new FfmpegCaptureInput(InputArgs, SourceWidth, SourceHeight)),
         LinuxCapturePlanKind.Closed => FfmpegCaptureInputResult.Closed,
-        _ => FfmpegCaptureInputResult.Failure(Error ?? "无法开始采集。")
+        _ => FfmpegCaptureInputResult.Failure(Error ?? Tr("无法开始采集。", "Can't start capture."))
     };
 }
 

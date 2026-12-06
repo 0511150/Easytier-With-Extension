@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using EasyTierExt.PluginKit;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace FileSharePlugin.Engine;
 
@@ -29,9 +30,9 @@ public static class FileShareClient
         var stream = client.GetStream();
         await FileShareProtocol.WriteAsync(stream, NewRequest(FileShareProtocol.TypeList, myDeviceId, myName), cts.Token).ConfigureAwait(false);
         var reply = await FileShareProtocol.ReadAsync(stream, FileShareProtocol.MaxResponseFrameBytes, cts.Token).ConfigureAwait(false)
-            ?? throw new FileShareException(null, "对方关闭了连接");
+            ?? throw new FileShareException(null, Tr("对方关闭了连接", "The other device closed the connection"));
         ThrowIfError(reply);
-        if (reply.Type != FileShareProtocol.TypeFiles) throw new FileShareException(null, "对方的应答无效");
+        if (reply.Type != FileShareProtocol.TypeFiles) throw new FileShareException(null, Tr("对方的应答无效", "Invalid reply from the other device"));
         return (reply.Files ?? [])
             .Where(f => FileShareProtocol.IsValidFileId(f.Id) && f.Size >= 0 && (f.Sha256 is null || FileShareProtocol.IsValidSha256(f.Sha256)))
             .GroupBy(f => f.Id).Select(g => g.First())
@@ -85,7 +86,8 @@ public static class FileShareClient
         if (actual != sha)
         {
             TryDelete(partPath);
-            throw new FileShareException(null, "校验失败（文件可能在传输时被修改），已删除临时文件，请重新下载");
+            throw new FileShareException(null, Tr("校验失败（文件可能在传输时被修改），已删除临时文件，请重新下载",
+                "Checksum mismatch (the file may have changed during transfer). The temporary file was deleted, please download again"));
         }
         return MoveToUniqueName(partPath, directory, safeName);
     }
@@ -106,7 +108,7 @@ public static class FileShareClient
         request.Offset = offset;
         await FileShareProtocol.WriteAsync(stream, request, hs.Token).ConfigureAwait(false);
         var reply = await FileShareProtocol.ReadAsync(stream, FileShareProtocol.MaxRequestFrameBytes, hs.Token).ConfigureAwait(false)
-            ?? throw new FileShareException(null, "对方关闭了连接");
+            ?? throw new FileShareException(null, Tr("对方关闭了连接", "The other device closed the connection"));
         ThrowIfError(reply);
         if (reply.Type != FileShareProtocol.TypeFile || reply.Size != file.Size || reply.Sha256 != sha || reply.Offset != offset)
         {
@@ -133,13 +135,13 @@ public static class FileShareClient
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                throw new FileShareException(null, "传输超时，已保留进度，可稍后继续下载");
+                throw new FileShareException(null, Tr("传输超时，已保留进度，可稍后继续下载", "Transfer timed out. Progress is kept, so you can resume later"));
             }
             catch (IOException)
             {
-                throw new FileShareException(null, "连接中断，已保留进度，可稍后继续下载");
+                throw new FileShareException(null, ConnectionLostText);
             }
-            if (n == 0) throw new FileShareException(null, "连接中断，已保留进度，可稍后继续下载");
+            if (n == 0) throw new FileShareException(null, ConnectionLostText);
             await fs.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
             received += n;
             long now = Environment.TickCount64;
@@ -168,8 +170,10 @@ public static class FileShareClient
                 // 刚好被别人占用了这个名字：换下一个序号
             }
         }
-        throw new FileShareException(null, "无法保存文件：找不到可用的文件名");
+        throw new FileShareException(null, Tr("无法保存文件：找不到可用的文件名", "Can't save the file: no free file name available"));
     }
+
+    private static string ConnectionLostText => Tr("连接中断，已保留进度，可稍后继续下载", "Connection lost. Progress is kept, so you can resume later");
 
     private static void EnsureFreeSpace(string path, long needed)
     {
@@ -185,7 +189,8 @@ public static class FileShareClient
         {
             return; // 无法判断（如网络路径）时不检查
         }
-        if (free < needed) throw new FileShareException(null, $"下载目录所在磁盘空间不足（还需要 {needed / 1048576.0:0.#} MB）");
+        if (free < needed) throw new FileShareException(null, Tr($"下载目录所在磁盘空间不足（还需要 {needed / 1048576.0:0.#} MB）",
+            $"Not enough disk space for the download folder ({needed / 1048576.0:0.#} MB more needed)"));
     }
 
     private static FileMessage NewRequest(string type, string deviceId, string name) => new()
@@ -207,7 +212,7 @@ public static class FileShareClient
 
     private static async Task<TcpClient> ConnectAsync(IReadOnlyList<PeerAddress> addresses, CancellationToken ct)
     {
-        if (addresses.Count == 0) throw new FileShareException(null, "对方不在线");
+        if (addresses.Count == 0) throw new FileShareException(null, Tr("对方不在线", "The other device is offline"));
         Exception? last = null;
         int lastPort = FileShareProtocol.DefaultPort;
         foreach (var a in addresses)
@@ -240,7 +245,9 @@ public static class FileShareClient
                 throw;
             }
         }
-        throw new FileShareException(null, $"无法连接到对方（请确认对方在线并允许插件通过防火墙 TCP {lastPort}）{(last is null ? "" : "：" + last.Message)}");
+        throw new FileShareException(null, Tr(
+            $"无法连接到对方（请确认对方在线并允许插件通过防火墙 TCP {lastPort}）{(last is null ? "" : "：" + last.Message)}",
+            $"Can't connect to the other device (make sure it's online and the plugin is allowed through the firewall on TCP {lastPort}){(last is null ? "" : ": " + last.Message)}"));
     }
 
     private static void TryDelete(string path)

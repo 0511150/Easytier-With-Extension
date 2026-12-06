@@ -5,6 +5,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using System.Text.Json;
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Controls;
 
@@ -50,7 +51,7 @@ public sealed partial class DeclarativePluginRenderer
         var panel = item.Min is > 0 and var min
             ? new UniformWrapPanel { MinItemWidth = Math.Clamp(min, 80, 600), ColumnSpacing = 12, RowSpacing = 12 }
             : new UniformWrapPanel { MinItemWidth = 220, FixedColumns = 2, ColumnSpacing = 12, RowSpacing = 12 };
-        var placeholder = WrapText(string.IsNullOrWhiteSpace(item.Placeholder) ? "暂无内容" : item.Placeholder!, 13, TextMuted);
+        var placeholder = WrapText(string.IsNullOrWhiteSpace(item.Placeholder) ? Tr("暂无内容", "Nothing here yet") : item.Placeholder!, 13, TextMuted);
         var root = new StackPanel { Spacing = 0 };
         root.Children.Add(placeholder);
         root.Children.Add(panel);

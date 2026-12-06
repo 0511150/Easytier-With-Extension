@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using EasyTierExt.PluginKit;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace PeerSpeedTest.Engine;
 
@@ -39,10 +40,12 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
     private static readonly byte[] Payload = RandomNumberGenerator.GetBytes(SpeedProtocol.BufferSize);
 
     /// <summary>下载整段时间都没收到数据（对方发出的数据没有到达本机）。</summary>
-    public const string DownloadNoDataMessage = "下载无数据：对方的数据没到达本机，可能线路单向不通，可让对方向你发起测速确认";
+    public static string DownloadNoDataMessage => Tr("下载无数据：对方的数据没到达本机，可能线路单向不通，可让对方向你发起测速确认",
+        "No download data: data from the other device didn't reach this device, the link may work only one way. Ask them to start a speed test to you to check");
 
     /// <summary>下载连接刚开始就被对方结束、没有任何数据。</summary>
-    public const string DownloadClosedMessage = "下载无数据：对方刚开始发送就断开了，对方可能已中止或需要更新插件";
+    public static string DownloadClosedMessage => Tr("下载无数据：对方刚开始发送就断开了，对方可能已中止或需要更新插件",
+        "No download data: the other device disconnected right after it started sending, it may have stopped the test or need a plugin update");
 
     private Connection? _control;
     private string? _token;
@@ -55,7 +58,7 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
         if (string.IsNullOrEmpty(reply.Token))
         {
             connection.Dispose();
-            throw new SpeedTestException("对方未返回会话凭据");
+            throw new SpeedTestException(Tr("对方未返回会话凭据", "The other device didn't return a session token"));
         }
         _control = connection;
         _token = reply.Token;
@@ -94,7 +97,7 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
             }
 
             if (BinaryPrimitives.ReadInt64LittleEndian(echo) != i)
-                throw new SpeedTestException("延迟测试数据不一致");
+                throw new SpeedTestException(Tr("延迟测试数据不一致", "Latency test data mismatch"));
             rtts.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
         }
 
@@ -137,7 +140,7 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
         }
         catch (Exception ex) when (ex is IOException or SocketException or TimeoutException && !ct.IsCancellationRequested)
         {
-            throw new SpeedTestException("上传过程中连接中断（对方可能已中止测速）", ex);
+            throw new SpeedTestException(Tr("上传过程中连接中断（对方可能已中止测速）", "Connection lost during upload (the other device may have stopped the test)"), ex);
         }
         finally
         {
@@ -180,7 +183,7 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
         }
         catch (Exception ex) when (ex is IOException or SocketException && !ct.IsCancellationRequested)
         {
-            throw new SpeedTestException("下载过程中连接中断（对方可能已中止测速）", ex);
+            throw new SpeedTestException(Tr("下载过程中连接中断（对方可能已中止测速）", "Connection lost during download (the other device may have stopped the test)"), ex);
         }
         finally
         {
@@ -239,7 +242,7 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
 
     private SpeedRequest NewDataRequest(string op, int durationMs)
     {
-        if (_token is null) throw new InvalidOperationException("尚未取得对方同意");
+        if (_token is null) throw new InvalidOperationException(Tr("尚未取得对方同意", "The other device hasn't agreed yet"));
         return new SpeedRequest { Op = op, DurationMs = durationMs, Token = _token };
     }
 
@@ -279,15 +282,16 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
-                    throw new SpeedTestException("连接超时，请确认对方在线且防火墙已放行 TCP 65000（旧版本为 39700）");
+                    throw new SpeedTestException(Tr("连接超时，请确认对方在线且防火墙已放行 TCP 65000（旧版本为 39700）",
+                        "Connection timed out. Make sure the other device is online and its firewall allows TCP 65000 (39700 for older versions)"));
                 }
                 catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionRefused)
                 {
-                    throw new SpeedTestException("对方拒绝连接，可能未启用对端测速插件");
+                    throw new SpeedTestException(Tr("对方拒绝连接，可能未启用对端测速插件", "Connection refused. Peer Speed Test may not be enabled on the other device"));
                 }
                 catch (SocketException ex)
                 {
-                    throw new SpeedTestException($"连接失败：{ex.SocketErrorCode}", ex);
+                    throw new SpeedTestException(Tr($"连接失败：{ex.SocketErrorCode}", $"Connection failed: {ex.SocketErrorCode}"), ex);
                 }
             }
 
@@ -304,14 +308,18 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
                     stream.Dispose();
-                    throw new SpeedTestException(request.Op == SpeedProtocol.OpRequest ? "对方未响应测速请求" : "对方响应超时", isTimeout: true);
+                    throw new SpeedTestException(request.Op == SpeedProtocol.OpRequest
+                        ? Tr("对方未响应测速请求", "The other device didn't respond to the speed test request")
+                        : Tr("对方响应超时", "The other device timed out"), isTimeout: true);
                 }
             }
 
             if (reply is null)
             {
                 stream.Dispose();
-                throw new SpeedTestException(request.Op == SpeedProtocol.OpRequest ? "对方取消了测速请求" : "对方关闭了连接（测速可能已被中止）");
+                throw new SpeedTestException(request.Op == SpeedProtocol.OpRequest
+                    ? Tr("对方取消了测速请求", "The other device canceled the speed test request")
+                    : Tr("对方关闭了连接（测速可能已被中止）", "The other device closed the connection (the test may have been stopped)"));
             }
             if (!reply.Ok)
             {
@@ -329,12 +337,12 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
 
     private static string DescribeError(string? error) => error switch
     {
-        SpeedProtocol.ErrorRejected => "对方拒绝了测速请求",
-        SpeedProtocol.ErrorTimeout => "对方 30 秒内未同意，请求已失效",
-        SpeedProtocol.ErrorBusy => "对方正在测速中，请稍后再试",
-        SpeedProtocol.ErrorUnauthorized => "测速会话已失效（对方可能已中止）",
-        SpeedProtocol.ErrorUnsupported => "对方插件版本过旧，请让对方更新“对端测速”",
-        _ => $"对方拒绝测速：{error}"
+        SpeedProtocol.ErrorRejected => Tr("对方拒绝了测速请求", "The other device declined the speed test request"),
+        SpeedProtocol.ErrorTimeout => Tr("对方 30 秒内未同意，请求已失效", "The other device didn't accept within 30 seconds, the request expired"),
+        SpeedProtocol.ErrorBusy => Tr("对方正在测速中，请稍后再试", "The other device is busy with another test, try again later"),
+        SpeedProtocol.ErrorUnauthorized => Tr("测速会话已失效（对方可能已中止）", "The test session expired (the other device may have stopped it)"),
+        SpeedProtocol.ErrorUnsupported => Tr("对方插件版本过旧，请让对方更新“对端测速”", "The other device's plugin is too old, ask them to update Peer Speed Test"),
+        _ => Tr($"对方拒绝测速：{error}", $"The other device declined the test: {error}")
     };
 
     public ValueTask DisposeAsync()

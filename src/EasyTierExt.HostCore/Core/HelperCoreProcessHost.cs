@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.HostCore.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Core;
 
@@ -279,7 +280,7 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
             CorePrivateFiles.WriteAllText(tokenPath, token);
 
             var processPath = Environment.ProcessPath
-                ?? throw new InvalidOperationException("无法确定主程序路径，不能启动特权助手。");
+                ?? throw new InvalidOperationException(Tr("无法确定主程序路径，不能启动特权助手。", "Can't find the app's path, so the privileged helper can't be started."));
             var helperArgs = CoreHelperProtocol.BuildHelperArguments(socketPath, tokenPath, Environment.ProcessId, _dataRoot);
             var (exe, args) = CoreHelperLaunchers.ResolveHelperCommand(processPath, Environment.GetCommandLineArgs().FirstOrDefault(), helperArgs);
             launcherTask = _launcher.LaunchAsync(new CoreHelperLaunchInfo(exe, args, CoreExePath), launchCts.Token);
@@ -350,7 +351,7 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
                     }
                     catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                     {
-                        throw new TimeoutException($"等待管理员授权超时（{(int)_authorizationTimeout.TotalSeconds} 秒），网络未启动。");
+                        throw new TimeoutException(Tr($"等待管理员授权超时（{(int)_authorizationTimeout.TotalSeconds} 秒），网络未启动。", $"Timed out waiting for admin authorization ({(int)_authorizationTimeout.TotalSeconds} seconds). The network was not started."));
                     }
                 }
 
@@ -365,7 +366,7 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
                 }
                 catch (Exception ex) when (ex is not InvalidOperationException)
                 {
-                    throw new InvalidOperationException($"无法启动特权助手：{ex.Message}", ex);
+                    throw new InvalidOperationException(Tr($"无法启动特权助手：{ex.Message}", $"Can't start the privileged helper: {ex.Message}"), ex);
                 }
                 if (result.ExitCode == 0 && _launcher.HelperOutlivesLauncher)
                 {
@@ -400,7 +401,7 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
             }
             return dir;
         }
-        throw new IOException("无法创建特权助手的通信目录。");
+        throw new IOException(Tr("无法创建特权助手的通信目录。", "Can't create the privileged helper's communication folder."));
     }
 
     private static void ObserveQuietly(Task? task) =>
@@ -413,8 +414,8 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
     /// <summary>把 JSON-RPC 层的异常换成给用户看的中文说明。</summary>
     internal static Exception TranslateError(Exception ex) => ex switch
     {
-        TimeoutException => new InvalidOperationException("特权助手无响应，请重试。", ex),
-        IOException or ObjectDisposedException or SocketException => new InvalidOperationException("与特权助手的连接已断开，请重试。", ex),
+        TimeoutException => new InvalidOperationException(Tr("特权助手无响应，请重试。", "The privileged helper isn't responding. Try again."), ex),
+        IOException or ObjectDisposedException or SocketException => new InvalidOperationException(Tr("与特权助手的连接已断开，请重试。", "The connection to the privileged helper was lost. Try again."), ex),
         InvalidOperationException ioe when IpcErrorRegex().Match(ioe.Message) is { Success: true } m =>
             new InvalidOperationException(m.Groups[1].Value, ex),
         _ => ex
@@ -477,7 +478,7 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
             }
             catch (TimeoutException)
             {
-                throw new InvalidOperationException("特权助手未在规定时间内完成鉴权，已断开连接。");
+                throw new InvalidOperationException(Tr("特权助手未在规定时间内完成鉴权，已断开连接。", "The privileged helper didn't finish authentication in time and was disconnected."));
             }
         }
 
@@ -497,11 +498,11 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
             }
             catch (TimeoutException)
             {
-                throw new InvalidOperationException("常驻特权助手未在规定时间内应答。");
+                throw new InvalidOperationException(Tr("常驻特权助手未在规定时间内应答。", "The persistent privileged helper didn't respond in time."));
             }
             if (hello?.Ok != true)
             {
-                throw new InvalidOperationException("常驻特权助手拒绝了连接。");
+                throw new InvalidOperationException(Tr("常驻特权助手拒绝了连接。", "The persistent privileged helper refused the connection."));
             }
             if (expectedVersion is not null && !CoreDaemonVersion.IsSame(hello.Version, expectedVersion))
             {
@@ -535,11 +536,11 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
             {
                 if (!IsAlive || _failed)
                 {
-                    throw new InvalidOperationException("与特权助手的连接已断开，请重试。");
+                    throw new InvalidOperationException(Tr("与特权助手的连接已断开，请重试。", "The connection to the privileged helper was lost. Try again."));
                 }
                 if (!_starting.Add(request.NetworkId))
                 {
-                    throw new InvalidOperationException($"网络 {request.NetworkId} 正在启动");
+                    throw new InvalidOperationException(Tr($"网络 {request.NetworkId} 正在启动", $"Network {request.NetworkId} is starting"));
                 }
             }
 
@@ -721,7 +722,7 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
             {
                 return false;
             }
-            _hello.TrySetException(new InvalidOperationException("特权助手在完成鉴权前断开了连接。"));
+            _hello.TrySetException(new InvalidOperationException(Tr("特权助手在完成鉴权前断开了连接。", "The privileged helper disconnected before finishing authentication.")));
             _owner.OnSessionEnded(this);
             if (!_dispatch.Writer.TryWrite(FailAll))
             {
@@ -766,11 +767,11 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
         {
             if (!string.Equals(method, CoreHelperProtocol.HelperHello, StringComparison.Ordinal))
             {
-                throw new InvalidOperationException($"不支持的请求：{method}");
+                throw new InvalidOperationException(Tr($"不支持的请求：{method}", $"Unsupported request: {method}"));
             }
             if (_hello.Task.IsCompleted)
             {
-                throw new InvalidOperationException("重复的鉴权请求");
+                throw new InvalidOperationException(Tr("重复的鉴权请求", "Duplicate authentication request"));
             }
 
             HelperHelloParams hello;
@@ -785,8 +786,8 @@ public sealed partial class HelperCoreProcessHost : ICoreProcessHost
             var provided = Encoding.UTF8.GetBytes(hello.Token ?? string.Empty);
             if (!CryptographicOperations.FixedTimeEquals(provided, _token))
             {
-                _hello.TrySetException(new InvalidOperationException("特权助手鉴权失败：令牌不匹配，已断开连接。"));
-                throw new InvalidOperationException("令牌无效");
+                _hello.TrySetException(new InvalidOperationException(Tr("特权助手鉴权失败：令牌不匹配，已断开连接。", "Privileged helper authentication failed: the token doesn't match. Disconnected.")));
+                throw new InvalidOperationException(Tr("令牌无效", "Invalid token"));
             }
             _authenticated = true;
             _hello.TrySetResult(hello.Pid);

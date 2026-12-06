@@ -2,6 +2,7 @@ using EasyTierExt.PluginKit;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
+using static EasyTierExt.Contracts.Localization.Lang;
 using EasyTierExt.PluginKit;
 
 namespace ClipboardShare.Engine;
@@ -204,12 +205,12 @@ public sealed class ClipSyncNode : IAsyncDisposable
                 }
                 catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
                 {
-                    error = $"端口 {_port} 已被占用";
+                    error = Tr($"端口 {_port} 已被占用", $"Port {_port} is already in use");
                 }
                 catch (SocketException ex)
                 {
                     // 网卡刚创建时地址可能尚未生效，下次网络状态变化会再次尝试
-                    error ??= $"无法监听 {ip}：{ex.SocketErrorCode}";
+                    error ??= Tr($"无法监听 {ip}：{ex.SocketErrorCode}", $"Can't listen on {ip}: {ex.SocketErrorCode}");
                 }
             }
             LastBindError = error;
@@ -314,7 +315,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
                 }
                 catch (OperationCanceledException)
                 {
-                    SetError(deviceId, "对方未响应");
+                    SetError(deviceId, Tr("对方未响应", "No response from the other device"));
                     return PairResult.Timeout;
                 }
                 catch
@@ -322,7 +323,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
                     // 换下一个地址
                 }
             }
-            SetError(deviceId, "无法连接到对方");
+            SetError(deviceId, Tr("无法连接到对方", "Can't connect to the other device"));
             return PairResult.Unreachable;
         }
         finally
@@ -435,7 +436,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
             List<PeerEndpoint> endpoints;
             lock (_lock) endpoints = _endpoints.GetValueOrDefault(link.DeviceId)?.ToList() ?? [];
 
-            string? error = "无法连接";
+            string? error = Tr("无法连接", "Can't connect");
             int retryMs = 0;
             foreach (var ep in endpoints)
             {
@@ -445,7 +446,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
                     SetLinkState(link, LinkState.Connecting);
                     await RunSessionAsync(link, ep, ct);
                     failures = 0;
-                    error = "连接已断开";
+                    error = Tr("连接已断开", "Disconnected");
                     break;
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -472,7 +473,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
                 }
                 catch
                 {
-                    error = "无法连接";
+                    error = Tr("无法连接", "Can't connect");
                 }
             }
 
@@ -493,7 +494,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
 
     private async Task RunSessionAsync(PeerLink link, PeerEndpoint ep, CancellationToken ct)
     {
-        var pairing = _pairs.Get(link.DeviceId) ?? throw new ClipSyncException("未配对");
+        var pairing = _pairs.Get(link.DeviceId) ?? throw new ClipSyncException(Tr("未配对", "Not paired"));
         using var socket = await ConnectAsync(ep, ct);
         using var reg = ct.Register(() => { try { socket.Dispose(); } catch { } });
         await using var stream = new NetworkStream(socket, ownsSocket: false);
@@ -563,7 +564,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
             }
             if (now - Volatile.Read(ref lastHeard) > ClipProtocol.IdleTimeoutMs)
             {
-                throw new ClipSyncException("连接超时");
+                throw new ClipSyncException(Tr("连接超时", "Connection timed out"));
             }
         }
     }
@@ -597,13 +598,13 @@ public sealed class ClipSyncNode : IAsyncDisposable
         using var hsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         hsCts.CancelAfter(ClipProtocol.HandshakeTimeoutMs);
 
-        var challenge = await ClipProtocol.ReadAsync(stream, ClipProtocol.MaxHandshakeFrameBytes, hsCts.Token) ?? throw new ClipSyncException("连接被关闭");
+        var challenge = await ClipProtocol.ReadAsync(stream, ClipProtocol.MaxHandshakeFrameBytes, hsCts.Token) ?? throw new ClipSyncException(Tr("连接被关闭", "Connection closed"));
         if (challenge.Type != ClipProtocol.TypeChallenge || challenge.Magic != ClipProtocol.Magic)
-            throw new ClipSyncException("对方不是剪贴板共享服务");
+            throw new ClipSyncException(Tr("对方不是剪贴板共享服务", "The other side isn't a Clipboard Share service"));
         if (challenge.Version != ClipProtocol.Version)
-            throw new ClipSyncException("对方插件版本不兼容", ClipProtocol.ErrorVersion);
+            throw new ClipSyncException(Tr("对方插件版本不兼容", "The other device's plugin version is incompatible"), ClipProtocol.ErrorVersion);
         if (challenge.DeviceId != expectedId)
-            throw new ClipSyncException("该地址已是另一台设备", ClipProtocol.ErrorMismatch);
+            throw new ClipSyncException(Tr("该地址已是另一台设备", "This address now belongs to another device"), ClipProtocol.ErrorMismatch);
 
         long serverOffset = (challenge.Time ?? ClipProtocol.NowMs()) - ClipProtocol.NowMs();
         string nonce = challenge.Nonce ?? string.Empty;
@@ -624,11 +625,11 @@ public sealed class ClipSyncNode : IAsyncDisposable
 
         // 首次共享要等对方点“同意”
         if (pairKey is not null) hsCts.CancelAfter(ClipProtocol.ConsentTimeoutMs + 10_000);
-        var reply = await ClipProtocol.ReadAsync(stream, hsCts.Token) ?? throw new ClipSyncException("连接被关闭");
+        var reply = await ClipProtocol.ReadAsync(stream, hsCts.Token) ?? throw new ClipSyncException(Tr("连接被关闭", "Connection closed"));
         if (reply.Type == ClipProtocol.TypeError)
             throw new ClipSyncException(ErrorText(reply.Error), reply.Error ?? "error");
         if (reply.Type is not (ClipProtocol.TypeWelcome or ClipProtocol.TypeOk))
-            throw new ClipSyncException("对方回复无效");
+            throw new ClipSyncException(Tr("对方回复无效", "Invalid reply from the other device"));
         return new HandshakeResult(challenge, reply, serverOffset);
     }
 
@@ -807,7 +808,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
                     return;
                 }
                 _pairs.Remove(senderId);
-                SetError(senderId, "对方已取消共享");
+                SetError(senderId, Tr("对方已取消共享", "The other device stopped sharing"));
                 CloseInbound(senderId);
                 Reconcile();
                 await ClipProtocol.WriteAsync(stream, new ClipMessage { Type = ClipProtocol.TypeOk }, connCts.Token);
@@ -1064,15 +1065,15 @@ public sealed class ClipSyncNode : IAsyncDisposable
 
     public static string ErrorText(string? code) => code switch
     {
-        ClipProtocol.ErrorRejected => "对方拒绝了共享请求",
-        ClipProtocol.ErrorTimeout => "对方未在 60 秒内同意",
-        ClipProtocol.ErrorBusy => "对方正在处理其他共享请求，请稍后再试",
-        ClipProtocol.ErrorConflict => "对方也在请求与你共享",
-        ClipProtocol.ErrorUnpaired => "对方已取消共享",
-        ClipProtocol.ErrorPaused => "对方已暂停同步",
-        ClipProtocol.ErrorMismatch => "该地址已是另一台设备",
-        ClipProtocol.ErrorVersion => "对方插件版本不兼容",
-        _ => "对方拒绝连接"
+        ClipProtocol.ErrorRejected => Tr("对方拒绝了共享请求", "The other device declined the share request"),
+        ClipProtocol.ErrorTimeout => Tr("对方未在 60 秒内同意", "The other device didn't accept within 60 seconds"),
+        ClipProtocol.ErrorBusy => Tr("对方正在处理其他共享请求，请稍后再试", "The other device is handling another share request. Try again later"),
+        ClipProtocol.ErrorConflict => Tr("对方也在请求与你共享", "The other device is also asking to share with you"),
+        ClipProtocol.ErrorUnpaired => Tr("对方已取消共享", "The other device stopped sharing"),
+        ClipProtocol.ErrorPaused => Tr("对方已暂停同步", "The other device paused sync"),
+        ClipProtocol.ErrorMismatch => Tr("该地址已是另一台设备", "This address now belongs to another device"),
+        ClipProtocol.ErrorVersion => Tr("对方插件版本不兼容", "The other device's plugin version is incompatible"),
+        _ => Tr("对方拒绝连接", "The other device refused the connection")
     };
 
     private void SetLinkState(PeerLink link, LinkState state)

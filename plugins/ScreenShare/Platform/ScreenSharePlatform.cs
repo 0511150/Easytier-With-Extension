@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Platform;
 
@@ -21,7 +22,7 @@ public static class ScreenSharePlatform
         {
             return new Windows.WindowsScreenSharePlatform();
         }
-        return new UnsupportedScreenSharePlatform(RuntimeInformation.OSDescription, "当前安装包是 Windows 版本，请安装与本机系统对应的插件包。");
+        return new UnsupportedScreenSharePlatform(RuntimeInformation.OSDescription, Tr("当前安装包是 Windows 版本，请安装与本机系统对应的插件包。", "This package is for Windows. Install the plugin package for this device's system."));
 #else
         if (OperatingSystem.IsLinux())
         {
@@ -34,8 +35,8 @@ public static class ScreenSharePlatform
         return new UnsupportedScreenSharePlatform(
             RuntimeInformation.OSDescription,
             OperatingSystem.IsWindows()
-                ? "当前安装包不含 Windows 实现，请安装 Windows 版插件包。"
-                : "屏幕共享暂不支持当前系统。");
+                ? Tr("当前安装包不含 Windows 实现，请安装 Windows 版插件包。", "This package doesn't include the Windows version. Install the Windows plugin package.")
+                : Tr("屏幕共享暂不支持当前系统。", "Screen Share doesn't support this system yet."));
 #endif
     }
 }
@@ -47,7 +48,7 @@ public sealed class UnsupportedScreenSharePlatform(string displayName, string me
 
     public string Message { get; } = message;
 
-    public ScreenShareCapabilities GetCapabilities() => ScreenShareCapabilities.Unsupported("屏幕共享不可用", Message);
+    public ScreenShareCapabilities GetCapabilities() => ScreenShareCapabilities.Unsupported(Tr("屏幕共享不可用", "Screen Share unavailable"), Message);
 
     public IScreenSourceProvider Sources => EmptyScreenSourceProvider.Instance;
 

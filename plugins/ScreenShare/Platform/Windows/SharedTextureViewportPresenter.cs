@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using static EasyTierExt.Contracts.Localization.Lang;
 using System.Runtime.InteropServices;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -102,12 +103,12 @@ public sealed class SharedTextureViewportPresenter : HostViewportPresenter, IWin
                 adapter = FindAdapter(luid);
                 if (adapter is null)
                 {
-                    error = $"找不到主程序所用的显卡（LUID {luid:X16}）";
+                    error = Tr($"找不到主程序所用的显卡（LUID {luid:X16}）", $"Could not find the GPU used by the main app (LUID {luid:X16})");
                     return null;
                 }
             }
 
-            string adapterName = "默认显卡";
+            string adapterName = Tr("默认显卡", "default GPU");
             try
             {
                 if (adapter is not null) adapterName = adapter.Description1.Description;
@@ -128,11 +129,11 @@ public sealed class SharedTextureViewportPresenter : HostViewportPresenter, IWin
                     [FeatureLevel.Level_11_0, FeatureLevel.Level_10_0], out device);
                 if (result.Failure || device is null)
                 {
-                    error = $"D3D11 设备创建失败 0x{result.Code:X8}";
+                    error = Tr($"D3D11 设备创建失败 0x{result.Code:X8}", $"D3D11 device creation failed 0x{result.Code:X8}");
                     return null;
                 }
             }
-            string info = $"共享纹理 显卡={adapterName} 特性级别={device!.FeatureLevel} 视频支持={video}";
+            string info = Tr($"共享纹理 显卡={adapterName} 特性级别={device!.FeatureLevel} 视频支持={video}", $"Shared texture GPU={adapterName} Feature level={device!.FeatureLevel} Video support={video}");
             SharedTextureViewportPresenter presenter;
             try
             {
@@ -147,7 +148,7 @@ public sealed class SharedTextureViewportPresenter : HostViewportPresenter, IWin
             if (presenter.DecoderDevice == IntPtr.Zero && adapter is not null && DefaultAdapterCanDecode())
             {
                 presenter.Dispose();
-                error = $"主程序所用的显卡（{adapterName}）不能硬件解码";
+                error = Tr($"主程序所用的显卡（{adapterName}）不能硬件解码", $"The GPU used by the main app ({adapterName}) cannot hardware-decode");
                 return null;
             }
             return presenter;
@@ -206,7 +207,7 @@ public sealed class SharedTextureViewportPresenter : HostViewportPresenter, IWin
     public bool SupportsDecoderSize(Guid profile, int width, int height) =>
         DecoderDevice == IntPtr.Zero || WindowsMediaCapabilities.DeviceSupportsDecoderSize(_device, profile, width, height);
 
-    public string DeviceDiagnostics => $"{_deviceInfo} NV12采样={_nv12Sampleable}";
+    public string DeviceDiagnostics => Tr($"{_deviceInfo} NV12采样={_nv12Sampleable}", $"{_deviceInfo} NV12 sampling={_nv12Sampleable}");
 
     /// <summary>已转换的帧（诊断 / 测试用）。</summary>
     public long FramesConverted { get; private set; }
@@ -462,7 +463,7 @@ public sealed class SharedTextureViewportPresenter : HostViewportPresenter, IWin
                 if (handle == 0)
                 {
                     mutex.Dispose();
-                    throw new InvalidOperationException("共享纹理没有共享句柄");
+                    throw new InvalidOperationException(Tr("共享纹理没有共享句柄", "The shared texture has no shared handle"));
                 }
                 return new SharedTextureSurface(id, width, height, texture, mutex, handle);
             }

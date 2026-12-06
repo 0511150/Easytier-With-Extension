@@ -6,6 +6,7 @@ using System.Text.Json;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Plugins;
 
@@ -156,11 +157,11 @@ public sealed class MarketplaceService
         entry.ResolvePackage(PlatformInfo.Rid) is not null;
 
     /// <summary>“该插件暂不支持当前平台”的统一提示。</summary>
-    public static string UnsupportedPlatformMessage(string rid) => $"该插件暂不支持当前平台（{rid}）。";
+    public static string UnsupportedPlatformMessage(string rid) => Tr($"该插件暂不支持当前平台（{rid}）。", $"This plugin doesn't support this platform ({rid}) yet.");
 
     /// <summary>win-arm64 上安装 win-x64 包（以 x64 仿真运行）时的统一提示。</summary>
     public static string EmulatedPackageMessage(string rid, string packageRid) =>
-        $"该插件没有 {rid} 版，将安装 {packageRid} 版并以 x64 仿真运行。";
+        Tr($"该插件没有 {rid} 版，将安装 {packageRid} 版并以 x64 仿真运行。", $"This plugin has no {rid} build. The {packageRid} build will be installed and run under x64 emulation.");
 
     public static bool IsUpdateAvailable(string? installedVersion, string? remoteVersion)
     {
@@ -373,7 +374,7 @@ public sealed class MarketplaceService
             return new Uri(regUri, downloadUrl);
         }
 
-        throw new InvalidOperationException($"无法解析插件下载地址: {downloadUrl}");
+        throw new InvalidOperationException(Tr($"无法解析插件下载地址: {downloadUrl}", $"Can't parse the plugin download URL: {downloadUrl}"));
     }
 
     public Task<PluginManifest> InstallFromRegistryAsync(
@@ -430,7 +431,7 @@ public sealed class MarketplaceService
                     : Path.Combine(regDir, package.DownloadUrl);
                 if (!File.Exists(zipSource))
                 {
-                    throw new FileNotFoundException($"找不到插件包: {zipSource}");
+                    throw new FileNotFoundException(Tr($"找不到插件包: {zipSource}", $"Plugin package not found: {zipSource}"));
                 }
                 File.Copy(zipSource, tempZip, overwrite: true);
                 progress?.Report(100);
@@ -441,7 +442,7 @@ public sealed class MarketplaceService
                 var actualHash = ComputeSha256(tempZip);
                 if (!string.Equals(actualHash, package.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
-                    return (null, $"SHA256 校验失败: 期望 {package.Sha256}, 实际 {actualHash}");
+                    return (null, Tr($"SHA256 校验失败: 期望 {package.Sha256}, 实际 {actualHash}", $"SHA256 check failed: expected {package.Sha256}, got {actualHash}"));
                 }
             }
 
@@ -527,7 +528,7 @@ public sealed class MarketplaceService
     {
         if (!File.Exists(zipPath))
         {
-            throw new FileNotFoundException("找不到指定的插件压缩包。", zipPath);
+            throw new FileNotFoundException(Tr("找不到指定的插件压缩包。", "The selected plugin package can't be found."), zipPath);
         }
 
         var stagingDir = Path.Combine(Path.GetTempPath(), $"et_stage_{Guid.NewGuid():N}");
@@ -546,18 +547,18 @@ public sealed class MarketplaceService
                 }
                 else
                 {
-                    throw new InvalidDataException("插件包内缺少 manifest.json。");
+                    throw new InvalidDataException(Tr("插件包内缺少 manifest.json。", "The plugin package has no manifest.json."));
                 }
             }
 
             var manifestJson = File.ReadAllText(Path.Combine(rootDir, "manifest.json"));
             var manifest = JsonSerializer.Deserialize<PluginManifest>(manifestJson, JsonOptions)
-                ?? throw new InvalidDataException("manifest.json 解析失败。");
+                ?? throw new InvalidDataException(Tr("manifest.json 解析失败。", "Can't parse manifest.json."));
 
             var (ok, error) = MenuNamingValidator.Validate(manifest);
             if (!ok)
             {
-                throw new InvalidDataException($"插件清单校验失败: {error}");
+                throw new InvalidDataException(Tr($"插件清单校验失败: {error}", $"Plugin manifest check failed: {error}"));
             }
 
             EnsureSafePluginId(manifest.Id);
@@ -565,7 +566,7 @@ public sealed class MarketplaceService
             if (!PluginPlatforms.Supports(manifest.Platforms, _rid))
             {
                 var declared = PluginPlatforms.DescribeDeclared(manifest.Platforms);
-                throw new PlatformNotSupportedException($"“{manifest.Name}”暂不支持当前平台（{_rid}），插件声明支持：{declared}。");
+                throw new PlatformNotSupportedException(Tr($"“{manifest.Name}”暂不支持当前平台（{_rid}），插件声明支持：{declared}。", $"\"{manifest.Name}\" doesn't support this platform ({_rid}) yet. Supported: {declared}."));
             }
 
             EnsureHostVersion(manifest.Name, manifest.MinHostVersion);
@@ -575,7 +576,7 @@ public sealed class MarketplaceService
             var entryPath = PluginEntryResolver.ResolveFullPath(rootDir, manifest.Entry, _rid);
             if (!File.Exists(entryPath))
             {
-                throw new InvalidDataException($"插件包内缺少入口程序: {entryFileName}");
+                throw new InvalidDataException(Tr($"插件包内缺少入口程序: {entryFileName}", $"The plugin package is missing its entry program: {entryFileName}"));
             }
 
             if (beforeReplace is not null)
@@ -620,7 +621,7 @@ public sealed class MarketplaceService
         var host = Update.ClientUpdateService.GetCurrentVersion();
         if (!IsHostVersionSatisfied(minHostVersion, host))
         {
-            throw new InvalidOperationException($"“{pluginName}”需要主程序 {minHostVersion} 或更高版本（当前 {host}），请先更新主程序。");
+            throw new InvalidOperationException(Tr($"“{pluginName}”需要主程序 {minHostVersion} 或更高版本（当前 {host}），请先更新主程序。", $"\"{pluginName}\" needs app version {minHostVersion} or later (current: {host}). Update the app first."));
         }
     }
 
@@ -634,7 +635,7 @@ public sealed class MarketplaceService
     {
         if (!IsSafePluginId(pluginId))
         {
-            throw new InvalidDataException($"插件清单校验失败: manifest.id 不能包含路径字符：{pluginId}");
+            throw new InvalidDataException(Tr($"插件清单校验失败: manifest.id 不能包含路径字符：{pluginId}", $"Plugin manifest check failed: manifest.id must not contain path characters: {pluginId}"));
         }
     }
 
@@ -658,7 +659,7 @@ public sealed class MarketplaceService
     /// <summary>文件被占用（进程刚退出、杀毒软件扫描等）时重试的总时长。</summary>
     public static TimeSpan FileBusyRetry { get; set; } = TimeSpan.FromSeconds(5);
 
-    private const string FileBusyMessage = "插件文件被占用（插件可能仍在退出，或正被杀毒软件扫描），请稍后重试。";
+    private static string FileBusyMessage => Tr("插件文件被占用（插件可能仍在退出，或正被杀毒软件扫描），请稍后重试。", "Plugin files are in use (the plugin may still be exiting, or antivirus is scanning them). Try again in a moment.");
 
     /// <summary>用 <paramref name="sourceDir"/> 替换插件目录：旧目录整体移走后再复制，复制失败时恢复旧目录。</summary>
     private async Task ReplacePluginDirectoryAsync(string sourceDir, string targetDir, CancellationToken ct)

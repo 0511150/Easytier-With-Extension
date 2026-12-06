@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using EasyTierExt.HostCore.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Configuration;
 
@@ -426,7 +427,7 @@ public static class NetworkConfigToml
         if (values.Dhcp)
         {
             if (values.DhcpSubnet.Length > 0 && NormalizeDhcpSubnet(values.DhcpSubnet) is null)
-                throw new FormatException($"DHCP 网段无效：{values.DhcpSubnet}（例如 10.10.10.x）");
+                throw new FormatException(Tr($"DHCP 网段无效：{values.DhcpSubnet}（例如 10.10.10.x）", $"Invalid DHCP range: {values.DhcpSubnet} (for example 10.10.10.x)"));
             return;
         }
         if (values.StaticIpv4.Length == 0) return;
@@ -435,7 +436,7 @@ public static class NetworkConfigToml
             !IPAddress.TryParse(parts[0], out var ip) || ip.AddressFamily != AddressFamily.InterNetwork ||
             !int.TryParse(parts[1], out int prefix) || prefix is < 0 or > 32)
         {
-            throw new FormatException($"静态 IPv4 地址无效：{values.StaticIpv4}");
+            throw new FormatException(Tr($"静态 IPv4 地址无效：{values.StaticIpv4}", $"Invalid static IPv4 address: {values.StaticIpv4}"));
         }
     }
 

@@ -1,4 +1,5 @@
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Plugins;
 
@@ -22,7 +23,7 @@ public static class PluginEntryResolver
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (!full.StartsWith(rootWithSeparator, comparison))
         {
-            throw new InvalidDataException($"manifest.entry 必须位于插件目录内：{entry}");
+            throw new InvalidDataException(Tr($"manifest.entry 必须位于插件目录内：{entry}", $"manifest.entry must be inside the plugin folder: {entry}"));
         }
         return full;
     }

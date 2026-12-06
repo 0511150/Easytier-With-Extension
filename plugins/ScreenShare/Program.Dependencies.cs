@@ -5,6 +5,7 @@ using EasyTierExt.PluginKit.Setup;
 using ScreenShare.Platform.Linux;
 using ScreenShare.Platform.Unix;
 using ScreenShare.Streaming;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare;
 
@@ -46,7 +47,7 @@ internal static partial class Program
             Key = "deps_status",
             Type = "status",
             Column = "right",
-            Label = "运行依赖",
+            Label = Tr("运行依赖", "Dependencies"),
             Value = JsonSerializer.SerializeToElement(text)
         });
         if (_deps.HasFixable)
@@ -56,7 +57,7 @@ internal static partial class Program
                 Key = "btn_install_deps",
                 Type = "button",
                 Column = "right",
-                Label = "一键安装"
+                Label = Tr("一键安装", "Install")
             });
         }
     }
@@ -73,7 +74,7 @@ internal static partial class Program
                 await SetDependencyStatusAsync(string.Join(" ", plan.Manual), installing: false);
                 return;
             }
-            await SetDependencyStatusAsync($"正在安装：{plan.Summary}…", installing: true);
+            await SetDependencyStatusAsync(Tr($"正在安装：{plan.Summary}…", $"Installing: {plan.Summary}…"), installing: true);
 
             long lastPush = 0;
             var result = await SystemDependencyInstaller.RunAsync(plan, line =>
@@ -82,7 +83,7 @@ internal static partial class Program
                 long now = Environment.TickCount64;
                 if (now - Interlocked.Read(ref lastPush) < 500) return;
                 Interlocked.Exchange(ref lastPush, now);
-                _ = SetDependencyStatusAsync("正在安装：" + (line.Length > 80 ? line[..80] + "…" : line), installing: true);
+                _ = SetDependencyStatusAsync(Tr("正在安装：", "Installing: ") + (line.Length > 80 ? line[..80] + "…" : line), installing: true);
             });
 
             FfmpegToolchain.Shared.Refresh(force: true);
@@ -112,7 +113,7 @@ internal static partial class Program
                 Values = new Dictionary<string, JsonElement>
                 {
                     ["deps_status"] = JsonSerializer.SerializeToElement(text),
-                    ["btn_install_deps"] = JsonSerializer.SerializeToElement(new { label = installing ? "正在安装…" : "一键安装", disabled = installing })
+                    ["btn_install_deps"] = JsonSerializer.SerializeToElement(new { label = installing ? Tr("正在安装…", "Installing…") : Tr("一键安装", "Install"), disabled = installing })
                 }
             });
         }

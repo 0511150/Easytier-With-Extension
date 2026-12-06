@@ -1,3 +1,5 @@
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace ClipboardShare.Clipboard;
 
 /// <summary>
@@ -72,19 +74,19 @@ public sealed record ClipboardCapabilities
     public IReadOnlyList<ClipboardAlert> GetAlerts()
     {
         var alerts = new List<ClipboardAlert>();
-        string hint = InstallHint is null ? string.Empty : $"安装方法：{InstallHint}。安装后点“重新检测”。";
+        string hint = InstallHint is null ? string.Empty : Tr($"安装方法：{InstallHint}。安装后点“重新检测”。", $" To install: {InstallHint}. Then click \"Check again\".");
         if (Problem is not null)
         {
-            string title = CanMonitor && !CanWrite ? "无法写入剪贴板"
-                : CanWrite && !CanMonitor ? "无法监听本机复制"
-                : "无法访问剪贴板";
+            string title = CanMonitor && !CanWrite ? Tr("无法写入剪贴板", "Can't write to the clipboard")
+                : CanWrite && !CanMonitor ? Tr("无法监听本机复制", "Can't detect copies on this device")
+                : Tr("无法访问剪贴板", "Can't access the clipboard");
             string severity = CanMonitor || CanWrite ? ClipboardAlert.SeverityWarning : ClipboardAlert.SeverityError;
             alerts.Add(new ClipboardAlert(title, Problem + hint, severity));
             hint = string.Empty;
         }
         if (Notice is not null)
         {
-            alerts.Add(new ClipboardAlert("剪贴板工具", Notice + hint, ClipboardAlert.SeverityInfo));
+            alerts.Add(new ClipboardAlert(Tr("剪贴板工具", "Clipboard tool"), Notice + hint, ClipboardAlert.SeverityInfo));
         }
         return alerts;
     }

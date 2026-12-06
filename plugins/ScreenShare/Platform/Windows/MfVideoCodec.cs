@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static EasyTierExt.Contracts.Localization.Lang;
 using ScreenShare.Media;
 
 namespace ScreenShare.Platform.Windows;
@@ -676,7 +677,7 @@ public sealed class MfVideoEncoder : IDisposable
             MfNative.EnsureInitialized();
             foreach (var activate in MfNative.EnumerateActivates(Category, EnumFlags, InputSubtype, OutputSubtypeOf(codec)))
             {
-                names.Add(MfNative.GetString(activate, MfNative.MFT_FRIENDLY_NAME_Attribute) ?? $"{VideoCodecs.DisplayName(codec)} 硬件编码器");
+                names.Add(MfNative.GetString(activate, MfNative.MFT_FRIENDLY_NAME_Attribute) ?? Tr($"{VideoCodecs.DisplayName(codec)} 硬件编码器", $"{VideoCodecs.DisplayName(codec)} hardware encoder"));
                 Marshal.ReleaseComObject(activate);
             }
         }
@@ -1164,7 +1165,7 @@ public sealed class MfVideoDecoder : IDisposable
     {
         if (d3dDevice == IntPtr.Zero)
         {
-            throw new NotSupportedException("没有可用于硬件解码的 D3D11 设备。");
+            throw new NotSupportedException(Tr("没有可用于硬件解码的 D3D11 设备。", "No D3D11 device is available for hardware decoding."));
         }
         MfNative.EnsureInitialized();
         var viaEnum = MfNative.EnumerateAndActivate(
@@ -1179,7 +1180,7 @@ public sealed class MfVideoDecoder : IDisposable
         int hr = MfNative.CoCreateInstance(ref clsid, IntPtr.Zero, 1, ref iid, out IntPtr pMft);
         if (hr < 0)
         {
-            throw new NotSupportedException($"系统没有可用的 {VideoCodecs.DisplayName(codec)} 解码组件。");
+            throw new NotSupportedException(Tr($"系统没有可用的 {VideoCodecs.DisplayName(codec)} 解码组件。", $"The system has no usable {VideoCodecs.DisplayName(codec)} decoder."));
         }
         var transform = (MfNative.IMFTransform)Marshal.GetObjectForIUnknown(pMft);
         Marshal.Release(pMft);
@@ -1202,14 +1203,14 @@ public sealed class MfVideoDecoder : IDisposable
     {
         if (codec != VideoCodecs.SoftwareCodec)
         {
-            throw new NotSupportedException($"{VideoCodecs.DisplayName(codec)} 没有软件解码。");
+            throw new NotSupportedException(Tr($"{VideoCodecs.DisplayName(codec)} 没有软件解码。", $"{VideoCodecs.DisplayName(codec)} has no software decoder."));
         }
         MfNative.EnsureInitialized();
         var clsid = MfNative.CLSID_CMSH264DecoderMFT;
         var iid = typeof(MfNative.IMFTransform).GUID;
         if (MfNative.CoCreateInstance(ref clsid, IntPtr.Zero, 1, ref iid, out IntPtr pMft) < 0 || pMft == IntPtr.Zero)
         {
-            throw new NotSupportedException("系统没有可用的 H.264 解码组件。");
+            throw new NotSupportedException(Tr("系统没有可用的 H.264 解码组件。", "The system has no usable H.264 decoder."));
         }
         var transform = (MfNative.IMFTransform)Marshal.GetObjectForIUnknown(pMft);
         Marshal.Release(pMft);
@@ -1244,7 +1245,7 @@ public sealed class MfVideoDecoder : IDisposable
     /// <summary>同 <see cref="ProbeD3D11"/>，返回失败原因（异常类型与说明；可用时为 null，诊断日志用）。</summary>
     public static string? ProbeD3D11Error(IntPtr d3dDevice, VideoCodec codec = VideoCodec.Hevc)
     {
-        if (d3dDevice == IntPtr.Zero) return "没有 D3D11 设备";
+        if (d3dDevice == IntPtr.Zero) return Tr("没有 D3D11 设备", "No D3D11 device");
         try
         {
             using var probe = Create(1920, 1080, d3dDevice, codec);
@@ -1281,7 +1282,7 @@ public sealed class MfVideoDecoder : IDisposable
             try { _mft.GetAttributes(out attrs); } catch { }
             if (!software && (attrs is null || MfNative.GetUInt32(attrs, MfNative.MF_SA_D3D11_AWARE, 0) == 0))
             {
-                throw new NotSupportedException("解码器不支持 D3D11 硬件加速。");
+                throw new NotSupportedException(Tr("解码器不支持 D3D11 硬件加速。", "The decoder does not support D3D11 hardware acceleration."));
             }
             if (attrs is not null) MfNative.TrySetUInt32(attrs, MfNative.MF_LOW_LATENCY, 1);
 
@@ -1297,13 +1298,13 @@ public sealed class MfVideoDecoder : IDisposable
             {
                 if (MfNative.MFCreateDXGIDeviceManager(out uint token, out IntPtr manager) < 0)
                 {
-                    throw new NotSupportedException("无法创建 DXGI 设备管理器。");
+                    throw new NotSupportedException(Tr("无法创建 DXGI 设备管理器。", "Could not create the DXGI device manager."));
                 }
                 if (MfNative.DeviceManagerReset(manager, d3dDevice, token) < 0 ||
                     _mft.ProcessMessage(MfNative.MFT_MESSAGE_SET_D3D_MANAGER, manager) < 0)
                 {
                     Marshal.Release(manager);
-                    throw new NotSupportedException("解码器不接受 D3D11 设备。");
+                    throw new NotSupportedException(Tr("解码器不接受 D3D11 设备。", "The decoder rejected the D3D11 device."));
                 }
                 _deviceManager = manager;
             }
@@ -1317,7 +1318,7 @@ public sealed class MfVideoDecoder : IDisposable
 
             if (!SelectNv12Output())
             {
-                throw new NotSupportedException("解码器不支持 NV12 输出。");
+                throw new NotSupportedException(Tr("解码器不支持 NV12 输出。", "The decoder does not support NV12 output."));
             }
 
             _mft.ProcessMessage(MfNative.MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, IntPtr.Zero);

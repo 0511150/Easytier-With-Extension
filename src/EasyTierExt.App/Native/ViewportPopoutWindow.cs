@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Native;
 
@@ -10,7 +11,7 @@ namespace EasyTierExt.App.Native;
 /// </summary>
 public sealed class ViewportPopoutWindow : Window
 {
-    internal const string DefaultTitle = "画面";
+    internal static string DefaultTitle => Tr("画面", "Video");
 
     internal ViewportPopoutWindow(string pluginId, string menuId, string? title, Size initialSize)
     {

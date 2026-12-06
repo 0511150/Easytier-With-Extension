@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Threading;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Plugins;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -110,7 +111,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>已分离页面的提示（侧栏点击时，主窗口顶栏通知）。</summary>
-    internal const string DetachedPageNotice = "此插件当前已在新窗口打开";
+    internal static string DetachedPageNotice => Tr("此插件当前已在新窗口打开", "This plugin is open in a separate window");
 
     /// <summary>
     /// 侧栏点击已分离的页面：不抢到前台打开它的窗口，只在主窗口顶栏提示，主窗口页面不变（要收回可右键“收回到主窗口”）。返回是否已处理。
@@ -195,7 +196,7 @@ public sealed partial class MainWindow
     private MenuItem BuildDetachMenuItem(string key)
     {
         var parts = key.Split(':', 2);
-        var item = new MenuItem { Header = "在新窗口中打开" };
+        var item = new MenuItem { Header = Tr("在新窗口中打开", "Open in new window") };
         if (parts.Length != 2)
         {
             item.IsEnabled = false;
@@ -216,5 +217,5 @@ public sealed partial class MainWindow
     }
 
     private void RefreshDetachMenuItem(MenuItem item, string key) =>
-        item.Header = _pluginWindows.ContainsKey("plugin:" + key) ? "收回到主窗口" : "在新窗口中打开";
+        item.Header = _pluginWindows.ContainsKey("plugin:" + key) ? Tr("收回到主窗口", "Move back to main window") : Tr("在新窗口中打开", "Open in new window");
 }

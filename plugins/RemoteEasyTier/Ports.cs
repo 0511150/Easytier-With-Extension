@@ -2,6 +2,7 @@ using EasyTierExt.Contracts.Models;
 using EasyTierExt.PluginKit;
 using RemoteEasyTier.Remote;
 using RemoteEasyTier.Ssh;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace RemoteEasyTier;
 
@@ -70,7 +71,7 @@ internal sealed class GitHubReleaseSource(string cacheDir) : IReleaseSource
         {
             // 缓存的包损坏：删除，下次重新下载
             File.Delete(zip);
-            throw new RemoteOperationException("发布包已损坏，请重试");
+            throw new RemoteOperationException(Tr("发布包已损坏，请重试", "The release package is corrupted. Please try again"));
         }
     }
 }

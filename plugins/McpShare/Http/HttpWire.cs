@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Http;
 
@@ -186,12 +187,12 @@ public sealed class HttpReader
                 if (_buffer[_end - 1] == (byte)'\r') take--;
                 sb.Append(Encoding.Latin1.GetString(_buffer, _start, take));
                 _start += take;
-                if (sb.Length > maxLength) throw new InvalidDataException("HTTP 行过长");
+                if (sb.Length > maxLength) throw new InvalidDataException(Tr("HTTP 行过长", "HTTP line too long"));
             }
             if (!await FillAsync(ct).ConfigureAwait(false))
             {
                 if (!any && sb.Length == 0 && _start == _end) return null;
-                throw new IOException("连接在一行中途关闭");
+                throw new IOException(Tr("连接在一行中途关闭", "The connection closed in the middle of a line"));
             }
         }
     }
@@ -207,7 +208,7 @@ public sealed class HttpReader
             if (line is null)
             {
                 if (lines.Count == 0) return null;
-                throw new IOException("连接在报文头中途关闭");
+                throw new IOException(Tr("连接在报文头中途关闭", "The connection closed in the middle of the headers"));
             }
             if (line.Length == 0)
             {
@@ -215,10 +216,10 @@ public sealed class HttpReader
                 break;
             }
             total += line.Length + 2;
-            if (total > HttpHead.MaxHeadBytes || lines.Count > 200) throw new InvalidDataException("HTTP 报文头过大");
+            if (total > HttpHead.MaxHeadBytes || lines.Count > 200) throw new InvalidDataException(Tr("HTTP 报文头过大", "HTTP headers too large"));
             lines.Add(line);
         }
-        return HttpHead.Parse(lines) ?? throw new InvalidDataException("HTTP 报文头格式错误");
+        return HttpHead.Parse(lines) ?? throw new InvalidDataException(Tr("HTTP 报文头格式错误", "Malformed HTTP headers"));
     }
 
     /// <summary>读取最多 buffer.Length 个字节（优先取缓冲）；EOF 时返回 0。</summary>
@@ -240,7 +241,7 @@ public sealed class HttpReader
         while (done < buffer.Length)
         {
             int n = await ReadAsync(buffer[done..], ct).ConfigureAwait(false);
-            if (n == 0) throw new EndOfStreamException("连接提前关闭");
+            if (n == 0) throw new EndOfStreamException(Tr("连接提前关闭", "The connection closed early"));
             done += n;
         }
     }
@@ -291,7 +292,7 @@ public static class HttpBody
         while (left > 0)
         {
             int n = await src.ReadAsync(buf.AsMemory(0, (int)Math.Min(buf.Length, left)), ct).ConfigureAwait(false);
-            if (n == 0) throw new EndOfStreamException("报文体不完整");
+            if (n == 0) throw new EndOfStreamException(Tr("报文体不完整", "Incomplete message body"));
             await dst.WriteAsync(buf.AsMemory(0, n), ct).ConfigureAwait(false);
             left -= n;
         }
@@ -302,7 +303,7 @@ public static class HttpBody
     {
         while (true)
         {
-            var sizeLine = await src.ReadLineAsync(4096, ct).ConfigureAwait(false) ?? throw new EndOfStreamException("分块报文不完整");
+            var sizeLine = await src.ReadLineAsync(4096, ct).ConfigureAwait(false) ?? throw new EndOfStreamException(Tr("分块报文不完整", "Incomplete chunked message"));
             long size = ParseChunkSize(sizeLine);
             await WriteAsciiAsync(dst, sizeLine + "\r\n", ct).ConfigureAwait(false);
             if (size == 0)
@@ -310,7 +311,7 @@ public static class HttpBody
                 // 尾部字段，直到空行
                 while (true)
                 {
-                    var trailer = await src.ReadLineAsync(HttpHead.MaxHeadBytes, ct).ConfigureAwait(false) ?? throw new EndOfStreamException("分块报文不完整");
+                    var trailer = await src.ReadLineAsync(HttpHead.MaxHeadBytes, ct).ConfigureAwait(false) ?? throw new EndOfStreamException(Tr("分块报文不完整", "Incomplete chunked message"));
                     await WriteAsciiAsync(dst, trailer + "\r\n", ct).ConfigureAwait(false);
                     if (trailer.Length == 0) break;
                 }
@@ -319,7 +320,7 @@ public static class HttpBody
             }
             await RelayExactAsync(src, dst, size, ct).ConfigureAwait(false);
             var crlf = await src.ReadLineAsync(16, ct).ConfigureAwait(false);
-            if (crlf is not { Length: 0 }) throw new InvalidDataException("分块格式错误");
+            if (crlf is not { Length: 0 }) throw new InvalidDataException(Tr("分块格式错误", "Malformed chunk"));
             await WriteAsciiAsync(dst, "\r\n", ct).ConfigureAwait(false);
             await dst.FlushAsync(ct).ConfigureAwait(false);
         }
@@ -331,7 +332,7 @@ public static class HttpBody
         var hex = (semi < 0 ? line : line[..semi]).Trim();
         if (hex.Length is 0 or > 15 || !long.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var size) || size < 0)
         {
-            throw new InvalidDataException("分块长度无效");
+            throw new InvalidDataException(Tr("分块长度无效", "Invalid chunk size"));
         }
         return size;
     }
@@ -345,23 +346,23 @@ public static class HttpBody
         {
             while (true)
             {
-                var sizeLine = await src.ReadLineAsync(4096, ct).ConfigureAwait(false) ?? throw new EndOfStreamException("分块报文不完整");
+                var sizeLine = await src.ReadLineAsync(4096, ct).ConfigureAwait(false) ?? throw new EndOfStreamException(Tr("分块报文不完整", "Incomplete chunked message"));
                 long size = ParseChunkSize(sizeLine);
                 if (size == 0)
                 {
-                    while ((await src.ReadLineAsync(HttpHead.MaxHeadBytes, ct).ConfigureAwait(false) ?? throw new EndOfStreamException("分块报文不完整")).Length > 0) { }
+                    while ((await src.ReadLineAsync(HttpHead.MaxHeadBytes, ct).ConfigureAwait(false) ?? throw new EndOfStreamException(Tr("分块报文不完整", "Incomplete chunked message"))).Length > 0) { }
                     return ms.ToArray();
                 }
-                if (ms.Length + size > maxBytes) throw new InvalidDataException("报文体过大");
+                if (ms.Length + size > maxBytes) throw new InvalidDataException(Tr("报文体过大", "Message body too large"));
                 var chunk = new byte[size];
                 await src.ReadExactlyAsync(chunk, ct).ConfigureAwait(false);
                 ms.Write(chunk);
-                if (await src.ReadLineAsync(16, ct).ConfigureAwait(false) is not { Length: 0 }) throw new InvalidDataException("分块格式错误");
+                if (await src.ReadLineAsync(16, ct).ConfigureAwait(false) is not { Length: 0 }) throw new InvalidDataException(Tr("分块格式错误", "Malformed chunk"));
             }
         }
         if (head.ContentLength is { } length)
         {
-            if (length > maxBytes) throw new InvalidDataException("报文体过大");
+            if (length > maxBytes) throw new InvalidDataException(Tr("报文体过大", "Message body too large"));
             var body = new byte[length];
             await src.ReadExactlyAsync(body, ct).ConfigureAwait(false);
             return body;
@@ -372,7 +373,7 @@ public static class HttpBody
         {
             int n = await src.ReadAsync(buf, ct).ConfigureAwait(false);
             if (n == 0) return ms.ToArray();
-            if (ms.Length + n > maxBytes) throw new InvalidDataException("报文体过大");
+            if (ms.Length + n > maxBytes) throw new InvalidDataException(Tr("报文体过大", "Message body too large"));
             ms.Write(buf, 0, n);
         }
     }

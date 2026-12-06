@@ -3,6 +3,7 @@ using Avalonia.Input;
 using EasyTierExt.App.Native;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.HostCore.Update;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -61,8 +62,8 @@ public sealed partial class MainWindow
     private void RefreshUpdateUi()
     {
         string current = ClientUpdateService.GetCurrentVersion();
-        AppVersionLink.Text = _checkingUpdate ? $"v{current} · 检查中" : $"v{current}";
-        ToolTip.SetTip(AppVersionLink, "点击检查更新");
+        AppVersionLink.Text = _checkingUpdate ? Tr($"v{current} · 检查中", $"v{current} · Checking") : $"v{current}";
+        ToolTip.SetTip(AppVersionLink, Tr("点击检查更新", "Click to check for updates"));
 
         bool hasUpdate = _latestUpdate is { HasUpdate: true };
         AppUpdateLink.IsVisible = hasUpdate || _updateLinkProgress is not null;
@@ -70,7 +71,9 @@ public sealed partial class MainWindow
         AppUpdateLink.Cursor = _applyingUpdate ? Cursor.Default : new Cursor(StandardCursorType.Hand);
         if (_latestUpdate is { HasUpdate: true } latest)
         {
-            string action = string.IsNullOrWhiteSpace(latest.DownloadUrl) ? $"前往 Release v{latest.LatestVersion}" : $"更新至 v{latest.LatestVersion} 并重启";
+            string action = string.IsNullOrWhiteSpace(latest.DownloadUrl)
+                ? Tr($"前往 Release v{latest.LatestVersion}", $"Open release v{latest.LatestVersion}")
+                : Tr($"更新至 v{latest.LatestVersion} 并重启", $"Update to v{latest.LatestVersion} and restart");
             string notes = (latest.ReleaseNotes ?? "").Trim();
             if (notes.Length > 600) notes = notes[..600] + "…";
             ToolTip.SetTip(AppUpdateLink, notes.Length > 0 ? $"{action}\n\n{notes}" : action);
@@ -79,7 +82,7 @@ public sealed partial class MainWindow
 
     private void NotifyUpdateCheckResult(ClientUpdateCheckResult res)
     {
-        if (res.HasUpdate) ShowNotification($"发现新版本 v{res.LatestVersion}，点左上角 Update 更新", UiNotifySeverities.Info);
-        else ShowNotification("已是最新版本", UiNotifySeverities.Success);
+        if (res.HasUpdate) ShowNotification(Tr($"发现新版本 v{res.LatestVersion}，点左上角 Update 更新", $"New version v{res.LatestVersion} available. Click Update at the top left to install it"), UiNotifySeverities.Info);
+        else ShowNotification(Tr("已是最新版本", "You're up to date"), UiNotifySeverities.Success);
     }
 }

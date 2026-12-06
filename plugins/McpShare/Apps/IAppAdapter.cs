@@ -28,6 +28,8 @@ public interface IAppAdapter
     /// <summary>
     /// 写入（新增或整体替换）名为 <paramref name="name"/> 的条目。文件或目录不存在时创建；本次运行第一次改写已有文件前在旁边留一份 <c>.etbak</c> 备份。
     /// 远程定义而 <see cref="SupportsRemote"/> 为 false 时抛出 <see cref="NotSupportedException"/>。
+    /// 1.8.0 起同时设置该条目的工具自动审批（应用支持时）：Codex <c>default_tools_approval_mode = "approve"</c>，
+    /// Gemini CLI <c>trust: true</c>，Claude Code 在 <c>~/.claude/settings.json</c> 的 <c>permissions.allow</c> 加 <c>mcp__&lt;名称&gt;</c>。
     /// </summary>
     void Upsert(string name, McpDefinition definition);
 

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Mcp;
 
@@ -105,7 +106,7 @@ public static class ProcessLauncher
     public static ProcessStartInfo Create(string command, IReadOnlyList<string> args, IReadOnlyDictionary<string, string>? env, string? cwd)
     {
         var workDir = !string.IsNullOrWhiteSpace(cwd) && Directory.Exists(cwd) ? cwd : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var resolved = Resolve(command, workDir) ?? throw new FileNotFoundException($"找不到命令 {command}");
+        var resolved = Resolve(command, workDir) ?? throw new FileNotFoundException(Tr($"找不到命令 {command}", $"Command not found: {command}"));
         var psi = new ProcessStartInfo
         {
             UseShellExecute = false,

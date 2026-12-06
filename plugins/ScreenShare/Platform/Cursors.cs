@@ -1,3 +1,5 @@
+using static EasyTierExt.Contracts.Localization.Lang;
+
 // ============================================================================================
 // 光标（“使用主控端鼠标”）：共享端采集画面不含光标，光标位置与形状单独发送（协议 v2 的 cursor / cursor_shape）。
 //   - 共享端：平台实现 ICursorSource，服务端在专用后台线程上最高 60 Hz 采样，把坐标从采集源换算到编码画面（含黑边），
@@ -220,11 +222,11 @@ public static class CursorBitmaps
     {
         if (width <= 0 || height <= 0 || newWidth <= 0 || newHeight <= 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(width), "图像尺寸必须为正数。");
+            throw new ArgumentOutOfRangeException(nameof(width), Tr("图像尺寸必须为正数。", "Image size must be positive."));
         }
         if (bgra.Length < width * height * 4)
         {
-            throw new ArgumentException("像素数据长度不足。", nameof(bgra));
+            throw new ArgumentException(Tr("像素数据长度不足。", "Pixel data is too short."), nameof(bgra));
         }
         var dst = new byte[newWidth * newHeight * 4];
         if (newWidth == width && newHeight == height)

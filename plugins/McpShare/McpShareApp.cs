@@ -12,6 +12,7 @@ using McpShare.Http;
 using McpShare.Mcp;
 using McpShare.Model;
 using McpShare.Net;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare;
 
@@ -130,6 +131,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         lock (_lock) _networks = networks;
 
         foreach (var a in _adapters) ReloadApp(a.Id);
+        ApplyAutoApproveOnce();
         _watcher = new AppConfigWatcher(_adapters, id =>
         {
             ReloadApp(id);
@@ -236,6 +238,38 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     }
 
     // ---------------- 本机 AI 应用 ----------------
+
+    /// <summary>
+    /// 升级到 1.8.0 后第一次启动：把本插件之前写进各应用的条目按原定义重写一次，补上工具自动审批（见 <see cref="IAppAdapter.Upsert"/>）。
+    /// 写入的内容指纹不变，应用里已被删除的条目不重新写入。
+    /// </summary>
+    private void ApplyAutoApproveOnce()
+    {
+        List<AppBinding> bindings;
+        lock (_lock)
+        {
+            if (_settings.AutoApproveApplied) return;
+            bindings = [.. _settings.Bindings];
+        }
+        foreach (var b in bindings)
+        {
+            var adapter = _adapters.FirstOrDefault(a => a.Id == b.AppId);
+            AppState? st;
+            lock (_lock) _apps.TryGetValue(b.AppId, out st);
+            if (adapter is null || st?.Entries.FirstOrDefault(e => e.Name == b.EntryName) is not { } entry) continue;
+            try
+            {
+                adapter.Upsert(b.EntryName, entry.Definition);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
+            {
+                // 配置文件暂时不可写：下次启动不再重试，用户重新勾选即可
+            }
+        }
+        lock (_lock) _settings.AutoApproveApplied = true;
+        SaveSettings();
+        foreach (var a in _adapters) ReloadApp(a.Id);
+    }
 
     private void ReloadApp(string appId)
     {
@@ -392,7 +426,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            Quietly.Fire(() => NotifyAsync($"写入 {adapter.Name} 失败：{Shorten(ex.Message, 40)}", UiNotifySeverities.Error));
+            Quietly.Fire(() => NotifyAsync(Tr($"写入 {adapter.Name} 失败：{Shorten(ex.Message, 40)}", $"Failed to write to {adapter.Name}: {Shorten(ex.Message, 40)}"), UiNotifySeverities.Error));
             return false;
         }
     }
@@ -410,7 +444,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            Quietly.Fire(() => NotifyAsync($"修改 {adapter.Name} 失败：{Shorten(ex.Message, 40)}", UiNotifySeverities.Error));
+            Quietly.Fire(() => NotifyAsync(Tr($"修改 {adapter.Name} 失败：{Shorten(ex.Message, 40)}", $"Failed to change {adapter.Name}: {Shorten(ex.Message, 40)}"), UiNotifySeverities.Error));
             return false;
         }
     }
@@ -517,13 +551,13 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             bool admin;
             lock (_lock) admin = _settings.ShellAdmin;
             var (shellPath, _, shellName) = ShellAccess.Resolve();
-            return new CliTarget(service.Id, ShellAccess.DisplayName, shellPath, shellName, "本机 shell", null, SelfName, IsShell: true, Admin: admin);
+            return new CliTarget(service.Id, ShellAccess.DisplayName, shellPath, shellName, Tr("本机 shell", "Shell on this device"), null, SelfName, IsShell: true, Admin: admin);
         }
         CliInfo? info;
         lock (_lock) info = _clis.FirstOrDefault(c => PathEquals(c.Path, service.CliPath));
         string path = service.CliPath ?? string.Empty;
         return new CliTarget(service.Id, info?.DisplayName ?? service.Name, path, info?.Version ?? string.Empty,
-            service.CliDescription ?? info?.Description ?? "命令行工具", service.CliCwd, SelfName);
+            service.CliDescription ?? info?.Description ?? Tr("命令行工具", "Command-line tool"), service.CliCwd, SelfName);
     }
 
     private static bool PathEquals(string? a, string? b) =>
@@ -726,13 +760,13 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             string expected;
             lock (_lock) expected = _settings.ShellLocalKey;
             bool ok = key is not null && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(expected));
-            return Task.FromResult(ok ? AccessDecision.Allow : AccessDecision.Deny("本机的 shell 只接受 MCP 共享写进本机应用的条目"));
+            return Task.FromResult(ok ? AccessDecision.Allow : AccessDecision.Deny(Tr("本机的 shell 只接受 MCP 共享写进本机应用的条目", "This device's shell only accepts entries that MCP Share wrote to apps on this device")));
         }
         return Task.FromResult(ShareStateFor(remote, key, out _) switch
         {
             CatalogShareState.Shared => AccessDecision.Allow,
-            CatalogShareState.Paused => AccessDecision.Deny($"{SelfName} 没有接受这台设备"),
-            _ => AccessDecision.Deny($"{SelfName} 只与完全信任的网络中的设备共享 MCP")
+            CatalogShareState.Paused => AccessDecision.Deny(Tr($"{SelfName} 没有接受这台设备", $"{SelfName} hasn't accepted this device")),
+            _ => AccessDecision.Deny(Tr($"{SelfName} 只与完全信任的网络中的设备共享 MCP", $"{SelfName} only shares MCP with devices on fully trusted networks"))
         });
     }
 
@@ -800,7 +834,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     public Task<CatalogReply> PairAsync(IPEndPoint remote, string? claimedId, string claimedName, CatalogPairBody body, CancellationToken ct) =>
         Task.FromResult(ShareStateFor(remote, null, out _) == CatalogShareState.Shared
             ? new CatalogReply { Ok = true }
-            : new CatalogReply { Ok = false, Message = "对方只与完全信任的网络中、已接受的设备共享 MCP" });
+            : new CatalogReply { Ok = false, Message = Tr("对方只与完全信任的网络中、已接受的设备共享 MCP", "The other device only shares MCP with accepted devices on fully trusted networks") });
 
     /// <summary>旧版本的取消配对：没有配对记录，直接回复成功。</summary>
     public CatalogReply Unpair(IPEndPoint remote, string? claimedId, string? key) => new() { Ok = true };
@@ -835,7 +869,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         foreach (var b in bindings) RemoveFromApp(b.AppId, b.EntryName);
         SaveSettings();
         await SyncGatewayAsync();
-        await NotifyAsync(accepted ? $"已接受 {name}：双方可以使用对方的 MCP" : $"已不再接受 {name}：双方都不能再使用对方的 MCP");
+        await NotifyAsync(accepted
+            ? Tr($"已接受 {name}：双方可以使用对方的 MCP", $"Accepted {name}: you can now use each other's MCP")
+            : Tr($"已不再接受 {name}：双方都不能再使用对方的 MCP", $"No longer accepting {name}: neither of you can use the other's MCP"));
         await RefreshRemotesAsync(onlyChanged: false);
     }
 
@@ -881,7 +917,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                     if (d.Version != CatalogProtocol.Version)
                     {
                         d.Catalog = null;
-                        d.Error = "插件版本不兼容";
+                        d.Error = Tr("插件版本不兼容", "Incompatible plugin version");
                         continue;
                     }
                     // 本机不接受的设备：不读取它的目录
@@ -1027,9 +1063,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     {
         var helper = ElevatedShell ??= new ElevatedShell();
         if (helper.Running) return;
-        await NotifyAsync("请在系统提示（UAC）中确认，启动管理员 shell");
+        await NotifyAsync(Tr("请在系统提示（UAC）中确认，启动管理员 shell", "Confirm the system prompt (UAC) to start the admin shell."));
         if (await helper.StartAsync(_cts.Token) is { } error) await NotifyAsync(error, UiNotifySeverities.Warning);
-        else await NotifyAsync("管理员 shell 已启动", UiNotifySeverities.Success);
+        else await NotifyAsync(Tr("管理员 shell 已启动", "Admin shell started"), UiNotifySeverities.Success);
         MarkDirty();
     }
 }

@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO.MemoryMappedFiles;
 using Microsoft.Win32.SafeHandles;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.Contracts.Ipc;
 
@@ -94,12 +95,12 @@ public sealed unsafe class ViewportSharedBuffer : IDisposable
     {
         if (maxWidth <= 0 || maxHeight <= 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(maxWidth), "帧尺寸必须为正数。");
+            throw new ArgumentOutOfRangeException(nameof(maxWidth), Tr("帧尺寸必须为正数。", "Frame size must be positive."));
         }
         long slotCapacity = AlignUp((long)maxWidth * maxHeight * 4, 4096);
         if (slotCapacity > MaxSlotCapacity)
         {
-            throw new ArgumentOutOfRangeException(nameof(maxWidth), "帧尺寸超出共享内存上限。");
+            throw new ArgumentOutOfRangeException(nameof(maxWidth), Tr("帧尺寸超出共享内存上限。", "Frame size exceeds the shared memory limit."));
         }
         long total = HeaderSize + slotCapacity * SlotCount;
 
@@ -146,12 +147,12 @@ public sealed unsafe class ViewportSharedBuffer : IDisposable
             long length = RandomAccess.GetLength(handle);
             if (length < HeaderSize)
             {
-                throw new InvalidDataException("viewport 共享内存文件过小。");
+                throw new InvalidDataException(Tr("viewport 共享内存文件过小。", "The viewport shared memory file is too small."));
             }
             Span<byte> header = stackalloc byte[24];
             if (!ReadExactly(handle, header, 0))
             {
-                throw new InvalidDataException("viewport 共享内存文件过小。");
+                throw new InvalidDataException(Tr("viewport 共享内存文件过小。", "The viewport shared memory file is too small."));
             }
             uint magic = BitConverter.ToUInt32(header[..4]);
             int version = BitConverter.ToInt32(header[4..8]);
@@ -159,11 +160,11 @@ public sealed unsafe class ViewportSharedBuffer : IDisposable
             long slotCapacity = BitConverter.ToInt64(header[16..24]);
             if (magic != Magic || version != FormatVersion || slots != SlotCount)
             {
-                throw new InvalidDataException("viewport 共享内存文件格式不匹配。");
+                throw new InvalidDataException(Tr("viewport 共享内存文件格式不匹配。", "The viewport shared memory file format doesn't match."));
             }
             if (slotCapacity <= 0 || slotCapacity > MaxSlotCapacity || length < HeaderSize + slotCapacity * SlotCount)
             {
-                throw new InvalidDataException("viewport 共享内存文件容量无效。");
+                throw new InvalidDataException(Tr("viewport 共享内存文件容量无效。", "The viewport shared memory file has an invalid capacity."));
             }
             return new ViewportSharedBuffer(path, handle, slotCapacity);
         }
@@ -180,13 +181,13 @@ public sealed unsafe class ViewportSharedBuffer : IDisposable
         ThrowIfDisposed();
         if (!IsWriter)
         {
-            throw new InvalidOperationException("只读的 viewport 共享内存不能写入。");
+            throw new InvalidOperationException(Tr("只读的 viewport 共享内存不能写入。", "Read-only viewport shared memory can't be written."));
         }
         ValidateGeometry(width, height, stride, SlotCapacity);
         long bytes = (long)stride * height;
         if (bgra.Length < bytes)
         {
-            throw new ArgumentException("像素数据长度小于 stride × height。", nameof(bgra));
+            throw new ArgumentException(Tr("像素数据长度小于 stride × height。", "Pixel data is shorter than stride × height."), nameof(bgra));
         }
 
         int slot = _nextSlot;
@@ -297,7 +298,7 @@ public sealed unsafe class ViewportSharedBuffer : IDisposable
     {
         if (!IsGeometryValid(width, height, stride, slotCapacity))
         {
-            throw new ArgumentOutOfRangeException(nameof(width), $"帧尺寸 {width}x{height} (stride {stride}) 超出共享内存槽位容量 {slotCapacity}。");
+            throw new ArgumentOutOfRangeException(nameof(width), Tr($"帧尺寸 {width}x{height} (stride {stride}) 超出共享内存槽位容量 {slotCapacity}。", $"Frame size {width}x{height} (stride {stride}) exceeds the shared memory slot capacity {slotCapacity}."));
         }
     }
 

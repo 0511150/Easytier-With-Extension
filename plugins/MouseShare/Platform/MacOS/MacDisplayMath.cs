@@ -9,14 +9,15 @@
 
 using System.Globalization;
 using MouseShare.Engine;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace MouseShare.Platform.MacOS;
 
 /// <summary>macOS 显示器坐标换算。</summary>
 public static class MacDisplayMath
 {
-    public const string BuiltinName = "内建显示器";
-    public const string ExternalName = "外接显示器";
+    public static string BuiltinName => Tr("内建显示器", "Built-in display");
+    public static string ExternalName => Tr("外接显示器", "External display");
 
     /// <summary>
     /// 由 CoreGraphics 查询结果生成 <see cref="DisplayInfo"/>。

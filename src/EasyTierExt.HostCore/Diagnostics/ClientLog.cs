@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Diagnostics;
 
@@ -62,14 +63,14 @@ public static class ClientLog
     /// <summary>异常的精简说明：HTTP 状态码、超时、网络不通等给出简短中文，其余取消息第一行。</summary>
     public static string Brief(Exception ex) => ex switch
     {
-        HttpRequestException { StatusCode: HttpStatusCode.NotFound } => "文件不存在（404）",
-        HttpRequestException { StatusCode: HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests } h => $"请求被拒绝（{(int)h.StatusCode!}），可能是访问太频繁，请稍后再试",
-        HttpRequestException { StatusCode: { } code } => $"服务器返回 {(int)code}",
-        HttpRequestException { InnerException: SocketException } => "网络连接失败",
-        HttpRequestException => "网络请求失败",
-        TaskCanceledException or TimeoutException => "连接超时",
-        SocketException => "网络连接失败",
-        UnauthorizedAccessException => "没有写入权限",
+        HttpRequestException { StatusCode: HttpStatusCode.NotFound } => Tr("文件不存在（404）", "File not found (404)"),
+        HttpRequestException { StatusCode: HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests } h => Tr($"请求被拒绝（{(int)h.StatusCode!}），可能是访问太频繁，请稍后再试", $"Request refused ({(int)h.StatusCode!}), possibly too many requests. Try again later"),
+        HttpRequestException { StatusCode: { } code } => Tr($"服务器返回 {(int)code}", $"Server returned {(int)code}"),
+        HttpRequestException { InnerException: SocketException } => Tr("网络连接失败", "Network connection failed"),
+        HttpRequestException => Tr("网络请求失败", "Network request failed"),
+        TaskCanceledException or TimeoutException => Tr("连接超时", "Connection timed out"),
+        SocketException => Tr("网络连接失败", "Network connection failed"),
+        UnauthorizedAccessException => Tr("没有写入权限", "No write permission"),
         _ => Brief(ex.Message)
     };
 }

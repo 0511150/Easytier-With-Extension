@@ -13,6 +13,7 @@ using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Plugins;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -55,11 +56,11 @@ public sealed partial class MainWindow
             Spacing = 24,
             VerticalAlignment = VerticalAlignment.Bottom
         };
-        tabsBar.Children.Add(MarketCreateTabButton(MarketTabOfficial, "官方商店"));
-        tabsBar.Children.Add(MarketCreateTabButton(MarketTabThirdParty, "第三方商店"));
+        tabsBar.Children.Add(MarketCreateTabButton(MarketTabOfficial, Tr("官方商店", "Official Store")));
+        tabsBar.Children.Add(MarketCreateTabButton(MarketTabThirdParty, Tr("第三方商店", "Third-party Stores")));
 
         var actionBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        var sourceMgrBtn = UiIcons.IconButton(UiIconNames.Settings, "来源管理");
+        var sourceMgrBtn = UiIcons.IconButton(UiIconNames.Settings, Tr("来源管理", "Manage sources"));
         sourceMgrBtn.Click += (_, _) => MarketShowSourceManager(sourceMgrBtn);
         if (_sourceManagerPopup is { IsOpen: true })
         {
@@ -85,7 +86,7 @@ public sealed partial class MainWindow
 
         var headingText = new TextBlock
         {
-            Text = _activeMarketTab == MarketTabOfficial ? "官方商店" : "第三方商店",
+            Text = _activeMarketTab == MarketTabOfficial ? Tr("官方商店", "Official Store") : Tr("第三方商店", "Third-party Stores"),
             FontSize = 16,
             FontWeight = FontWeight.SemiBold,
             Foreground = MarketBrush(243, 244, 246),
@@ -93,7 +94,7 @@ public sealed partial class MainWindow
             Margin = new Thickness(0, 0, 6, 0)
         };
 
-        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, _registryLoading ? "刷新中..." : "刷新");
+        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, _registryLoading ? Tr("刷新中...", "Refreshing...") : Tr("刷新", "Refresh"));
         refreshBtn.IsEnabled = !_registryLoading;
         refreshBtn.Click += (_, _) =>
         {
@@ -105,7 +106,7 @@ public sealed partial class MainWindow
 
         var searchBox = new TextBox
         {
-            Watermark = "搜索插件...",
+            Watermark = Tr("搜索插件...", "Search plugins..."),
             Text = _marketSearchQuery,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -126,10 +127,10 @@ public sealed partial class MainWindow
             .ToList();
 
         var catCombo = new ComboBox { MinWidth = 150, VerticalAlignment = VerticalAlignment.Center };
-        catCombo.Items.Add(new ComboBoxItem { Content = "全部分类", Tag = MarketAllCategories });
+        catCombo.Items.Add(new ComboBoxItem { Content = Term("全部分类"), Tag = MarketAllCategories });
         foreach (var cat in categories)
         {
-            catCombo.Items.Add(new ComboBoxItem { Content = cat, Tag = cat });
+            catCombo.Items.Add(new ComboBoxItem { Content = Term(cat), Tag = cat });
         }
 
         _suppressMarketFilterEvents = true;
@@ -230,7 +231,7 @@ public sealed partial class MainWindow
         {
             _marketCardsContainer.Children.Add(new TextBlock
             {
-                Text = "正在加载插件列表...",
+                Text = Tr("正在加载插件列表...", "Loading plugins..."),
                 Foreground = MarketBrush(156, 163, 175),
                 Margin = new Thickness(4, 12, 4, 4)
             });
@@ -255,7 +256,8 @@ public sealed partial class MainWindow
             {
                 _marketCardsContainer.Children.Add(new TextBlock
                 {
-                    Text = $"以下插件源加载失败（网络不通或地址有误），其中的插件没有显示：{string.Join("、", failedSources)}。可点击右上角「刷新」重试。",
+                    Text = Tr($"以下插件源加载失败（网络不通或地址有误），其中的插件没有显示：{string.Join("、", failedSources)}。可点击右上角「刷新」重试。",
+                        $"These plugin sources failed to load (no network or wrong address), so their plugins are not shown: {string.Join(", ", failedSources)}. Click Refresh at the top right to try again."),
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = MarketBrush(251, 191, 36),
                     Margin = new Thickness(4, 4, 4, 8)
@@ -278,7 +280,7 @@ public sealed partial class MainWindow
                 var emptyStack = new StackPanel { Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center };
                 emptyStack.Children.Add(new TextBlock
                 {
-                    Text = "尚未添加或启用第三方插件源",
+                    Text = Tr("尚未添加或启用第三方插件源", "No third-party plugin sources added or enabled"),
                     FontSize = 14,
                     FontWeight = FontWeight.SemiBold,
                     Foreground = MarketBrush(229, 231, 235),
@@ -286,7 +288,7 @@ public sealed partial class MainWindow
                 });
                 emptyStack.Children.Add(new TextBlock
                 {
-                    Text = "点击右上角「来源管理」可订阅其他厂商或社区维护的插件仓库。",
+                    Text = Tr("点击右上角「来源管理」可订阅其他厂商或社区维护的插件仓库。", "Click Manage sources at the top right to subscribe to plugin stores from other vendors or the community."),
                     FontSize = 12.5,
                     TextWrapping = TextWrapping.Wrap,
                     TextAlignment = TextAlignment.Center,
@@ -295,7 +297,7 @@ public sealed partial class MainWindow
                 });
                 var openMgrBtn = new Button
                 {
-                    Content = "⚙ 打开来源管理",
+                    Content = Tr("⚙ 打开来源管理", "⚙ Manage sources"),
                     HorizontalAlignment = HorizontalAlignment.Center
                 };
                 openMgrBtn.Click += (_, _) => MarketShowSourceManager(openMgrBtn);
@@ -312,8 +314,8 @@ public sealed partial class MainWindow
                 _marketCardsContainer.Children.Add(new TextBlock
                 {
                     Text = officialFailed
-                        ? "无法连接官方插件商店，请检查网络后点击右上角「刷新」重试"
-                        : "暂无匹配的插件",
+                        ? Tr("无法连接官方插件商店，请检查网络后点击右上角「刷新」重试", "Can't reach the Official Store. Check your network, then click Refresh at the top right.")
+                        : Tr("暂无匹配的插件", "No matching plugins"),
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = MarketBrush(107, 114, 128),
                     Margin = new Thickness(4, 12, 4, 4)
@@ -337,14 +339,16 @@ public sealed partial class MainWindow
                 .Where(i => !officialIds.Contains(i.Manifest.Id))
                 .Where(i => string.IsNullOrEmpty(query) ||
                             (i.Manifest.Name ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                            (i.Manifest.Description ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase))
+                            (i.Manifest.NameEn ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                            (i.Manifest.Description ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                            (i.Manifest.DescriptionEn ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
             if (localOnly.Count > 0)
             {
                 _marketCardsContainer.Children.Add(new TextBlock
                 {
-                    Text = "本地导入 / 已安装插件",
+                    Text = Tr("本地导入 / 已安装插件", "Imported / installed plugins"),
                     FontSize = 13,
                     FontWeight = FontWeight.SemiBold,
                     Foreground = MarketBrush(156, 163, 175),
@@ -361,7 +365,7 @@ public sealed partial class MainWindow
                             NameEn = inst.Manifest.NameEn,
                             DescriptionEn = inst.Manifest.DescriptionEn,
                             Version = inst.Manifest.Version,
-                            Author = string.IsNullOrWhiteSpace(inst.Manifest.Author) ? "本地导入" : inst.Manifest.Author,
+                            Author = string.IsNullOrWhiteSpace(inst.Manifest.Author) ? Tr("本地导入", "Local import") : inst.Manifest.Author,
                             Description = inst.Manifest.Description,
                             Icon = inst.Manifest.Icon,
                             Category = inst.Manifest.Category,
@@ -411,7 +415,7 @@ public sealed partial class MainWindow
         var titleRow = new SingleLineOverflowPanel { Spacing = 8, Tag = MarketTitleRowTag };
         titleRow.Children.Add(new TextBlock
         {
-            Text = entry.Name,
+            Text = entry.DisplayName,
             FontSize = 15,
             FontWeight = FontWeight.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -423,7 +427,7 @@ public sealed partial class MainWindow
         info.Children.Add(titleRow);
 
         var authorPart = string.IsNullOrWhiteSpace(entry.Author) ? "Unknown" : entry.Author;
-        var metaPrefix = item.IsOfficial || isLocalOnly ? $"{authorPart} · " : $"{item.SourceName} · {authorPart} · ";
+        var metaPrefix = item.IsOfficial || isLocalOnly ? $"{authorPart} · " : $"{MarketSourceDisplayName(item.SourceName)} · {authorPart} · ";
         // 版本：已安装时为本机的版本，未安装时为插件源的版本；有更新时显示“旧版本（删除线）-> 新版本（主题色）”，见下方 hasUpdate
         var metaBlock = new TextBlock
         {
@@ -435,7 +439,7 @@ public sealed partial class MainWindow
 
         info.Children.Add(new TextBlock
         {
-            Text = entry.Description,
+            Text = entry.DisplayDescription,
             FontSize = 13,
             TextWrapping = TextWrapping.Wrap,
             Foreground = MarketBrush(209, 213, 219)
@@ -457,7 +461,8 @@ public sealed partial class MainWindow
         {
             info.Children.Add(new TextBlock
             {
-                Text = $"ⓘ 该插件暂无 {MarketPlatformLabel(_marketplace.Rid)} 版，本机使用 {MarketPlatformLabel(usedRid!)} 版，以 x64 仿真运行",
+                Text = Tr($"ⓘ 该插件暂无 {MarketPlatformLabel(_marketplace.Rid)} 版，本机使用 {MarketPlatformLabel(usedRid!)} 版，以 x64 仿真运行",
+                    $"ⓘ No {MarketPlatformLabel(_marketplace.Rid)} build yet. This device uses the {MarketPlatformLabel(usedRid!)} build under x64 emulation."),
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = MarketBrush(156, 163, 175),
@@ -469,10 +474,11 @@ public sealed partial class MainWindow
         if (inst is not null && !platformSupportedByInstalled)
         {
             var declaredList = MarketOrderPlatforms(PluginPlatforms.Effective(inst.Manifest.Platforms)).Select(MarketPlatformLabel).ToList();
-            var declared = declaredList.Count > 0 ? string.Join("、", declaredList) : PluginPlatforms.DescribeDeclared(null);
+            var declared = declaredList.Count > 0 ? string.Join(Tr("、", ", "), declaredList) : PluginPlatforms.DescribeDeclared(null);
             info.Children.Add(new TextBlock
             {
-                Text = $"⚠ 已安装的插件暂不支持当前平台（{_marketplace.Rid}），无法启用。插件声明支持：{declared}",
+                Text = Tr($"⚠ 已安装的插件暂不支持当前平台（{_marketplace.Rid}），无法启用。插件声明支持：{declared}",
+                    $"⚠ The installed plugin doesn't support this platform ({_marketplace.Rid}) and can't be enabled. Supported platforms: {declared}"),
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = MarketBrush(251, 191, 36),
@@ -520,14 +526,14 @@ public sealed partial class MainWindow
 
         if (inst is null && !entrySupported)
         {
-            var unsupportedBtn = new Button { Content = "不支持本平台", IsEnabled = false };
+            var unsupportedBtn = new Button { Content = Tr("不支持本平台", "Not supported here"), IsEnabled = false };
             ToolTip.SetTip(unsupportedBtn, MarketplaceService.UnsupportedPlatformMessage(_marketplace.Rid));
             ToolTip.SetShowOnDisabled(unsupportedBtn, true);
             actions.Children.Add(unsupportedBtn);
         }
         else if (inst is null || hasUpdate || installing)
         {
-            var idleText = hasUpdate ? $"更新 v{entry.Version}" : "安装";
+            var idleText = hasUpdate ? Tr($"更新 v{entry.Version}", $"Update v{entry.Version}") : Tr("安装", "Install");
             // 固定最小宽度：文字在“更新”“下载中 45%”“安装中...”之间变化时旁边的按钮不左右移动
             var installBtn = new Button { Content = idleText, MinWidth = 108, HorizontalContentAlignment = HorizontalAlignment.Center };
             MarketApplyAccent(installBtn);
@@ -545,7 +551,7 @@ public sealed partial class MainWindow
         {
             actions.Children.Add(new Button
             {
-                Content = "已安装",
+                Content = Tr("已安装", "Installed"),
                 IsEnabled = false
             });
         }
@@ -557,14 +563,14 @@ public sealed partial class MainWindow
             {
                 IsChecked = inst.Enabled && platformSupportedByInstalled,
                 IsEnabled = platformSupportedByInstalled && !installing,
-                OnContent = "已启用",
-                OffContent = "已停用",
+                OnContent = Tr("已启用", "Enabled"),
+                OffContent = Tr("已停用", "Disabled"),
                 MinWidth = 0,
                 VerticalAlignment = VerticalAlignment.Center
             };
             if (!platformSupportedByInstalled)
             {
-                ToolTip.SetTip(toggle, "该插件不支持当前平台，无法启用");
+                ToolTip.SetTip(toggle, Tr("该插件不支持当前平台，无法启用", "This plugin doesn't support this platform and can't be enabled"));
                 ToolTip.SetShowOnDisabled(toggle, true);
             }
 
@@ -595,13 +601,13 @@ public sealed partial class MainWindow
                         try { toggle.IsChecked = false; } finally { suppressToggle = false; }
                     }
                     RebuildPluginMenus();
-                    await ShowErrorAsync(on ? "启用插件失败" : "停用插件失败", ex);
+                    await ShowErrorAsync(on ? Tr("启用插件失败", "Couldn't enable the plugin") : Tr("停用插件失败", "Couldn't disable the plugin"), ex);
                     return;
                 }
                 RebuildPluginMenus();
             };
 
-            var uninstBtn = new Button { Content = "卸载", IsEnabled = !installing };
+            var uninstBtn = new Button { Content = Tr("卸载", "Uninstall"), IsEnabled = !installing };
             uninstBtn.Click += async (_, _) =>
             {
                 uninstBtn.IsEnabled = false;
@@ -613,13 +619,13 @@ public sealed partial class MainWindow
                     _pluginStates.Remove(pluginId);
                     _configStore.SavePluginStates(_pluginStates);
                     RemovePluginFromSidebar(pluginId);
-                    ShowNotification($"已卸载 {inst.Manifest.Name}", UiNotifySeverities.Success);
+                    ShowNotification(Tr($"已卸载 {inst.Manifest.Name}", $"Uninstalled {inst.Manifest.DisplayName}"), UiNotifySeverities.Success);
                 }
                 catch (Exception ex)
                 {
                     // 没卸载掉：原来在运行的插件恢复运行
                     if (inst.Enabled) { try { await _pluginManager.StartPluginAsync(pluginId); } catch { } }
-                    await ShowErrorAsync("卸载失败", ex);
+                    await ShowErrorAsync(Tr("卸载失败", "Uninstall failed"), ex);
                 }
                 _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
                 RebuildPluginMenus();
@@ -676,7 +682,7 @@ public sealed partial class MainWindow
         var fg = new SolidColorBrush(color);
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         if (UiIcons.Create(icon, 12, fg) is { } iconControl) row.Children.Add(iconControl);
-        row.Children.Add(new TextBlock { Text = label, FontSize = 11, Foreground = fg, VerticalAlignment = VerticalAlignment.Center });
+        row.Children.Add(new TextBlock { Text = Term(label), FontSize = 11, Foreground = fg, VerticalAlignment = VerticalAlignment.Center });
         return new Border
         {
             CornerRadius = new CornerRadius(4),
@@ -716,7 +722,9 @@ public sealed partial class MainWindow
                     Foreground = isCurrent ? MarketBrush(196, 181, 253) : MarketBrush(156, 163, 175)
                 }
             };
-            ToolTip.SetTip(tag, emulated ? $"{rid}（当前平台 {_marketplace.Rid} 上以 x64 仿真运行）" : isCurrent ? $"{rid}（当前平台）" : rid);
+            ToolTip.SetTip(tag, emulated
+                ? Tr($"{rid}（当前平台 {_marketplace.Rid} 上以 x64 仿真运行）", $"{rid} (runs under x64 emulation on this platform, {_marketplace.Rid})")
+                : isCurrent ? Tr($"{rid}（当前平台）", $"{rid} (this platform)") : rid);
             panel.Children.Add(tag);
         }
         return panel;
@@ -734,7 +742,7 @@ public sealed partial class MainWindow
         }
         catch (Exception ex)
         {
-            await ShowErrorAsync("无法打开文件选择框", ex);
+            await ShowErrorAsync(Tr("无法打开文件选择框", "Couldn't open the file picker"), ex);
             return;
         }
         if (string.IsNullOrWhiteSpace(zipPath)) return;
@@ -757,7 +765,7 @@ public sealed partial class MainWindow
             if (enable) await _pluginManager.StartPluginAsync(manifest.Id);
             RebuildPluginMenus();
             MarketRerenderIfActive();
-            ShowNotification($"已导入 {manifest.Name}", UiNotifySeverities.Success);
+            ShowNotification(Tr($"已导入 {manifest.Name}", $"Imported {manifest.DisplayName}"), UiNotifySeverities.Success);
         }
         catch (Exception ex)
         {
@@ -771,7 +779,7 @@ public sealed partial class MainWindow
                 RebuildPluginMenus();
                 MarketRerenderIfActive();
             }
-            await ShowErrorAsync("导入失败", ex);
+            await ShowErrorAsync(Tr("导入失败", "Import failed"), ex);
         }
     }
 
@@ -805,7 +813,7 @@ public sealed partial class MainWindow
         var rootPanel = new StackPanel { Spacing = 14, HorizontalAlignment = HorizontalAlignment.Stretch };
         rootPanel.Children.Add(new TextBlock
         {
-            Text = "来源管理",
+            Text = Tr("来源管理", "Manage sources"),
             FontSize = 15,
             FontWeight = FontWeight.SemiBold,
             Foreground = MarketBrush(243, 244, 246)
@@ -817,20 +825,20 @@ public sealed partial class MainWindow
         thirdHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         thirdHeader.Children.Add(new TextBlock
         {
-            Text = "第三方来源",
+            Text = Tr("第三方来源", "Third-party sources"),
             FontSize = 13,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = MarketBrush(209, 213, 219)
         });
 
-        var addSourceBtn = new Button { Content = "+ 添加来源", VerticalAlignment = VerticalAlignment.Center };
+        var addSourceBtn = new Button { Content = Tr("+ 添加来源", "+ Add source"), VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(addSourceBtn, 1);
         thirdHeader.Children.Add(addSourceBtn);
         rootPanel.Children.Add(thirdHeader);
 
         string? editingSourceId = null;
-        var editorNameBox = new TextBox { Watermark = "如：Community Store" };
+        var editorNameBox = new TextBox { Watermark = Tr("如：Community Store", "e.g. Community Store") };
         var editorUrlBox = new TextBox { Watermark = "https://vendor.github.io/store/registry.json" };
         var editorStatusText = new TextBlock
         {
@@ -839,17 +847,17 @@ public sealed partial class MainWindow
             Foreground = MarketBrush(248, 113, 113),
             IsVisible = false
         };
-        var editorSaveBtn = new Button { Content = "保存并校验", MinWidth = 104, HorizontalContentAlignment = HorizontalAlignment.Center };
+        var editorSaveBtn = new Button { Content = Tr("保存并校验", "Save and check"), MinWidth = 104, HorizontalContentAlignment = HorizontalAlignment.Center };
         MarketApplyAccent(editorSaveBtn);
-        var editorCancelBtn = new Button { Content = "取消" };
+        var editorCancelBtn = new Button { Content = Tr("取消", "Cancel") };
         var editorBtnBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         editorBtnBar.Children.Add(editorCancelBtn);
         editorBtnBar.Children.Add(editorSaveBtn);
 
         var editorStack = new StackPanel { Spacing = 8 };
-        editorStack.Children.Add(new TextBlock { Text = "来源名称", FontSize = 12, Foreground = MarketBrush(209, 213, 219) });
+        editorStack.Children.Add(new TextBlock { Text = Tr("来源名称", "Source name"), FontSize = 12, Foreground = MarketBrush(209, 213, 219) });
         editorStack.Children.Add(editorNameBox);
-        editorStack.Children.Add(new TextBlock { Text = "索引地址 (registry.json URL)", FontSize = 12, Foreground = MarketBrush(209, 213, 219) });
+        editorStack.Children.Add(new TextBlock { Text = Tr("索引地址 (registry.json URL)", "Index address (registry.json URL)"), FontSize = 12, Foreground = MarketBrush(209, 213, 219) });
         editorStack.Children.Add(editorUrlBox);
         editorStack.Children.Add(editorStatusText);
         editorStack.Children.Add(editorBtnBar);
@@ -884,7 +892,7 @@ public sealed partial class MainWindow
             {
                 thirdListPanel.Children.Add(new TextBlock
                 {
-                    Text = "暂无第三方订阅来源，点击右上角「+ 添加来源」新增。",
+                    Text = Tr("暂无第三方订阅来源，点击右上角「+ 添加来源」新增。", "No third-party sources yet. Click + Add source at the top right to add one."),
                     FontSize = 12.5,
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = MarketBrush(107, 114, 128),
@@ -911,14 +919,14 @@ public sealed partial class MainWindow
                 var titleStack = new StackPanel { Spacing = 2 };
                 titleStack.Children.Add(new TextBlock
                 {
-                    Text = src.Name,
+                    Text = MarketSourceDisplayName(src.Name),
                     FontWeight = FontWeight.SemiBold,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Foreground = MarketBrush(243, 244, 246)
                 });
                 titleStack.Children.Add(new TextBlock
                 {
-                    Text = $"{src.CachedPluginCount} 个插件",
+                    Text = Tr($"{src.CachedPluginCount} 个插件", src.CachedPluginCount == 1 ? "1 plugin" : $"{src.CachedPluginCount} plugins"),
                     FontSize = 12,
                     Foreground = MarketBrush(156, 163, 175)
                 });
@@ -926,8 +934,8 @@ public sealed partial class MainWindow
                 var enableSwitch = new ToggleSwitch
                 {
                     IsChecked = src.Enabled,
-                    OnContent = "● 启用",
-                    OffContent = "停用",
+                    OnContent = Tr("● 启用", "● Enabled"),
+                    OffContent = Tr("停用", "Disabled"),
                     MinWidth = 0,
                     VerticalAlignment = VerticalAlignment.Center
                 };
@@ -961,11 +969,11 @@ public sealed partial class MainWindow
                     Margin = new Thickness(0, 4, 0, 0)
                 };
                 // 图标按钮：刷新中只禁用、不改文字，旁边的按钮不移动
-                var refBtn = UiIcons.IconButton(UiIconNames.Refresh, "刷新");
+                var refBtn = UiIcons.IconButton(UiIconNames.Refresh, Tr("刷新", "Refresh"));
                 refBtn.Click += async (_, _) =>
                 {
                     refBtn.IsEnabled = false;
-                    ToolTip.SetTip(refBtn, "刷新中...");
+                    ToolTip.SetTip(refBtn, Tr("刷新中...", "Refreshing..."));
                     try
                     {
                         var idx = await _marketplace.FetchRegistryAsync(src.Url, _config.GithubMirrorPrefix);
@@ -975,12 +983,12 @@ public sealed partial class MainWindow
                     }
                     catch
                     {
-                        ToolTip.SetTip(refBtn, "刷新失败，点击重试");
+                        ToolTip.SetTip(refBtn, Tr("刷新失败，点击重试", "Refresh failed. Click to try again"));
                         refBtn.IsEnabled = true;
-                        ShowNotification($"插件源刷新失败：{src.Name}", UiNotifySeverities.Error);
+                        ShowNotification(Tr($"插件源刷新失败：{src.Name}", $"Couldn't refresh plugin source: {MarketSourceDisplayName(src.Name)}"), UiNotifySeverities.Error);
                     }
                 };
-                var editBtn = new Button { Content = "编辑" };
+                var editBtn = new Button { Content = Tr("编辑", "Edit") };
                 editBtn.Click += (_, _) =>
                 {
                     editingSourceId = src.Id;
@@ -989,7 +997,7 @@ public sealed partial class MainWindow
                     editorStatusText.IsVisible = false;
                     ShowEditor();
                 };
-                var delBtn = new Button { Content = "移除" };
+                var delBtn = new Button { Content = Tr("移除", "Remove") };
                 delBtn.Click += (_, _) =>
                 {
                     _config.MarketplaceSources.Remove(src);
@@ -1017,13 +1025,13 @@ public sealed partial class MainWindow
             var url = (editorUrlBox.Text ?? string.Empty).Trim();
             if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(url))
             {
-                editorStatusText.Text = "名称和索引地址均不能为空。";
+                editorStatusText.Text = Tr("名称和索引地址均不能为空。", "Enter both a name and an index address.");
                 editorStatusText.IsVisible = true;
                 return;
             }
 
             editorSaveBtn.IsEnabled = false;
-            editorSaveBtn.Content = "校验中...";
+            editorSaveBtn.Content = Tr("校验中...", "Checking...");
             editorStatusText.IsVisible = false;
             int count = 0;
             string? validationError = null;
@@ -1034,7 +1042,7 @@ public sealed partial class MainWindow
             }
             catch (Exception ex)
             {
-                validationError = $"校验失败（仍可保存后重试）: {ex.Message}";
+                validationError = Tr($"校验失败（仍可保存后重试）: {ex.Message}", $"Check failed (saved anyway; you can try again): {ex.Message}");
             }
 
             MarketplaceSourceConfig? target;
@@ -1062,7 +1070,7 @@ public sealed partial class MainWindow
             }
 
             _configStore.Save(_config);
-            editorSaveBtn.Content = "保存并校验";
+            editorSaveBtn.Content = Tr("保存并校验", "Save and check");
             editorSaveBtn.IsEnabled = true;
             if (validationError is null)
             {
@@ -1112,7 +1120,7 @@ public sealed partial class MainWindow
         {
             Text = _config.GithubMirrorPrefix,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Watermark = "可选，如 https://ghfast.top/（留空直连，仅作用于 GitHub 直链）"
+            Watermark = Tr("可选，如 https://ghfast.top/（留空直连，仅作用于 GitHub 直链）", "Optional, e.g. https://ghfast.top/ (leave empty to connect directly; GitHub links only)")
         };
         var mirrorErrorText = new TextBlock
         {
@@ -1127,7 +1135,7 @@ public sealed partial class MainWindow
 
         var mirrorExpander = new Expander
         {
-            Header = "GitHub 下载加速（可选）",
+            Header = Tr("GitHub 下载加速（可选）", "GitHub download mirror (optional)"),
             IsExpanded = !string.IsNullOrWhiteSpace(_config.GithubMirrorPrefix),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -1151,14 +1159,14 @@ public sealed partial class MainWindow
         localRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         localRow.Children.Add(new TextBlock
         {
-            Text = "本地插件",
+            Text = Tr("本地插件", "Local plugins"),
             FontSize = 13,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = MarketBrush(209, 213, 219)
         });
-        var importBtn = new Button { Content = "导入 .zip", Tag = LocalImportButtonTag, VerticalAlignment = VerticalAlignment.Center };
-        ToolTip.SetTip(importBtn, "从 .zip 安装插件（开发调试用）");
+        var importBtn = new Button { Content = Tr("导入 .zip", "Import .zip"), Tag = LocalImportButtonTag, VerticalAlignment = VerticalAlignment.Center };
+        ToolTip.SetTip(importBtn, Tr("从 .zip 安装插件（开发调试用）", "Install a plugin from a .zip (for development)"));
         importBtn.Click += async (_, _) => await MarketImportLocalZipAsync(TopLevel.GetTopLevel(importBtn));
         Grid.SetColumn(importBtn, 1);
         localRow.Children.Add(importBtn);
@@ -1225,7 +1233,7 @@ public sealed partial class MainWindow
             }
             else
             {
-                ShowNotification("加速前缀格式不正确，未保存", UiNotifySeverities.Error);
+                ShowNotification(Tr("加速前缀格式不正确，未保存", "The mirror prefix is not valid and was not saved"), UiNotifySeverities.Error);
             }
             _configStore.Save(_config);
             _ = LoadMarketplaceRegistryAsync();
@@ -1237,7 +1245,12 @@ public sealed partial class MainWindow
         popup.IsOpen = true;
     }
 
-    private const string MirrorPrefixError = "加速前缀需为以 http:// 或 https:// 开头的完整地址，如 https://ghfast.top/";
+    private static string MirrorPrefixError => Tr("加速前缀需为以 http:// 或 https:// 开头的完整地址，如 https://ghfast.top/",
+        "The mirror prefix must be a full address starting with http:// or https://, e.g. https://ghfast.top/");
+
+    /// <summary>插件源的显示名称：官方商店保存的名称为中文“官方插件商店”（数据，不改），English 时显示为 Official Store。</summary>
+    internal static string MarketSourceDisplayName(string? name) =>
+        string.Equals(name, "官方插件商店", StringComparison.Ordinal) ? Tr("官方插件商店", "Official Store") : name ?? string.Empty;
 
     #endregion
 
@@ -1318,7 +1331,7 @@ public sealed partial class MainWindow
     internal static string MarketCategoryOf(string? category) =>
         string.IsNullOrWhiteSpace(category) ? MarketDefaultCategory : category.Trim();
 
-    /// <summary>插件源条目是否符合分类与搜索条件（搜索匹配名称、说明、作者、ID，忽略大小写）。</summary>
+    /// <summary>插件源条目是否符合分类与搜索条件（搜索匹配中英文名称与说明、作者、ID，忽略大小写）。</summary>
     internal static bool MarketMatchesFilter(RegistryPluginEntry entry, string selectedCategory, string query)
     {
         if (selectedCategory != MarketAllCategories &&
@@ -1333,7 +1346,9 @@ public sealed partial class MainWindow
         }
 
         return (entry.Name ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
+               (entry.NameEn ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
                (entry.Description ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
+               (entry.DescriptionEn ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
                (entry.Author ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
                (entry.Id ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase);
     }

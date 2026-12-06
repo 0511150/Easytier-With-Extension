@@ -7,6 +7,7 @@ using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using EasyTierExt.App.Controls;
 using EasyTierExt.HostCore.Configuration;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -26,7 +27,7 @@ public sealed partial class MainWindow
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         bar.Children.Add(new TextBlock
         {
-            Text = "当前编辑网络:",
+            Text = Tr("当前编辑网络:", "Editing network:"),
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = RgbBrush(156, 163, 175)
         });

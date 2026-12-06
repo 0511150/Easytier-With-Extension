@@ -8,6 +8,7 @@ using EasyTierExt.App.Controls;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Plugins;
 using EasyTierExt.HostCore.Update;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -42,7 +43,7 @@ public sealed partial class MainWindow
         }
         versionText.Cursor = new Cursor(StandardCursorType.Hand);
         versionText.Background = Brushes.Transparent;
-        ToolTip.SetTip(versionText, "历史版本");
+        ToolTip.SetTip(versionText, Tr("历史版本", "Version history"));
         versionText.PointerPressed += (_, e) =>
         {
             if (!e.GetCurrentPoint(versionText).Properties.IsLeftButtonPressed) return;
@@ -82,7 +83,7 @@ public sealed partial class MainWindow
                 {
                     new TextBlock
                     {
-                        Text = $"{item.Entry.Name} · 历史版本", FontSize = 14, FontWeight = FontWeight.SemiBold,
+                        Text = Tr($"{item.Entry.Name} · 历史版本", $"{item.Entry.DisplayName} · Version history"), FontSize = 14, FontWeight = FontWeight.SemiBold,
                         Foreground = MarketBrush(243, 244, 246), Margin = new Thickness(8, 0, 0, 8), [DockPanel.DockProperty] = Dock.Top
                     },
                     new ScrollViewer
@@ -151,15 +152,15 @@ public sealed partial class MainWindow
             Text = $"v{version.Version}", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = MarketBrush(243, 244, 246),
             VerticalAlignment = VerticalAlignment.Center
         });
-        if (installed) title.Children.Add(MarketVersionTagChip("已安装", MarketBrush(74, 222, 128), MarketBrush(34, 197, 94, 40)));
-        if (latest && !installed) title.Children.Add(MarketVersionTagChip("最新", MarketBrush(196, 181, 253), MarketBrush(124, 92, 255, 50)));
+        if (installed) title.Children.Add(MarketVersionTagChip(Tr("已安装", "Installed"), MarketBrush(74, 222, 128), MarketBrush(34, 197, 94, 40)));
+        if (latest && !installed) title.Children.Add(MarketVersionTagChip(Tr("最新", "Latest"),MarketBrush(196, 181, 253), MarketBrush(124, 92, 255, 50)));
 
         var info = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         info.Children.Add(title);
         string date = DateTimeOffset.TryParse(version.PublishedAt, out var published) ? published.ToLocalTime().ToString("yyyy-MM-dd") : string.Empty;
         string host = ClientUpdateService.GetCurrentVersion();
         bool hostOk = MarketplaceService.IsHostVersionSatisfied(version.MinHostVersion, host);
-        string sub = string.Join(" · ", new[] { date, hostOk ? string.Empty : $"需要主程序 {version.MinHostVersion}" }.Where(s => s.Length > 0));
+        string sub = string.Join(" · ", new[] { date, hostOk ? string.Empty : Tr($"需要主程序 {version.MinHostVersion}", $"Requires app {version.MinHostVersion}") }.Where(s => s.Length > 0));
         if (sub.Length > 0)
         {
             info.Children.Add(new TextBlock { Text = sub, FontSize = 11.5, Foreground = hostOk ? MarketBrush(142, 146, 159) : MarketBrush(251, 191, 36) });
@@ -174,7 +175,7 @@ public sealed partial class MainWindow
             bool busy = _marketJobs.ContainsKey(item.Entry.Id);
             var button = new Button
             {
-                Content = installedVersion is null ? "安装" : newer ? "更新" : "安装",
+                Content = installedVersion is null ? Tr("安装", "Install") : newer ? Tr("更新", "Update") : Tr("安装", "Install"),
                 FontSize = 12,
                 Height = 28,
                 MinHeight = 0,
@@ -187,10 +188,10 @@ public sealed partial class MainWindow
             if (newer && button.IsEnabled) MarketApplyAccent(button);
             ToolTip.SetTip(button,
                 !supported ? MarketplaceService.UnsupportedPlatformMessage(_marketplace.Rid)
-                : !hostOk ? $"需要主程序 {version.MinHostVersion} 或更高版本（当前 {host}）"
-                : busy ? "正在安装该插件"
-                : newer ? $"安装 v{version.Version}"
-                : $"回退到 v{version.Version}（之后版本的新功能不可用）");
+                : !hostOk ? Tr($"需要主程序 {version.MinHostVersion} 或更高版本（当前 {host}）", $"Requires app {version.MinHostVersion} or later (current: {host})")
+                : busy ? Tr("正在安装该插件", "This plugin is being installed")
+                : newer ? Tr($"安装 v{version.Version}", $"Install v{version.Version}")
+                : Tr($"回退到 v{version.Version}（之后版本的新功能不可用）", $"Roll back to v{version.Version} (features from later versions won't be available)"));
             ToolTip.SetShowOnDisabled(button, true);
             button.Click += (_, _) =>
             {

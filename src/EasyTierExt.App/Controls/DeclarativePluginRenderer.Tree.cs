@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Controls;
 
@@ -29,7 +30,7 @@ public sealed partial class DeclarativePluginRenderer
     private Control CreateTree(string pluginId, string menuId, UiItem item, JsonElement? initial)
     {
         var rows = new StackPanel { Spacing = 2 };
-        var placeholder = WrapText(string.IsNullOrWhiteSpace(item.Placeholder) ? "暂无内容" : item.Placeholder!, 13, TextMuted);
+        var placeholder = WrapText(string.IsNullOrWhiteSpace(item.Placeholder) ? Tr("暂无内容", "Nothing here yet") : item.Placeholder!, 13, TextMuted);
         placeholder.Margin = new Thickness(4);
         var root = new StackPanel { Spacing = 0 };
         root.Children.Add(placeholder);
@@ -127,7 +128,7 @@ public sealed partial class DeclarativePluginRenderer
         Control chevron;
         if (hasChildren)
         {
-            var btn = UiIcons.IconButton(isExpanded ? UiIconNames.ChevronDown : UiIconNames.ChevronRight, isExpanded ? "收起" : "展开", bordered: false, size: 24);
+            var btn = UiIcons.IconButton(isExpanded ? UiIconNames.ChevronDown : UiIconNames.ChevronRight, isExpanded ? Tr("收起", "Collapse") : Tr("展开", "Expand"), bordered: false, size: 24);
             btn.Tag = TreeToggleTag;
             btn.Click += (_, e) =>
             {
@@ -213,7 +214,7 @@ public sealed partial class DeclarativePluginRenderer
         }
         if (node.TryGetProperty("menu", out var menu) && menu.ValueKind == JsonValueKind.Array && menu.GetArrayLength() > 0)
         {
-            var more = UiIcons.IconButton(UiIconNames.More, "更多", bordered: false, size: 28);
+            var more = UiIcons.IconButton(UiIconNames.More, Tr("更多", "More"), bordered: false, size: 28);
             var popup = new ContextMenu { Placement = PlacementMode.BottomEdgeAlignedRight };
             foreach (var mi in ScreenLayoutView.BuildMenuItems(menu, itemId =>
             {

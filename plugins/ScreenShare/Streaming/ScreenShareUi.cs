@@ -3,6 +3,7 @@ using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using ScreenShare.Media;
 using ScreenShare.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Streaming;
 
@@ -28,9 +29,16 @@ public static class ScreenShareUi
 {
     /// <summary>远控方式说明（观看端工具栏，远控按钮旁）。</summary>
     /// <summary>观看页刚打开、还在连接时画面中间的提示。</summary>
-    public const string ViewerConnectingMessage = "正在连接…";
+    public static string ViewerConnectingMessage => Tr("正在连接…", "Connecting…");
 
-    public const string ControlModeHint ="使用主控端鼠标：跟手性更好，部分软件或游戏不兼容。";
+    public static string ControlModeHint => Tr("使用主控端鼠标：跟手性更好，部分软件或游戏不兼容。",
+        "Uses the controlling device's mouse: more responsive, but some apps or games aren't compatible.");
+
+    /// <summary>“共享中”标签（<see cref="SplitForPanel"/> 据此识别共享状态）。</summary>
+    private static string SharingLabel => Tr("共享中", "Sharing");
+
+    /// <summary>观众人数标签的前缀（<see cref="SplitForPanel"/> 据此识别）。</summary>
+    private static string ViewersPrefix => Tr("观众 ", "Viewers ");
 
     /// <summary>
     /// 共享中的状态行：编码中为“共享中 · 1920x1080@30fps · 8 Mbps · 观众 2 人 · H.265 硬件编码”，
@@ -40,14 +48,17 @@ public static class ScreenShareUi
     {
         var parts = new List<string>
         {
-            "共享中",
-            encoder is { } e ? $"{e.Width}x{e.Height}@{(e.Fps > 0 ? e.Fps : fps)}fps" : $"{runningNetworks} 个虚拟网络在线",
+            SharingLabel,
+            encoder is { } e ? $"{e.Width}x{e.Height}@{(e.Fps > 0 ? e.Fps : fps)}fps" : NetworksOnline(runningNetworks),
             VideoBitrates.Label(bitrateMbps),
-            $"观众 {viewers} 人"
+            Tr($"观众 {viewers} 人", $"Viewers {viewers}")
         };
         if (encoder is { } info) parts.Add(info.Description);
         return string.Join(" · ", parts);
     }
+
+    private static string NetworksOnline(int n) =>
+        Tr($"{n} 个虚拟网络在线", n == 1 ? "1 virtual network online" : $"{n} virtual networks online");
 
     /// <summary>紧凑标签（宿主 <c>chips</c> 控件）：文字尽量短，完整说明放在悬停提示里。</summary>
     public sealed record Chip(
@@ -68,25 +79,26 @@ public static class ScreenShareUi
         {
             var text = overrideText.Trim();
             int colon = text.IndexOf('：');
+            if (colon < 0 && IsEnglish) colon = text.IndexOf(": ", StringComparison.Ordinal);
             chips.Add(new Chip(colon > 0 ? text[..colon] : OneLine(text), text, UiIconNames.Warning, "warning"));
             return chips;
         }
         if (sharing)
         {
-            chips.Add(new Chip("共享中", null, null, "success"));
+            chips.Add(new Chip(SharingLabel, null, null, "success"));
             if (encoder is { } e)
             {
-                chips.Add(new Chip($"{e.Width}x{e.Height}@{(e.Fps > 0 ? e.Fps : fps)}", "编码尺寸与帧率"));
+                chips.Add(new Chip($"{e.Width}x{e.Height}@{(e.Fps > 0 ? e.Fps : fps)}", Tr("编码尺寸与帧率", "Encoding size and frame rate")));
             }
             else
             {
-                chips.Add(new Chip($"{runningNetworks} 网络", $"{runningNetworks} 个虚拟网络在线"));
+                chips.Add(new Chip(Tr($"{runningNetworks} 网络", runningNetworks == 1 ? "1 network" : $"{runningNetworks} networks"), NetworksOnline(runningNetworks)));
             }
-            chips.Add(new Chip(VideoBitrates.Label(bitrateMbps), "码率"));
-            chips.Add(new Chip($"观众 {viewers}", $"{viewers} 人正在观看"));
+            chips.Add(new Chip(VideoBitrates.Label(bitrateMbps), Tr("码率", "Bitrate")));
+            chips.Add(new Chip(ViewersPrefix + viewers, Tr($"{viewers} 人正在观看", viewers == 1 ? "1 person watching" : $"{viewers} people watching")));
             if (encoder is { } info)
             {
-                string tip = codecNote is { Length: > 0 } ? $"{info.Description}。{OneLine(codecNote)}" : info.Description;
+                string tip = codecNote is { Length: > 0 } ? Tr($"{info.Description}。{OneLine(codecNote)}", $"{info.Description}. {OneLine(codecNote)}") : info.Description;
                 chips.Add(new Chip(CodecTag(info.Codec, info.Software), tip, null, info.Software ? "warning" : null));
             }
             else if (codecNote is { Length: > 0 })
@@ -97,13 +109,13 @@ public static class ScreenShareUi
         }
         if (!available)
         {
-            chips.Add(new Chip("不可用", OneLine(unavailableHint ?? "当前系统暂不支持屏幕共享"), UiIconNames.Warning, "error"));
+            chips.Add(new Chip(Tr("不可用", "Unavailable"), OneLine(unavailableHint ?? Tr("当前系统暂不支持屏幕共享", "Screen Share isn't supported on this system yet")), UiIconNames.Warning, "error"));
             return chips;
         }
-        chips.Add(new Chip("未开启"));
+        chips.Add(new Chip(Tr("未开启", "Off")));
         chips.Add(runningNetworks > 0
-            ? new Chip("就绪", $"{runningNetworks} 个虚拟网络在线", null, "success")
-            : new Chip("无在线网络", "没有在线的虚拟网络，观众无法连接", null, "warning"));
+            ? new Chip(Tr("就绪", "Ready"), NetworksOnline(runningNetworks), null, "success")
+            : new Chip(Tr("无在线网络", "No network online"), Tr("没有在线的虚拟网络，观众无法连接", "No virtual network is online, so viewers can't connect"), null, "warning"));
         return chips;
     }
 
@@ -115,10 +127,10 @@ public static class ScreenShareUi
     {
         var top = new List<Chip>();
         var details = new List<Chip>();
-        bool sharing = status.Count > 0 && status[0].Text == "共享中";
+        bool sharing = status.Count > 0 && status[0].Text == SharingLabel;
         for (int i = 0; i < status.Count; i++)
         {
-            bool primary = !sharing || i == 0 || status[i].Text.StartsWith("观众 ", StringComparison.Ordinal);
+            bool primary = !sharing || i == 0 || status[i].Text.StartsWith(ViewersPrefix, StringComparison.Ordinal);
             (primary ? top : details).Add(status[i]);
         }
         return (top, details);
@@ -128,8 +140,8 @@ public static class ScreenShareUi
     public static string ShareButtonLabel(bool sharing, ScreenShareCapabilities caps)
     {
         ArgumentNullException.ThrowIfNull(caps);
-        if (sharing) return "停止共享";
-        return caps.CanShare ? $"开始共享 · {CapabilityChips(caps)[0].Text}" : "开始共享";
+        if (sharing) return Tr("停止共享", "Stop sharing");
+        return caps.CanShare ? Tr($"开始共享 · {CapabilityChips(caps)[0].Text}", $"Start sharing · {CapabilityChips(caps)[0].Text}") : Tr("开始共享", "Start sharing");
     }
 
     /// <summary>本机能力标签：共享（上传图标）与观看（下载图标）各一个，如“H.265 HW”“H.264 SW”“不可用”，原因在提示里。</summary>
@@ -139,32 +151,33 @@ public static class ScreenShareUi
         var chips = new List<Chip>();
         if (!caps.CanShare)
         {
-            chips.Add(new Chip("不可共享", "无法共享：" + OneLine(caps.ScreenShareHint ?? caps.WindowShareHint ?? VideoEncoderPolicy.NoAnyEncoderMessage), UiIconNames.Upload, "error"));
+            chips.Add(new Chip(Tr("不可共享", "Can't share"), Tr("无法共享：", "Can't share: ") + OneLine(caps.ScreenShareHint ?? caps.WindowShareHint ?? VideoEncoderPolicy.NoAnyEncoderMessage), UiIconNames.Upload, "error"));
         }
         else if (caps.EncodeCodecs.Contains(VideoCodec.Hevc))
         {
-            chips.Add(new Chip("H.265 HW", "共享：H.265 硬件编码", UiIconNames.Upload));
+            chips.Add(new Chip("H.265 HW", Tr("共享：H.265 硬件编码", "Share: H.265 hardware encoding"), UiIconNames.Upload));
         }
         else
         {
             bool sw = caps.SoftwareEncodeCodecs.Contains(VideoCodec.H264);
             chips.Add(new Chip(CodecTag(VideoCodec.H264, sw),
-                sw ? "共享：仅支持 H.264 软件编码（CPU 占用较高）" : "共享：仅支持 H.264 硬件编码（画质略低）",
+                sw ? Tr("共享：仅支持 H.264 软件编码（CPU 占用较高）", "Share: H.264 software encoding only (higher CPU usage)")
+                    : Tr("共享：仅支持 H.264 硬件编码（画质略低）", "Share: H.264 hardware encoding only (slightly lower quality)"),
                 UiIconNames.Upload, sw ? "warning" : null));
         }
         if (!caps.CanView)
         {
-            chips.Add(new Chip("不可观看", "无法观看：" + OneLine(caps.ViewHint ?? ScreenShareProtocol.NoDecoderMessage), UiIconNames.Download, "error"));
+            chips.Add(new Chip(Tr("不可观看", "Can't watch"), Tr("无法观看：", "Can't watch: ") + OneLine(caps.ViewHint ?? ScreenShareProtocol.NoDecoderMessage), UiIconNames.Download, "error"));
         }
         else if (caps.DecodeCodecs.Contains(VideoCodec.Hevc))
         {
-            chips.Add(new Chip("H.265 HW", "观看：H.265 硬件解码", UiIconNames.Download));
+            chips.Add(new Chip("H.265 HW", Tr("观看：H.265 硬件解码", "Watch: H.265 hardware decoding"), UiIconNames.Download));
         }
         else
         {
             bool sw = caps.SoftwareDecodeCodecs.Contains(VideoCodec.H264);
             chips.Add(new Chip(CodecTag(VideoCodec.H264, sw),
-                sw ? "观看：仅支持 H.264 软件解码" : "观看：仅支持 H.264 硬件解码",
+                sw ? Tr("观看：仅支持 H.264 软件解码", "Watch: H.264 software decoding only") : Tr("观看：仅支持 H.264 硬件解码", "Watch: H.264 hardware decoding only"),
                 UiIconNames.Download, sw ? "warning" : null));
         }
         return chips;
@@ -177,20 +190,20 @@ public static class ScreenShareUi
     public static Dictionary<string, object?> PeerTile(string id, string hostname, string ip, string? title, string? spec,
         bool allowsControl, bool canView, string? imageBase64, bool fetched = false)
     {
-        var chips = new List<Chip> { new(string.IsNullOrWhiteSpace(hostname) ? ip : hostname, "节点名称", null, "info") };
-        if (!string.IsNullOrWhiteSpace(title)) chips.Add(new Chip(title.Length > 24 ? title[..24] + "…" : title, $"正在共享：{title}"));
+        var chips = new List<Chip> { new(string.IsNullOrWhiteSpace(hostname) ? ip : hostname, Tr("节点名称", "Hostname"), null, "info") };
+        if (!string.IsNullOrWhiteSpace(title)) chips.Add(new Chip(title.Length > 24 ? title[..24] + "…" : title, Tr($"正在共享：{title}", $"Sharing: {title}")));
         if (!string.IsNullOrWhiteSpace(spec)) chips[^1] = chips[^1] with { Tip = $"{chips[^1].Tip} · {spec}" };
         var actions = new List<object>();
         if (canView)
         {
-            actions.Add(new { id = "watch", label = "观看", style = UiItemStyles.Accent });
-            if (allowsControl) actions.Add(new { id = "control_watch", label = "远控" });
+            actions.Add(new { id = "watch", label = Tr("观看", "Watch"), style = UiItemStyles.Accent });
+            if (allowsControl) actions.Add(new { id = "control_watch", label = Tr("远控", "Remote control") });
         }
         return new Dictionary<string, object?>
         {
             ["id"] = id,
             ["image_base64"] = imageBase64,
-            ["placeholder"] = fetched ? "暂无预览" : "正在获取画面",
+            ["placeholder"] = fetched ? Tr("暂无预览", "No preview") : Tr("正在获取画面", "Getting preview"),
             ["chips"] = chips,
             ["actions"] = actions
         };
@@ -199,13 +212,13 @@ public static class ScreenShareUi
     /// <summary>本机正在共享时网格里排第一的一格：只有预览（共享画面缩略图）和“本机 / 共享内容”小标签，没有按钮。</summary>
     public static Dictionary<string, object?> SelfTile(string hostname, string? title, string? imageBase64, bool fetched)
     {
-        var chips = new List<Chip> { new(string.IsNullOrWhiteSpace(hostname) ? "本机" : $"本机 · {hostname}", "本机正在共享的画面", null, "success") };
-        if (!string.IsNullOrWhiteSpace(title)) chips.Add(new Chip(title.Length > 24 ? title[..24] + "…" : title, $"正在共享：{title}"));
+        var chips = new List<Chip> { new(string.IsNullOrWhiteSpace(hostname) ? Tr("本机", "This device") : Tr($"本机 · {hostname}", $"This device · {hostname}"), Tr("本机正在共享的画面", "What this device is sharing"), null, "success") };
+        if (!string.IsNullOrWhiteSpace(title)) chips.Add(new Chip(title.Length > 24 ? title[..24] + "…" : title, Tr($"正在共享：{title}", $"Sharing: {title}")));
         return new Dictionary<string, object?>
         {
             ["id"] = SelfTileId,
             ["image_base64"] = imageBase64,
-            ["placeholder"] = fetched ? "暂无预览" : "正在获取画面",
+            ["placeholder"] = fetched ? Tr("暂无预览", "No preview") : Tr("正在获取画面", "Getting preview"),
             ["chips"] = chips,
             ["actions"] = Array.Empty<object>()
         };
@@ -227,7 +240,7 @@ public static class ScreenShareUi
     public static string CodecTag(VideoCodec codec, bool software) => $"{VideoCodecs.DisplayName(codec)} {(software ? "SW" : "HW")}";
 
     /// <summary>“独立窗口”按钮文字：未弹出时“独立窗口”，弹出后“收回到页面”。</summary>
-    public static string PopoutButtonLabel(bool poppedOut) => poppedOut ? "收回到页面" : "独立窗口";
+    public static string PopoutButtonLabel(bool poppedOut) => poppedOut ? Tr("收回到页面", "Back to page") : Tr("独立窗口", "Pop out");
 
     /// <summary>
     /// 设置页“本机能力”：只列出有问题的项（都正常时为空，页面不显示这一块），每项一行。
@@ -239,23 +252,23 @@ public static class ScreenShareUi
         var entries = new List<Dictionary<string, string>>();
         if (!caps.CanShare)
         {
-            entries.Add(Entry("共享", "无法共享：" + OneLine(caps.ScreenShareHint ?? caps.WindowShareHint ?? VideoEncoderPolicy.NoAnyEncoderMessage)));
+            entries.Add(Entry(Tr("共享", "Share"), Tr("无法共享：", "Can't share: ") + OneLine(caps.ScreenShareHint ?? caps.WindowShareHint ?? VideoEncoderPolicy.NoAnyEncoderMessage)));
         }
         else if (!caps.EncodeCodecs.Contains(VideoCodec.Hevc) && caps.EncodeCodecs.Contains(VideoCodec.H264))
         {
-            entries.Add(Entry("共享", caps.SoftwareEncodeCodecs.Contains(VideoCodec.H264)
-                ? "仅支持 H.264 软件编码（CPU 占用较高）"
-                : "仅支持 H.264 硬件编码（画质略低）"));
+            entries.Add(Entry(Tr("共享", "Share"), caps.SoftwareEncodeCodecs.Contains(VideoCodec.H264)
+                ? Tr("仅支持 H.264 软件编码（CPU 占用较高）", "H.264 software encoding only (higher CPU usage)")
+                : Tr("仅支持 H.264 硬件编码（画质略低）", "H.264 hardware encoding only (slightly lower quality)")));
         }
         if (!caps.CanView)
         {
-            entries.Add(Entry("观看", "无法观看：" + OneLine(caps.ViewHint ?? ScreenShareProtocol.NoDecoderMessage)));
+            entries.Add(Entry(Tr("观看", "Watch"), Tr("无法观看：", "Can't watch: ") + OneLine(caps.ViewHint ?? ScreenShareProtocol.NoDecoderMessage)));
         }
         else if (!caps.DecodeCodecs.Contains(VideoCodec.Hevc) && caps.DecodeCodecs.Contains(VideoCodec.H264))
         {
-            entries.Add(Entry("观看", caps.SoftwareDecodeCodecs.Contains(VideoCodec.H264)
-                ? "仅支持 H.264 软件解码"
-                : "仅支持 H.264 硬件解码"));
+            entries.Add(Entry(Tr("观看", "Watch"), caps.SoftwareDecodeCodecs.Contains(VideoCodec.H264)
+                ? Tr("仅支持 H.264 软件解码", "H.264 software decoding only")
+                : Tr("仅支持 H.264 硬件解码", "H.264 hardware decoding only")));
         }
         return entries;
 
@@ -274,7 +287,18 @@ public static class ScreenShareUi
         {
             if (s.EndsWith(tail, StringComparison.Ordinal)) s = s[..^tail.Length];
         }
-        return s.TrimEnd('，', '；', ' ');
+        if (IsEnglish && !s.Any(c => c >= '一' && c <= '鿿'))
+        {
+            // 英文：取第一句（到 ". "），去掉重复的结论
+            int stop = s.IndexOf(". ", StringComparison.Ordinal);
+            if (stop > 0) s = s[..stop];
+            s = s.TrimEnd('.');
+            foreach (var tail in new[] { ", so you can't share your screen (you can still watch)", ", so you can't share your screen", ", so you can't watch" })
+            {
+                if (s.EndsWith(tail, StringComparison.Ordinal)) s = s[..^tail.Length];
+            }
+        }
+        return s.TrimEnd('，', '；', ' ', ',', ';');
     }
 
     /// <summary>
@@ -298,10 +322,10 @@ public static class ScreenShareUi
         var toolbar = schema.Sections[0].Items;
         UiItem Take(string key) => toolbar.First(i => i.Key == key);
         var bitrate = Take("bitrate");
-        bitrate.Label = "码率";
+        bitrate.Label = Tr("码率", "Bitrate");
         bitrate.Placeholder = null;
         var buffer = Take("buffer");
-        buffer.Label = "缓存（抹平网络抖动，远控时不缓存）";
+        buffer.Label = Tr("缓存（抹平网络抖动，远控时自动切换为 0s）", "Buffer (smooths out network jitter; switches to 0s during remote control)");
         buffer.Placeholder = null;
         schema.Sections[0] = new UiSection
         {
@@ -309,14 +333,14 @@ public static class ScreenShareUi
             Layout = "title",
             Items =
             [
-                new UiItem { Key = "viewer_status", Type = "chips", Value = JsonSerializer.SerializeToElement(new[] { new Chip("正在连接...") }) },
+                new UiItem { Key = "viewer_status", Type = "chips", Value = JsonSerializer.SerializeToElement(new[] { new Chip(Tr("正在连接...", "Connecting...")) }) },
                 new UiItem { Key = "viewer_codec", Type = "chips", Value = JsonSerializer.SerializeToElement(Array.Empty<Chip>()) },
                 bitrate,
                 buffer,
                 // 图标开关：悬停提示为“开启 / 关闭 + label”，关闭时带叉号
-                new UiItem { Key = "btn_mute", Type = "switch", Icon = UiIconNames.Volume, Label = "声音", Value = JsonSerializer.SerializeToElement(true) },
-                new UiItem { Key = "btn_control", Type = "switch", Icon = UiIconNames.Mouse, Label = "远控", Value = JsonSerializer.SerializeToElement(false) },
-                new UiItem { Key = "btn_disconnect", Type = "button", Label = "离开", Danger = true }
+                new UiItem { Key = "btn_mute", Type = "switch", Icon = UiIconNames.Volume, Label = Tr("声音", "Sound"), Value = JsonSerializer.SerializeToElement(true) },
+                new UiItem { Key = "btn_control", Type = "switch", Icon = UiIconNames.Mouse, Label = Tr("远控", "Remote control"), Value = JsonSerializer.SerializeToElement(false) },
+                new UiItem { Key = "btn_disconnect", Type = "button", Label = Tr("离开", "Leave"), Danger = true }
             ]
         };
         if (chipsOnViewport)
@@ -334,13 +358,13 @@ public static class ScreenShareUi
     {
         var toolbar = new List<UiItem>
         {
-            new() { Key = "viewer_status", Type = "status", Label = "状态", Value = JsonSerializer.SerializeToElement("正在连接...") },
+            new() { Key = "viewer_status", Type = "status", Label = Tr("状态", "Status"), Value = JsonSerializer.SerializeToElement(Tr("正在连接...", "Connecting...")) },
             new()
             {
                 Key = "bitrate",
                 Type = "select",
-                Label = viewportMessage ? string.Empty : "码率",
-                Placeholder = viewportMessage ? "码率" : null,
+                Label = viewportMessage ? string.Empty : Tr("码率", "Bitrate"),
+                Placeholder = viewportMessage ? Tr("码率", "Bitrate") : null,
                 Value = JsonSerializer.SerializeToElement(VideoBitrates.IsValid(bitrateMbps) ? bitrateMbps : VideoBitrates.Default),
                 Options = VideoBitrates.Options.Select(mbps => new UiSelectOption
                 {
@@ -352,8 +376,8 @@ public static class ScreenShareUi
             {
                 Key = "buffer",
                 Type = "select",
-                Label = viewportMessage ? string.Empty : "缓存",
-                Placeholder = viewportMessage ? "缓存" : null,
+                Label = viewportMessage ? string.Empty : Tr("缓存", "Buffer"),
+                Placeholder = viewportMessage ? Tr("缓存", "Buffer") : null,
                 Value = JsonSerializer.SerializeToElement(PlayoutBufferSeconds.Normalize(bufferSeconds)),
                 Options = PlayoutBufferSeconds.Options.Select(s => new UiSelectOption
                 {
@@ -361,18 +385,18 @@ public static class ScreenShareUi
                     Value = JsonSerializer.SerializeToElement(s)
                 }).ToList()
             },
-            new() { Key = "btn_mute", Type = "button", Label = "静音" },
-            new() { Key = "btn_control", Type = "button", Label = "远控" }
+            new() { Key = "btn_mute", Type = "button", Label = Tr("静音", "Mute") },
+            new() { Key = "btn_control", Type = "button", Label = Tr("远控", "Remote control") }
         };
         if (!viewportMessage)
         {
-            toolbar.Insert(toolbar.FindIndex(i => i.Key == "btn_mute"), new UiItem { Key = "control_hint", Type = "status", Label = "远控方式", Value = JsonSerializer.SerializeToElement(ControlModeHint) });
+            toolbar.Insert(toolbar.FindIndex(i => i.Key == "btn_mute"), new UiItem { Key = "control_hint", Type = "status", Label = Tr("远控方式", "Control mode"), Value = JsonSerializer.SerializeToElement(ControlModeHint) });
         }
         if (supportsPopout)
         {
             toolbar.Add(new UiItem { Key = "btn_popout", Type = "button", Label = PopoutButtonLabel(false) });
         }
-        toolbar.Add(new UiItem { Key = "btn_disconnect", Type = "button", Label = "离开", Danger = true });
+        toolbar.Add(new UiItem { Key = "btn_disconnect", Type = "button", Label = Tr("离开", "Leave"), Danger = true });
 
         return new UiPageSchema
         {
@@ -393,7 +417,7 @@ public static class ScreenShareUi
                     [
                         new UiItem
                         {
-                            Key = "main_canvas", Type = "viewport", Label = "远程画面",
+                            Key = "main_canvas", Type = "viewport", Label = Tr("远程画面", "Remote screen"),
                             Value = viewportMessage ? JsonSerializer.SerializeToElement(new { message = ViewerConnectingMessage }) : (JsonElement?)null
                         }
                     ]

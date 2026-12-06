@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Platform.Windows;
 
@@ -219,8 +220,8 @@ public static class WindowsCursorBitmaps
     /// </summary>
     public static byte[] BuildAndMask(ReadOnlySpan<byte> bgra, int width, int height)
     {
-        if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width), "图像尺寸必须为正数。");
-        if (bgra.Length < width * height * 4) throw new ArgumentException("像素数据长度不足。", nameof(bgra));
+        if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width), Tr("图像尺寸必须为正数。", "Image size must be positive."));
+        if (bgra.Length < width * height * 4) throw new ArgumentException(Tr("像素数据长度不足。", "Pixel data is too short."), nameof(bgra));
         int stride = MaskStride(width);
         var mask = new byte[stride * height];
         for (int y = 0; y < height; y++)

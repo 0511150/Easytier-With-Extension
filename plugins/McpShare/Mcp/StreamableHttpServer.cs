@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using McpShare.Http;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Mcp;
 
@@ -91,13 +92,13 @@ public sealed class StreamableHttpServer : IAsyncDisposable
     {
         if (!string.Equals(request.Path.TrimEnd('/'), _path.TrimEnd('/'), StringComparison.Ordinal))
         {
-            await HttpResponses.WriteErrorAsync(stream, 404, "路径不存在，MCP 端点为 " + _path, ct).ConfigureAwait(false);
+            await HttpResponses.WriteErrorAsync(stream, 404, Tr("路径不存在，MCP 端点为 ", "Path not found. The MCP endpoint is ") + _path, ct).ConfigureAwait(false);
             return true;
         }
         var (decision, caller) = await _authorize(remote, request, ct).ConfigureAwait(false);
         if (!decision.Allowed)
         {
-            await HttpResponses.WriteErrorAsync(stream, decision.Status, decision.Message ?? "没有访问权限", ct).ConfigureAwait(false);
+            await HttpResponses.WriteErrorAsync(stream, decision.Status, decision.Message ?? Tr("没有访问权限", "Access denied"), ct).ConfigureAwait(false);
             return true;
         }
         switch (request.Method)
@@ -112,7 +113,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
                 }
                 else
                 {
-                    await HttpResponses.WriteErrorAsync(stream, 404, "会话不存在", ct).ConfigureAwait(false);
+                    await HttpResponses.WriteErrorAsync(stream, 404, Tr("会话不存在", "Session not found"), ct).ConfigureAwait(false);
                 }
                 return true;
             case "OPTIONS":
@@ -130,7 +131,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
         var messages = JsonRpc.ParseBatch(body, out bool isBatch);
         if (messages is null)
         {
-            await WriteRpcErrorAsync(stream, 400, -32700, "无效的 JSON-RPC 消息", ct).ConfigureAwait(false);
+            await WriteRpcErrorAsync(stream, 400, -32700, Tr("无效的 JSON-RPC 消息", "Invalid JSON-RPC message"), ct).ConfigureAwait(false);
             return true;
         }
 
@@ -141,7 +142,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
         {
             if (!messages.Any(m => JsonRpc.Method(m) == "initialize" && JsonRpc.IsRequest(m)))
             {
-                await WriteRpcErrorAsync(stream, 400, -32000, "缺少 Mcp-Session-Id：请先发送 initialize", ct).ConfigureAwait(false);
+                await WriteRpcErrorAsync(stream, 400, -32000, Tr("缺少 Mcp-Session-Id：请先发送 initialize", "Missing Mcp-Session-Id: send initialize first"), ct).ConfigureAwait(false);
                 return true;
             }
             if (_sessions.Count >= MaxSessions)
@@ -149,7 +150,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
                 Sweep();
                 if (_sessions.Count >= MaxSessions)
                 {
-                    await WriteRpcErrorAsync(stream, 503, -32000, $"会话数已达上限（{MaxSessions}）", ct).ConfigureAwait(false);
+                    await WriteRpcErrorAsync(stream, 503, -32000, Tr($"会话数已达上限（{MaxSessions}）", $"Too many sessions (limit {MaxSessions})"), ct).ConfigureAwait(false);
                     return true;
                 }
             }
@@ -161,7 +162,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
             catch (Exception ex)
             {
                 LastError = ex.Message;
-                await WriteRpcErrorAsync(stream, 500, -32000, "启动 MCP 服务器失败：" + ex.Message, ct).ConfigureAwait(false);
+                await WriteRpcErrorAsync(stream, 500, -32000, Tr("启动 MCP 服务器失败：", "Failed to start the MCP server: ") + ex.Message, ct).ConfigureAwait(false);
                 return true;
             }
             session = new Session(NewSessionId(), caller, backend, this);
@@ -171,7 +172,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
         }
         else if (!_sessions.TryGetValue(sid, out session))
         {
-            await WriteRpcErrorAsync(stream, 404, -32001, "会话不存在或已结束，请重新 initialize", ct).ConfigureAwait(false);
+            await WriteRpcErrorAsync(stream, 404, -32001, Tr("会话不存在或已结束，请重新 initialize", "The session doesn't exist or has ended. Send initialize again."), ct).ConfigureAwait(false);
             return true;
         }
         session.Touch();
@@ -187,7 +188,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
         catch (Exception ex)
         {
             if (post is not null) session.ClosePost(post);
-            await WriteRpcErrorAsync(stream, 500, -32000, "MCP 服务器不可用：" + (session.Backend.ExitReason ?? ex.Message), ct).ConfigureAwait(false);
+            await WriteRpcErrorAsync(stream, 500, -32000, Tr("MCP 服务器不可用：", "The MCP server is unavailable: ") + (session.Backend.ExitReason ?? ex.Message), ct).ConfigureAwait(false);
             return true;
         }
 
@@ -239,7 +240,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
         var getSid = request.Get(SessionHeader);
         if (getSid is null || !_sessions.TryGetValue(getSid, out var session))
         {
-            await HttpResponses.WriteErrorAsync(stream, getSid is null ? 400 : 404, "会话不存在", ct).ConfigureAwait(false);
+            await HttpResponses.WriteErrorAsync(stream, getSid is null ? 400 : 404, Tr("会话不存在", "Session not found"), ct).ConfigureAwait(false);
             return true;
         }
         var get = session.OpenGet();
@@ -483,7 +484,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
                 Ended = true;
                 posts = [.. _posts];
             }
-            var reason = Backend.ExitReason ?? "MCP 服务器已退出";
+            var reason = Backend.ExitReason ?? Tr("MCP 服务器已退出", "The MCP server has exited");
             foreach (var p in posts)
             {
                 foreach (var id in p.Waiting.ToList())

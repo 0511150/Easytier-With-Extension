@@ -10,6 +10,7 @@ using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.PluginKit;
 using ScreenShare.Media;
 using ScreenShare.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Streaming;
 
@@ -39,8 +40,11 @@ public static class ResolutionPresets
     ];
 
     /// <summary>全部可识别的取值（含 original），用于校验保存的设置。</summary>
-    public static readonly IReadOnlyList<(string Key, string Label)> All =
-        [("original", "原始分辨率"), .. Presets.Select(p => (p.Key, $"{p.Aspect} · {p.Label}"))];
+    public static IReadOnlyList<(string Key, string Label)> All =>
+        [("original", Tr("原始分辨率", "Original resolution")), .. Presets.Select(p => (p.Key, $"{p.Aspect} · {Loc(p.Label)}"))];
+
+    /// <summary>预设标签的英文写法：全角括号换成半角。</summary>
+    private static string Loc(string label) => Tr(label, label.Replace("（", " (").Replace("）", ")"));
 
     /// <summary>屏幕宽高比：16:9 / 16:10，其他比例返回空字符串。</summary>
     public static string AspectOf(int w, int h)
@@ -60,12 +64,15 @@ public static class ResolutionPresets
     {
         string aspect = AspectOf(srcW, srcH);
         bool known = srcW > 0 && srcH > 0;
-        var list = new List<(string Key, string Label)> { ("original", known ? $"原始分辨率（{srcW}×{srcH}）" : "原始分辨率") };
+        var list = new List<(string Key, string Label)>
+        {
+            ("original", known ? Tr($"原始分辨率（{srcW}×{srcH}）", $"Original resolution ({srcW}×{srcH})") : Tr("原始分辨率", "Original resolution"))
+        };
         foreach (var p in Presets)
         {
             if (aspect.Length > 0 && p.Aspect != aspect) continue;
             if (known && (p.W >= srcW || p.H >= srcH)) continue;
-            list.Add((p.Key, aspect.Length > 0 ? p.Label : $"{p.Aspect} · {p.Label}"));
+            list.Add((p.Key, aspect.Length > 0 ? Loc(p.Label) : $"{p.Aspect} · {Loc(p.Label)}"));
         }
         return list;
     }
@@ -1162,7 +1169,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             case VideoStreamEndReason.Unavailable:
                 // 例如本机 H.265 编码器无法启动：全部观众都能解 H.264 时改用 H.264 继续共享
                 if (TrySwitchAfterEncoderFailure(options.Codec)) break;
-                string message = string.IsNullOrWhiteSpace(result.Message) ? "当前系统无法开始屏幕采集。" : result.Message;
+                string message = string.IsNullOrWhiteSpace(result.Message) ? Tr("当前系统无法开始屏幕采集。", "Screen capture can't start on this system.") : result.Message;
                 _ = Task.Run(() =>
                 {
                     Stop();

@@ -175,7 +175,7 @@ public sealed class NetworkProfile
     public string NetworkId { get; set; } = Guid.NewGuid().ToString("N")[..8];
 
     [JsonPropertyName("display_name")]
-    public string DisplayName { get; set; } = "默认网络";
+    public string DisplayName { get; set; } = EasyTierExt.Contracts.Localization.Lang.Tr("默认网络", "Default network");
 
     [JsonPropertyName("auto_start")]
     public bool AutoStart { get; set; }

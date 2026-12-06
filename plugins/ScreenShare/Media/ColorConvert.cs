@@ -1,3 +1,5 @@
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace ScreenShare.Media;
 
 public static unsafe class ColorConvert
@@ -164,7 +166,7 @@ public static unsafe class ColorConvert
     {
         if (nv12.Length < (long)stride * planeHeight + (long)stride * ((height + 1) / 2))
         {
-            throw new ArgumentException("NV12 数据长度不足。", nameof(nv12));
+            throw new ArgumentException(Tr("NV12 数据长度不足。", "NV12 data is too short."), nameof(nv12));
         }
         fixed (byte* src = nv12)
         {

@@ -1,3 +1,5 @@
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace ClipboardShare.Clipboard;
 
 /// <summary>
@@ -21,8 +23,8 @@ public sealed record ClipboardContent(string? Text, byte[]? Png, byte[]? Dib)
 /// <summary>各平台共用的提示文字（一行、精简，主程序支持时作为顶栏通知显示）。</summary>
 public static class ClipboardMessages
 {
-    public const string Files = "暂不支持同步文件";
-    public const string NotRunning = "剪贴板监听未启动";
-    public const string TextTooLarge = "文字超过 20 MB，未记录";
-    public const string ImageTooLarge = "图片超过 20 MB，未记录";
+    public static string Files => Tr("暂不支持同步文件", "Syncing files isn't supported yet");
+    public static string NotRunning => Tr("剪贴板监听未启动", "Clipboard watching isn't running");
+    public static string TextTooLarge => Tr("文字超过 20 MB，未记录", "Text is over 20 MB and wasn't recorded");
+    public static string ImageTooLarge => Tr("图片超过 20 MB，未记录", "Image is over 20 MB and wasn't recorded");
 }

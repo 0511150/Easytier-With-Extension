@@ -1,4 +1,5 @@
 using ScreenShare.Media;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Platform;
 
@@ -153,20 +154,24 @@ public sealed class UnavailableVideoStreamer(string message) : IVideoStreamer
 public static class VideoEncoderPolicy
 {
     /// <summary>没有可用的 H.265 硬件编码器时的提示（平台可在后面补充原因，如缺驱动、缺 ffmpeg）。</summary>
-    public const string NoHardwareEncoderMessage = "本机没有可用的 H.265 硬件编码器，无法共享屏幕（仍可观看）。";
+    public static string NoHardwareEncoderMessage => Tr("本机没有可用的 H.265 硬件编码器，无法共享屏幕（仍可观看）。",
+        "No H.265 hardware encoder is available on this device, so you can't share your screen (you can still watch).");
 
     /// <summary>没有 <paramref name="codec"/> 硬件编码器时的提示。</summary>
     public static string NoHardwareEncoderMessageFor(VideoCodec codec) =>
-        codec == VideoCodec.Hevc ? NoHardwareEncoderMessage : $"本机没有可用的 {VideoCodecs.DisplayName(codec)} 硬件编码器。";
+        codec == VideoCodec.Hevc ? NoHardwareEncoderMessage
+            : Tr($"本机没有可用的 {VideoCodecs.DisplayName(codec)} 硬件编码器。", $"No {VideoCodecs.DisplayName(codec)} hardware encoder is available on this device.");
 
     /// <summary><paramref name="codec"/> 的硬件编码器与软件编码器（只有 H.264 有）都不可用时的提示。</summary>
     public static string NoEncoderMessageFor(VideoCodec codec) =>
         codec == VideoCodecs.SoftwareCodec
-            ? $"本机没有可用的 {VideoCodecs.DisplayName(codec)} 硬件编码器，软件编码也无法启动。"
+            ? Tr($"本机没有可用的 {VideoCodecs.DisplayName(codec)} 硬件编码器，软件编码也无法启动。",
+                $"No {VideoCodecs.DisplayName(codec)} hardware encoder is available on this device, and software encoding couldn't start either.")
             : NoHardwareEncoderMessageFor(codec);
 
     /// <summary>H.265 / H.264 硬件编码器与 H.264 软件编码器都不可用时的提示。</summary>
-    public const string NoAnyEncoderMessage = "本机没有可用的 H.265 / H.264 硬件编码器，也无法使用 H.264 软件编码，无法共享屏幕（仍可观看）。";
+    public static string NoAnyEncoderMessage => Tr("本机没有可用的 H.265 / H.264 硬件编码器，也无法使用 H.264 软件编码，无法共享屏幕（仍可观看）。",
+        "No H.265 / H.264 hardware encoder is available on this device and H.264 software encoding can't be used, so you can't share your screen (you can still watch).");
 
     /// <summary>
     /// 请求关键帧后多久仍没有任何新帧就重建编码器（Unix 重启 ffmpeg 子进程）以产生 IDR，

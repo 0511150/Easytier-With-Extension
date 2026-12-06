@@ -1,4 +1,5 @@
 using ScreenShare.Media;
+using static EasyTierExt.Contracts.Localization.Lang;
 using ScreenShare.Streaming;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -34,51 +35,51 @@ public static class WindowsMediaCapabilities
     /// <summary>DXVA 解码配置 D3D11_DECODER_PROFILE_H264_VLD_NOFGT（d3d11.h，H.264 High 及以下的通用配置）。</summary>
     public static readonly Guid H264DecoderProfile = new("1B81BE68-A0C7-11D3-B984-00C04F2E73C5");
 
-    public const string NoEncoderReason = "未找到显卡的 H.265 硬件编码器，请确认显卡支持 H.265 编码并已安装显卡驱动。";
-    public const string EncoderInitFailedReason = "显卡的 H.265 硬件编码器（{0}）无法启动，请更新显卡驱动后重试。";
-    public const string NoVideoDeviceReason = "无法创建支持视频解码的 Direct3D 11 设备，请更新显卡驱动。";
-    public const string NoHevcProfileReason = "显卡不支持 H.265（HEVC Main）硬件解码。";
-    public const string NoHevcDecoderReason = "系统的 H.265 解码器不可用，请在 Microsoft Store 安装“HEVC 视频扩展”后重试。";
+    public static string NoEncoderReason => Tr("未找到显卡的 H.265 硬件编码器，请确认显卡支持 H.265 编码并已安装显卡驱动。", "No H.265 hardware encoder found on the GPU. Make sure the GPU supports H.265 encoding and its driver is installed.");
+    public static string EncoderInitFailedReason => Tr("显卡的 H.265 硬件编码器（{0}）无法启动，请更新显卡驱动后重试。", "The GPU's H.265 hardware encoder ({0}) failed to start. Update the GPU driver and try again.");
+    public static string NoVideoDeviceReason => Tr("无法创建支持视频解码的 Direct3D 11 设备，请更新显卡驱动。", "Could not create a Direct3D 11 device that supports video decoding. Update the GPU driver.");
+    public static string NoHevcProfileReason => Tr("显卡不支持 H.265（HEVC Main）硬件解码。", "The GPU does not support H.265 (HEVC Main) hardware decoding.");
+    public static string NoHevcDecoderReason => Tr("系统的 H.265 解码器不可用，请在 Microsoft Store 安装“HEVC 视频扩展”后重试。", "The system H.265 decoder is unavailable. Install \"HEVC Video Extensions\" from the Microsoft Store and try again.");
 
-    public const string NoH264EncoderReason = "未找到显卡的 H.264 硬件编码器，请确认显卡支持 H.264 编码并已安装显卡驱动。";
-    public const string H264EncoderInitFailedReason = "显卡的 H.264 硬件编码器（{0}）无法启动，请更新显卡驱动后重试。";
-    public const string NoH264ProfileReason = "显卡不支持 H.264 硬件解码。";
-    public const string NoH264DecoderReason = "系统的 H.264 解码器不可用。";
+    public static string NoH264EncoderReason => Tr("未找到显卡的 H.264 硬件编码器，请确认显卡支持 H.264 编码并已安装显卡驱动。", "No H.264 hardware encoder found on the GPU. Make sure the GPU supports H.264 encoding and its driver is installed.");
+    public static string H264EncoderInitFailedReason => Tr("显卡的 H.264 硬件编码器（{0}）无法启动，请更新显卡驱动后重试。", "The GPU's H.264 hardware encoder ({0}) failed to start. Update the GPU driver and try again.");
+    public static string NoH264ProfileReason => Tr("显卡不支持 H.264 硬件解码。", "The GPU does not support H.264 hardware decoding.");
+    public static string NoH264DecoderReason => Tr("系统的 H.264 解码器不可用。", "The system H.264 decoder is unavailable.");
 
     /// <summary>只能用 H.264 共享时的提示标题。</summary>
-    public const string H264ShareNoticeTitle = "将使用 H.264 共享";
+    public static string H264ShareNoticeTitle => Tr("将使用 H.264 共享", "Sharing with H.264");
 
-    public const string H264ShareNoticeMessage = "本机没有可用的 H.265 硬件编码器，共享时使用 H.264（同码率下画质略低）。";
+    public static string H264ShareNoticeMessage => Tr("本机没有可用的 H.265 硬件编码器，共享时使用 H.264（同码率下画质略低）。", "This device has no usable H.265 hardware encoder, so sharing uses H.264 (slightly lower quality at the same bitrate).");
 
     /// <summary>只能用 H.264 观看时的提示标题。</summary>
-    public const string H264ViewNoticeTitle = "将使用 H.264 观看";
+    public static string H264ViewNoticeTitle => Tr("将使用 H.264 观看", "Watching with H.264");
 
-    public const string H264ViewNoticeMessage = "本机不能硬解 H.265，共享端会为你切换到 H.264（同码率下画质略低）。";
+    public static string H264ViewNoticeMessage => Tr("本机不能硬解 H.265，共享端会为你切换到 H.264（同码率下画质略低）。", "This device cannot hardware-decode H.265, so the sharer will switch to H.264 for you (slightly lower quality at the same bitrate).");
 
-    public const string H264ViewNoticeInstallSuffix = "在 Microsoft Store 安装“HEVC 视频扩展”后即可使用 H.265。";
+    public static string H264ViewNoticeInstallSuffix => Tr("在 Microsoft Store 安装“HEVC 视频扩展”后即可使用 H.265。", "Install \"HEVC Video Extensions\" from the Microsoft Store to use H.265.");
 
     /// <summary>只能用 H.264 软件编码共享时的提示标题。</summary>
-    public const string SoftwareShareNoticeTitle = "将使用 H.264 软件编码共享";
+    public static string SoftwareShareNoticeTitle => Tr("将使用 H.264 软件编码共享", "Sharing with H.264 software encoding");
 
-    public const string SoftwareShareNoticeMessage = "本机没有可用的 H.265 / H.264 硬件编码器，共享时使用 H.264 软件编码（CPU 占用较高）。";
+    public static string SoftwareShareNoticeMessage => Tr("本机没有可用的 H.265 / H.264 硬件编码器，共享时使用 H.264 软件编码（CPU 占用较高）。", "This device has no usable H.265 / H.264 hardware encoder, so sharing uses H.264 software encoding (high CPU usage).");
 
     /// <summary>只能用 H.264 软件解码观看时的提示标题。</summary>
-    public const string SoftwareViewNoticeTitle = "将使用 H.264 软件解码观看";
+    public static string SoftwareViewNoticeTitle => Tr("将使用 H.264 软件解码观看", "Watching with H.264 software decoding");
 
-    public const string SoftwareViewNoticeMessage = "本机不支持 H.265 / H.264 硬件解码，观看时使用 H.264 软件解码（CPU 占用较高）。";
+    public static string SoftwareViewNoticeMessage => Tr("本机不支持 H.265 / H.264 硬件解码，观看时使用 H.264 软件解码（CPU 占用较高）。", "This device does not support H.265 / H.264 hardware decoding, so viewing uses H.264 software decoding (high CPU usage).");
 
-    public const string NoSoftwareEncoderReason = "系统的 H.264 软件编码器也无法启动。";
+    public static string NoSoftwareEncoderReason => Tr("系统的 H.264 软件编码器也无法启动。", "The system H.264 software encoder cannot start either.");
 
-    public const string NoSoftwareDecoderReason = "系统的 H.264 软件解码器也不可用。";
+    public static string NoSoftwareDecoderReason => Tr("系统的 H.264 软件解码器也不可用。", "The system H.264 software decoder is unavailable either.");
 
     /// <summary>H.265 / H.264 硬件解码与 H.264 软件解码都不可用时的开头（后接各自原因）。</summary>
-    public const string NoAnyDecoderMessage = Streaming.ScreenShareProtocol.NoDecoderMessage;
+    public static string NoAnyDecoderMessage => Streaming.ScreenShareProtocol.NoDecoderMessage;
 
     /// <summary>码流分辨率超出显卡 H.265 硬解上限时观看端断开的提示（{0} × {1} 为码流尺寸）。</summary>
-    public const string DecoderSizeUnsupportedMessage = "显卡的 H.265 硬件解码不支持 {0}x{1} 的画面，已断开。请让共享端选择较低的分辨率后重新观看。";
+    public static string DecoderSizeUnsupportedMessage => Tr("显卡的 H.265 硬件解码不支持 {0}x{1} 的画面，已断开。请让共享端选择较低的分辨率后重新观看。", "The GPU's H.265 hardware decoding does not support {0}x{1} video, so you were disconnected. Ask the sharer to choose a lower resolution, then watch again.");
 
     /// <summary>H.264 版本的 <see cref="DecoderSizeUnsupportedMessage"/>。</summary>
-    public const string H264DecoderSizeUnsupportedMessage = "显卡的 H.264 硬件解码不支持 {0}x{1} 的画面，已断开。请让共享端选择较低的分辨率后重新观看。";
+    public static string H264DecoderSizeUnsupportedMessage => Tr("显卡的 H.264 硬件解码不支持 {0}x{1} 的画面，已断开。请让共享端选择较低的分辨率后重新观看。", "The GPU's H.264 hardware decoding does not support {0}x{1} video, so you were disconnected. Ask the sharer to choose a lower resolution, then watch again.");
 
     public static string DecoderSizeUnsupportedMessageFor(VideoCodec codec) =>
         codec == VideoCodec.H264 ? H264DecoderSizeUnsupportedMessage : DecoderSizeUnsupportedMessage;
@@ -240,12 +241,12 @@ public static class WindowsMediaCapabilities
         string? shareHint = null;
         if (!canShare)
         {
-            shareHint = VideoEncoderPolicy.NoAnyEncoderMessage + (hevcEncoder.Reason ?? string.Empty) + (h264Encoder.Reason ?? string.Empty);
+            shareHint = VideoEncoderPolicy.NoAnyEncoderMessage + Sep(hevcEncoder.Reason) + Sep(h264Encoder.Reason);
         }
         string? viewHint = null;
         if (!canView)
         {
-            viewHint = NoAnyDecoderMessage + (hevcDecoder.Reason ?? string.Empty) + (h264Decoder.Reason ?? string.Empty);
+            viewHint = NoAnyDecoderMessage + Sep(hevcDecoder.Reason) + Sep(h264Decoder.Reason);
         }
 
         var notices = new List<PlatformNotice>();
@@ -280,12 +281,15 @@ public static class WindowsMediaCapabilities
         };
     }
 
+    /// <summary>接在提示后面的原因：中文直接相接，英文前面加空格。</summary>
+    private static string Sep(string? reason) => string.IsNullOrEmpty(reason) ? string.Empty : Tr("", " ") + reason;
+
     /// <summary>共享失败时的完整提示（<see cref="VideoEncoderPolicy.NoHardwareEncoderMessage"/> + 原因）。</summary>
-    public static string EncoderUnavailableMessage(string? reason) => VideoEncoderPolicy.NoHardwareEncoderMessage + (reason ?? string.Empty);
+    public static string EncoderUnavailableMessage(string? reason) => VideoEncoderPolicy.NoHardwareEncoderMessage + Sep(reason);
 
     /// <summary>指定格式的共享失败提示（<see cref="VideoEncoderPolicy.NoHardwareEncoderMessageFor"/> + 原因）。</summary>
     public static string EncoderUnavailableMessage(VideoCodec codec, string? reason) =>
-        VideoEncoderPolicy.NoHardwareEncoderMessageFor(codec) + (reason ?? string.Empty);
+        VideoEncoderPolicy.NoHardwareEncoderMessageFor(codec) + Sep(reason);
 
     /// <summary>显卡是否有该 DXVA 解码配置且能输出 NV12（ID3D11VideoDevice 查询）。</summary>
     public static bool DeviceSupportsDecoderProfile(ID3D11Device device, Guid profile)

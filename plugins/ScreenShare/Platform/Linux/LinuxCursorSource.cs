@@ -14,6 +14,7 @@
 // ============================================================================================
 
 using System.Runtime.Versioning;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Platform.Linux;
 
@@ -269,12 +270,12 @@ public static class LinuxCursorPixels
     {
         if (width <= 0 || height <= 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(width), "光标尺寸必须为正数。");
+            throw new ArgumentOutOfRangeException(nameof(width), Tr("光标尺寸必须为正数。", "The cursor size must be positive."));
         }
         int count = checked(width * height);
         if (pixels.Length < count)
         {
-            throw new ArgumentException("光标像素数据长度不足。", nameof(pixels));
+            throw new ArgumentException(Tr("光标像素数据长度不足。", "The cursor pixel data is too short."), nameof(pixels));
         }
         var bgra = new byte[count * 4];
         for (int i = 0; i < count; i++)

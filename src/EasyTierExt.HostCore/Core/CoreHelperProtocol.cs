@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using EasyTierExt.Contracts.Ipc;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Core;
 
@@ -92,15 +93,15 @@ public static class CoreHelperProtocol
     {
         if (element is null || element.Value.ValueKind != JsonValueKind.Object)
         {
-            throw new InvalidOperationException("请求参数无效");
+            throw new InvalidOperationException(Tr("请求参数无效", "Invalid request parameters"));
         }
         try
         {
-            return element.Value.Deserialize<T>(IpcJsonContext.Options) ?? throw new InvalidOperationException("请求参数无效");
+            return element.Value.Deserialize<T>(IpcJsonContext.Options) ?? throw new InvalidOperationException(Tr("请求参数无效", "Invalid request parameters"));
         }
         catch (JsonException)
         {
-            throw new InvalidOperationException("请求参数无效");
+            throw new InvalidOperationException(Tr("请求参数无效", "Invalid request parameters"));
         }
     }
 }
@@ -122,7 +123,7 @@ public sealed record CoreHelperArguments(string SocketPath, string TokenFilePath
             var name = args[i];
             if (i + 1 >= args.Count)
             {
-                error = $"参数 {name} 缺少取值";
+                error = Tr($"参数 {name} 缺少取值", $"Argument {name} has no value");
                 return false;
             }
             var value = args[++i];
@@ -133,7 +134,7 @@ public sealed record CoreHelperArguments(string SocketPath, string TokenFilePath
                 case CoreHelperProtocol.ParentPidArg: parentPid = value; break;
                 case CoreHelperProtocol.DataRootArg: dataRoot = value; break;
                 default:
-                    error = $"未知参数：{name}";
+                    error = Tr($"未知参数：{name}", $"Unknown argument: {name}");
                     return false;
             }
         }
@@ -141,17 +142,17 @@ public sealed record CoreHelperArguments(string SocketPath, string TokenFilePath
         if (string.IsNullOrWhiteSpace(socket) || string.IsNullOrWhiteSpace(tokenFile) ||
             string.IsNullOrWhiteSpace(parentPid) || string.IsNullOrWhiteSpace(dataRoot))
         {
-            error = "缺少必需参数（--socket、--token-file、--parent-pid、--data-root）";
+            error = Tr("缺少必需参数（--socket、--token-file、--parent-pid、--data-root）", "Missing required arguments (--socket, --token-file, --parent-pid, --data-root)");
             return false;
         }
         if (!int.TryParse(parentPid, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int pid) || pid <= 0)
         {
-            error = $"父进程 PID 无效：{parentPid}";
+            error = Tr($"父进程 PID 无效：{parentPid}", $"Invalid parent PID: {parentPid}");
             return false;
         }
         if (!Path.IsPathFullyQualified(socket) || !Path.IsPathFullyQualified(tokenFile) || !Path.IsPathFullyQualified(dataRoot))
         {
-            error = "socket、令牌文件与数据目录都必须是绝对路径";
+            error = Tr("socket、令牌文件与数据目录都必须是绝对路径", "The socket, token file and data folder must all be absolute paths");
             return false;
         }
 
@@ -189,13 +190,13 @@ public static partial class CoreHelperValidation
     {
         if (string.IsNullOrEmpty(configText))
         {
-            return "请求缺少配置内容";
+            return Tr("请求缺少配置内容", "The request has no config content");
         }
         if (configText.Length > MaxConfigTextLength)
         {
-            return $"配置内容过大（超过 {MaxConfigTextLength} 个字符）";
+            return Tr($"配置内容过大（超过 {MaxConfigTextLength} 个字符）", $"Config content is too large (over {MaxConfigTextLength} characters)");
         }
-        return configText.Contains('\0') ? "配置内容无效" : null;
+        return configText.Contains('\0') ? Tr("配置内容无效", "Invalid config content") : null;
     }
 
     [GeneratedRegex("^[A-Za-z0-9_-]{1,64}$")]
@@ -211,10 +212,10 @@ public static partial class CoreHelperValidation
     private static partial Regex FallbackDirectoryRegex();
 
     public static string? ValidateNetworkId(string? networkId) =>
-        networkId is not null && NetworkIdRegex().IsMatch(networkId) ? null : $"网络 ID 无效：{networkId}";
+        networkId is not null && NetworkIdRegex().IsMatch(networkId) ? null : Tr($"网络 ID 无效：{networkId}", $"Invalid network ID: {networkId}");
 
     public static string? ValidateRpcPort(int port) =>
-        port is >= MinRpcPort and <= MaxRpcPort ? null : $"RPC 端口无效：{port}（应在 {MinRpcPort}–{MaxRpcPort} 之间）";
+        port is >= MinRpcPort and <= MaxRpcPort ? null : Tr($"RPC 端口无效：{port}（应在 {MinRpcPort}–{MaxRpcPort} 之间）", $"Invalid RPC port: {port} (must be between {MinRpcPort} and {MaxRpcPort})");
 
     /// <summary>
     /// Linux：可省略，给出时必须匹配 <c>^[A-Za-z0-9_.-]{1,15}$</c>；macOS：必须为空（系统分配 utunN）；
@@ -228,15 +229,15 @@ public static partial class CoreHelperValidation
         }
         if (rid.StartsWith("osx", StringComparison.OrdinalIgnoreCase))
         {
-            return "macOS 不支持指定网卡名（由系统分配 utun 网卡）";
+            return Tr("macOS 不支持指定网卡名（由系统分配 utun 网卡）", "macOS doesn't support setting the adapter name (the system assigns a utun adapter)");
         }
         if (rid.StartsWith("win", StringComparison.OrdinalIgnoreCase))
         {
-            return devName.Length <= 64 && !devName.Any(char.IsControl) ? null : $"网卡名无效：{devName}";
+            return devName.Length <= 64 && !devName.Any(char.IsControl) ? null : Tr($"网卡名无效：{devName}", $"Invalid adapter name: {devName}");
         }
         return LinuxDevNameRegex().IsMatch(devName) && devName is not ("." or "..")
             ? null
-            : $"网卡名无效：{devName}（只能包含字母、数字、_ . -，且不超过 15 个字符）";
+            : Tr($"网卡名无效：{devName}（只能包含字母、数字、_ . -，且不超过 15 个字符）", $"Invalid adapter name: {devName} (only letters, digits, _ . - and at most 15 characters)");
     }
 
     /// <summary>
@@ -248,11 +249,11 @@ public static partial class CoreHelperValidation
         fullPath = string.Empty;
         if (string.IsNullOrWhiteSpace(configPath) || configPath.Contains('\0'))
         {
-            return "配置文件路径为空";
+            return Tr("配置文件路径为空", "The config file path is empty");
         }
         if (!Path.IsPathFullyQualified(configPath))
         {
-            return $"配置文件路径必须是绝对路径：{configPath}";
+            return Tr($"配置文件路径必须是绝对路径：{configPath}", $"The config file path must be absolute: {configPath}");
         }
 
         var root = NormalizeDirectory(dataRoot);
@@ -262,7 +263,7 @@ public static partial class CoreHelperValidation
         var parent = Path.GetDirectoryName(full);
         if (parent is null || !PathEquals(NormalizeDirectory(parent), networksDir) || Path.GetFileName(full).Length == 0)
         {
-            return $"配置文件必须位于 {networksDir} 目录下：{configPath}";
+            return Tr($"配置文件必须位于 {networksDir} 目录下：{configPath}", $"The config file must be inside {networksDir}: {configPath}");
         }
 
         foreach (var dir in new[] { configDir, networksDir })
@@ -270,22 +271,22 @@ public static partial class CoreHelperValidation
             var info = new DirectoryInfo(dir);
             if (!info.Exists)
             {
-                return $"配置目录不存在：{dir}";
+                return Tr($"配置目录不存在：{dir}", $"Config folder doesn't exist: {dir}");
             }
             if (IsLink(info))
             {
-                return $"配置目录不能是符号链接：{dir}";
+                return Tr($"配置目录不能是符号链接：{dir}", $"The config folder must not be a symbolic link: {dir}");
             }
         }
 
         var file = new FileInfo(full);
         if (IsLink(file))
         {
-            return $"配置文件不能是符号链接：{full}";
+            return Tr($"配置文件不能是符号链接：{full}", $"The config file must not be a symbolic link: {full}");
         }
         if (!file.Exists)
         {
-            return $"配置文件不存在：{full}";
+            return Tr($"配置文件不存在：{full}", $"Config file doesn't exist: {full}");
         }
         fullPath = full;
         return null;
@@ -302,11 +303,11 @@ public static partial class CoreHelperValidation
         alreadyExited = false;
         if (pid <= 1 || pid == selfPid)
         {
-            return $"PID 无效：{pid}";
+            return Tr($"PID 无效：{pid}", $"Invalid PID: {pid}");
         }
         if (startTime == 0)
         {
-            return "缺少进程启动时间，拒绝结束进程";
+            return Tr("缺少进程启动时间，拒绝结束进程", "Process start time is missing, so the process won't be ended");
         }
         if (actualStartTime is null || actualStartTime.Value != startTime)
         {
@@ -316,7 +317,7 @@ public static partial class CoreHelperValidation
         }
         if (!CoreProcessInspector.NameMatches(actualProcessName, expectedProcessName))
         {
-            return $"PID {pid} 不是 {expectedProcessName}（{actualProcessName ?? "未知进程"}），拒绝结束";
+            return Tr($"PID {pid} 不是 {expectedProcessName}（{actualProcessName ?? "未知进程"}），拒绝结束", $"PID {pid} is not {expectedProcessName} ({actualProcessName ?? "unknown process"}), so it won't be ended");
         }
         return null;
     }
@@ -327,12 +328,12 @@ public static partial class CoreHelperValidation
         var full = Path.GetFullPath(socketPath);
         if (!string.Equals(Path.GetFileName(full), CoreHelperProtocol.SocketFileName, StringComparison.Ordinal))
         {
-            return $"socket 路径无效：{socketPath}";
+            return Tr($"socket 路径无效：{socketPath}", $"Invalid socket path: {socketPath}");
         }
         var dir = Path.GetDirectoryName(full);
         if (dir is null)
         {
-            return $"socket 路径无效：{socketPath}";
+            return Tr($"socket 路径无效：{socketPath}", $"Invalid socket path: {socketPath}");
         }
         dir = NormalizeDirectory(dir);
         if (PathEquals(dir, NormalizeDirectory(CoreHelperProtocol.GetRunDirectory(dataRoot))))
@@ -346,7 +347,7 @@ public static partial class CoreHelperValidation
         {
             return null;
         }
-        return $"socket 路径无效：{socketPath}";
+        return Tr($"socket 路径无效：{socketPath}", $"Invalid socket path: {socketPath}");
     }
 
     /// <summary>令牌文件必须是 <c>&lt;数据目录&gt;/run/core-helper-&lt;16 位十六进制&gt;.token</c>（仅检查路径形式）。</summary>
@@ -358,7 +359,7 @@ public static partial class CoreHelperValidation
             !PathEquals(NormalizeDirectory(dir), NormalizeDirectory(CoreHelperProtocol.GetRunDirectory(dataRoot))) ||
             !TokenFileNameRegex().IsMatch(Path.GetFileName(full)))
         {
-            return $"令牌文件路径无效：{tokenFilePath}";
+            return Tr($"令牌文件路径无效：{tokenFilePath}", $"Invalid token file path: {tokenFilePath}");
         }
         return null;
     }

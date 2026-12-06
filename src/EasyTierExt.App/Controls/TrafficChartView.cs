@@ -8,6 +8,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using EasyTierExt.Contracts.Models;
 using Path = Avalonia.Controls.Shapes.Path;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Controls;
 
@@ -526,7 +527,7 @@ internal sealed class TrafficChartView
                     }
                     series.Add(new ChartSeries
                     {
-                        Name = Str(s, "name") ?? $"系列 {idx + 1}",
+                        Name = Str(s, "name") ?? Tr($"系列 {idx + 1}", $"Series {idx + 1}"),
                         Icon = Str(s, "icon"),
                         Color = ParseColor(Str(s, "color")) ?? Palette[idx % Palette.Length],
                         Mark = Num(s, "mark"),

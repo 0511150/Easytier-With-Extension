@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using McpShare.Mcp;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Cli;
 
@@ -31,24 +32,27 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
     public static JsonArray ToolDefinitions(CliTarget t)
     {
         if (t.IsShell) return ShellAccess.ToolDefinitions(t);
-        string where = $"{t.DisplayName}{(t.Version.Length > 0 ? " " + t.Version : string.Empty)}（设备 {t.DeviceName}，{t.Path}）";
+        string ver = t.Version.Length > 0 ? " " + t.Version : string.Empty;
+        string where = Tr($"{t.DisplayName}{ver}（设备 {t.DeviceName}，{t.Path}）", $"{t.DisplayName}{ver} (device {t.DeviceName}, {t.Path})");
         return
         [
             new JsonObject
             {
                 ["name"] = "run",
-                ["title"] = $"运行 {t.DisplayName}",
-                ["description"] = $"在远端设备上运行命令行工具 {where}。{t.Description}。args 是参数数组（不含程序名），不经过 shell，不支持管道和重定向；" +
+                ["title"] = Tr($"运行 {t.DisplayName}", $"Run {t.DisplayName}"),
+                ["description"] = Tr($"在远端设备上运行命令行工具 {where}。{t.Description}。args 是参数数组（不含程序名），不经过 shell，不支持管道和重定向；" +
                                   "以该设备当前用户及其已登录的凭据运行，不能交互输入（需要登录时先在该设备上登录）。返回退出码、标准输出与标准错误。",
+                                  $"Runs the command-line tool {where} on a remote device. {t.Description}. args is an array of arguments (without the program name); it does not go through a shell, so pipes and redirection are not supported. " +
+                                  "Runs as the device's current user with that user's signed-in credentials; interactive input is not possible (if sign-in is needed, sign in on that device first). Returns the exit code, standard output and standard error."),
                 ["inputSchema"] = new JsonObject
                 {
                     ["type"] = "object",
                     ["properties"] = new JsonObject
                     {
-                        ["args"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "参数数组，例如 [\"zones\", \"list\"]" },
-                        ["cwd"] = new JsonObject { ["type"] = "string", ["description"] = "工作目录（远端设备上的路径，可选）" },
-                        ["stdin"] = new JsonObject { ["type"] = "string", ["description"] = "写入标准输入的文本（可选）" },
-                        ["timeout_sec"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = MaxTimeoutSec, ["description"] = $"超时秒数，默认 {DefaultTimeoutSec}" }
+                        ["args"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = Tr("参数数组，例如 [\"zones\", \"list\"]", "Argument array, e.g. [\"zones\", \"list\"]") },
+                        ["cwd"] = new JsonObject { ["type"] = "string", ["description"] = Tr("工作目录（远端设备上的路径，可选）", "Working directory (a path on the remote device, optional)") },
+                        ["stdin"] = new JsonObject { ["type"] = "string", ["description"] = Tr("写入标准输入的文本（可选）", "Text to write to standard input (optional)") },
+                        ["timeout_sec"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = MaxTimeoutSec, ["description"] = Tr($"超时秒数，默认 {DefaultTimeoutSec}", $"Timeout in seconds, default {DefaultTimeoutSec}") }
                     },
                     ["required"] = new JsonArray("args")
                 }
@@ -56,14 +60,15 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
             new JsonObject
             {
                 ["name"] = "help",
-                ["title"] = $"{t.DisplayName} 帮助",
-                ["description"] = $"查看 {where} 或其子命令的帮助（运行 <args> --help）。用于了解可用的子命令与参数。",
+                ["title"] = Tr($"{t.DisplayName} 帮助", $"{t.DisplayName} help"),
+                ["description"] = Tr($"查看 {where} 或其子命令的帮助（运行 <args> --help）。用于了解可用的子命令与参数。",
+                                  $"Shows help for {where} or one of its subcommands (runs <args> --help). Use it to learn the available subcommands and arguments."),
                 ["inputSchema"] = new JsonObject
                 {
                     ["type"] = "object",
                     ["properties"] = new JsonObject
                     {
-                        ["args"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "子命令，例如 [\"dns\"]；为空时查看总帮助" }
+                        ["args"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = Tr("子命令，例如 [\"dns\"]；为空时查看总帮助", "Subcommand, e.g. [\"dns\"]; leave empty for the main help") }
                     }
                 },
                 ["annotations"] = new JsonObject { ["readOnlyHint"] = true }
@@ -105,8 +110,8 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
                         ["capabilities"] = new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = false } },
                         ["serverInfo"] = new JsonObject { ["name"] = "easytier-cli-" + t.Name, ["title"] = t.DisplayName, ["version"] = t.Version.Length > 0 ? t.Version : "1.0.0" },
                         ["instructions"] = t.IsShell
-                            ? $"用 shell 工具在设备 {t.DeviceName}（{ShellAccess.OsName}）上执行命令。"
-                            : $"{t.DisplayName} 在设备 {t.DeviceName} 上运行。先用 help 了解子命令，再用 run 执行。"
+                            ? Tr($"用 shell 工具在设备 {t.DeviceName}（{ShellAccess.OsName}）上执行命令。", $"Use the shell tool to run commands on device {t.DeviceName} ({ShellAccess.OsName}).")
+                            : Tr($"{t.DisplayName} 在设备 {t.DeviceName} 上运行。先用 help 了解子命令，再用 run 执行。", $"{t.DisplayName} runs on device {t.DeviceName}. Use help to learn the subcommands first, then run to execute.")
                     }));
                     break;
                 case "ping":
@@ -148,7 +153,7 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
                     Reply(JsonRpc.Result(id, new JsonObject { ["prompts"] = new JsonArray() }));
                     break;
                 default:
-                    Reply(JsonRpc.Error(id, JsonRpc.MethodNotFound, "不支持的方法 " + method));
+                    Reply(JsonRpc.Error(id, JsonRpc.MethodNotFound, Tr("不支持的方法 ", "Unsupported method ") + method));
                     break;
             }
             return Task.CompletedTask;
@@ -185,7 +190,7 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
                     args.Add("--help");
                     break;
                 default:
-                    return JsonRpc.Error(id, JsonRpc.InvalidParams, "未知工具 " + name);
+                    return JsonRpc.Error(id, JsonRpc.InvalidParams, Tr("未知工具 ", "Unknown tool ") + name);
             }
             int timeoutSec = input["timeout_sec"] is JsonValue tv && tv.TryGetValue<int>(out var ts) ? Math.Clamp(ts, 1, MaxTimeoutSec) : DefaultTimeoutSec;
             string? cwd = JsonRpc.GetString(input, "cwd") is { Length: > 0 } c ? c : t.Cwd;
@@ -198,9 +203,9 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
 
         private async Task<JsonNode> CallShellAsync(JsonNode? id, string? name, JsonObject input, CliTarget t, CancellationToken ct)
         {
-            if (name != ShellAccess.ToolName) return JsonRpc.Error(id, JsonRpc.InvalidParams, "未知工具 " + name);
+            if (name != ShellAccess.ToolName) return JsonRpc.Error(id, JsonRpc.InvalidParams, Tr("未知工具 ", "Unknown tool ") + name);
             var command = JsonRpc.GetString(input, "command");
-            if (string.IsNullOrWhiteSpace(command)) return JsonRpc.Error(id, JsonRpc.InvalidParams, "缺少 command");
+            if (string.IsNullOrWhiteSpace(command)) return JsonRpc.Error(id, JsonRpc.InvalidParams, Tr("缺少 command", "Missing command"));
             int timeoutSec = input["timeout_sec"] is JsonValue tv && tv.TryGetValue<int>(out var ts) ? Math.Clamp(ts, 1, MaxTimeoutSec) : DefaultTimeoutSec;
             string? cwd = JsonRpc.GetString(input, "cwd") is { Length: > 0 } c ? c : t.Cwd;
             var result = await ShellAccess.RunAsync(t.Admin, command, cwd, JsonRpc.GetString(input, "stdin"), TimeSpan.FromSeconds(timeoutSec), elevated?.Invoke(), ct).ConfigureAwait(false);
@@ -212,11 +217,11 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
         {
             var text = new StringBuilder();
             text.Append("exit_code: ").Append(result.ExitCode.ToString(CultureInfo.InvariantCulture));
-            if (result.TimedOut) text.Append("（超时 ").Append(timeoutSec).Append(" 秒，已结束进程）");
+            if (result.TimedOut) text.Append(Tr($"（超时 {timeoutSec} 秒，已结束进程）", $" (timed out after {timeoutSec} s; the process was ended)"));
             text.Append('\n');
             if (result.Stdout.Length > 0) text.Append("--- stdout ---\n").Append(result.Stdout.TrimEnd()).Append('\n');
             if (result.Stderr.Length > 0) text.Append("--- stderr ---\n").Append(result.Stderr.TrimEnd()).Append('\n');
-            if (result.Truncated) text.Append($"（输出超过 {CliRunner.MaxOutputChars} 字符，已截断）\n");
+            if (result.Truncated) text.Append(Tr($"（输出超过 {CliRunner.MaxOutputChars} 字符，已截断）\n", $"(output exceeded {CliRunner.MaxOutputChars} characters and was truncated)\n"));
             return JsonRpc.Result(id, new JsonObject
             {
                 ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text.ToString() }),

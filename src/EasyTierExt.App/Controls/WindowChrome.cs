@@ -6,6 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform;
 using Path = Avalonia.Controls.Shapes.Path;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Controls;
 
@@ -93,17 +94,17 @@ internal static class WindowChrome
         };
 
         panel.Children.Add(CaptionButton(new Path { Data = Geometry.Parse("M0,0.5 H10"), Stroke = GlyphBrush, StrokeThickness = 1, Width = 10, Height = 1 },
-            "最小化", HoverBrush, height, () => window.WindowState = WindowState.Minimized));
+            Tr("最小化", "Minimize"), HoverBrush, height, () => window.WindowState = WindowState.Minimized));
         if (minimizeOnly) return panel;
-        var max = CaptionButton(maxGlyph, "最大化", HoverBrush, height, () => ToggleMaximize(window));
+        var max = CaptionButton(maxGlyph, Tr("最大化", "Maximize"), HoverBrush, height, () => ToggleMaximize(window));
         window.PropertyChanged += (_, e) =>
         {
             if (e.Property == Window.WindowStateProperty)
-                ToolTip.SetTip(max, window.WindowState == WindowState.Maximized ? "还原" : "最大化");
+                ToolTip.SetTip(max, window.WindowState == WindowState.Maximized ? Tr("还原", "Restore") : Tr("最大化", "Maximize"));
         };
         panel.Children.Add(max);
         panel.Children.Add(CaptionButton(new Path { Data = Geometry.Parse("M0,0 L10,10 M10,0 L0,10"), Stroke = GlyphBrush, StrokeThickness = 1, Width = 10, Height = 10 },
-            "关闭", CloseHoverBrush, height, window.Close));
+            Tr("关闭", "Close"), CloseHoverBrush, height, window.Close));
         return panel;
     }
 

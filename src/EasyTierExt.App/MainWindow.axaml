@@ -33,7 +33,7 @@
 
         <!-- Tier 1: EasyTier Core Menus -->
         <StackPanel x:Name="CoreMenuPanel" Grid.Row="2" Spacing="4" Margin="10,12,10,12">
-          <TextBlock Text="EASYTIER 核心" FontSize="10.5" FontWeight="SemiBold" Foreground="#6B7280" Margin="8,0,0,4" />
+          <TextBlock x:Name="CoreMenuHeaderText" Text="EASYTIER 核心" FontSize="10.5" FontWeight="SemiBold" Foreground="#6B7280" Margin="8,0,0,4" />
         </StackPanel>
 
         <Border Grid.Row="3" Height="1" Background="#28282E" Margin="12,0" />
@@ -49,7 +49,7 @@
           <Panel x:Name="PluginSidebarHost" Background="Transparent">
             <StackPanel x:Name="PluginMenuPanel" Spacing="4">
               <Grid x:Name="PluginMenuHeader" ColumnDefinitions="*,Auto" Margin="8,0,0,4" Background="Transparent">
-                <TextBlock Grid.Column="0" Text="扩展插件" FontSize="10.5" FontWeight="SemiBold" Foreground="#6B7280" VerticalAlignment="Center" />
+                <TextBlock x:Name="PluginMenuHeaderText" Grid.Column="0" Text="扩展插件" FontSize="10.5" FontWeight="SemiBold" Foreground="#6B7280" VerticalAlignment="Center" />
                 <Border x:Name="NewFolderButton" Grid.Column="1" Width="22" Height="20" CornerRadius="4"
                         Background="Transparent" Cursor="Hand" ToolTip.Tip="新建文件夹" Margin="0,-3,2,-3">
                   <Path x:Name="NewFolderIcon" Width="14" Height="14" Stretch="None"

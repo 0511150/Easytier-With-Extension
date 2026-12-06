@@ -5,6 +5,7 @@ using Avalonia.Controls.Shapes;
 using Avalonia.Layout;
 using Avalonia.Media;
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Controls;
 
@@ -235,7 +236,7 @@ public sealed partial class DeclarativePluginRenderer
             btn.Background = Brush(on ? Color.FromArgb(70, Accent.R, Accent.G, Accent.B) : ControlBackground);
             btn.BorderBrush = Brush(on ? AccentBorder : ControlBorder);
             string label = string.IsNullOrWhiteSpace(item.Label) ? item.Key : item.Label!;
-            string tip = item.Disabled && !string.IsNullOrWhiteSpace(item.Subtitle) ? item.Subtitle! : (on ? "关闭" : "开启") + label;
+            string tip = item.Disabled && !string.IsNullOrWhiteSpace(item.Subtitle) ? item.Subtitle! : (on ? Tr("关闭" + label, $"Turn off {label}") : Tr("开启" + label, $"Turn on {label}"));
             ToolTip.SetTip(btn, tip);
             Avalonia.Automation.AutomationProperties.SetName(btn, tip);
         }

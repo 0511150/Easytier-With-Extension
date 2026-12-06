@@ -1,4 +1,5 @@
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Platform;
 
@@ -255,7 +256,7 @@ public static class LinuxAutoStart
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new InvalidOperationException($"写入开机自启文件失败（{path}）：{ex.Message}", ex);
+            throw new InvalidOperationException(Tr($"写入开机自启文件失败（{path}）：{ex.Message}", $"Failed to write the start-at-login file ({path}): {ex.Message}"), ex);
         }
     }
 
@@ -271,7 +272,7 @@ public static class LinuxAutoStart
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new InvalidOperationException($"删除开机自启文件失败（{path}）：{ex.Message}", ex);
+            throw new InvalidOperationException(Tr($"删除开机自启文件失败（{path}）：{ex.Message}", $"Failed to delete the start-at-login file ({path}): {ex.Message}"), ex);
         }
     }
 

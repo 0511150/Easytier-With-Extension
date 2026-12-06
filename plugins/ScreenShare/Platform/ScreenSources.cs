@@ -1,3 +1,5 @@
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace ScreenShare.Platform;
 
 /// <summary>
@@ -84,8 +86,8 @@ public static class MonitorListing
     }
 
     public static string Label(int index, int width, int height, bool isPrimary) => isPrimary
-        ? $"屏幕 {index + 1} · 主屏 ({width}×{height})"
-        : $"屏幕 {index + 1} ({width}×{height})";
+        ? Tr($"屏幕 {index + 1} · 主屏 ({width}×{height})", $"Screen {index + 1} · Primary ({width}×{height})")
+        : Tr($"屏幕 {index + 1} ({width}×{height})", $"Screen {index + 1} ({width}×{height})");
 
     /// <summary>窗口卡片标签“[进程名] 标题”，标题超过 44 个字符截断（与 Windows 1.x 一致）。</summary>
     public static string WindowLabel(string processName, string title)

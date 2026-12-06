@@ -7,6 +7,7 @@ using McpShare.Cli;
 using McpShare.Mcp;
 using McpShare.Model;
 using McpShare.Net;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare;
 
@@ -84,15 +85,15 @@ internal sealed partial class McpShareApp
                     new UiItem { Key = KeySummary, Type = "status" },
                     new UiItem
                     {
-                        Key = "tab", Type = "select", Value = J(_tab), Placeholder = "全部 / 本机 / 组网", Width = 72,
-                        Options = [Opt("全部", TabAll), Opt("本机", TabLocal, ToneLocal), Opt("组网", TabNetwork, ToneNetwork)]
+                        Key = "tab", Type = "select", Value = J(_tab), Placeholder = Tr("全部 / 本机 / 组网", "All / This device / Network"), Width = IsEnglish ? 110 : 72,
+                        Options = [Opt(Tr("全部", "All"), TabAll), Opt(Tr("本机", "This device"), TabLocal, ToneLocal), Opt(Tr("组网", "Network"), TabNetwork, ToneNetwork)]
                     },
-                    new UiItem { Key = "search", Type = "input", Placeholder = "搜索", Value = J(_search), Width = 160 },
-                    new UiItem { Key = "btn_refresh", Type = "icon_button", Label = "刷新", Icon = UiIconNames.Refresh },
-                    new UiItem { Key = "btn_settings", Type = "icon_button", Label = "设置（端口段）", Icon = UiIconNames.Settings },
+                    new UiItem { Key = "search", Type = "input", Placeholder = Tr("搜索", "Search"), Value = J(_search), Width = 160 },
+                    new UiItem { Key = "btn_refresh", Type = "icon_button", Label = Tr("刷新", "Refresh"), Icon = UiIconNames.Refresh },
+                    new UiItem { Key = "btn_settings", Type = "icon_button", Label = Tr("设置（端口段）", "Settings (port range)"), Icon = UiIconNames.Settings },
                     // 只用图标（文字作悬停提示），与插件规范的推荐图标一致：设备 monitor、添加 plus（主要操作蓝底）
-                    new UiItem { Key = "btn_devices", Type = "icon_button", Label = "设备（接受哪些设备）", Icon = UiIconNames.Monitor },
-                    new UiItem { Key = "btn_add", Type = "icon_button", Label = "添加", Icon = UiIconNames.Plus, Style = UiItemStyles.Accent }
+                    new UiItem { Key = "btn_devices", Type = "icon_button", Label = Tr("设备（接受哪些设备）", "Devices (which devices to accept)"), Icon = UiIconNames.Monitor },
+                    new UiItem { Key = "btn_add", Type = "icon_button", Label = Tr("添加", "Add"), Icon = UiIconNames.Plus, Style = UiItemStyles.Accent }
                 ]
             },
             new()
@@ -109,14 +110,15 @@ internal sealed partial class McpShareApp
 
     private string Placeholder()
     {
-        if (_tab == TabLocal) return "各 AI 应用里还没有 MCP，也没有检测到命令行工具，可点“添加”";
-        if (!AnyTrustedNetwork()) return _tab == TabAll ? "还没有 MCP 或命令行工具，可点“添加”。" + TrustHint : TrustHint;
-        if (_tab == TabAll) return "还没有 MCP 或命令行工具，可点“添加”";
-        return "信任的网络里还没有其他设备共享 MCP 或命令行工具（双方都需要安装本插件并信任该网络）";
+        if (_tab == TabLocal) return Tr("各 AI 应用里还没有 MCP，也没有检测到命令行工具，可点“添加”", "No MCP servers in your AI apps and no command-line tools found yet. Click \"Add\" to add one.");
+        if (!AnyTrustedNetwork()) return _tab == TabAll ? Tr("还没有 MCP 或命令行工具，可点“添加”。", "No MCP servers or command-line tools yet. Click \"Add\" to add one. ") + TrustHint : TrustHint;
+        if (_tab == TabAll) return Tr("还没有 MCP 或命令行工具，可点“添加”", "No MCP servers or command-line tools yet. Click \"Add\" to add one.");
+        return Tr("信任的网络里还没有其他设备共享 MCP 或命令行工具（双方都需要安装本插件并信任该网络）", "No other device on your trusted networks shares MCP servers or command-line tools yet (both devices need this plugin and must trust the network).");
     }
 
     /// <summary>没有完全信任的网络时的说明（列表与“设备”的空白提示）。</summary>
-    private const string TrustHint = "MCP 共享只在完全信任的网络中可用：在主程序网络配置的“普通设置”里勾选“完全信任该网络”";
+    private static string TrustHint => Tr("MCP 共享只在完全信任的网络中可用：在主程序网络配置的“普通设置”里勾选“完全信任该网络”",
+        "MCP Share only works on fully trusted networks: in Network Config > General, check \"Fully trust this network\".");
 
     /// <summary>“设备”里的勾选列：接受（默认勾选）。</summary>
     private const string AcceptColumn = "accept";
@@ -128,13 +130,13 @@ internal sealed partial class McpShareApp
         ?
         [
             // 需要登录时行内显示“登录”链接（主程序 2.2.9 起在复选框左侧；更早的主程序改用“⋯”菜单里的登录）
-            .. UseLoginLink ? [new UiRowAction { Id = "login", Label = "登录", Style = UiItemStyles.Link, WhenKey = "login", WhenEquals = J(true) }] : Array.Empty<UiRowAction>(),
-            new UiRowAction { Id = "more", Label = "更多", Icon = UiIconNames.More, Style = UiItemStyles.Icon, Menu = J(Array.Empty<object>()) }
+            .. UseLoginLink ? [new UiRowAction { Id = "login", Label = Tr("登录", "Sign in"), Style = UiItemStyles.Link, WhenKey = "login", WhenEquals = J(true) }] : Array.Empty<UiRowAction>(),
+            new UiRowAction { Id = "more", Label = Tr("更多", "More"), Icon = UiIconNames.More, Style = UiItemStyles.Icon, Menu = J(Array.Empty<object>()) }
         ]
         :
         [
-            new UiRowAction { Id = "apps", Label = "应用", WhenKey = "ra", WhenEquals = J("apps"), Menu = J(Array.Empty<object>()) },
-            new UiRowAction { Id = "more", Label = "更多", Icon = UiIconNames.More, Style = UiItemStyles.Icon, Menu = J(Array.Empty<object>()) }
+            new UiRowAction { Id = "apps", Label = Tr("应用", "Apps"), WhenKey = "ra", WhenEquals = J("apps"), Menu = J(Array.Empty<object>()) },
+            new UiRowAction { Id = "more", Label = Tr("更多", "More"), Icon = UiIconNames.More, Style = UiItemStyles.Icon, Menu = J(Array.Empty<object>()) }
         ];
 
     private bool UseChecks => _host.HasUiFeature(UiFeatures.ItemListChecks);
@@ -145,18 +147,18 @@ internal sealed partial class McpShareApp
     /// <summary>展开后的工具列表（每个工具一行：名称与说明）。</summary>
     private static object ToolsDetail(IReadOnlyList<(string Name, string? Description)> tools) =>
         tools.Count == 0
-            ? "没有工具"
+            ? Tr("没有工具", "No tools")
             : tools.Select(t => new { title = t.Name, text = t.Description is { Length: > 0 } d ? Shorten(OneLine(d), 300) : null }).ToArray();
 
     /// <summary>行展开后显示的内容：读取中、失败原因或工具列表。</summary>
     private object ProbeDetail(string probeKey, IReadOnlyList<(string Name, string? Description)>? fallback)
     {
-        if (_probing.ContainsKey(probeKey)) return "正在读取工具…";
+        if (_probing.ContainsKey(probeKey)) return Tr("正在读取工具…", "Reading tools…");
         if (_probes.TryGetValue(probeKey, out var p))
         {
-            return p.Ok ? ToolsDetail(p.Tools.Select(t => (t.Name, t.Description)).ToList()) : "连接失败：" + OneLine(p.Error ?? "未知错误");
+            return p.Ok ? ToolsDetail(p.Tools.Select(t => (t.Name, t.Description)).ToList()) : Tr("连接失败：", "Connection failed: ") + OneLine(p.Error ?? Tr("未知错误", "Unknown error"));
         }
-        return fallback is null ? "展开时读取工具" : ToolsDetail(fallback);
+        return fallback is null ? Tr("展开时读取工具", "Tools are read when expanded") : ToolsDetail(fallback);
     }
 
     /// <summary>登录用行内“登录”链接（已登录不显示），不再放在“⋯”菜单里，也不在说明里写登录状态。</summary>
@@ -223,33 +225,33 @@ internal sealed partial class McpShareApp
         var items = new List<UiItem>();
         if (e.IsNew)
         {
-            items.Add(new UiItem { Key = "ed_kind", Type = "segmented", Value = J(e.Kind), Options = [Opt("HTTP", "http"), Opt("stdio", "stdio"), Opt("命令行", "cli")] });
+            items.Add(new UiItem { Key = "ed_kind", Type = "segmented", Value = J(e.Kind), Options = [Opt("HTTP", "http"), Opt("stdio", "stdio"), Opt(Tr("命令行", "CLI"), "cli")] });
         }
         if (e.Kind == "cli")
         {
-            items.Add(new UiItem { Key = "ed_clipath", Type = "input", Label = "可执行文件", Placeholder = "完整路径，或 PATH 中的命令名", Value = J(e.CliPath), Stacked = true });
-            if (_host.HasHostFeature(HostFeatures.PickFiles)) items.Add(new UiItem { Key = "ed_clipick", Type = "button", Label = "选择文件" });
+            items.Add(new UiItem { Key = "ed_clipath", Type = "input", Label = Tr("可执行文件", "Executable"), Placeholder = Tr("完整路径，或 PATH 中的命令名", "Full path, or a command name on PATH"), Value = J(e.CliPath), Stacked = true });
+            if (_host.HasHostFeature(HostFeatures.PickFiles)) items.Add(new UiItem { Key = "ed_clipick", Type = "button", Label = Tr("选择文件", "Choose file") });
         }
         else
         {
-            items.Add(new UiItem { Key = "ed_name", Type = "input", Label = "名称", Value = J(e.Name), Placeholder = "如 unity", Disabled = !e.IsNew });
+            items.Add(new UiItem { Key = "ed_name", Type = "input", Label = Tr("名称", "Name"), Value = J(e.Name), Placeholder = Tr("如 unity", "e.g. unity"), Disabled = !e.IsNew });
             if (e.Kind == "http")
             {
-                items.Add(new UiItem { Key = "ed_url", Type = "input", Label = "地址", Value = J(e.Url), Placeholder = "http://127.0.0.1:65001/mcp" });
-                items.Add(new UiItem { Key = "ed_headers", Type = "textarea", Label = "请求头（每行 名称: 值）", Value = J(e.Headers) });
+                items.Add(new UiItem { Key = "ed_url", Type = "input", Label = Tr("地址", "URL"), Value = J(e.Url), Placeholder = "http://127.0.0.1:65001/mcp" });
+                items.Add(new UiItem { Key = "ed_headers", Type = "textarea", Label = Tr("请求头（每行 名称: 值）", "Headers (one per line, Name: value)"), Value = J(e.Headers) });
             }
             else
             {
-                items.Add(new UiItem { Key = "ed_cmd", Type = "input", Label = "命令", Value = J(e.Command), Placeholder = "如 npx" });
-                items.Add(new UiItem { Key = "ed_args", Type = "textarea", Label = "参数（每行一个）", Value = J(e.Args) });
-                items.Add(new UiItem { Key = "ed_env", Type = "textarea", Label = "环境变量（每行 名称=值）", Value = J(e.Env) });
-                items.Add(new UiItem { Key = "ed_cwd", Type = "input", Label = "工作目录", Value = J(e.Cwd), Placeholder = "可选" });
+                items.Add(new UiItem { Key = "ed_cmd", Type = "input", Label = Tr("命令", "Command"), Value = J(e.Command), Placeholder = Tr("如 npx", "e.g. npx") });
+                items.Add(new UiItem { Key = "ed_args", Type = "textarea", Label = Tr("参数（每行一个）", "Arguments (one per line)"), Value = J(e.Args) });
+                items.Add(new UiItem { Key = "ed_env", Type = "textarea", Label = Tr("环境变量（每行 名称=值）", "Environment variables (one per line, NAME=value)"), Value = J(e.Env) });
+                items.Add(new UiItem { Key = "ed_cwd", Type = "input", Label = Tr("工作目录", "Working directory"), Value = J(e.Cwd), Placeholder = Tr("可选", "Optional") });
             }
         }
         // 底部按钮（新主程序固定在浮层底部）：图标 + 文字
-        items.Add(new UiItem { Key = "ed_cancel", Type = "button", Label = "取消", Icon = UiIconNames.Close });
-        items.Add(new UiItem { Key = "ed_save", Type = "button", Label = e.IsNew ? "添加" : "保存", Primary = true, Icon = e.IsNew ? UiIconNames.Plus : UiIconNames.Check });
-        return new UiSection { Id = "edit", Title = e.IsNew ? "添加" : $"编辑 {e.Name}", Icon = UiIconNames.Edit, Overlay = e.IsNew ? "btn_add" : string.Empty, Items = items };
+        items.Add(new UiItem { Key = "ed_cancel", Type = "button", Label = Tr("取消", "Cancel"), Icon = UiIconNames.Close });
+        items.Add(new UiItem { Key = "ed_save", Type = "button", Label = e.IsNew ? Tr("添加", "Add") : Tr("保存", "Save"), Primary = true, Icon = e.IsNew ? UiIconNames.Plus : UiIconNames.Check });
+        return new UiSection { Id = "edit", Title = e.IsNew ? Tr("添加", "Add") : Tr($"编辑 {e.Name}", $"Edit {e.Name}"), Icon = UiIconNames.Edit, Overlay = e.IsNew ? "btn_add" : string.Empty, Items = items };
     }
 
     /// <summary>
@@ -259,7 +261,7 @@ internal sealed partial class McpShareApp
     private UiSection DevicesSection() => new()
     {
         Id = "devices",
-        Title = "设备",
+        Title = Tr("设备", "Devices"),
         Icon = UiIconNames.Monitor,
         Overlay = "btn_devices",
         Items =
@@ -269,12 +271,12 @@ internal sealed partial class McpShareApp
                 Key = KeyDevices,
                 Type = "item_list",
                 Style = UiItemStyles.Inline,
-                Placeholder = AnyTrustedNetwork() ? "信任的网络里还没有其他设备运行 MCP 共享（双方都需要安装本插件）" : TrustHint,
-                Columns = UseChecks ? [new UiTableColumn { Key = AcceptColumn, Label = "接受", Badge = "接受", Color = "#22C55E" }] : null,
+                Placeholder = AnyTrustedNetwork() ? Tr("信任的网络里还没有其他设备运行 MCP 共享（双方都需要安装本插件）", "No other device on your trusted networks runs MCP Share yet (both devices need this plugin).") : TrustHint,
+                Columns = UseChecks ? [new UiTableColumn { Key = AcceptColumn, Label = Tr("接受", "Accept"), Badge = Tr("接受", "Accept"), Color = "#22C55E" }] : null,
                 RowActions = UseChecks ? null :
                 [
-                    new() { Id = "accept", Label = "接受", WhenKey = "accepted", WhenEquals = J(false) },
-                    new() { Id = "reject", Label = "不接受", WhenKey = "accepted", WhenEquals = J(true) }
+                    new() { Id = "accept", Label = Tr("接受", "Accept"), WhenKey = "accepted", WhenEquals = J(false) },
+                    new() { Id = "reject", Label = Tr("不接受", "Don't accept"), WhenKey = "accepted", WhenEquals = J(true) }
                 ]
             }
         ]
@@ -288,9 +290,9 @@ internal sealed partial class McpShareApp
         {
             AppState? st;
             lock (_lock) _apps.TryGetValue(a.Id, out st);
-            return Opt(a.Name + (st is { Installed: false } ? "（未安装）" : string.Empty), a.Id);
+            return Opt(a.Name + (st is { Installed: false } ? Tr("（未安装）", " (not installed)") : string.Empty), a.Id);
         }).ToList();
-        return new UiItem { Key = KeyVisibleApps, Type = "checklist", Label = "列表中显示的应用", Value = J(visible), Options = options, Stacked = true };
+        return new UiItem { Key = KeyVisibleApps, Type = "checklist", Label = Tr("列表中显示的应用", "Apps shown in the list"), Value = J(visible), Options = options, Stacked = true };
     }
 
     private UiSection SettingsSection()
@@ -304,12 +306,12 @@ internal sealed partial class McpShareApp
         return new UiSection
         {
             Id = "settings",
-            Title = "设置",
+            Title = Tr("设置", "Settings"),
             Overlay = "btn_settings",
             Items =
             [
-                new UiItem { Key = "st_port_start", Type = "number", Label = "组网端口段起始", Value = J(start), Min = 1024, Max = 65535, Step = 1 },
-                new UiItem { Key = "st_port_end", Type = "number", Label = "组网端口段结束", Value = J(end), Min = 1024, Max = 65535, Step = 1 },
+                new UiItem { Key = "st_port_start", Type = "number", Label = Tr("组网端口段起始", "Network port range start"), Value = J(start), Min = 1024, Max = 65535, Step = 1 },
+                new UiItem { Key = "st_port_end", Type = "number", Label = Tr("组网端口段结束", "Network port range end"), Value = J(end), Min = 1024, Max = 65535, Step = 1 },
                 AppToggles(),
                 new UiItem { Key = "st_info", Type = "key_value" }
             ]
@@ -350,7 +352,8 @@ internal sealed partial class McpShareApp
                 .Sum(d => d.Catalog!.Services.Count);
             shared = _remotes.Values.Count(d => d.Online && !_settings.Blocked.Any(b => b.DeviceId == d.Id));
         }
-        return $"本机 {local} · 组网 {remote} · 接受 {shared} 台";
+        return Tr($"本机 {local} · 组网 {remote} · 接受 {shared} 台",
+            $"This device {local} · Network {remote} · Accepting {(shared == 1 ? "1 device" : $"{shared} devices")}");
     }
 
     private bool Matches(params string?[] fields)
@@ -360,7 +363,7 @@ internal sealed partial class McpShareApp
     }
 
     private string AppNames(IEnumerable<string> ids) =>
-        string.Join("、", _adapters.Where(a => ids.Contains(a.Id)).Select(a => a.Name));
+        string.Join(Tr("、", ", "), _adapters.Where(a => ids.Contains(a.Id)).Select(a => a.Name));
 
     /// <summary>行右侧显示的组网地址（<c>虚拟 IP:端口</c>，其他设备直接访问这里）；没有在组网里提供时为空串。</summary>
     private string AddressOf(LocalService? s) =>
@@ -375,24 +378,26 @@ internal sealed partial class McpShareApp
     /// <summary>行里的工具说明：(说明, 悬停提示, 圆点)。读取中、失败与工具列表都显示在行里，不弹窗。</summary>
     private (string Text, string Tip, string Dot) ToolsLine(string probeKey, string okDot, IReadOnlyList<(string Name, string? Description)>? fallback = null)
     {
-        if (_probing.ContainsKey(probeKey)) return ("正在读取工具…", string.Empty, "muted");
+        if (_probing.ContainsKey(probeKey)) return (Tr("正在读取工具…", "Reading tools…"), string.Empty, "muted");
         if (_probes.TryGetValue(probeKey, out var p))
         {
             return p.Ok
                 ? ToolsText(p.Tools.Select(t => (t.Name, t.Description)).ToList(), okDot)
-                : ("连接失败：" + OneLine(p.Error ?? "未知错误"), p.Error ?? string.Empty, "error");
+                : (Tr("连接失败：", "Connection failed: ") + OneLine(p.Error ?? Tr("未知错误", "Unknown error")), p.Error ?? string.Empty, "error");
         }
         return fallback is null ? (string.Empty, string.Empty, okDot) : ToolsText(fallback, okDot);
     }
 
     private (string Text, string Tip, string Dot) ToolsText(IReadOnlyList<(string Name, string? Description)> tools, string dot)
     {
-        if (tools.Count == 0) return ("没有工具", string.Empty, dot);
-        if (UseExpand) return ($"{tools.Count} 个工具", string.Empty, dot); // 工具列表在展开后显示
+        if (tools.Count == 0) return (Tr("没有工具", "No tools"), string.Empty, dot);
+        if (UseExpand) return (ToolCount(tools.Count), string.Empty, dot); // 工具列表在展开后显示
         var tip = string.Join('\n', tools.Take(40).Select(t => t.Description is { Length: > 0 } d ? $"{t.Name} — {Shorten(OneLine(d), 80)}" : t.Name));
-        if (tools.Count > 40) tip += $"\n…共 {tools.Count} 个";
-        return ($"{tools.Count} 个工具", tip, dot);
+        if (tools.Count > 40) tip += Tr($"\n…共 {tools.Count} 个", $"\n…{tools.Count} in total");
+        return (ToolCount(tools.Count), tip, dot);
     }
+
+    private static string ToolCount(int n) => Tr($"{n} 个工具", n == 1 ? "1 tool" : $"{n} tools");
 
     private static string OneLine(string s) => string.Join(' ', s.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(l => l.Trim()));
 
@@ -401,7 +406,7 @@ internal sealed partial class McpShareApp
     {
         if (s is null) return null;
         var st = _gateway.StatusOf(s.Id);
-        return st is { Running: false, Direct: false, Error: { } err } ? "组网监听失败：" + err : null;
+        return st is { Running: false, Direct: false, Error: { } err } ? Tr("组网监听失败：", "Failed to listen on the network: ") + err : null;
     }
 
     private List<object> LocalRowValues()
@@ -421,20 +426,20 @@ internal sealed partial class McpShareApp
             bool needsLogin = false;
             if (IsLoggingIn(key))
             {
-                (text, dot) = ("正在登录…（在浏览器中完成授权）", "muted");
+                (text, dot) = (Tr("正在登录…（在浏览器中完成授权）", "Signing in… (finish authorization in your browser)"), "muted");
             }
             else if (CanLogin(def) && _probes.TryGetValue(key, out var probe) && !probe.Ok && probe.Error?.Contains("401", StringComparison.Ordinal) == true)
             {
                 needsLogin = true;
                 (text, dot) = UseLoginLink
                     ? (string.Empty, "warning")
-                    : (HasToken(def.Url) ? "登录已失效，在“⋯”中重新登录" : "需要登录，在“⋯”中登录", "warning");
+                    : (HasToken(def.Url) ? Tr("登录已失效，在“⋯”中重新登录", "Sign-in expired. Sign in again from \"⋯\".") : Tr("需要登录，在“⋯”中登录", "Sign-in required. Sign in from \"⋯\"."), "warning");
             }
             else if (CanLogin(def) && HasToken(def.Url))
             {
-                tip = "已登录" + (def.Url is { } u && u.StartsWith("https:", StringComparison.OrdinalIgnoreCase) ? "（组网设备经本机使用此登录）" : string.Empty) + (tip.Length > 0 ? "\n\n" + tip : string.Empty);
+                tip = Tr("已登录", "Signed in") + (def.Url is { } u && u.StartsWith("https:", StringComparison.OrdinalIgnoreCase) ? Tr("（组网设备经本机使用此登录）", " (devices on the network use this sign-in through this device)") : string.Empty) + (tip.Length > 0 ? "\n\n" + tip : string.Empty);
             }
-            if (row.Conflict) tip = (tip.Length > 0 ? tip + "\n\n" : string.Empty) + "各应用里的同名定义不同，以第一个应用的为准";
+            if (row.Conflict) tip = (tip.Length > 0 ? tip + "\n\n" : string.Empty) + Tr("各应用里的同名定义不同，以第一个应用的为准", "Apps define this name differently; the first app's definition is used.");
             list.Add(new Dictionary<string, object?>
             {
                 ["id"] = key,
@@ -461,12 +466,12 @@ internal sealed partial class McpShareApp
 
     private object[] AppsMenu(IReadOnlySet<string> present)
     {
-        var items = new List<object> { new { label = "写入到应用", disabled = true }, new { separator = true } };
+        var items = new List<object> { new { label = Tr("写入到应用", "Write to app"), disabled = true }, new { separator = true } };
         foreach (var a in _adapters)
         {
             AppState? st;
             lock (_lock) _apps.TryGetValue(a.Id, out st);
-            string label = a.Name + (st?.Error is not null ? "（配置读取失败）" : st is { Installed: false } ? "（未安装）" : string.Empty);
+            string label = a.Name + (st?.Error is not null ? Tr("（配置读取失败）", " (failed to read config)") : st is { Installed: false } ? Tr("（未安装）", " (not installed)") : string.Empty);
             items.Add(new { id = "app:" + a.Id, label, @checked = present.Contains(a.Id), disabled = st?.Error is not null });
         }
         return [.. items];
@@ -481,17 +486,17 @@ internal sealed partial class McpShareApp
             bool busy = IsLoggingIn("l:" + row.Name);
             if (HasToken(row.Definition.Url))
             {
-                items.Add(new { id = "login", label = "重新登录", disabled = busy });
-                items.Add(new { id = "logout", label = "退出登录", disabled = busy });
+                items.Add(new { id = "login", label = Tr("重新登录", "Sign in again"), disabled = busy });
+                items.Add(new { id = "logout", label = Tr("退出登录", "Sign out"), disabled = busy });
             }
             else
             {
-                items.Add(new { id = "login", label = "登录", disabled = busy });
+                items.Add(new { id = "login", label = Tr("登录", "Sign in"), disabled = busy });
             }
         }
-        items.Add(new { id = "edit", label = "编辑" });
+        items.Add(new { id = "edit", label = Tr("编辑", "Edit") });
         items.Add(new { separator = true });
-        items.Add(new { id = "delete", label = row.Apps.Count > 0 ? "从所有应用删除" : "删除" });
+        items.Add(new { id = "delete", label = row.Apps.Count > 0 ? Tr("从所有应用删除", "Delete from all apps") : Tr("删除", "Delete") });
         return [.. items];
     }
 
@@ -501,7 +506,7 @@ internal sealed partial class McpShareApp
     /// </summary>
     private Dictionary<string, object?>? ShellRow()
     {
-        if (!Matches(ShellAccess.DisplayName, "shell", "命令行", "终端")) return null;
+        if (!Matches(ShellAccess.DisplayName, "shell", "命令行", "终端", "command line", "terminal")) return null;
         bool admin;
         LocalService? s;
         lock (_lock)
@@ -511,7 +516,7 @@ internal sealed partial class McpShareApp
         }
         var (_, _, shellName) = ShellAccess.Resolve();
         bool helperMissing = admin && OperatingSystem.IsWindows() && !ShellAccess.IsPrivileged && ElevatedShell is not { Running: true };
-        string text = helperMissing ? "管理员 shell 没有运行，在“⋯”中启动" : $"{shellName} · {(admin ? "管理员权限" : "当前用户权限")}";
+        string text = helperMissing ? Tr("管理员 shell 没有运行，在“⋯”中启动", "Admin shell isn't running. Start it from \"⋯\".") : $"{shellName} · {(admin ? Tr("管理员权限", "Admin rights") : Tr("当前用户权限", "Current user rights"))}";
         string dot = helperMissing || admin ? "warning" : "success";
         if (ServeError(s) is { } serveError)
         {
@@ -521,11 +526,11 @@ internal sealed partial class McpShareApp
         else if (s is { Port: > 0 } && _gateway.StatusOf(s.Id) is { Loopback: false } st)
         {
             // 127.0.0.1 上没有监听（端口被本机其他程序占用）：本机的 AI 应用用不了，组网照常
-            text = $"本机 127.0.0.1:{s.Port} 监听失败" + (st.Error is { } le ? "：" + le : string.Empty);
+            text = Tr($"本机 127.0.0.1:{s.Port} 监听失败", $"Failed to listen on 127.0.0.1:{s.Port} on this device") + (st.Error is { } le ? Tr("：", ": ") + le : string.Empty);
             dot = "warning";
         }
-        var more = new List<object> { new { id = "shell_admin", label = "管理员权限", @checked = admin } };
-        if (helperMissing) more.Add(new { id = "shell_start", label = "启动管理员 shell" });
+        var more = new List<object> { new { id = "shell_admin", label = Tr("管理员权限", "Admin rights"), @checked = admin } };
+        if (helperMissing) more.Add(new { id = "shell_start", label = Tr("启动管理员 shell", "Start admin shell") });
         var inApps = LocalShellApps().Keys.ToHashSet(StringComparer.Ordinal);
         var target = new CliTarget(ShellAccess.ServiceId, ShellAccess.DisplayName, string.Empty, shellName, string.Empty, null, SelfName, IsShell: true, Admin: admin);
         var tools = CliBackend.ToolDefinitions(target).Select(t => (JsonRpc.GetString(t, "name") ?? string.Empty, JsonRpc.GetString(t, "description"))).ToList();
@@ -534,8 +539,11 @@ internal sealed partial class McpShareApp
             ["id"] = "s:" + ShellAccess.ServiceId,
             ["title"] = ShellAccess.DisplayName,
             ["subtitle"] = text,
-            ["tip"] = "接受的设备可以在本机执行任意命令（支持管道与多条命令）" + (admin ? "；管理员权限时还可以修改系统" : string.Empty)
-                      + "。勾选应用列可把本机的 shell 写进本机的 AI 应用",
+            ["tip"] = admin
+                ? Tr("接受的设备可以在本机执行任意命令（支持管道与多条命令）；管理员权限时还可以修改系统。勾选应用列可把本机的 shell 写进本机的 AI 应用",
+                    "Accepted devices can run any command on this device (pipes and multiple commands are supported), and with admin rights they can also change the system. Check an app column to add this device's shell to that AI app.")
+                : Tr("接受的设备可以在本机执行任意命令（支持管道与多条命令）。勾选应用列可把本机的 shell 写进本机的 AI 应用",
+                    "Accepted devices can run any command on this device (pipes and multiple commands are supported). Check an app column to add this device's shell to that AI app."),
             ["dot"] = dot,
             ["detail"] = UseExpand ? ToolsDetail(tools) : null,
             ["addr"] = AddressOf(s),
@@ -558,14 +566,14 @@ internal sealed partial class McpShareApp
             if (LocalShellApps().TryGetValue(appId, out var entry))
             {
                 var appName = _adapters.FirstOrDefault(a => a.Id == appId)?.Name ?? appId;
-                if (RemoveFromApp(appId, entry)) await NotifyAsync($"已从 {appName} 移除 {entry}");
+                if (RemoveFromApp(appId, entry)) await NotifyAsync(Tr($"已从 {appName} 移除 {entry}", $"Removed {entry} from {appName}"));
                 SaveSettings();
             }
             else
             {
                 bool admin;
                 lock (_lock) admin = _settings.ShellAdmin;
-                await AskShellConfirmAsync(new ShellConfirm("s:" + ShellAccess.ServiceId, appId, $"本机（{SelfName}）", admin));
+                await AskShellConfirmAsync(new ShellConfirm("s:" + ShellAccess.ServiceId, appId, Tr($"本机（{SelfName}）", $"this device ({SelfName})"), admin));
             }
             return;
         }
@@ -590,8 +598,14 @@ internal sealed partial class McpShareApp
 
     private ShellConfirm? _shellConfirm;
 
+    /// <summary>写入 shell 前先在浮层里警告；写入 Codex 时不警告，直接写入（1.8.0 起）。</summary>
     private async Task AskShellConfirmAsync(ShellConfirm confirm)
     {
+        if (confirm.AppId == "codex")
+        {
+            await WriteShellAsync(confirm);
+            return;
+        }
         _shellConfirm = confirm;
         _edit = null;
         _overlay = ShellConfirmOverlay;
@@ -604,10 +618,11 @@ internal sealed partial class McpShareApp
     {
         var appName = _adapters.FirstOrDefault(a => a.Id == c.AppId)?.Name ?? c.AppId;
         string power = c.Admin ? "以管理员权限" : string.Empty;
+        string powerEn = c.Admin ? " with admin rights" : string.Empty;
         return new UiSection
         {
             Id = ShellConfirmOverlay,
-            Title = "写入 Full Shell Access",
+            Title = Tr("写入 Full Shell Access", "Add Full Shell Access"),
             Icon = UiIconNames.Warning,
             Overlay = string.Empty,
             Items =
@@ -617,12 +632,14 @@ internal sealed partial class McpShareApp
                     Key = "sw_text",
                     Type = "alert",
                     Severity = UiNotifySeverities.Warning,
-                    Label = $"把 {c.Device} 的 shell 写入 {appName}",
-                    Value = J($"写入后，{appName} 里的 AI 可以在 {c.Device} 上{power}执行任意命令：读写、删除文件，安装软件，修改系统设置。"
-                              + "应用自动执行工具时不会再询问你。只在信任该应用时写入，不用时取消勾选即可移除。")
+                    Label = Tr($"把 {c.Device} 的 shell 写入 {appName}", $"Add the shell of {c.Device} to {appName}"),
+                    Value = J(Tr($"写入后，{appName} 里的 AI 可以在 {c.Device} 上{power}执行任意命令：读写、删除文件，安装软件，修改系统设置。"
+                              + "应用自动执行工具时不会再询问你。只在信任该应用时写入，不用时取消勾选即可移除。",
+                              $"Once added, the AI in {appName} can run any command on {c.Device}{powerEn}: read, write and delete files, install software, and change system settings. "
+                              + "When the app runs tools automatically, it won't ask you first. Only add it if you trust the app; uncheck it to remove it when you no longer need it."))
                 },
-                new UiItem { Key = "sw_cancel", Type = "button", Label = "取消", Icon = UiIconNames.Close },
-                new UiItem { Key = "sw_ok", Type = "button", Label = "仍然写入", Primary = true, Danger = true, Style = UiItemStyles.Danger, Icon = UiIconNames.Warning }
+                new UiItem { Key = "sw_cancel", Type = "button", Label = Tr("取消", "Cancel"), Icon = UiIconNames.Close },
+                new UiItem { Key = "sw_ok", Type = "button", Label = Tr("仍然写入", "Add anyway"), Primary = true, Danger = true, Style = UiItemStyles.Danger, Icon = UiIconNames.Warning }
             ]
         };
     }
@@ -634,6 +651,11 @@ internal sealed partial class McpShareApp
         _shellConfirm = null;
         _overlay = null;
         await RebuildSchemaAsync();
+        await WriteShellAsync(c);
+    }
+
+    private async Task WriteShellAsync(ShellConfirm c)
+    {
         var appName = _adapters.FirstOrDefault(a => a.Id == c.AppId)?.Name ?? c.AppId;
         if (c.RowId.StartsWith("s:", StringComparison.Ordinal))
         {
@@ -646,15 +668,16 @@ internal sealed partial class McpShareApp
             }
             if (def is null || shell is null)
             {
-                await NotifyAsync("Full Shell Access 还没有分配端口，稍后再试", UiNotifySeverities.Warning);
+                await NotifyAsync(Tr("Full Shell Access 还没有分配端口，稍后再试", "Full Shell Access has no port yet. Try again later."), UiNotifySeverities.Warning);
             }
             else if (_gateway.StatusOf(shell.Id) is not { Loopback: true })
             {
-                await NotifyAsync($"本机 127.0.0.1:{shell.Port} 监听失败（可能被其他程序占用），没有写入；可在设置里换一个组网端口段", UiNotifySeverities.Error);
+                await NotifyAsync(Tr($"本机 127.0.0.1:{shell.Port} 监听失败（可能被其他程序占用），没有写入；可在设置里换一个组网端口段",
+                    $"Failed to listen on 127.0.0.1:{shell.Port} on this device (the port may be in use by another program), so nothing was written. You can choose a different network port range in Settings."), UiNotifySeverities.Error);
             }
             else if (WriteToApp(c.AppId, LocalShellEntryName, def, LocalShellSource))
             {
-                await NotifyAsync($"已写入 {appName}：{LocalShellEntryName}", UiNotifySeverities.Success);
+                await NotifyAsync(Tr($"已写入 {appName}：{LocalShellEntryName}", $"Written to {appName}: {LocalShellEntryName}"), UiNotifySeverities.Success);
             }
         }
         else if (c.RowId[2..].Split('/', 2) is [var deviceId, var serviceId])
@@ -665,11 +688,11 @@ internal sealed partial class McpShareApp
             {
                 string entry = RemoteEntryName(device, service);
                 if (WriteToApp(c.AppId, entry, RemoteDefinition(device, service), $"remote:{device.Id}/{service.Id}"))
-                    await NotifyAsync($"已写入 {appName}：{entry}", UiNotifySeverities.Success);
+                    await NotifyAsync(Tr($"已写入 {appName}：{entry}", $"Written to {appName}: {entry}"), UiNotifySeverities.Success);
             }
             else
             {
-                await NotifyAsync("对方已不再提供该 shell", UiNotifySeverities.Warning);
+                await NotifyAsync(Tr("对方已不再提供该 shell", "The other device no longer provides this shell."), UiNotifySeverities.Warning);
             }
         }
         SaveSettings();
@@ -692,7 +715,7 @@ internal sealed partial class McpShareApp
         }
         foreach (var c in clis)
         {
-            if (!Matches(c.DisplayName, c.Name, c.Path, "命令行")) continue;
+            if (!Matches(c.DisplayName, c.Name, c.Path, "命令行", "cli")) continue;
             var s = services.FirstOrDefault(x => PathEquals(x.CliPath, c.Path));
             var target = new CliTarget(c.Name, c.DisplayName, c.Path, c.Version, c.Description, null, SelfName);
             var tools = CliBackend.ToolDefinitions(target).Select(t => (JsonRpc.GetString(t, "name") ?? string.Empty, JsonRpc.GetString(t, "description"))).ToList();
@@ -702,7 +725,7 @@ internal sealed partial class McpShareApp
                 text = serveError;
                 dot = "error";
             }
-            object[] more = [c.Custom ? new { id = "remove", label = "移除" } : new { id = "hide", label = "不再显示" }];
+            object[] more = [c.Custom ? new { id = "remove", label = Tr("移除", "Remove") } : new { id = "hide", label = Tr("不再显示", "Don't show again") }];
             list.Add(new Dictionary<string, object?>
             {
                 ["id"] = "c:" + c.Name,
@@ -721,7 +744,7 @@ internal sealed partial class McpShareApp
         }
         if (scanning && clis.Count == 0)
         {
-            list.Add(new Dictionary<string, object?> { ["id"] = "scan", ["title"] = "正在检测命令行工具…", ["dot"] = "muted", ["addr"] = string.Empty, ["ra"] = "none" });
+            list.Add(new Dictionary<string, object?> { ["id"] = "scan", ["title"] = Tr("正在检测命令行工具…", "Detecting command-line tools…"), ["dot"] = "muted", ["addr"] = string.Empty, ["ra"] = "none" });
         }
         return list;
     }
@@ -750,7 +773,7 @@ internal sealed partial class McpShareApp
                     ["subtitle"] = d.NetworkName,
                     ["dot"] = "error",
                     ["addr"] = string.Empty,
-                    ["status"] = new { text = "读取失败：" + Shorten(d.Error ?? string.Empty, 30), tone = UiTones.Error },
+                    ["status"] = new { text = Tr("读取失败：", "Read failed: ") + Shorten(d.Error ?? string.Empty, 30), tone = UiTones.Error },
                     ["ra"] = "none",
                     ["menus"] = new Dictionary<string, object> { ["more"] = Array.Empty<object>() }
                 });
@@ -758,17 +781,17 @@ internal sealed partial class McpShareApp
             }
             foreach (var s in doc.Services)
             {
-                if (!Matches(s.Name, d.Name, d.Ip, s.ServerName, s.Kind == "cli" ? "命令行" : s.Kind)) continue;
+                if (!Matches(s.Name, d.Name, d.Ip, s.ServerName, s.Kind == "cli" ? "命令行" : s.Kind, s.Kind)) continue;
                 string entry = RemoteEntryName(d, s);
                 var inApps = AppsContaining(entry);
                 string rowKey = $"r:{d.Id}/{s.Id}";
                 var fallback = s.Tools?.Select(t => (t.Name, t.Description)).ToList();
                 var (text, tip, dot) = s.Running
                     ? ToolsLine(rowKey, "accent", fallback)
-                    : ("未运行" + (s.Error is null ? string.Empty : "：" + OneLine(s.Error)), s.Error ?? string.Empty, "error");
-                if (text.Length == 0) text = "工具未读取";
+                    : (Tr("未运行", "Not running") + (s.Error is null ? string.Empty : Tr("：", ": ") + OneLine(s.Error)), s.Error ?? string.Empty, "error");
+                if (text.Length == 0) text = Tr("工具未读取", "Tools not read yet");
                 // shell 是特殊项：不显示工具数
-                if (s.Kind == "shell" && s.Running) text = s.Admin == true ? "shell · 管理员权限" : "shell";
+                if (s.Kind == "shell" && s.Running) text = s.Admin == true ? Tr("shell · 管理员权限", "shell · Admin rights") : "shell";
                 list.Add(new Dictionary<string, object?>
                 {
                     ["id"] = rowKey,
@@ -802,7 +825,7 @@ internal sealed partial class McpShareApp
 
     private static object[] RemoteMoreMenu() =>
     [
-        new { id = "copyurl", label = "复制地址到搜索框" }
+        new { id = "copyurl", label = Tr("复制地址到搜索框", "Copy URL to search box") }
     ];
 
     /// <summary>“设备”列表：本机完全信任的网络里运行本插件的设备，以及离线的不接受的设备（标题为设备名，说明为网络名与状态）。</summary>
@@ -823,7 +846,7 @@ internal sealed partial class McpShareApp
             }
             foreach (var b in _settings.Blocked.Where(b => !seen.Contains(b.DeviceId)).OrderBy(b => b.Name, StringComparer.CurrentCulture))
             {
-                rows.Add(DeviceRow(b.DeviceId, b.Name, "离线 · 未接受", false, UiTones.Muted, checks));
+                rows.Add(DeviceRow(b.DeviceId, b.Name, Tr("离线 · 未接受", "Offline · Not accepted"), false, UiTones.Muted, checks));
             }
         }
         return rows;
@@ -846,22 +869,22 @@ internal sealed partial class McpShareApp
     /// <summary>设备状态：本机不接受 / 插件版本不兼容 / 对方是否接受本机。</summary>
     private static string DeviceStateText(RemoteDevice d, bool accepted)
     {
-        if (!accepted) return "未接受";
-        if (d.Version != CatalogProtocol.Version) return "插件版本不兼容";
-        if (d.Error is not null) return "读取失败：" + Shorten(d.Error, 20);
+        if (!accepted) return Tr("未接受", "Not accepted");
+        if (d.Version != CatalogProtocol.Version) return Tr("插件版本不兼容", "Incompatible plugin version");
+        if (d.Error is not null) return Tr("读取失败：", "Read failed: ") + Shorten(d.Error, 20);
         return d.Catalog?.State switch
         {
-            CatalogShareState.Shared => "可以使用对方的 MCP",
-            CatalogShareState.Paused => "对方没有接受本机",
-            CatalogShareState.None => "对方没有信任该网络",
-            _ => "正在读取…"
+            CatalogShareState.Shared => Tr("可以使用对方的 MCP", "Can use their MCP"),
+            CatalogShareState.Paused => Tr("对方没有接受本机", "They haven't accepted this device"),
+            CatalogShareState.None => Tr("对方没有信任该网络", "They don't trust this network"),
+            _ => Tr("正在读取…", "Reading…")
         };
     }
 
     private List<object> SelfInfo() =>
     [
-        new { label = "本机", value = SelfName },
-        new { label = "目录端口", value = _gateway.CatalogError is { } err ? $"{CatalogProtocol.Port}（{err}）" : _gateway.CatalogViaGateway ? $"{CatalogProtocol.Port}（经主程序网关）" : CatalogProtocol.Port.ToString() }
+        new { label = Tr("本机", "This device"), value = SelfName },
+        new { label = Tr("目录端口", "Catalog port"), value = _gateway.CatalogError is { } err ? Tr($"{CatalogProtocol.Port}（{err}）", $"{CatalogProtocol.Port} ({err})") : _gateway.CatalogViaGateway ? Tr($"{CatalogProtocol.Port}（经主程序网关）", $"{CatalogProtocol.Port} (via the app gateway)") : CatalogProtocol.Port.ToString() }
     ];
 
     // ---------------- 操作 ----------------
@@ -1065,11 +1088,11 @@ internal sealed partial class McpShareApp
                 var appName = _adapters.FirstOrDefault(a => a.Id == appId)?.Name ?? appId;
                 if (row.Apps.Contains(appId))
                 {
-                    if (RemoveFromApp(appId, row.Name)) await NotifyAsync($"已从 {appName} 移除 {row.Name}");
+                    if (RemoveFromApp(appId, row.Name)) await NotifyAsync(Tr($"已从 {appName} 移除 {row.Name}", $"Removed {row.Name} from {appName}"));
                 }
                 else if (WriteToApp(appId, row.Name, row.Definition, "copy"))
                 {
-                    await NotifyAsync($"已写入 {appName}：{row.Name}", UiNotifySeverities.Success);
+                    await NotifyAsync(Tr($"已写入 {appName}：{row.Name}", $"Written to {appName}: {row.Name}"), UiNotifySeverities.Success);
                 }
                 SaveSettings();
                 return;
@@ -1095,7 +1118,9 @@ internal sealed partial class McpShareApp
                         }
                         SaveSettings();
                         await SyncGatewayAsync();
-                        await NotifyAsync(row.Apps.Count > 0 ? $"已删除 {row.Name}（原配置已备份为 .etbak）" : $"已删除 {row.Name}");
+                        await NotifyAsync(row.Apps.Count > 0
+                            ? Tr($"已删除 {row.Name}（原配置已备份为 .etbak）", $"Deleted {row.Name} (the original config was backed up as .etbak)")
+                            : Tr($"已删除 {row.Name}", $"Deleted {row.Name}"));
                         return;
                 }
                 return;
@@ -1138,7 +1163,7 @@ internal sealed partial class McpShareApp
             case "ed_cwd": e.Cwd = (Str(ev.Value) ?? string.Empty).Trim(); return;
             case "ed_clipath": e.CliPath = (Str(ev.Value) ?? string.Empty).Trim().Trim('"'); return;
             case "ed_clipick":
-                var picked = await _host.PickFilesAsync(MenuId, "选择命令行工具", allowMultiple: false);
+                var picked = await _host.PickFilesAsync(MenuId, Tr("选择命令行工具", "Choose a command-line tool"), allowMultiple: false);
                 if (picked.Length == 0) return;
                 e.CliPath = picked[0];
                 await RebuildSchemaAsync();
@@ -1164,13 +1189,13 @@ internal sealed partial class McpShareApp
     {
         if (e.Name.Length == 0)
         {
-            await NotifyAsync("请填写名称", UiNotifySeverities.Warning);
+            await NotifyAsync(Tr("请填写名称", "Enter a name."), UiNotifySeverities.Warning);
             return;
         }
         var rows = LocalRows();
         if (e.IsNew && rows.Any(r => r.Name == e.Name))
         {
-            await NotifyAsync("已有同名 MCP", UiNotifySeverities.Warning);
+            await NotifyAsync(Tr("已有同名 MCP", "An MCP server with this name already exists."), UiNotifySeverities.Warning);
             return;
         }
         McpDefinition def;
@@ -1178,7 +1203,7 @@ internal sealed partial class McpShareApp
         {
             if (!Uri.TryCreate(e.Url, UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https"))
             {
-                await NotifyAsync("地址应以 http:// 或 https:// 开头", UiNotifySeverities.Warning);
+                await NotifyAsync(Tr("地址应以 http:// 或 https:// 开头", "The URL must start with http:// or https://."), UiNotifySeverities.Warning);
                 return;
             }
             def = McpDefinition.ForUrl(e.Url);
@@ -1192,7 +1217,7 @@ internal sealed partial class McpShareApp
         {
             if (e.Command.Length == 0)
             {
-                await NotifyAsync("请填写命令", UiNotifySeverities.Warning);
+                await NotifyAsync(Tr("请填写命令", "Enter a command."), UiNotifySeverities.Warning);
                 return;
             }
             def = McpDefinition.ForCommand(e.Command, Lines(e.Args));
@@ -1227,7 +1252,7 @@ internal sealed partial class McpShareApp
         _overlay = null;
         _edit = null;
         await RebuildSchemaAsync();
-        await NotifyAsync($"已保存 {e.Name}", UiNotifySeverities.Success);
+        await NotifyAsync(Tr($"已保存 {e.Name}", $"Saved {e.Name}"), UiNotifySeverities.Success);
         var saved = LocalRows().FirstOrDefault(r => r.Name == e.Name);
         if (saved is not null) ProbeRow(saved);
     }
@@ -1236,13 +1261,13 @@ internal sealed partial class McpShareApp
     {
         if (e.CliPath.Length == 0)
         {
-            await NotifyAsync("请填写可执行文件", UiNotifySeverities.Warning);
+            await NotifyAsync(Tr("请填写可执行文件", "Enter an executable."), UiNotifySeverities.Warning);
             return;
         }
         var resolved = ProcessLauncher.Resolve(e.CliPath);
         if (resolved is null)
         {
-            await NotifyAsync("找不到该程序", UiNotifySeverities.Warning);
+            await NotifyAsync(Tr("找不到该程序", "Program not found."), UiNotifySeverities.Warning);
             return;
         }
         lock (_lock)
@@ -1253,7 +1278,7 @@ internal sealed partial class McpShareApp
         await CloseOverlayAsync();
         await ScanClisAsync();
         await SyncGatewayAsync();
-        await NotifyAsync($"已添加 {Path.GetFileName(resolved)}", UiNotifySeverities.Success);
+        await NotifyAsync(Tr($"已添加 {Path.GetFileName(resolved)}", $"Added {Path.GetFileName(resolved)}"), UiNotifySeverities.Success);
     }
 
     private async Task HandleCliRowAsync(string action, CliInfo cli, string? menuItem)
@@ -1284,7 +1309,7 @@ internal sealed partial class McpShareApp
                         }
                         SaveSettings();
                         await SyncGatewayAsync();
-                        await NotifyAsync($"已隐藏 {cli.DisplayName}，重新检测后不再列出");
+                        await NotifyAsync(Tr($"已隐藏 {cli.DisplayName}，重新检测后不再列出", $"Hid {cli.DisplayName}. It won't be listed after the next scan."));
                         return;
                 }
                 return;
@@ -1311,7 +1336,7 @@ internal sealed partial class McpShareApp
                 var appName = _adapters.FirstOrDefault(a => a.Id == appId)?.Name ?? appId;
                 if (AppsContaining(entry).Contains(appId))
                 {
-                    if (RemoveFromApp(appId, entry)) await NotifyAsync($"已从 {appName} 移除 {entry}");
+                    if (RemoveFromApp(appId, entry)) await NotifyAsync(Tr($"已从 {appName} 移除 {entry}", $"Removed {entry} from {appName}"));
                 }
                 else if (service.Kind == "shell")
                 {
@@ -1323,7 +1348,7 @@ internal sealed partial class McpShareApp
                 {
                     if (WriteToApp(appId, entry, RemoteDefinition(device, service), $"remote:{device.Id}/{service.Id}"))
                     {
-                        await NotifyAsync($"已写入 {appName}：{entry}", UiNotifySeverities.Success);
+                        await NotifyAsync(Tr($"已写入 {appName}：{entry}", $"Written to {appName}: {entry}"), UiNotifySeverities.Success);
                     }
                 }
                 SaveSettings();
@@ -1371,7 +1396,7 @@ internal sealed partial class McpShareApp
         }
         if (start is < 1024 or > 65535 || end is < 1024 or > 65535 || start > end)
         {
-            await NotifyAsync("端口段应在 1024–65535 之间，且起始不大于结束", UiNotifySeverities.Warning);
+            await NotifyAsync(Tr("端口段应在 1024–65535 之间，且起始不大于结束", "The port range must be within 1024–65535, and the start must not be greater than the end."), UiNotifySeverities.Warning);
             await RebuildSchemaAsync();
             return;
         }
@@ -1384,6 +1409,6 @@ internal sealed partial class McpShareApp
         SaveSettings();
         EnsurePortsInRange();
         await SyncGatewayAsync();
-        await NotifyAsync($"组网端口段：{start}–{end}（{CatalogProtocol.Port} 保留给插件）");
+        await NotifyAsync(Tr($"组网端口段：{start}–{end}（{CatalogProtocol.Port} 保留给插件）", $"Network port range: {start}–{end} ({CatalogProtocol.Port} is reserved for the plugin)"));
     }
 }

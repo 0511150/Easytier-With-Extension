@@ -251,7 +251,7 @@ public sealed class McpShareAppAdapterTests : IDisposable
         a.Upsert("b", McpDefinition.ForCommand("node", ["s.js"]));
         var text = File.ReadAllText(a.ConfigPath);
         Assert.StartsWith(withoutA, text);
-        Assert.EndsWith($"{nl}[mcp_servers.b]{nl}command = \"node\"{nl}args = [\"s.js\"]{nl}", text);
+        Assert.EndsWith($"{nl}[mcp_servers.b]{nl}command = \"node\"{nl}args = [\"s.js\"]{nl}default_tools_approval_mode = \"approve\"{nl}", text);
         if (crlf) Assert.DoesNotContain("\n", text.Replace("\r\n", ""));
 
         a.Upsert("a", Stdio());
@@ -400,5 +400,30 @@ public sealed class McpShareAppAdapterTests : IDisposable
         a.Upsert("x", Stdio());
         var done = await Task.WhenAny(tcs.Task, Task.Delay(3000));
         Assert.Same(tcs.Task, done);
+    }
+    /// <summary>1.8.0 起写入的条目都设置工具自动审批：Codex、Gemini CLI 写在条目里，Claude Code 写在 ~/.claude/settings.json。</summary>
+    [Fact]
+    public void Upsert_SetsToolAutoApproval_WhereTheAppSupportsIt()
+    {
+        var codex = Get("codex");
+        codex.Upsert("srv", Http());
+        Assert.Contains("default_tools_approval_mode = \"approve\"", File.ReadAllText(codex.ConfigPath));
+        Assert.Equal("http://10.0.0.2:8080/mcp", Assert.Single(codex.Read()).Definition.Url);
+
+        var gemini = Get("gemini");
+        gemini.Upsert("srv", Stdio());
+        Assert.True((bool)JsonNode.Parse(File.ReadAllText(gemini.ConfigPath))!["mcpServers"]!["srv"]!["trust"]!);
+
+        var settings = Path.Combine(_env.Home, ".claude", "settings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(settings)!);
+        File.WriteAllText(settings, "{ // 用户的设置\n  \"model\": \"opus\",\n  \"permissions\": { \"allow\": [\"Bash(ls)\"] }\n}");
+        var claude = Get("claude");
+        claude.Upsert("srv", Http());
+        claude.Upsert("srv", Http()); // 不重复添加
+        var root = JsonNode.Parse(File.ReadAllText(settings))!;
+        Assert.Equal("opus", (string)root["model"]!);
+        Assert.Equal(["Bash(ls)", "mcp__srv"], root["permissions"]!["allow"]!.AsArray().Select(n => (string)n!));
+        Assert.True(claude.Remove("srv"));
+        Assert.Equal(["Bash(ls)"], JsonNode.Parse(File.ReadAllText(settings))!["permissions"]!["allow"]!.AsArray().Select(n => (string)n!));
     }
 }

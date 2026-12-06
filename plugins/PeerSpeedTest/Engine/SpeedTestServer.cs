@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using EasyTierExt.PluginKit;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace PeerSpeedTest.Engine;
 
@@ -133,12 +134,12 @@ public sealed class SpeedTestServer : IAsyncDisposable
                 }
                 catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
                 {
-                    error = $"端口 {_port} 已被占用";
+                    error = Tr($"端口 {_port} 已被占用", $"Port {_port} is already in use");
                 }
                 catch (SocketException ex)
                 {
                     // 网卡刚创建时地址可能尚未生效，下次网络状态变化会再次尝试
-                    error ??= $"无法监听 {ip}：{ex.SocketErrorCode}";
+                    error ??= Tr($"无法监听 {ip}：{ex.SocketErrorCode}", $"Can't listen on {ip}: {ex.SocketErrorCode}");
                 }
             }
             LastBindError = error;

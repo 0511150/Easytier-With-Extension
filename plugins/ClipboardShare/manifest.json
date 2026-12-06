@@ -1,9 +1,11 @@
 {
   "id": "clipboard-share",
   "name": "剪贴板共享",
-  "version": "2.0.13",
+  "name_en": "Clipboard Share",
+  "version": "2.0.14",
   "author": "EasyTier Extension",
   "description": "复制后立即同步到选择的组网设备（首次需对方同意），支持文字与图片；内存中的剪贴板历史按时间分色显示，掉线重连后自动合并，到时自动清除",
+  "description_en": "What you copy syncs right away to the network devices you choose (they approve the first time). Supports text and images. Clipboard history stays in memory, color-coded by age, merges after reconnecting and clears itself when it expires",
   "icon": "📋",
   "category": "效率工具",
   "tags": ["专用网络"],
@@ -11,6 +13,6 @@
   "entry": "ClipboardShare.exe",
   "platforms": ["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"],
   "menus": [
-    { "id": "main", "title": "剪贴板共享 - 剪贴板" }
+    { "id": "main", "title": "剪贴板共享 - 剪贴板", "title_en": "Clipboard Share - Clipboard" }
   ]
 }

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ClipboardShare.Platform.Linux;
 
@@ -20,9 +21,9 @@ public sealed record CommandResult(int ExitCode, byte[] Output, string Error)
     /// <summary>失败原因（中文，用于界面提示）。</summary>
     public string Describe(string tool)
     {
-        if (TimedOut) return $"{tool} 未响应";
-        if (OutputTooLarge) return $"{tool} 输出的内容过大";
-        return string.IsNullOrWhiteSpace(Error) ? $"{tool} 退出码 {ExitCode}" : $"{tool}：{FirstLine(Error)}";
+        if (TimedOut) return Tr($"{tool} 未响应", $"{tool} isn't responding");
+        if (OutputTooLarge) return Tr($"{tool} 输出的内容过大", $"{tool} output is too large");
+        return string.IsNullOrWhiteSpace(Error) ? Tr($"{tool} 退出码 {ExitCode}", $"{tool} exit code {ExitCode}") : Tr($"{tool}：{FirstLine(Error)}", $"{tool}: {FirstLine(Error)}");
     }
 
     private static string FirstLine(string text)
@@ -170,7 +171,7 @@ public sealed class ProcessCommandRunner : IClipboardCommandRunner
         {
             if (!watch.Disposed) onExited();
         };
-        if (!process.Start()) throw new InvalidOperationException($"无法启动 {command.FileName}");
+        if (!process.Start()) throw new InvalidOperationException(Tr($"无法启动 {command.FileName}", $"Can't start {command.FileName}"));
         CloseQuietly(process.StandardInput);
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
@@ -178,7 +179,7 @@ public sealed class ProcessCommandRunner : IClipboardCommandRunner
     }
 
     private static Process Start(ClipboardCommand command) =>
-        Process.Start(CreateStartInfo(command)) ?? throw new InvalidOperationException($"无法启动 {command.FileName}");
+        Process.Start(CreateStartInfo(command)) ?? throw new InvalidOperationException(Tr($"无法启动 {command.FileName}", $"Can't start {command.FileName}"));
 
     private static ProcessStartInfo CreateStartInfo(ClipboardCommand command)
     {

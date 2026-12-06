@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using McpShare.Model;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Mcp;
 
@@ -33,10 +34,10 @@ public sealed class StdioSession : IMcpSession
 
     public static StdioSession Start(McpDefinition definition)
     {
-        if (string.IsNullOrWhiteSpace(definition.Command)) throw new InvalidOperationException("没有设置命令");
+        if (string.IsNullOrWhiteSpace(definition.Command)) throw new InvalidOperationException(Tr("没有设置命令", "No command is set"));
         var psi = ProcessLauncher.Create(definition.Command, definition.Args, definition.Env, definition.Cwd);
         var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        if (!process.Start()) throw new InvalidOperationException("进程未能启动");
+        if (!process.Start()) throw new InvalidOperationException(Tr("进程未能启动", "The process failed to start"));
         var session = new StdioSession(process);
         _ = Task.Run(session.ReadStdoutAsync);
         _ = Task.Run(session.ReadStderrAsync);
@@ -81,7 +82,7 @@ public sealed class StdioSession : IMcpSession
         {
             string code = _process.HasExited ? _process.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture) : "?";
             var tail = RecentStderr;
-            ExitReason = $"MCP 服务器进程已退出（退出码 {code}）" + (tail.Length > 0 ? "：" + LastLine(tail) : string.Empty);
+            ExitReason = Tr($"MCP 服务器进程已退出（退出码 {code}）", $"The MCP server process exited (exit code {code})") + (tail.Length > 0 ? Tr("：", ": ") + LastLine(tail) : string.Empty);
         }
         _output.Writer.TryComplete();
     }
@@ -118,7 +119,7 @@ public sealed class StdioSession : IMcpSession
         await _writeGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_process.HasExited) throw new IOException(ExitReason ?? "MCP 服务器进程已退出");
+            if (_process.HasExited) throw new IOException(ExitReason ?? Tr("MCP 服务器进程已退出", "The MCP server process has exited"));
             await _process.StandardInput.WriteAsync(line.AsMemory(), ct).ConfigureAwait(false);
             await _process.StandardInput.WriteAsync("\n".AsMemory(), ct).ConfigureAwait(false);
             await _process.StandardInput.FlushAsync(ct).ConfigureAwait(false);

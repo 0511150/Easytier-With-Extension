@@ -1,4 +1,5 @@
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Streaming;
 
@@ -30,6 +31,8 @@ public sealed class BoundedLineReader
 
     /// <summary>单行（不含换行符）的最大字节数。</summary>
     public int MaxLineBytes { get; }
+
+    private string LineTooLongMessage => Tr($"单行消息超过 {MaxLineBytes} 字节。", $"A message line is longer than {MaxLineBytes} bytes.");
 
     /// <summary>读取下一行；连接关闭且没有剩余数据时返回 null（最后一行没有换行符时照常返回）。</summary>
     public async ValueTask<string?> ReadLineAsync(CancellationToken ct = default)
@@ -69,7 +72,7 @@ public sealed class BoundedLineReader
         // 行尾的 \r 不计入上限（解码时去掉）
         if ((long)_lineLength + data.Length > MaxLineBytes + 1L)
         {
-            throw new InvalidDataException($"单行消息超过 {MaxLineBytes} 字节。");
+            throw new InvalidDataException(LineTooLongMessage);
         }
         if (_lineLength + data.Length > _line.Length)
         {
@@ -89,7 +92,7 @@ public sealed class BoundedLineReader
         }
         if (length > MaxLineBytes)
         {
-            throw new InvalidDataException($"单行消息超过 {MaxLineBytes} 字节。");
+            throw new InvalidDataException(LineTooLongMessage);
         }
         var text = Utf8.GetString(_line, 0, length);
         _lineLength = 0;

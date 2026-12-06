@@ -1,4 +1,5 @@
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.PluginKit;
 
@@ -18,13 +19,13 @@ public sealed class CollapsiblePanel
     /// <param name="expanded">初始是否展开。</param>
     /// <param name="expandLabel">收起时按钮文字。</param>
     /// <param name="collapseLabel">展开时按钮文字。</param>
-    public CollapsiblePanel(string toggleKey, bool expanded = false, string expandLabel = "管理设备", string collapseLabel = "收起设备")
+    public CollapsiblePanel(string toggleKey, bool expanded = false, string? expandLabel = null, string? collapseLabel = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(toggleKey);
         ToggleKey = toggleKey;
         _expanded = expanded;
-        _expandLabel = expandLabel;
-        _collapseLabel = collapseLabel;
+        _expandLabel = expandLabel ?? Tr("管理设备", "Manage devices");
+        _collapseLabel = collapseLabel ?? Tr("收起设备", "Hide devices");
     }
 
     public string ToggleKey { get; }

@@ -17,6 +17,7 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace MouseShare.Platform.MacOS;
 
@@ -291,12 +292,12 @@ internal static unsafe class MacNative
         {
             if (!NativeLibrary.TryLoad(CoreFoundationLib, out var cf))
             {
-                s_loadError = "无法加载 CoreFoundation";
+                s_loadError = Tr("无法加载 CoreFoundation", "Can't load CoreFoundation");
                 return null;
             }
             if (!NativeLibrary.TryLoad(CoreGraphicsLib, out var cg))
             {
-                s_loadError = "无法加载 CoreGraphics";
+                s_loadError = Tr("无法加载 CoreGraphics", "Can't load CoreGraphics");
                 return null;
             }
             // 事件监听与注入的关键函数必须存在
@@ -304,7 +305,7 @@ internal static unsafe class MacNative
             {
                 if (!NativeLibrary.TryGetExport(cg, name, out _))
                 {
-                    s_loadError = $"CoreGraphics 缺少 {name}";
+                    s_loadError = Tr($"CoreGraphics 缺少 {name}", $"CoreGraphics is missing {name}");
                     return null;
                 }
             }
@@ -318,7 +319,7 @@ internal static unsafe class MacNative
             };
             if (g.CommonModes == IntPtr.Zero)
             {
-                s_loadError = "CoreFoundation 缺少 kCFRunLoopCommonModes";
+                s_loadError = Tr("CoreFoundation 缺少 kCFRunLoopCommonModes", "CoreFoundation is missing kCFRunLoopCommonModes");
                 return null;
             }
 

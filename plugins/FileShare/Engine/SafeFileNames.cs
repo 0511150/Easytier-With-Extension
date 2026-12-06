@@ -1,4 +1,5 @@
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace FileSharePlugin.Engine;
 
@@ -84,7 +85,7 @@ public static class SafeFileNames
     {
         string root = Path.GetFullPath(directory);
         string full = Path.GetFullPath(Path.Combine(root, safeName));
-        if (!IsInside(root, full)) throw new InvalidOperationException("文件名无效");
+        if (!IsInside(root, full)) throw new InvalidOperationException(Tr("文件名无效", "Invalid file name"));
         return full;
     }
 

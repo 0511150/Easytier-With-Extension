@@ -1,3 +1,5 @@
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace ScreenShare.Platform.Unix;
 
 /// <summary>
@@ -11,7 +13,7 @@ public static class BgraImage
     /// </summary>
     public static byte[] FitInto(ReadOnlySpan<byte> src, int srcWidth, int srcHeight, int srcStride, int width, int height)
     {
-        if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width), "目标尺寸必须为正数。");
+        if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width), Tr("目标尺寸必须为正数。", "The target size must be positive."));
         var dst = new byte[width * height * 4];
         for (int i = 3; i < dst.Length; i += 4) dst[i] = 255;
         if (srcWidth <= 0 || srcHeight <= 0 || srcStride < srcWidth * 4 || src.Length < (long)srcStride * (srcHeight - 1) + srcWidth * 4)

@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Net;
 using System.Text.Json;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace RemoteEasyTier.Remote;
 
@@ -64,8 +65,8 @@ public static class CoreRelease
             s.CopyTo(ms);
             return ms.ToArray();
         }
-        var core = Read("easytier-core") ?? throw new RemoteOperationException("发布包中没有 easytier-core");
-        var cli = Read("easytier-cli") ?? throw new RemoteOperationException("发布包中没有 easytier-cli");
+        var core = Read("easytier-core") ?? throw new RemoteOperationException(Tr("发布包中没有 easytier-core", "The release package has no easytier-core"));
+        var cli = Read("easytier-cli") ?? throw new RemoteOperationException(Tr("发布包中没有 easytier-cli", "The release package has no easytier-cli"));
         return (core, cli);
     }
 
@@ -103,7 +104,7 @@ public static class CoreRelease
             {
             }
         }
-        throw new RemoteOperationException("无法获取 EasyTier 最新版本，请检查本机网络");
+        throw new RemoteOperationException(Tr("无法获取 EasyTier 最新版本，请检查本机网络", "Can't get the latest EasyTier version. Check this device's network connection"));
     }
 
     /// <summary>从 <c>…/releases/tag/v2.4.5</c> 跳转地址取出标签。</summary>
@@ -134,7 +135,7 @@ public static class CoreRelease
                 using var client = CreateClient();
                 client.Timeout = TimeSpan.FromMinutes(5);
                 using var resp = await client.GetAsync(candidate, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-                if (resp.StatusCode == HttpStatusCode.NotFound) throw new RemoteOperationException($"{tag} 没有 {arch} 架构的发布包");
+                if (resp.StatusCode == HttpStatusCode.NotFound) throw new RemoteOperationException(Tr($"{tag} 没有 {arch} 架构的发布包", $"{tag} has no release package for {arch}"));
                 resp.EnsureSuccessStatusCode();
                 long total = resp.Content.Headers.ContentLength ?? 0;
                 var tmp = path + ".part";
@@ -163,6 +164,6 @@ public static class CoreRelease
                 last = ex;
             }
         }
-        throw new RemoteOperationException($"下载 EasyTier {tag} 失败：{last?.Message}");
+        throw new RemoteOperationException(Tr($"下载 EasyTier {tag} 失败：{last?.Message}", $"Failed to download EasyTier {tag}: {last?.Message}"));
     }
 }

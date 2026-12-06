@@ -1,3 +1,5 @@
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace MouseShare.Platform;
 
 /// <summary>没有显示器信息的提供者。</summary>
@@ -83,7 +85,7 @@ public sealed class UnsupportedPlatform : IMouseSharePlatform
     public UnsupportedPlatform(string name, string message)
     {
         Name = name;
-        _capability = PlatformCapability.Unsupported("当前系统不支持共享鼠标", message);
+        _capability = PlatformCapability.Unsupported(Tr("当前系统不支持共享鼠标", "Mouse Share isn't supported on this system"), message);
     }
 
     public string Name { get; }

@@ -1,3 +1,5 @@
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace ScreenShare.Platform.Unix;
 
 /// <summary>
@@ -22,14 +24,14 @@ public static class H264ProbeSample
     {
         if (width < 16 || height < 16 || (width & 1) != 0 || (height & 1) != 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(width), "宽高必须是不小于 16 的偶数。");
+            throw new ArgumentOutOfRangeException(nameof(width), Tr("宽高必须是不小于 16 的偶数。", "Width and height must be even numbers of at least 16."));
         }
         int mbWidth = (width + 15) / 16;
         int mbHeight = (height + 15) / 16;
         int mbCount = mbWidth * mbHeight;
         if (mbCount > 36864)
         {
-            throw new ArgumentOutOfRangeException(nameof(width), "画面超过 H.264 允许的最大帧大小。");
+            throw new ArgumentOutOfRangeException(nameof(width), Tr("画面超过 H.264 允许的最大帧大小。", "The picture exceeds the maximum frame size allowed by H.264."));
         }
 
         using var stream = new MemoryStream(mbCount * 400 + 64);
@@ -209,7 +211,7 @@ public static class H264ProbeSample
         /// <summary>要求已字节对齐：直接写一个字节。</summary>
         public void WriteByteAligned(byte value)
         {
-            if (_bitCount != 0) throw new InvalidOperationException("未字节对齐。");
+            if (_bitCount != 0) throw new InvalidOperationException(Tr("未字节对齐。", "Not byte-aligned."));
             _bytes.Add(value);
         }
 

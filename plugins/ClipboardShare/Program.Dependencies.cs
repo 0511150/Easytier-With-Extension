@@ -3,6 +3,7 @@ using ClipboardShare.Platform.Linux;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.PluginKit;
 using EasyTierExt.PluginKit.Setup;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ClipboardShare;
 
@@ -40,8 +41,8 @@ internal static partial class Program
     {
         var deps = _deps;
         if (!deps.HasFixable && deps.Notes.Count == 0) return;
-        items.Add(new UiItem { Key = DepsStatusKey, Type = "status", Label = "运行依赖", Value = J(deps.HasFixable ? deps.Describe() : string.Join(" ", deps.Notes)) });
-        if (deps.HasFixable) items.Add(new UiItem { Key = DepsInstallKey, Type = "button", Label = "一键安装" });
+        items.Add(new UiItem { Key = DepsStatusKey, Type = "status", Label = Tr("运行依赖", "Dependencies"), Value = J(deps.HasFixable ? deps.Describe() : string.Join(" ", deps.Notes)) });
+        if (deps.HasFixable) items.Add(new UiItem { Key = DepsInstallKey, Type = "button", Label = Tr("一键安装", "Install") });
     }
 
     /// <summary>执行安装（弹一次系统授权窗口），完成后重新检测剪贴板工具并刷新页面。</summary>
@@ -56,7 +57,7 @@ internal static partial class Program
                 await SetDependencyStatusAsync(string.Join(" ", plan.Manual), installing: false);
                 return;
             }
-            await SetDependencyStatusAsync($"正在安装：{plan.Summary}…", installing: true);
+            await SetDependencyStatusAsync(Tr($"正在安装：{plan.Summary}…", $"Installing: {plan.Summary}…"), installing: true);
 
             long lastPush = 0;
             var result = await SystemDependencyInstaller.RunAsync(plan, line =>
@@ -65,7 +66,7 @@ internal static partial class Program
                 long now = Environment.TickCount64;
                 if (now - Interlocked.Read(ref lastPush) < 500) return;
                 Interlocked.Exchange(ref lastPush, now);
-                _ = SetDependencyStatusAsync("正在安装：" + (line.Length > 80 ? line[..80] + "…" : line), installing: true);
+                _ = SetDependencyStatusAsync(Tr("正在安装：", "Installing: ") + (line.Length > 80 ? line[..80] + "…" : line), installing: true);
             });
 
             _deps = await Task.Run(CheckDependencies);
@@ -73,7 +74,7 @@ internal static partial class Program
             await RetryClipboardAsync();
             await Quietly.RunAsync(RebuildSchemaAsync);
             if (_deps.HasFixable || !result.Success) await SetDependencyStatusAsync(OneLine(result.Message), installing: false);
-            else SetActivity("运行依赖已安装", UiNotifySeverities.Success);
+            else SetActivity(Tr("运行依赖已安装", "Dependencies installed"), UiNotifySeverities.Success);
         }
         finally
         {
@@ -85,7 +86,7 @@ internal static partial class Program
         Quietly.RunAsync(() => UpdateValuesAsync(new()
         {
             [DepsStatusKey] = text,
-            [DepsInstallKey] = new { label = installing ? "正在安装…" : "一键安装", disabled = installing }
+            [DepsInstallKey] = new { label = installing ? Tr("正在安装…", "Installing…") : Tr("一键安装", "Install"), disabled = installing }
         }));
 
     private static string OneLine(string text) => string.Join(" ", text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));

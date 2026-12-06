@@ -1,4 +1,5 @@
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.PluginKit;
 
@@ -104,7 +105,7 @@ public sealed class ConsentPrompt<TRequest> where TRequest : class
     /// 用户在其他页面时也弹出，插件不必跳转页面（showPage 在主程序支持 <see cref="UiFeatures.GlobalOverlay"/> 时应为空操作）。旧主程序显示在页面顶部。
     /// “同意”在左、绿色（<see cref="UiItemStyles.Success"/>，旧宿主忽略样式显示为普通按钮），“拒绝”在右、红色。
     /// </summary>
-    public UiSection? BuildSection(string title, string statusLabel = "请求")
+    public UiSection? BuildSection(string title, string? statusLabel = null)
     {
         if (StatusText() is not { } text) return null;
         return new UiSection
@@ -116,9 +117,9 @@ public sealed class ConsentPrompt<TRequest> where TRequest : class
             Global = true,
             Items =
             [
-                new UiItem { Key = StatusKey, Type = "status", Label = statusLabel, Value = UiValues.Json(text) },
-                new UiItem { Key = AcceptKey, Type = "button", Label = "同意", Style = UiItemStyles.Success },
-                new UiItem { Key = RejectKey, Type = "button", Label = "拒绝", Danger = true, Style = UiItemStyles.Danger }
+                new UiItem { Key = StatusKey, Type = "status", Label = statusLabel ?? Tr("请求", "Request"), Value = UiValues.Json(text) },
+                new UiItem { Key = AcceptKey, Type = "button", Label = Tr("同意", "Accept"), Style = UiItemStyles.Success },
+                new UiItem { Key = RejectKey, Type = "button", Label = Tr("拒绝", "Decline"), Danger = true, Style = UiItemStyles.Danger }
             ]
         };
     }

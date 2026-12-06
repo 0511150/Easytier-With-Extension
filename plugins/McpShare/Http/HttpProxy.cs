@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Http;
 
@@ -84,7 +85,7 @@ public sealed class HttpProxy
                     if (!decision.Allowed)
                     {
                         await HttpBody.DrainAsync(clientReader, request, ct).ConfigureAwait(false);
-                        await HttpResponses.WriteErrorAsync(clientStream, decision.Status, decision.Message ?? "没有访问权限", ct, close: !request.KeepAlive).ConfigureAwait(false);
+                        await HttpResponses.WriteErrorAsync(clientStream, decision.Status, decision.Message ?? Tr("没有访问权限", "Access denied"), ct, close: !request.KeepAlive).ConfigureAwait(false);
                         if (!request.KeepAlive) return;
                         continue;
                     }
@@ -93,7 +94,7 @@ public sealed class HttpProxy
                 if (_target() is not var (host, port))
                 {
                     await HttpBody.DrainAsync(clientReader, request, ct).ConfigureAwait(false);
-                    await HttpResponses.WriteErrorAsync(clientStream, 503, "对方设备不在线", ct, close: !request.KeepAlive).ConfigureAwait(false);
+                    await HttpResponses.WriteErrorAsync(clientStream, 503, Tr("对方设备不在线", "The other device is offline"), ct, close: !request.KeepAlive).ConfigureAwait(false);
                     if (!request.KeepAlive) return;
                     continue;
                 }
@@ -129,7 +130,7 @@ public sealed class HttpProxy
                         upstream?.Dispose();
                         upstream = null;
                         await HttpBody.DrainAsync(clientReader, request, ct).ConfigureAwait(false);
-                        await HttpResponses.WriteErrorAsync(clientStream, 502, $"无法连接 {authority}：{ex.Message}", ct, close: !clientKeepAlive).ConfigureAwait(false);
+                        await HttpResponses.WriteErrorAsync(clientStream, 502, Tr($"无法连接 {authority}：{ex.Message}", $"Can't connect to {authority}: {ex.Message}"), ct, close: !clientKeepAlive).ConfigureAwait(false);
                         if (!clientKeepAlive) return;
                         continue;
                     }
@@ -142,7 +143,7 @@ public sealed class HttpProxy
                 HttpHead response;
                 while (true)
                 {
-                    response = await upstreamReader!.ReadHeadAsync(ct).ConfigureAwait(false) ?? throw new IOException("上游关闭了连接");
+                    response = await upstreamReader!.ReadHeadAsync(ct).ConfigureAwait(false) ?? throw new IOException(Tr("上游关闭了连接", "The upstream closed the connection"));
                     if (response.Status is >= 100 and < 200 and not 101)
                     {
                         await clientStream.WriteAsync(response.Serialize(), ct).ConfigureAwait(false);
@@ -220,7 +221,7 @@ public sealed class HttpProxy
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             client.Dispose();
-            throw new TimeoutException("连接超时");
+            throw new TimeoutException(Tr("连接超时", "Connection timed out"));
         }
         catch
         {

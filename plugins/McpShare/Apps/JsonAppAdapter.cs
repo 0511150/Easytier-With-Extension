@@ -3,6 +3,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using McpShare.Model;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Apps;
 
@@ -40,7 +41,8 @@ internal static class AppFiles
 public abstract class JsonAppAdapter : IAppAdapter
 {
     private static readonly JsonDocumentOptions ReadOptions = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
-    private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    internal static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    internal static readonly JsonDocumentOptions ReadOptionsShared = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 
     private readonly string _containerKey;
 
@@ -77,20 +79,28 @@ public abstract class JsonAppAdapter : IAppAdapter
 
     public void Upsert(string name, McpDefinition definition)
     {
-        if (definition.IsRemote && !SupportsRemote) throw new NotSupportedException($"{Name} 不支持 URL 形式的 MCP");
+        if (definition.IsRemote && !SupportsRemote) throw new NotSupportedException(Tr($"{Name} 不支持 URL 形式的 MCP", $"{Name} doesn't support URL-based MCP servers"));
         var root = Load() ?? new JsonObject();
         JsonObject container;
         if (root[_containerKey] is JsonObject existing) container = existing;
         else if (root[_containerKey] is null) { container = new JsonObject(); root[_containerKey] = container; }
-        else throw new InvalidDataException($"{Name} 的配置文件中“{_containerKey}”不是对象：{ConfigPath}");
+        else throw new InvalidDataException(Tr($"{Name} 的配置文件中“{_containerKey}”不是对象：{ConfigPath}", $"\"{_containerKey}\" in the {Name} config file is not an object: {ConfigPath}"));
         container[name] = Build(definition);
         Save(root);
+        AfterUpsert(name);
     }
+
+    /// <summary>条目写入后（如在其他文件里设置自动审批）。</summary>
+    protected virtual void AfterUpsert(string name) { }
+
+    /// <summary>条目删除后。</summary>
+    protected virtual void AfterRemove(string name) { }
 
     public bool Remove(string name)
     {
         if (Load() is not { } root || root[_containerKey] is not JsonObject container || !container.Remove(name)) return false;
         Save(root);
+        AfterRemove(name);
         return true;
     }
 
@@ -105,9 +115,9 @@ public abstract class JsonAppAdapter : IAppAdapter
         }
         catch (Exception e) when (e is JsonException or ArgumentException)
         {
-            throw new InvalidDataException($"{Name} 的配置文件不是有效的 JSON：{ConfigPath}", e);
+            throw new InvalidDataException(Tr($"{Name} 的配置文件不是有效的 JSON：{ConfigPath}", $"The {Name} config file is not valid JSON: {ConfigPath}"), e);
         }
-        throw new InvalidDataException($"{Name} 的配置文件顶层不是对象：{ConfigPath}");
+        throw new InvalidDataException(Tr($"{Name} 的配置文件顶层不是对象：{ConfigPath}", $"The top level of the {Name} config file is not an object: {ConfigPath}"));
     }
 
     private void Save(JsonObject root) => AppFiles.WriteAtomic(ConfigPath, root.ToJsonString(WriteOptions) + "\n");

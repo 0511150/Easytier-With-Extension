@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using ClipboardShare.Clipboard;
 using EasyTierExt.PluginKit.Imaging;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ClipboardShare.Platform.Windows;
 
@@ -67,12 +68,12 @@ public static class ImageCodec
     /// <summary>在 DIB 前补上 BITMAPFILEHEADER，交给 WIC 的 BMP 解码器（支持各种位深、调色板与位域）。</summary>
     private static byte[] DibToBmpFile(byte[] dib)
     {
-        if (dib.Length < 40) throw new InvalidDataException("DIB 数据过短");
+        if (dib.Length < 40) throw new InvalidDataException(Tr("DIB 数据过短", "DIB data is too short"));
         int headerSize = BinaryPrimitives.ReadInt32LittleEndian(dib);
         int bitCount = BinaryPrimitives.ReadInt16LittleEndian(dib.AsSpan(14));
         uint compression = BinaryPrimitives.ReadUInt32LittleEndian(dib.AsSpan(16));
         int colorsUsed = BinaryPrimitives.ReadInt32LittleEndian(dib.AsSpan(32));
-        if (headerSize < 40 || headerSize > dib.Length) throw new InvalidDataException("DIB 头无效");
+        if (headerSize < 40 || headerSize > dib.Length) throw new InvalidDataException(Tr("DIB 头无效", "Invalid DIB header"));
 
         int masks = compression == BI_BITFIELDS && headerSize == 40 ? 12 : 0;
         int colors = colorsUsed > 0 ? colorsUsed : bitCount <= 8 ? 1 << bitCount : 0;
@@ -131,7 +132,7 @@ internal static unsafe class WicBmpDecoder
             {
                 stream = SHCreateMemStream(data, (uint)bmpFile.Length);
             }
-            if (stream == IntPtr.Zero) throw new OutOfMemoryException("SHCreateMemStream 失败");
+            if (stream == IntPtr.Zero) throw new OutOfMemoryException(Tr("SHCreateMemStream 失败", "SHCreateMemStream failed"));
 
             Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, Guid*, int, IntPtr*, int>)Slot(factory, Factory_CreateDecoderFromStream))(
                 factory, stream, null, WICDecodeMetadataCacheOnDemand, &decoder), "CreateDecoderFromStream");
@@ -144,7 +145,7 @@ internal static unsafe class WicBmpDecoder
 
             uint width, height;
             Check(((delegate* unmanaged[Stdcall]<IntPtr, uint*, uint*, int>)Slot(converter, Source_GetSize))(converter, &width, &height), "GetSize");
-            if (width == 0 || height == 0 || (long)width * height > MaxPixels) throw new NotSupportedException("图片尺寸无效或过大");
+            if (width == 0 || height == 0 || (long)width * height > MaxPixels) throw new NotSupportedException(Tr("图片尺寸无效或过大", "Image size is invalid or too large"));
 
             uint stride = width * 4;
             var pixels = new byte[checked((int)(stride * height))];
@@ -170,7 +171,7 @@ internal static unsafe class WicBmpDecoder
 
     private static void Check(int hr, string what)
     {
-        if (hr < 0) throw new InvalidDataException($"WIC {what} 失败（0x{hr:X8}）");
+        if (hr < 0) throw new InvalidDataException(Tr($"WIC {what} 失败（0x{hr:X8}）", $"WIC {what} failed (0x{hr:X8})"));
     }
 
     [DllImport("ole32.dll")]

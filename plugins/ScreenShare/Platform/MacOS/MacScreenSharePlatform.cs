@@ -27,6 +27,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using ScreenShare.Media;
 using ScreenShare.Platform.Unix;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Platform.MacOS;
 
@@ -83,7 +84,7 @@ public sealed class MacScreenSharePlatform : FfmpegScreenSharePlatform
         }
         catch (Exception ex)
         {
-            return ScreenShareCapabilities.Unsupported("屏幕共享不可用", $"检测系统能力失败：{ex.Message}");
+            return ScreenShareCapabilities.Unsupported(Tr("屏幕共享不可用", "Screen Share unavailable"), Tr($"检测系统能力失败：{ex.Message}", $"Failed to detect system capabilities: {ex.Message}"));
         }
     }
 

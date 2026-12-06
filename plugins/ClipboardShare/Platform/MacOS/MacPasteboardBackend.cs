@@ -2,6 +2,7 @@ using ClipboardShare.Clipboard;
 using EasyTierExt.PluginKit.Imaging;
 
 using EasyTierExt.PluginKit.MacOS;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ClipboardShare.Platform.MacOS;
 
@@ -18,7 +19,7 @@ namespace ClipboardShare.Platform.MacOS;
 public sealed class MacPasteboardBackend : PollingClipboardBackend
 {
     public const int DefaultPollIntervalMs = 250;
-    public const string BackendDisplayName = "NSPasteboard（macOS）";
+    public static string BackendDisplayName => Tr("NSPasteboard（macOS）", "NSPasteboard (macOS)");
 
     private readonly ClipboardChangeTracker _tracker = new();
     private ObjCSelectors? _objc;
@@ -51,7 +52,7 @@ public sealed class MacPasteboardBackend : PollingClipboardBackend
         using (AutoreleasePool.Push())
         {
             IntPtr pasteboard = ObjC.SendPtr(objc.NSPasteboard, objc.GeneralPasteboard);
-            if (pasteboard == IntPtr.Zero) throw new InvalidOperationException("无法打开系统剪贴板");
+            if (pasteboard == IntPtr.Zero) throw new InvalidOperationException(Tr("无法打开系统剪贴板", "Can't open the system clipboard"));
             _typeText = objc.CreateString(MacPasteboardFormats.Utf8PlainText);
             _typePng = objc.CreateString(MacPasteboardFormats.Png);
             _typeTiff = objc.CreateString(MacPasteboardFormats.Tiff);
@@ -171,7 +172,7 @@ public sealed class MacPasteboardBackend : PollingClipboardBackend
             ObjC.SendInt(_pasteboard, objc.ClearContents);
             if (!ObjC.SendBoolPtrPtr(_pasteboard, objc.SetStringForType, value, _typeText))
             {
-                throw new IOException("写入剪贴板失败");
+                throw new IOException(Tr("写入剪贴板失败", "Failed to write to the clipboard"));
             }
             SetMarker(objc);
         }
@@ -185,7 +186,7 @@ public sealed class MacPasteboardBackend : PollingClipboardBackend
     protected override void WriteImageCore(byte[] png)
     {
         var objc = RequireObjC();
-        if (!PngCodec.IsPng(png)) throw new InvalidDataException("不是 PNG 图片");
+        if (!PngCodec.IsPng(png)) throw new InvalidDataException(Tr("不是 PNG 图片", "Not a PNG image"));
         using var pool = AutoreleasePool.Push();
         IntPtr pngData = objc.CreateData(png);
         // 同时提供 TIFF：部分只认 TIFF 的老程序也能粘贴
@@ -196,7 +197,7 @@ public sealed class MacPasteboardBackend : PollingClipboardBackend
         ObjC.SendInt(_pasteboard, objc.ClearContents);
         if (!ObjC.SendBoolPtrPtr(_pasteboard, objc.SetDataForType, pngData, _typePng))
         {
-            throw new IOException("写入剪贴板失败");
+            throw new IOException(Tr("写入剪贴板失败", "Failed to write to the clipboard"));
         }
         if (tiffData != IntPtr.Zero) ObjC.SendBoolPtrPtr(_pasteboard, objc.SetDataForType, tiffData, _typeTiff);
         SetMarker(objc);

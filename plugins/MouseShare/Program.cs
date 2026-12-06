@@ -7,6 +7,7 @@ using EasyTierExt.Contracts.Models;
 using EasyTierExt.PluginKit;
 using MouseShare.Engine;
 using MouseShare.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace MouseShare;
 
@@ -266,7 +267,7 @@ internal static partial class Program
         _store.Save("settings.json", _settings);
         if (accepted) AutoPairTrusted();
         else RemovePeer(id, notify: true);
-        SetNotice(accepted ? $"已接受 {name}" : $"已不再接受 {name}");
+        SetNotice(accepted ? Tr($"已接受 {name}", $"Accepted {name}") : Tr($"已不再接受 {name}", $"No longer accepting {name}"));
         MarkDirty(DirtyDevices | DirtyStatus);
     }
 
@@ -313,7 +314,9 @@ internal static partial class Program
             {
                 Pairing.Remove(deviceId);
                 if (outcome == PairOutcome.Accepted) PairFailures.Remove(deviceId);
-                else PairFailures[deviceId] = outcome == PairOutcome.Rejected ? "对方没有信任该网络或没有接受本机" : "无法连接";
+                else PairFailures[deviceId] = outcome == PairOutcome.Rejected
+                    ? Tr("对方没有信任该网络或没有接受本机", "The other device doesn't trust this network or doesn't accept this device")
+                    : Tr("无法连接", "Can't connect");
             }
             if (outcome == PairOutcome.Accepted)
             {
@@ -501,7 +504,7 @@ internal static partial class Program
         }
         catch (Exception ex)
         {
-            return PlatformCapability.Unsupported("无法检测系统支持情况", ex.Message);
+            return PlatformCapability.Unsupported(Tr("无法检测系统支持情况", "Can't check system support"), ex.Message);
         }
     }
 
@@ -827,7 +830,7 @@ internal static partial class Program
                 values["status"] = BuildStatusText();
                 values["btn_toggle"] = UseIcons
                     ? new { label = ToggleTip, icon = ToggleIcon, severity = ToggleSeverity, disabled = false }
-                    : new { label = _settings.Enabled ? "暂停共享" : "恢复共享", disabled = false, danger = false };
+                    : new { label = _settings.Enabled ? Tr("暂停共享", "Pause sharing") : Tr("恢复共享", "Resume sharing"), disabled = false, danger = false };
             }
             if ((flags & DirtyLayout) != 0) values["layout"] = BuildLayoutValue();
             if ((flags & DirtyDevices) != 0) values["devices"] = BuildDeviceRows();
@@ -852,7 +855,7 @@ internal static partial class Program
     {
         if (id is null) return string.Empty;
         if (_doc.Devices.TryGetValue(id, out var e) && !string.IsNullOrWhiteSpace(e.Name)) return e.Name;
-        return _peers.FirstOrDefault(p => p.Id == id)?.Name ?? "未知设备";
+        return _peers.FirstOrDefault(p => p.Id == id)?.Name ?? Tr("未知设备", "Unknown device");
     }
 
     private static string BuildStatusText()
@@ -860,17 +863,18 @@ internal static partial class Program
         var state = _engine?.Current;
         string text;
         var capability = _capability;
-        if (!_settings.Enabled) text = "已暂停";
-        else if (!capability.CanControlOthers && !capability.CanBeControlled) text = "当前环境无法共享键鼠，见上方提示";
-        else if (state is { Remote: true, TargetDevice: { } target }) text = $"正在控制 {DeviceName(target)}";
-        else if (state?.ControlledBy is { } by) text = $"{DeviceName(by)} 正在控制本机";
-        else if (_hub?.LastBindError is { } err) text = $"本机共享服务异常：{err}";
+        if (!_settings.Enabled) text = Tr("已暂停", "Paused");
+        else if (!capability.CanControlOthers && !capability.CanBeControlled) text = Tr("当前环境无法共享键鼠，见上方提示", "Keyboard and mouse can't be shared in this environment. See the notice above");
+        else if (state is { Remote: true, TargetDevice: { } target }) text = Tr($"正在控制 {DeviceName(target)}", $"Controlling {DeviceName(target)}");
+        else if (state?.ControlledBy is { } by) text = Tr($"{DeviceName(by)} 正在控制本机", $"{DeviceName(by)} is controlling this device");
+        else if (_hub?.LastBindError is { } err) text = Tr($"本机共享服务异常：{err}", $"Sharing service error on this device: {err}");
         else if (!AnyTrustedNetwork) text = TrustHint;
-        else if (_peers.Count == 0) text = "信任的网络里还没有其他设备";
+        else if (_peers.Count == 0) text = Tr("信任的网络里还没有其他设备", "No other devices on trusted networks yet");
         else
         {
             int connected = _peers.Count(p => _hub?.IsConnected(p.Id) == true);
-            text = connected == 0 ? "已添加的设备都不在线" : $"共享中 · 已连接 {connected} 台设备";
+            text = connected == 0 ? Tr("已添加的设备都不在线", "None of the added devices are online")
+                : Tr($"共享中 · 已连接 {connected} 台设备", connected == 1 ? "Sharing · 1 device connected" : $"Sharing · {connected} devices connected");
         }
         if (_notice is { } n && Environment.TickCount64 <= n.Until) text += $" · {n.Text}";
         return text;
@@ -896,14 +900,14 @@ internal static partial class Program
                 h = Math.Round(m.Layout.H, 2),
                 number,
                 title = DeviceName(m.DeviceId),
-                subtitle = self ? $"本机 · {mon.ResolutionW} × {mon.ResolutionH}" : $"{mon.ResolutionW} × {mon.ResolutionH}",
+                subtitle = self ? Tr($"本机 · {mon.ResolutionW} × {mon.ResolutionH}", $"This device · {mon.ResolutionW} × {mon.ResolutionH}") : $"{mon.ResolutionW} × {mon.ResolutionH}",
                 tone = self ? "self" : online ? "peer" : "offline",
                 active = state is not null && state.ActiveDevice == m.DeviceId && state.ActiveMonitor == m.MonitorId,
                 // 新主程序：右键弹出菜单直接调整（远端设备的显示器也可以，修改随排列同步给对方）
                 menu = HostSupportsMenu
                     ? MonitorMenu.Build(
-                        self ? $"{number} · {DeviceName(m.DeviceId)}（本机）" : $"{number} · {DeviceName(m.DeviceId)}",
-                        $"{mon.ResolutionW} × {mon.ResolutionH} · 系统缩放 {Math.Round(mon.ResolutionScale * 100)}%",
+                        self ? Tr($"{number} · {DeviceName(m.DeviceId)}（本机）", $"{number} · {DeviceName(m.DeviceId)} (this device)") : $"{number} · {DeviceName(m.DeviceId)}",
+                        Tr($"{mon.ResolutionW} × {mon.ResolutionH} · 系统缩放 {Math.Round(mon.ResolutionScale * 100)}%", $"{mon.ResolutionW} × {mon.ResolutionH} · System scaling {Math.Round(mon.ResolutionScale * 100)}%"),
                         _doc.Devices[m.DeviceId].SettingFor(mon.Id),
                         Geometry.DefaultInches(mon),
                         ScalePercents)
@@ -922,7 +926,8 @@ internal static partial class Program
     }
 
     /// <summary>没有完全信任的网络时的说明（状态行与设备列表的空白提示）。</summary>
-    private const string TrustHint = "共享鼠标只在完全信任的网络中可用：在主程序网络配置的“普通设置”里勾选“完全信任该网络”";
+    private static string TrustHint => Tr("共享鼠标只在完全信任的网络中可用：在主程序网络配置的“普通设置”里勾选“完全信任该网络”",
+        "Mouse Share only works on fully trusted networks: in the main app, open Network Config → General and check \"Fully trust this network\"");
 
     /// <summary>
     /// 设备列表：本机完全信任的网络中运行本插件的设备、已添加的设备与不接受的设备；
@@ -949,13 +954,13 @@ internal static partial class Program
             bool blocked = _settings.Blocked.Any(b => b.Id == id);
             bool connected = peer is not null && _hub?.IsConnected(id) == true;
             bool compatible = sp is null || MetaVersion(sp) == Protocol.Version;
-            string state = blocked ? "未接受"
-                : !compatible ? "版本不兼容"
-                : connected ? "已连接"
-                : sp is null ? "离线"
-                : Pairing.Contains(id) ? "正在连接…"
+            string state = blocked ? Tr("未接受", "Not accepted")
+                : !compatible ? Tr("版本不兼容", "Incompatible version")
+                : connected ? Tr("已连接", "Connected")
+                : sp is null ? Tr("离线", "Offline")
+                : Pairing.Contains(id) ? Tr("正在连接…", "Connecting…")
                 : PairFailures.TryGetValue(id, out var failure) ? failure
-                : "连接中";
+                : Tr("连接中", "Connecting");
             return new Dictionary<string, object?>
             {
                 ["row_id"] = id,
@@ -982,8 +987,10 @@ internal static partial class Program
         string deviceId = SelectedDevice()!;
         string number = Numbered().FirstOrDefault(x => x.Monitor.DeviceId == deviceId && x.Monitor.MonitorId == mon.Id).Number ?? "-";
         var setting = entry.SettingFor(mon.Id);
-        values["mon_name"] = deviceId == LocalId ? $"{number} · {DeviceName(deviceId)}（本机）" : $"{number} · {DeviceName(deviceId)}（修改会同步给该设备）";
-        values["mon_res"] = $"{mon.ResolutionW} × {mon.ResolutionH} · 系统缩放 {Math.Round(mon.ResolutionScale * 100)}%";
+        values["mon_name"] = deviceId == LocalId
+            ? Tr($"{number} · {DeviceName(deviceId)}（本机）", $"{number} · {DeviceName(deviceId)} (this device)")
+            : Tr($"{number} · {DeviceName(deviceId)}（修改会同步给该设备）", $"{number} · {DeviceName(deviceId)} (changes sync to that device)");
+        values["mon_res"] = Tr($"{mon.ResolutionW} × {mon.ResolutionH} · 系统缩放 {Math.Round(mon.ResolutionScale * 100)}%", $"{mon.ResolutionW} × {mon.ResolutionH} · System scaling {Math.Round(mon.ResolutionScale * 100)}%");
         values["mon_scale"] = setting.Mode switch
         {
             MonitorSetting.ModeSize => MonitorSetting.ModeSize,
@@ -1008,7 +1015,7 @@ internal static partial class Program
             platformItems.Add(new UiItem { Key = "btn_platform_fix", Type = "button", Label = capability.ActionLabel });
         }
         if (BuildDependencySection() is { } deps) platformItems.AddRange(deps.Items);
-        if (platformItems.Count > 0 && Issues.Show(new UiSection { Id = "platform", Title = "系统支持", Items = platformItems }) is { } issues)
+        if (platformItems.Count > 0 && Issues.Show(new UiSection { Id = "platform", Title = Tr("系统支持", "System support"), Items = platformItems }) is { } issues)
         {
             sections.Add(issues);
         }
@@ -1023,10 +1030,10 @@ internal static partial class Program
             Items =
             [
                 new UiItem { Key = "status", Type = "status", Value = J(BuildStatusText()) },
-                .. icons ? Array.Empty<UiItem>() : [new UiItem { Key = "btn_identify", Type = "button", Label = "识别" }],
+                .. icons ? Array.Empty<UiItem>() : [new UiItem { Key = "btn_identify", Type = "button", Label = Tr("识别", "Identify") }],
                 icons
                     ? new UiItem { Key = "btn_toggle", Type = "icon_button", Label = ToggleTip, Icon = ToggleIcon, Severity = ToggleSeverity }
-                    : new UiItem { Key = "btn_toggle", Type = "button", Label = _settings.Enabled ? "暂停共享" : "恢复共享" },
+                    : new UiItem { Key = "btn_toggle", Type = "button", Label = _settings.Enabled ? Tr("暂停共享", "Pause sharing") : Tr("恢复共享", "Resume sharing") },
                 // 还没有配对设备时设备表是主要内容、常驻页面，不显示“管理设备”
                 .. _peers.Count > 0
                     ? [icons ? DevicesPanel.ToggleIconButton(UiIconNames.Monitor, keepLabel: true) : DevicesPanel.ToggleButton(_host?.HasUiFeature(UiFeatures.Overlay) == true)]
@@ -1039,7 +1046,7 @@ internal static partial class Program
             sections.Add(new UiSection
             {
                 Id = "devices_section",
-                Title = "设备",
+                Title = Tr("设备", "Devices"),
                 // 主程序 2.0.6 起：已有配对设备时弹出为浮层（锚在“管理设备”下方），不推动显示器布局；
                 // 还没有配对时设备表是主要内容，留在页面中。旧主程序忽略，照常显示在页面中
                 Overlay = _peers.Count > 0 ? DevicesPanel.ToggleKey : null,
@@ -1049,17 +1056,17 @@ internal static partial class Program
                     {
                         Key = "devices",
                         Type = "table",
-                        Placeholder = AnyTrustedNetwork ? "信任的网络里还没有其他设备运行共享鼠标" : TrustHint,
+                        Placeholder = AnyTrustedNetwork ? Tr("信任的网络里还没有其他设备运行共享鼠标", "No other devices on trusted networks are running Mouse Share yet") : TrustHint,
                         Columns =
                         [
-                            new() { Key = "name", Label = "设备" },
-                            new() { Key = "network", Label = "所属网络" },
-                            new() { Key = "state", Label = "状态" }
+                            new() { Key = "name", Label = Tr("设备", "Device") },
+                            new() { Key = "network", Label = Tr("所属网络", "Network") },
+                            new() { Key = "state", Label = Tr("状态", "Status") }
                         ],
                         RowActions =
                         [
-                            new() { Id = "accept", Label = "接受", WhenKey = "accepted", WhenEquals = J(false) },
-                            new() { Id = "reject", Label = "不接受", WhenKey = "accepted", WhenEquals = J(true) }
+                            new() { Id = "accept", Label = Tr("接受", "Accept"), WhenKey = "accepted", WhenEquals = J(false) },
+                            new() { Id = "reject", Label = Tr("不接受", "Don't accept"), WhenKey = "accepted", WhenEquals = J(true) }
                         ],
                         Rows = []
                     }
@@ -1073,15 +1080,15 @@ internal static partial class Program
         bool panel = MonitorPanel.Open && TrySelected(out entry, out mon);
         var arrangeItems = new List<UiItem>
         {
-            new() { Key = "layout", Type = "screen_layout", Placeholder = "正在读取显示器", Value = J(BuildLayoutValue()) }
+            new() { Key = "layout", Type = "screen_layout", Placeholder = Tr("正在读取显示器", "Reading displays"), Value = J(BuildLayoutValue()) }
         };
         sections.Add(new UiSection
         {
             Id = "arrange",
-            Title = "屏幕排列",
+            Title = Tr("屏幕排列", "Screen layout"),
             // 排列画布占满剩余高度（主程序 2.0.9 起），页面不出现滚动条
             Fill = true,
-            HeaderItems = icons ? [new UiItem { Key = "btn_identify", Type = "button", Label = "识别" }] : null,
+            HeaderItems = icons ? [new UiItem { Key = "btn_identify", Type = "button", Label = Tr("识别", "Identify") }] : null,
             Items = arrangeItems
         });
 
@@ -1090,23 +1097,23 @@ internal static partial class Program
         {
             var monitorItems = new List<UiItem>
             {
-                new() { Key = "mon_name", Type = "status", Label = "名称" },
-                new() { Key = "mon_res", Type = "status", Label = "分辨率" },
+                new() { Key = "mon_name", Type = "status", Label = Tr("名称", "Name") },
+                new() { Key = "mon_res", Type = "status", Label = Tr("分辨率", "Resolution") },
                 new()
                 {
                     Key = "mon_scale",
                     Type = "select",
-                    Label = "大小",
-                    Options = [Option("跟随系统", MonitorSetting.ModeAuto), Option("按屏幕尺寸", MonitorSetting.ModeSize), .. ScalePercents.Select(p => Option($"{p}%", p.ToString()))]
+                    Label = Tr("大小", "Size"),
+                    Options = [Option(Tr("跟随系统", "Follow system"), MonitorSetting.ModeAuto), Option(Tr("按屏幕尺寸", "By screen size"), MonitorSetting.ModeSize), .. ScalePercents.Select(p => Option($"{p}%", p.ToString()))]
                 }
             };
             if (entry.SettingFor(mon.Id).Mode == MonitorSetting.ModeSize)
             {
-                monitorItems.Add(new UiItem { Key = "mon_inches", Type = "number", Label = "屏幕尺寸（英寸）", Min = 5, Max = 150, Step = 0.1 });
+                monitorItems.Add(new UiItem { Key = "mon_inches", Type = "number", Label = Tr("屏幕尺寸（英寸）", "Screen size (inches)"), Min = 5, Max = 150, Step = 0.1 });
             }
-            monitorItems.Add(new UiItem { Key = "btn_monitor_done", Type = "button", Label = "完成" });
+            monitorItems.Add(new UiItem { Key = "btn_monitor_done", Type = "button", Label = Tr("完成", "Done") });
             // 主程序 2.0.6 起为页面中央的浮层，不推动屏幕排列；旧主程序照常显示在页面中
-            sections.Add(new UiSection { Id = "monitor", Title = "显示器设置", Items = monitorItems, Overlay = string.Empty });
+            sections.Add(new UiSection { Id = "monitor", Title = Tr("显示器设置", "Display settings"), Items = monitorItems, Overlay = string.Empty });
         }
 
         return new UiPageSchema { Sections = sections };
@@ -1118,7 +1125,7 @@ internal static partial class Program
     /// <summary>共享开关图标：开启为绿色无线图标，暂停为红色带 X 的无线图标；悬停提示说明点击后的动作。</summary>
     private static string ToggleIcon => _settings.Enabled ? UiIconNames.Wifi : UiIconNames.WifiOff;
     private static string ToggleSeverity => _settings.Enabled ? "success" : "error";
-    private static string ToggleTip => _settings.Enabled ? "共享已开启 · 点击暂停" : "共享已暂停 · 点击恢复";
+    private static string ToggleTip => _settings.Enabled ? Tr("共享已开启 · 点击暂停", "Sharing is on · Click to pause") : Tr("共享已暂停 · 点击恢复", "Sharing is paused · Click to resume");
 
     private static Task UpdateValuesAsync(Dictionary<string, object?> values) =>
         _host?.UpdateValuesAsync(MainMenuId, values) ?? Task.CompletedTask;

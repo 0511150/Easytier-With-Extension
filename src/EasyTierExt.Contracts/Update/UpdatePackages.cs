@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.Contracts.Update;
 
@@ -201,11 +202,11 @@ public sealed class InstallManifest
     public static InstallManifest Create(string baseDirectory, string version, string rid)
     {
         var deps = UpdatePackages.FindDepsJson(baseDirectory)
-            ?? throw new FileNotFoundException("程序目录中找不到 *.deps.json，无法区分 .NET 运行时文件。", baseDirectory);
+            ?? throw new FileNotFoundException(Tr("程序目录中找不到 *.deps.json，无法区分 .NET 运行时文件。", "No *.deps.json in the app folder, so the .NET runtime files can't be identified."), baseDirectory);
         var runtimeFiles = UpdatePackages.ReadRuntimeFiles(deps);
         if (runtimeFiles.Count == 0)
         {
-            throw new InvalidDataException($"{deps} 中没有 runtimepack 项（不是自包含发布？）。");
+            throw new InvalidDataException(Tr($"{deps} 中没有 runtimepack 项（不是自包含发布？）。", $"{deps} has no runtimepack entries (not a self-contained build?)."));
         }
         return new InstallManifest
         {
@@ -289,7 +290,7 @@ public sealed class UpdateManifest
     public static UpdateManifest Parse(string json)
     {
         var m = JsonSerializer.Deserialize<UpdateManifest>(json, UpdatePackages.JsonOptions)
-            ?? throw new InvalidDataException("update.json 为空。");
+            ?? throw new InvalidDataException(Tr("update.json 为空。", "update.json is empty."));
         m.Rids = new Dictionary<string, UpdateRidPackages>(m.Rids ?? [], StringComparer.OrdinalIgnoreCase);
         return m;
     }

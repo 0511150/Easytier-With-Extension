@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Native;
 
@@ -52,10 +53,10 @@ public sealed class TrayIconService : IDisposable
 
         try
         {
-            var showItem = new NativeMenuItem("打开主窗口");
+            var showItem = new NativeMenuItem(Tr("打开主窗口", "Open main window"));
             showItem.Click += (_, _) => onShow();
 
-            var autoStartItem = new NativeMenuItem("开机自启动")
+            var autoStartItem = new NativeMenuItem(Tr("开机自启动", "Start at login"))
             {
                 ToggleType = NativeMenuItemToggleType.CheckBox,
                 IsChecked = ReadAutoStartState()
@@ -67,7 +68,7 @@ public sealed class TrayIconService : IDisposable
                 UpdateAutoStartState();
             };
 
-            var exitItem = new NativeMenuItem("彻底退出");
+            var exitItem = new NativeMenuItem(Tr("彻底退出", "Quit"));
             exitItem.Click += (_, _) => onExit();
 
             var menu = new NativeMenu();

@@ -9,6 +9,7 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Controls;
 
@@ -306,7 +307,7 @@ public sealed partial class DeclarativePluginRenderer
     }
 
     /// <summary>“⋯”菜单按钮：点击时在按钮下方弹出插件给的菜单（格式同 <c>screen_layout</c> 的 <c>menu</c>）。</summary>
-    private static Button CreateMenuButton(Func<JsonElement?> getMenu, Action<string> onSelect, string tip = "更多操作")
+    private static Button CreateMenuButton(Func<JsonElement?> getMenu, Action<string> onSelect, string? tip = null)
     {
         var btn = new Button
         {
@@ -322,7 +323,7 @@ public sealed partial class DeclarativePluginRenderer
             VerticalContentAlignment = VerticalAlignment.Center
         };
         btn.Content = UiIcons.CreateFollowingForeground(UiIconNames.More, 18, btn);
-        ToolTip.SetTip(btn, tip);
+        ToolTip.SetTip(btn, tip ?? Tr("更多操作", "More actions"));
         btn.Click += (_, _) =>
         {
             if (getMenu() is not { ValueKind: JsonValueKind.Array } menuJson) return;
@@ -652,7 +653,7 @@ public sealed partial class DeclarativePluginRenderer
 
             _text = new TextBlock
             {
-                Text = string.IsNullOrWhiteSpace(item.Label) ? "将文件拖到这里，或点击选择文件" : item.Label,
+                Text = string.IsNullOrWhiteSpace(item.Label) ? Tr("将文件拖到这里，或点击选择文件", "Drop files here, or click to choose") : item.Label,
                 FontSize = 14.5,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = Brush(TextTitle),
@@ -723,7 +724,7 @@ public sealed partial class DeclarativePluginRenderer
                     Margin = new Thickness(0, 0, 0, -17),
                     Cursor = new Cursor(StandardCursorType.Hand)
                 };
-                _menuFallbackTip = string.IsNullOrWhiteSpace(item.Placeholder) ? "更多设置" : item.Placeholder;
+                _menuFallbackTip = string.IsNullOrWhiteSpace(item.Placeholder) ? Tr("更多设置", "More settings") : item.Placeholder;
                 UpdateMenuButton();
                 var menuBtn = MenuButton;
                 MenuButton.Click += (_, _) =>
@@ -775,7 +776,7 @@ public sealed partial class DeclarativePluginRenderer
             Refresh();
         }
 
-        private string _menuFallbackTip = "更多设置";
+        private string _menuFallbackTip = Tr("更多设置", "More settings");
 
         /// <summary>菜单按钮的内容：菜单有勾选项时为“标题：当前项 ⌄”，否则为 “⋯” 图标。</summary>
         private void UpdateMenuButton()

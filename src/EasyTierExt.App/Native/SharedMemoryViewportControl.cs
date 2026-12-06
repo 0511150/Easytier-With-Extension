@@ -8,6 +8,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
 using EasyTierExt.Contracts.Ipc;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Native;
 
@@ -18,7 +19,7 @@ namespace EasyTierExt.App.Native;
 /// </summary>
 public sealed class SharedMemoryViewportControl : Control
 {
-    private const string WaitingText = "等待画面...";
+    private static string WaitingText => Tr("等待画面...", "Waiting for video...");
 
     /// <summary>shape_id = 0（本机默认箭头）在叠加绘制时按 32×32 的标准光标计算尺寸，热点在左上角。</summary>
     private const int DefaultArrowCellSize = 32;
@@ -108,7 +109,7 @@ public sealed class SharedMemoryViewportControl : Control
     public void SetExternalFrame(PixelSize? size)
     {
         Dispatcher.UIThread.VerifyAccess();
-        if (!_externalFrames) throw new InvalidOperationException("该画面控件不是 shared_texture 模式。");
+        if (!_externalFrames) throw new InvalidOperationException(Tr("该画面控件不是 shared_texture 模式。", "This view is not in shared_texture mode."));
         if (_closed) throw new ObjectDisposedException(nameof(SharedMemoryViewportControl));
         _externalFrameSize = size is { Width: > 0, Height: > 0 } s ? s : null;
         ReleaseCursorShapes(_cursorShapes.Clear());

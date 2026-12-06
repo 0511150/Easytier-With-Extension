@@ -5,6 +5,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Configuration;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Controls;
 
@@ -95,7 +96,7 @@ public sealed partial class DeclarativePluginRenderer
             }
             catch (FormatException ex)
             {
-                await AppDialogs.ShowMessageAsync(Owner(), "配置有误，未保存", ex.Message);
+                await AppDialogs.ShowMessageAsync(Owner(), Tr("配置有误，未保存", "Config has errors and was not saved"), ex.Message);
                 return;
             }
             await RaiseAsync(pluginId, menuId, item.Key, action, JsonSerializer.SerializeToElement(currentToml));
@@ -124,12 +125,12 @@ public sealed partial class DeclarativePluginRenderer
             if (showGeneral)
             {
                 tabs.Add((NetworkConfigForms.TabGeneral, NetworkConfigForms.BuildGeneralForm(() => currentToml, SetToml,
-                    string.IsNullOrWhiteSpace(v.Hostname) ? "服务器主机名" : v.Hostname!), true));
+                    string.IsNullOrWhiteSpace(v.Hostname) ? Tr("服务器主机名", "Server hostname") : v.Hostname!), true));
             }
             if (showAdvanced)
             {
                 tabs.Add((NetworkConfigForms.TabAdvanced, NetworkConfigForms.BuildAdvancedTab(() => currentToml, SetToml, Owner,
-                    string.IsNullOrWhiteSpace(v.DevName) ? "核心默认" : v.DevName!), true));
+                    string.IsNullOrWhiteSpace(v.DevName) ? Tr("核心默认", "Core default") : v.DevName!), true));
             }
 
             // 运行日志：插件给出的日志文本；停留在这个标签时自动请插件重新读取（没有刷新按钮）
@@ -142,11 +143,11 @@ public sealed partial class DeclarativePluginRenderer
                 tabs.Add((NetworkConfigForms.TabLogs, logPanel, false));
             }
 
-            var save = new Button { Content = "保存配置" };
+            var save = new Button { Content = Tr("保存配置", "Save config") };
             save.Click += async (_, _) => await SaveAsync(NetworkConfigSave);
             var saveRestart = new Button
             {
-                Content = string.IsNullOrWhiteSpace(v.RestartLabel) ? "保存并重启" : v.RestartLabel,
+                Content = string.IsNullOrWhiteSpace(v.RestartLabel) ? Tr("保存并重启", "Save and restart") : v.RestartLabel,
                 Background = NetworkConfigForms.RgbBrush(124, 92, 255),
                 Foreground = Brushes.White
             };
@@ -159,11 +160,11 @@ public sealed partial class DeclarativePluginRenderer
                 save.Background = saveRestart.Background;
                 save.Foreground = Brushes.White;
             }
-            var fileEdit = new Button { Content = "文件编辑", VerticalAlignment = VerticalAlignment.Bottom };
-            ToolTip.SetTip(fileEdit, "在新窗口中直接编辑整份配置文件（TOML）");
+            var fileEdit = new Button { Content = Tr("文件编辑", "Edit file"), VerticalAlignment = VerticalAlignment.Bottom };
+            ToolTip.SetTip(fileEdit, Tr("在新窗口中直接编辑整份配置文件（TOML）", "Edit the whole config file (TOML) in a new window"));
             fileEdit.Click += (_, _) =>
             {
-                var window = new TomlEditorWindow(item.Label is { Length: > 0 } l ? l : "网络配置", currentToml, async toml =>
+                var window = new TomlEditorWindow(item.Label is { Length: > 0 } l ? l : Tr("网络配置", "Network Config"), currentToml, async toml =>
                 {
                     try
                     {

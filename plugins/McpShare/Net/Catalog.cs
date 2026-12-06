@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using McpShare.Mcp;
 using McpShare.Model;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Net;
 
@@ -135,7 +136,7 @@ public static class CatalogClient
         using var resp = await ClientFor(viaGateway).SendAsync(req, cts.Token).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadFromJsonAsync<CatalogDocument>(McpJson.Options, cts.Token).ConfigureAwait(false)
-               ?? throw new InvalidDataException("目录为空");
+               ?? throw new InvalidDataException(Tr("目录为空", "The catalog is empty"));
     }
 
     public static string DecodeName(string? raw)

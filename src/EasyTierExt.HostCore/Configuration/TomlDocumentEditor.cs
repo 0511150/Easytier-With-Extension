@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Configuration;
 
@@ -59,7 +60,7 @@ internal sealed class TomlDocumentEditor
         {
             "true" => true,
             "false" => false,
-            _ => throw Error(entry.ValueStart, $"{key} 应为 true 或 false")
+            _ => throw Error(entry.ValueStart, Tr($"{key} 应为 true 或 false", $"{key} must be true or false"))
         };
     }
 
@@ -208,7 +209,7 @@ internal sealed class TomlDocumentEditor
         var raw = _text[entry.ValueStart..entry.ValueEnd];
         if (raw[0] is not ('"' or '\''))
         {
-            throw Error(entry.ValueStart, $"{entry.Key} 应为带引号的字符串");
+            throw Error(entry.ValueStart, Tr($"{entry.Key} 应为带引号的字符串", $"{entry.Key} must be a quoted string"));
         }
         return DecodeString(raw, entry.ValueStart);
     }
@@ -278,7 +279,7 @@ internal sealed class TomlDocumentEditor
                 if (!isArray && sections.Any(s => !s.IsArray && s.Name == name) &&
                     !sections.Any(s => s.IsArray && name.StartsWith(s.Name + ".", StringComparison.Ordinal)))
                 {
-                    throw Error(lineStart, $"重复的表 [{name}]");
+                    throw Error(lineStart, Tr($"重复的表 [{name}]", $"Duplicate table [{name}]"));
                 }
                 current = new Section { Name = name, IsArray = isArray, HeaderStart = lineStart, ContentEnd = pos };
                 sections.Add(current);
@@ -295,12 +296,12 @@ internal sealed class TomlDocumentEditor
 
             if (current.Entries.Any(e => e.Key == key))
             {
-                throw Error(lineStart, $"重复的键 {key}");
+                throw Error(lineStart, Tr($"重复的键 {key}", $"Duplicate key {key}"));
             }
             if (current.Name.Length == 0 && key is "network_identity" or "flags" or "peer")
             {
                 var header = key == "peer" ? "[[peer]]" : $"[{key}]";
-                throw Error(lineStart, $"请改用 {header} 表写法，不支持内联写法");
+                throw Error(lineStart, Tr($"请改用 {header} 表写法，不支持内联写法", $"Use the {header} table form instead; inline form isn't supported"));
             }
             current.Entries.Add(new Entry(key, lineStart, pos, valueStart, valueEnd));
             current.ContentEnd = pos;
@@ -324,7 +325,7 @@ internal sealed class TomlDocumentEditor
             else
             {
                 while (pos < _text.Length && (char.IsAsciiLetterOrDigit(_text[pos]) || _text[pos] is '_' or '-')) pos++;
-                if (pos == start) throw Error(pos, "键名无效");
+                if (pos == start) throw Error(pos, Tr("键名无效", "Invalid key name"));
                 parts.Add(_text[start..pos]);
             }
             SkipInlineSpace(ref pos);
@@ -335,7 +336,7 @@ internal sealed class TomlDocumentEditor
 
     private void SkipValue(ref int pos)
     {
-        if (pos >= _text.Length || _text[pos] is '\n' or '#') throw Error(pos, "缺少值");
+        if (pos >= _text.Length || _text[pos] is '\n' or '#') throw Error(pos, Tr("缺少值", "Missing value"));
         if (_text[pos] is '"' or '\'')
         {
             SkipString(ref pos);
@@ -349,7 +350,7 @@ internal sealed class TomlDocumentEditor
             pos++;
             while (true)
             {
-                if (pos >= _text.Length) throw Error(start, $"缺少 '{close}'");
+                if (pos >= _text.Length) throw Error(start, Tr($"缺少 '{close}'", $"Missing '{close}'"));
                 char c = _text[pos];
                 if (c == close)
                 {
@@ -358,7 +359,7 @@ internal sealed class TomlDocumentEditor
                 }
                 if (c is '"' or '\'') SkipString(ref pos);
                 else if (c is '[' or '{') SkipValue(ref pos);
-                else if (c is ']' or '}') throw Error(pos, "括号不匹配");
+                else if (c is ']' or '}') throw Error(pos, Tr("括号不匹配", "Mismatched brackets"));
                 else if (c == '#') pos = EndOfLine(pos);
                 else pos++;
             }
@@ -398,7 +399,7 @@ internal sealed class TomlDocumentEditor
             pos += run;
             if (run >= 3) return;
         }
-        throw Error(start, "字符串未闭合");
+        throw Error(start, Tr("字符串未闭合", "Unterminated string"));
     }
 
     private string DecodeString(string raw, int position)
@@ -433,7 +434,7 @@ internal sealed class TomlDocumentEditor
                         !int.TryParse(body.AsSpan(i + 1, len), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out int cp) ||
                         cp is < 0 or > 0x10FFFF or (>= 0xD800 and <= 0xDFFF))
                     {
-                        throw Error(position, "字符串包含无效的 Unicode 转义");
+                        throw Error(position, Tr("字符串包含无效的 Unicode 转义", "The string contains an invalid Unicode escape"));
                     }
                     sb.Append(char.ConvertFromUtf32(cp));
                     i += len;
@@ -442,7 +443,7 @@ internal sealed class TomlDocumentEditor
                     while (i + 1 < body.Length && char.IsWhiteSpace(body[i + 1])) i++;
                     break;
                 default:
-                    throw Error(position, $"字符串包含无效的转义 \\{e}（反斜杠请写成 \\\\）");
+                    throw Error(position, Tr($"字符串包含无效的转义 \\{e}（反斜杠请写成 \\\\）", $"The string contains an invalid escape \\{e} (write a backslash as \\\\)"));
             }
         }
         return sb.ToString();
@@ -451,7 +452,7 @@ internal sealed class TomlDocumentEditor
     private void Expect(ref int pos, char c)
     {
         SkipInlineSpace(ref pos);
-        if (pos >= _text.Length || _text[pos] != c) throw Error(pos, $"缺少 '{c}'");
+        if (pos >= _text.Length || _text[pos] != c) throw Error(pos, Tr($"缺少 '{c}'", $"Missing '{c}'"));
         pos++;
     }
 
@@ -460,7 +461,7 @@ internal sealed class TomlDocumentEditor
         SkipInlineSpace(ref pos);
         if (pos < _text.Length && _text[pos] == '#') pos = EndOfLine(pos);
         if (pos >= _text.Length) return pos;
-        if (_text[pos] != '\n') throw Error(pos, "行尾有多余内容");
+        if (_text[pos] != '\n') throw Error(pos, Tr("行尾有多余内容", "Unexpected content at end of line"));
         return pos + 1;
     }
 
@@ -478,7 +479,7 @@ internal sealed class TomlDocumentEditor
     private FormatException Error(int pos, string message)
     {
         int line = _text.AsSpan(0, Math.Min(pos, _text.Length)).Count('\n') + 1;
-        return new FormatException($"第 {line} 行：{message}");
+        return new FormatException(Tr($"第 {line} 行：{message}", $"Line {line}: {message}"));
     }
 
     #endregion

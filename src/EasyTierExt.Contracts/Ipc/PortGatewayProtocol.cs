@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Serialization;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.Contracts.Ipc;
 
@@ -73,7 +74,7 @@ public static class PortGatewayProtocol
     /// <summary>对端连上网关后发送的前导一行。</summary>
     public static byte[] BuildTcpPreamble(string service)
     {
-        if (!IsValidServiceName(service)) throw new ArgumentException($"无效的服务名：{service}", nameof(service));
+        if (!IsValidServiceName(service)) throw new ArgumentException(Tr($"无效的服务名：{service}", $"Invalid service name: {service}"), nameof(service));
         return Encoding.ASCII.GetBytes($"{TcpMagic} {service}\n");
     }
 

@@ -4,6 +4,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using EasyTierExt.HostCore.Configuration;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Controls;
 
@@ -76,13 +77,14 @@ internal static partial class NetworkConfigForms
         var stack = new StackPanel { Spacing = 12 };
 
         // Peer：协议单独选，地址只写主机；不写端口用默认端口（wss 同时连 443）
-        var peerBox = new TextBox { MinWidth = 236, MaxWidth = 436, Watermark = "主机，多个用逗号分隔；不写端口用默认端口" };
+        var peerBox = new TextBox { MinWidth = 236, MaxWidth = 436, Watermark = Tr("主机，多个用逗号分隔；不写端口用默认端口", "Hosts, comma-separated; default port if omitted") };
         var peerProtocolCombo = new ComboBox { MinWidth = 100, VerticalAlignment = VerticalAlignment.Center };
         foreach (var (scheme, label) in PeerAddresses.Choices)
         {
             peerProtocolCombo.Items.Add(new ComboBoxItem { Content = label, Tag = scheme });
         }
-        ToolTip.SetTip(peerProtocolCombo, "连接 Peer 用的协议；地址里写了 协议:// 的条目按它自己的协议");
+        ToolTip.SetTip(peerProtocolCombo, Tr("连接 Peer 用的协议；地址里写了 协议:// 的条目按它自己的协议",
+            "Protocol used to connect to peers; entries written as protocol:// use their own protocol"));
         var peerPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         peerPanel.Children.Add(peerProtocolCombo);
         peerPanel.Children.Add(peerBox);
@@ -92,8 +94,8 @@ internal static partial class NetworkConfigForms
         var hostBox = new TextBox { MinWidth = 320, Watermark = hostnameWatermark };
 
         var ipModeCombo = new ComboBox { MinWidth = 150 };
-        ipModeCombo.Items.Add(new ComboBoxItem { Content = "DHCP 自动获取" });
-        ipModeCombo.Items.Add(new ComboBoxItem { Content = "静态 IPv4" });
+        ipModeCombo.Items.Add(new ComboBoxItem { Content = Tr("DHCP 自动获取", "DHCP (automatic)") });
+        ipModeCombo.Items.Add(new ComboBoxItem { Content = Tr("静态 IPv4", "Static IPv4") });
         var staticIpBox = new TextBox
         {
             Text = NetworkConfigToml.DisplayIpv4(string.IsNullOrEmpty(staticIpFallback) ? NetworkConfigToml.DefaultStaticIpv4 : staticIpFallback),
@@ -104,12 +106,14 @@ internal static partial class NetworkConfigForms
         var dhcpSubnetBox = new TextBox
         {
             MinWidth = 162,
-            Watermark = "网段，默认 " + NetworkConfigToml.DisplayDhcpSubnet(NetworkConfigToml.DefaultDhcpSubnet),
+            Watermark = Tr("网段，默认 ", "Subnet, default ") + NetworkConfigToml.DisplayDhcpSubnet(NetworkConfigToml.DefaultDhcpSubnet),
             Tag = DhcpSubnetBoxTag
         };
-        ToolTip.SetTip(dhcpSubnetBox,
+        ToolTip.SetTip(dhcpSubnetBox, Tr(
             "自动从这个网段分配地址，例如 10.10.10.x（10.10.10.1 ~ 10.10.10.254）。\n" +
-            "网络里已有节点时沿用它们的网段。需要 EasyTier 2.7.1 及以上核心，旧核心从默认网段分配。");
+            "网络里已有节点时沿用它们的网段。需要 EasyTier 2.7.1 及以上核心，旧核心从默认网段分配。",
+            "Addresses are assigned from this subnet, e.g. 10.10.10.x (10.10.10.1 - 10.10.10.254).\n" +
+            "If the network already has peers, their subnet is used. Needs EasyTier core 2.7.1 or later; older cores use the default subnet."));
         var addressPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         addressPanel.Children.Add(staticIpBox);
         addressPanel.Children.Add(dhcpSubnetBox);
@@ -120,16 +124,17 @@ internal static partial class NetworkConfigForms
         protocolCombo.Items.Add(new ComboBoxItem { Content = "KCP", Tag = NetworkFormValues.ProtocolKcp });
         protocolCombo.Items.Add(new ComboBoxItem { Content = "QUIC", Tag = NetworkFormValues.ProtocolQuic });
 
-        var compatSwitch = new ToggleSwitch { OnContent = "开启", OffContent = "关闭", MinWidth = 0 };
-        ToolTip.SetTip(compatSwitch, "为子网代理和 KCP 代理开启用户网络栈，并绑定物理网卡");
+        var compatSwitch = new ToggleSwitch { OnContent = Tr("开启", "On"), OffContent = Tr("关闭", "Off"), MinWidth = 0 };
+        ToolTip.SetTip(compatSwitch, Tr("为子网代理和 KCP 代理开启用户网络栈，并绑定物理网卡",
+            "Use the user-space network stack for subnet proxy and KCP proxy, and bind to the physical adapter"));
 
-        stack.Children.Add(OptionRow("Peer 地址", peerPanel));
-        stack.Children.Add(OptionRow("网络名称", nameBox));
-        stack.Children.Add(OptionRow("网络密钥", secretBox));
-        stack.Children.Add(OptionRow("节点名", hostBox));
-        stack.Children.Add(OptionRow("地址", addressPanel));
-        stack.Children.Add(OptionRow("协议", protocolCombo));
-        stack.Children.Add(OptionRow("联机兼容", compatSwitch));
+        stack.Children.Add(OptionRow(Tr("Peer 地址", "Peer addresses"), peerPanel));
+        stack.Children.Add(OptionRow(Tr("网络名称", "Network name"), nameBox));
+        stack.Children.Add(OptionRow(Tr("网络密钥", "Network secret"), secretBox));
+        stack.Children.Add(OptionRow(Tr("节点名", "Hostname"), hostBox));
+        stack.Children.Add(OptionRow(Tr("地址", "Address"), addressPanel));
+        stack.Children.Add(OptionRow(Tr("协议", "Protocol"), protocolCombo));
+        stack.Children.Add(OptionRow(Tr("联机兼容", "Gaming compatibility"), compatSwitch));
 
         var tomlError = new TextBlock
         {
@@ -156,7 +161,8 @@ internal static partial class NetworkConfigForms
 
         void ShowTomlError(string? message)
         {
-            tomlError.Text = message is null ? string.Empty : $"配置文件有误，设置暂时无法同步，请在“文件编辑”中修正：{message}";
+            tomlError.Text = message is null ? string.Empty : Tr($"配置文件有误，设置暂时无法同步，请在“文件编辑”中修正：{message}",
+                $"The config file has errors, so settings can't sync. Fix it in \"Edit file\": {message}");
             tomlError.IsVisible = message is not null;
         }
 

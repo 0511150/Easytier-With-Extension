@@ -12,6 +12,7 @@
 // =====================================================================================
 
 using System.Runtime.InteropServices;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.PluginKit.MacOS;
 
@@ -92,13 +93,13 @@ public static class ObjC
     public static IntPtr RequireClass(string name)
     {
         var cls = GetClass(name);
-        return cls != IntPtr.Zero ? cls : throw new EntryPointNotFoundException($"找不到 Objective-C 类 {name}");
+        return cls != IntPtr.Zero ? cls : throw new EntryPointNotFoundException(Tr($"找不到 Objective-C 类 {name}", $"Objective-C class {name} not found"));
     }
 
     /// <summary>加载系统框架（如 <see cref="FoundationPath"/>、<see cref="AppKitPath"/>）；失败时抛 <see cref="DllNotFoundException"/>。</summary>
     public static void LoadFramework(string path)
     {
-        if (!NativeLibrary.TryLoad(path, out _)) throw new DllNotFoundException($"无法加载 {Path.GetFileName(path)} 框架");
+        if (!NativeLibrary.TryLoad(path, out _)) throw new DllNotFoundException(Tr($"无法加载 {Path.GetFileName(path)} 框架", $"Can't load the {Path.GetFileName(path)} framework"));
     }
 
     /// <summary>尝试加载系统框架，返回是否成功。</summary>

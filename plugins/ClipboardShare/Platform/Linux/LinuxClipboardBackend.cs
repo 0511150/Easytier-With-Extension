@@ -2,6 +2,7 @@ using System.Text;
 using ClipboardShare.Clipboard;
 using ClipboardShare.Engine;
 using EasyTierExt.PluginKit.Imaging;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ClipboardShare.Platform.Linux;
 
@@ -426,12 +427,12 @@ public sealed class LinuxClipboardBackend : PollingClipboardBackend
     protected override void WriteImageCore(byte[] png)
     {
         EnsureUsable();
-        if (!PngCodec.IsPng(png)) throw new InvalidDataException("不是 PNG 图片");
+        if (!PngCodec.IsPng(png)) throw new InvalidDataException(Tr("不是 PNG 图片", "Not a PNG image"));
         var (command, tool) = _mode switch
         {
             LinuxClipboardMode.WlClipboard => (LinuxClipboardCommands.WlWrite(LinuxClipboardFormats.ImagePng, Tool(_tools.WlCopy, LinuxClipboardTools.WlCopyName)), "wl-copy"),
             LinuxClipboardMode.Xclip => (LinuxClipboardCommands.XclipWrite(LinuxClipboardFormats.ImagePng, Tool(_tools.Xclip, LinuxClipboardTools.XclipName)), "xclip"),
-            _ => throw new InvalidOperationException("当前使用 xsel，只能写入文字；安装 xclip 后可同步图片")
+            _ => throw new InvalidOperationException(Tr("当前使用 xsel，只能写入文字；安装 xclip 后可同步图片", "xsel is in use and can only write text. Install xclip to sync images"))
         };
         Write(command, tool, png);
         _tracker.MarkOwnWrite(ClipboardChangeTracker.ImageKey(png), PngCodec.ReadSize(png), Environment.TickCount64);
@@ -442,7 +443,7 @@ public sealed class LinuxClipboardBackend : PollingClipboardBackend
     private void Write(ClipboardCommand command, string tool, byte[] data)
     {
         var result = _runner.RunWithInput(command, data, WriteTimeoutMs);
-        if (!result.Success) throw new IOException($"写入剪贴板失败（{result.Describe(tool)}）");
+        if (!result.Success) throw new IOException(Tr($"写入剪贴板失败（{result.Describe(tool)}）", $"Failed to write to the clipboard ({result.Describe(tool)})"));
     }
 
     private void EnsureUsable()
@@ -459,7 +460,7 @@ public sealed class LinuxClipboardBackend : PollingClipboardBackend
     {
         CanMonitor = false,
         CanWrite = false,
-        Problem = $"无法访问剪贴板：{ex.Message}"
+        Problem = Tr($"无法访问剪贴板：{ex.Message}", $"Can't access the clipboard: {ex.Message}")
     };
 
     protected override void Cleanup()

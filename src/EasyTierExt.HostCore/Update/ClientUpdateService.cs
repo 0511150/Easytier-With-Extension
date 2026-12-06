@@ -11,6 +11,7 @@ using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Core;
 using EasyTierExt.HostCore.Platform;
 using EasyTierExt.HostCore.Plugins;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Update;
 
@@ -175,9 +176,9 @@ public sealed partial class ClientUpdateService
     public static ClientUpdateCheckResult ParseReleaseJson(string json, string currentVersion, IReadOnlyList<string> rids)
     {
         ArgumentNullException.ThrowIfNull(rids);
-        if (rids.Count == 0) throw new ArgumentException("至少需要一个平台标识。", nameof(rids));
+        if (rids.Count == 0) throw new ArgumentException(Tr("至少需要一个平台标识。", "At least one platform identifier is required."), nameof(rids));
         var dto = JsonSerializer.Deserialize<GitHubReleaseDto>(json, JsonOptions)
-            ?? throw new InvalidDataException("GitHub Release 响应为空或格式无效。");
+            ?? throw new InvalidDataException(Tr("GitHub Release 响应为空或格式无效。", "The GitHub Release response is empty or invalid."));
 
         var tag = dto.TagName?.Trim() ?? string.Empty;
         var latestVer = tag.TrimStart('v', 'V');
@@ -267,7 +268,7 @@ public sealed partial class ClientUpdateService
         var rid = string.IsNullOrWhiteSpace(check.PackageRid) ? PlatformInfo.ClientUpdateRids[0] : check.PackageRid;
         if (string.IsNullOrWhiteSpace(check.DownloadUrl))
         {
-            throw new InvalidOperationException($"该 Release 暂未附带客户端更新包（{DescribeExpectedAsset(rid)}），请前往 GitHub Releases 页面手动查看。");
+            throw new InvalidOperationException(Tr($"该 Release 暂未附带客户端更新包（{DescribeExpectedAsset(rid)}），请前往 GitHub Releases 页面手动查看。", $"This release has no app update package yet ({DescribeExpectedAsset(rid)}). Check the GitHub Releases page manually."));
         }
 
         EnsureUpdateTargetWritable(targetAppDir);
@@ -338,7 +339,7 @@ public sealed partial class ClientUpdateService
         rid ??= PlatformInfo.Rid;
         if (!File.Exists(archivePath))
         {
-            throw new FileNotFoundException("找不到下载的更新压缩包。", archivePath);
+            throw new FileNotFoundException(Tr("找不到下载的更新压缩包。", "The downloaded update archive can't be found."), archivePath);
         }
 
         if (!string.IsNullOrWhiteSpace(expectedSha256))
@@ -346,7 +347,7 @@ public sealed partial class ClientUpdateService
             var actual = MarketplaceService.ComputeSha256(archivePath);
             if (!string.Equals(actual, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidDataException($"更新包 SHA256 校验失败: 期望 {expectedSha256}，实际 {actual}");
+                throw new InvalidDataException(Tr($"更新包 SHA256 校验失败: 期望 {expectedSha256}，实际 {actual}", $"Update package SHA256 check failed: expected {expectedSha256}, got {actual}"));
             }
         }
 
@@ -401,7 +402,7 @@ public sealed partial class ClientUpdateService
             TarFile.ExtractToDirectory(archivePath, destinationDirectory, overwriteFiles: true);
             return;
         }
-        throw new InvalidDataException("无法识别的更新包格式（应为 .zip 或 .tar.gz）。");
+        throw new InvalidDataException(Tr("无法识别的更新包格式（应为 .zip 或 .tar.gz）。", "Unknown update package format (expected .zip or .tar.gz)."));
     }
 
     private static string ClientExecutableFor(string rid) =>
@@ -434,18 +435,18 @@ public sealed partial class ClientUpdateService
             }
             if (bundles.Count > 1)
             {
-                throw new InvalidDataException("更新压缩包内包含多个应用程序包（.app），无法确定要更新哪一个。");
+                throw new InvalidDataException(Tr("更新压缩包内包含多个应用程序包（.app），无法确定要更新哪一个。", "The update archive contains more than one app bundle (.app), so it's unclear which one to use."));
             }
             // 没有 .app 时接受与 Linux 相同的平铺布局
             if (FindFlatRoot(extractDir, exeName) is { } flat)
             {
                 return flat;
             }
-            throw new InvalidDataException($"更新压缩包内缺少应用程序包（*.app/Contents/MacOS/{exeName}）。");
+            throw new InvalidDataException(Tr($"更新压缩包内缺少应用程序包（*.app/Contents/MacOS/{exeName}）。", $"The update archive has no app bundle (*.app/Contents/MacOS/{exeName})."));
         }
 
         return FindFlatRoot(extractDir, exeName)
-            ?? throw new InvalidDataException($"更新压缩包内缺少 {exeName}。");
+            ?? throw new InvalidDataException(Tr($"更新压缩包内缺少 {exeName}。", $"The update archive has no {exeName}."));
     }
 
     private static string? FindFlatRoot(string extractDir, string exeName)
@@ -524,8 +525,10 @@ public sealed partial class ClientUpdateService
             if (!CanWriteDirectory(dir))
             {
                 throw new InvalidOperationException(
-                    $"当前用户无权写入程序所在目录 {dir}（例如以 root 身份安装在 /opt 等系统目录），无法自动更新。" +
-                    $"请前往 GitHub Releases 页面下载新版本手动更新：{ReleasesPageUrl}");
+                    Tr($"当前用户无权写入程序所在目录 {dir}（例如以 root 身份安装在 /opt 等系统目录），无法自动更新。" +
+                       $"请前往 GitHub Releases 页面下载新版本手动更新：{ReleasesPageUrl}",
+                       $"The current user can't write to the app folder {dir} (for example, it was installed as root in a system folder such as /opt), so automatic update isn't possible. " +
+                       $"Download the new version from the GitHub Releases page and update manually: {ReleasesPageUrl}"));
             }
         }
     }
@@ -554,8 +557,11 @@ public sealed partial class ClientUpdateService
     /// <summary>更新脚本复制失败时写入的说明文件名（放在数据目录的 config 下）；主程序下次启动时读出并提示，见 <see cref="TakeUpdateFailure"/>。</summary>
     public const string UpdateFailureFileName = "update-failed.txt";
 
-    public const string UpdateCopyFailedMessage = "复制新版本文件失败，可能有文件被占用或没有写入权限，程序可能是新旧文件混合的状态。请重新下载完整的安装包覆盖安装。";
-    public const string UpdateExecutableMissingMessage = "新版本中找不到主程序。请重新下载完整的安装包覆盖安装。";
+    // English text is put inside single-quoted PowerShell strings: no apostrophes
+    public static string UpdateCopyFailedMessage => Tr("复制新版本文件失败，可能有文件被占用或没有写入权限，程序可能是新旧文件混合的状态。请重新下载完整的安装包覆盖安装。",
+        "Copying the new version failed. Some files may be in use or not writable, and the app may now be a mix of old and new files. Download the full installer again and install over it.");
+    public static string UpdateExecutableMissingMessage => Tr("新版本中找不到主程序。请重新下载完整的安装包覆盖安装。",
+        "The new version has no main program. Download the full installer again and install over it.");
 
     /// <summary>读出并删除上次更新留下的失败说明；没有时返回 null。</summary>
     public static string? TakeUpdateFailure(string failureFilePath)
@@ -650,7 +656,7 @@ $exe = Join-Path $dst 'EasyTierClient.exe'
 
 # robocopy 退出码 8 及以上表示有文件没能复制：留下说明，主程序启动后提示用户
 $failed = $null
-if ($rc -ge 8) { $failed = '{{UpdateCopyFailedMessage}}' + "（robocopy 退出码 $rc）" }
+if ($rc -ge 8) { $failed = '{{UpdateCopyFailedMessage}}' + "{{Tr("（robocopy 退出码 $rc）", " (robocopy exit code $rc)")}}" }
 elseif (-not (Test-Path -LiteralPath $exe)) { $failed = '{{UpdateExecutableMissingMessage}}' }
 if ($failed -and $marker) { Set-Content -LiteralPath $marker -Value $failed -Encoding UTF8 }
 
@@ -886,7 +892,7 @@ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
             WorkingDirectory = staged.StagingRootDirectory
         };
         psi.ArgumentList.Add(scriptPath);
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动更新脚本。");
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException(Tr("无法启动更新脚本。", "Can't start the update script."));
     }
 
     /// <summary>POSIX sh 单引号字面量：内部的 ' 写作 '\''。</summary>

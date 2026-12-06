@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using McpShare.Mcp;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Cli;
 
@@ -14,24 +15,24 @@ public static partial class CliCatalog
     /// <summary>内置清单：名称、显示名、可执行文件名、版本参数、说明。</summary>
     public sealed record KnownCli(string Name, string DisplayName, string[] Executables, string[] VersionArgs, string Description);
 
-    public static readonly IReadOnlyList<KnownCli> Known =
+    public static IReadOnlyList<KnownCli> Known =>
     [
-        new("cf", "Cloudflare CLI", ["cf"], ["--version"], "Cloudflare 官方命令行（cf）：DNS、Zones、Workers、D1、KV、R2 等"),
-        new("wrangler", "Wrangler", ["wrangler"], ["--version"], "Cloudflare Workers 开发与部署工具"),
-        new("gh", "GitHub CLI", ["gh"], ["--version"], "GitHub 命令行：仓库、PR、Issue、Actions"),
-        new("git", "Git", ["git"], ["--version"], "Git 版本控制"),
-        new("docker", "Docker", ["docker"], ["--version"], "Docker 容器"),
-        new("kubectl", "kubectl", ["kubectl"], ["version", "--client"], "Kubernetes 命令行"),
-        new("az", "Azure CLI", ["az"], ["version"], "Azure 命令行"),
-        new("aws", "AWS CLI", ["aws"], ["--version"], "AWS 命令行"),
-        new("gcloud", "Google Cloud CLI", ["gcloud"], ["--version"], "Google Cloud 命令行"),
-        new("terraform", "Terraform", ["terraform"], ["version"], "基础设施即代码"),
-        new("node", "Node.js", ["node"], ["--version"], "Node.js 运行时"),
-        new("python", "Python", ["python3", "python"], ["--version"], "Python 解释器"),
-        new("dotnet", ".NET CLI", ["dotnet"], ["--version"], ".NET SDK 命令行"),
-        new("ffmpeg", "FFmpeg", ["ffmpeg"], ["-version"], "音视频处理"),
-        new("unity-hub", "Unity Hub", [], [], "Unity Hub 命令行（--headless：安装编辑器、模块，列出项目）"),
-        new("unity", "Unity Editor", [], [], "Unity 编辑器命令行（-batchmode -quit -projectPath … -executeMethod …）")
+        new("cf", "Cloudflare CLI", ["cf"], ["--version"], Tr("Cloudflare 官方命令行（cf）：DNS、Zones、Workers、D1、KV、R2 等", "Official Cloudflare CLI (cf): DNS, Zones, Workers, D1, KV, R2 and more")),
+        new("wrangler", "Wrangler", ["wrangler"], ["--version"], Tr("Cloudflare Workers 开发与部署工具", "Cloudflare Workers development and deployment tool")),
+        new("gh", "GitHub CLI", ["gh"], ["--version"], Tr("GitHub 命令行：仓库、PR、Issue、Actions", "GitHub CLI: repos, PRs, issues, Actions")),
+        new("git", "Git", ["git"], ["--version"], Tr("Git 版本控制", "Git version control")),
+        new("docker", "Docker", ["docker"], ["--version"], Tr("Docker 容器", "Docker containers")),
+        new("kubectl", "kubectl", ["kubectl"], ["version", "--client"], Tr("Kubernetes 命令行", "Kubernetes CLI")),
+        new("az", "Azure CLI", ["az"], ["version"], Tr("Azure 命令行", "Azure CLI")),
+        new("aws", "AWS CLI", ["aws"], ["--version"], Tr("AWS 命令行", "AWS CLI")),
+        new("gcloud", "Google Cloud CLI", ["gcloud"], ["--version"], Tr("Google Cloud 命令行", "Google Cloud CLI")),
+        new("terraform", "Terraform", ["terraform"], ["version"], Tr("基础设施即代码", "Infrastructure as code")),
+        new("node", "Node.js", ["node"], ["--version"], Tr("Node.js 运行时", "Node.js runtime")),
+        new("python", "Python", ["python3", "python"], ["--version"], Tr("Python 解释器", "Python interpreter")),
+        new("dotnet", ".NET CLI", ["dotnet"], ["--version"], Tr(".NET SDK 命令行", ".NET SDK CLI")),
+        new("ffmpeg", "FFmpeg", ["ffmpeg"], ["-version"], Tr("音视频处理", "Audio and video processing")),
+        new("unity-hub", "Unity Hub", [], [], Tr("Unity Hub 命令行（--headless：安装编辑器、模块，列出项目）", "Unity Hub CLI (--headless: install editors and modules, list projects)")),
+        new("unity", "Unity Editor", [], [], Tr("Unity 编辑器命令行（-batchmode -quit -projectPath … -executeMethod …）", "Unity Editor command line (-batchmode -quit -projectPath … -executeMethod …)"))
     ];
 
     /// <summary>检测全部工具（每个版本命令最多等 8 秒，并行执行）。</summary>
@@ -65,7 +66,7 @@ public static partial class CliCatalog
         {
             var path = ProcessLauncher.Resolve(custom) ?? custom;
             var name = SafeName(System.IO.Path.GetFileNameWithoutExtension(path));
-            tasks.Add(ProbeAsync(name, name, path, ["--version"], "自定义命令行工具", true, ct));
+            tasks.Add(ProbeAsync(name, name, path, ["--version"], Tr("自定义命令行工具", "Custom command-line tool"), true, ct));
         }
         var results = await Task.WhenAll(tasks).ConfigureAwait(false);
         return results.OfType<CliInfo>().GroupBy(c => c.Name).Select(g => g.First()).ToList();
@@ -73,7 +74,7 @@ public static partial class CliCatalog
 
     private static async Task<CliInfo?> ProbeAsync(string name, string display, string path, string[] versionArgs, string description, bool custom, CancellationToken ct)
     {
-        if (!File.Exists(path)) return custom ? new CliInfo(name, display, path, "找不到文件", description, true) : null;
+        if (!File.Exists(path)) return custom ? new CliInfo(name, display, path, Tr("找不到文件", "File not found"), description, true) : null;
         string version = string.Empty;
         if (versionArgs.Length > 0)
         {

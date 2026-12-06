@@ -18,6 +18,7 @@
 
 using ScreenShare.Media;
 using ScreenShare.Platform.Unix;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Platform.MacOS;
 
@@ -54,7 +55,7 @@ public sealed class MacCaptureBackend : IFfmpegCaptureBackend
         }
         catch (Exception ex)
         {
-            return FfmpegCaptureInputResult.Failure($"无法开始采集：{ex.Message}");
+            return FfmpegCaptureInputResult.Failure(Tr($"无法开始采集：{ex.Message}", $"Can't start capture: {ex.Message}"));
         }
     }
 

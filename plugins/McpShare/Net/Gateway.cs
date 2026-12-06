@@ -7,6 +7,7 @@ using McpShare.Cli;
 using McpShare.Http;
 using McpShare.Mcp;
 using McpShare.Model;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Net;
 
@@ -92,7 +93,7 @@ public sealed class Gateway : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                _catalogGatewayError = $"在主程序网关登记目录失败：{ex.Message}";
+                _catalogGatewayError = Tr($"在主程序网关登记目录失败：{ex.Message}", $"Failed to register the catalog with the app gateway: {ex.Message}");
             }
         }
         lock (_lock)
@@ -306,7 +307,7 @@ public sealed class Gateway : IAsyncDisposable
             var bound = _listener.Addresses;
             // 组网里能否访问只看虚拟 IP（shell 另在 127.0.0.1 上监听，见 Loopback）
             bool running = _direct || bound.Any(a => _service.Kind != ServiceKind.Shell || !a.Equals(IPAddress.Loopback) || _owner._addresses.Contains(a));
-            string? error = _direct ? null : _listener.LastError ?? (_owner._addresses.Count == 0 ? "没有运行中的网络" : null);
+            string? error = _direct ? null : _listener.LastError ?? (_owner._addresses.Count == 0 ? Tr("没有运行中的网络", "No network is running") : null);
             int sessions = _server?.SessionCount ?? _listener.ConnectionCount;
             return new ExposureStatus(running, _direct, error ?? _server?.LastError, sessions, _server?.Callers ?? [], bound.Contains(IPAddress.Loopback));
         }
@@ -363,7 +364,7 @@ public sealed class Gateway : IAsyncDisposable
             }
             catch (JsonException)
             {
-                reply = new CatalogReply { Ok = false, Message = "请求格式错误" };
+                reply = new CatalogReply { Ok = false, Message = Tr("请求格式错误", "Invalid request format") };
                 status = 400;
             }
             var json = reply is null ? "{\"ok\":false,\"message\":\"not found\"}" : JsonSerializer.Serialize(reply, reply.GetType(), McpJson.Options);

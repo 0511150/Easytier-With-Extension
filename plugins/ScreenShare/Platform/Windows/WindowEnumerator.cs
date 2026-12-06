@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using static EasyTierExt.Contracts.Localization.Lang;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -108,8 +109,8 @@ public static class WindowEnumerator
         {
             var m = sorted[i];
             string label = m.IsPrimary
-                ? $"屏幕 {i + 1} · 主屏 ({m.Width}×{m.Height})"
-                : $"屏幕 {i + 1} ({m.Width}×{m.Height})";
+                ? Tr($"屏幕 {i + 1} · 主屏 ({m.Width}×{m.Height})", $"Screen {i + 1} · Primary ({m.Width}×{m.Height})")
+                : Tr($"屏幕 {i + 1} ({m.Width}×{m.Height})", $"Screen {i + 1} ({m.Width}×{m.Height})");
             result.Add(new CapturableMonitorInfo(m.HMon, m.DeviceName, m.Left, m.Top, m.Width, m.Height, m.IsPrimary, label));
         }
 

@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using EasyTierExt.Contracts.Ipc;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Native;
 
@@ -28,8 +29,8 @@ internal enum ViewportHostMode
 /// </summary>
 public sealed class ViewportHostController : IDisposable
 {
-    internal const string NoViewportMessage = "该菜单没有可弹出的画面。";
-    internal const string ExitingMessage = "主程序正在退出，无法弹出独立窗口。";
+    internal static string NoViewportMessage => Tr("该菜单没有可弹出的画面。", "This menu has no video to pop out.");
+    internal static string ExitingMessage => Tr("主程序正在退出，无法弹出独立窗口。", "The app is quitting, so the window can't be popped out.");
 
     private static readonly string[] HostFeatures = [ViewportFeatures.Popout, ViewportFeatures.Cursor];
 
@@ -303,7 +304,7 @@ public sealed class ViewportHostController : IDisposable
         var slot = GetOrAddSlot(pluginId, texture.MenuId);
         if (slot.Mode != ViewportHostMode.SharedTexture)
         {
-            throw new NotSupportedException("该 viewport 不是 shared_texture 模式（请先用 ui.getViewportHost 请求该模式）。");
+            throw new NotSupportedException(Tr("该 viewport 不是 shared_texture 模式（请先用 ui.getViewportHost 请求该模式）。", "This viewport is not in shared_texture mode (request it with ui.getViewportHost first)."));
         }
         EnsureElement(slot);
         var view = slot.TextureView ?? throw new InvalidOperationException(NoViewportMessage);
@@ -697,13 +698,13 @@ public sealed class ViewportHostController : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (string.IsNullOrWhiteSpace(path))
         {
-            throw new ArgumentException("缺少 viewport 共享内存文件路径。", nameof(path));
+            throw new ArgumentException(Tr("缺少 viewport 共享内存文件路径。", "Missing the viewport shared memory file path."), nameof(path));
         }
 
         var slot = GetOrAddSlot(pluginId, menuId);
         if (slot.Mode != ViewportHostMode.SharedMemory)
         {
-            throw new NotSupportedException("该 viewport 不是 shared_memory 模式，不支持共享内存画面。");
+            throw new NotSupportedException(Tr("该 viewport 不是 shared_memory 模式，不支持共享内存画面。", "This viewport is not in shared_memory mode and doesn't support shared memory video."));
         }
         var reader = ViewportSharedBuffer.OpenReader(path);
         try

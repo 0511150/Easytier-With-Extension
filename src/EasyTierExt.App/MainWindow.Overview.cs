@@ -9,6 +9,7 @@ using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Core;
 using EasyTierExt.HostCore.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -41,10 +42,10 @@ public sealed partial class MainWindow
         _overviewCoreInfoText = infoText;
         UpdateCoreInfoText();
 
-        var addBtn = new Button { Content = "+ 新建网络实例" };
+        var addBtn = new Button { Content = Tr("+ 新建网络实例", "+ New network") };
         addBtn.Click += (_, _) =>
         {
-            var np = NetworkProfile.CreateNew($"网络 {_config.Networks.Count + 1}");
+            var np = NetworkProfile.CreateNew(Tr($"网络 {_config.Networks.Count + 1}", $"Network {_config.Networks.Count + 1}"));
             _config.Networks.Add(np);
             _selectedNetworkId = np.NetworkId;
             _configStore.Save(_config);
@@ -82,8 +83,8 @@ public sealed partial class MainWindow
             var toggle = new ToggleSwitch
             {
                 IsChecked = st.Running,
-                OnContent = "已连接",
-                OffContent = "已断开",
+                OnContent = Tr("已连接", "Connected"),
+                OffContent = Tr("已断开", "Disconnected"),
                 MinWidth = 0,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -102,7 +103,7 @@ public sealed partial class MainWindow
                 }
                 catch (Exception ex)
                 {
-                    await ShowErrorAsync("操作失败", ex);
+                    await ShowErrorAsync(Tr("操作失败", "Operation failed"), ex);
                 }
                 finally
                 {
@@ -114,15 +115,16 @@ public sealed partial class MainWindow
 
             var delBtn = new Button
             {
-                Content = "删除",
+                Content = Tr("删除", "Delete"),
                 IsEnabled = _config.Networks.Count > 1,
                 VerticalAlignment = VerticalAlignment.Center
             };
             delBtn.Click += async (_, _) =>
             {
-                if (!await AppDialogs.ShowConfirmAsync(this, "删除网络",
-                        $"删除网络“{net.DisplayName}”？它的配置（网络名称、密钥等）会一起删除，无法恢复。正在运行的话会先断开。",
-                        primaryText: "删除", danger: true))
+                if (!await AppDialogs.ShowConfirmAsync(this, Tr("删除网络", "Delete network"),
+                        Tr($"删除网络“{net.DisplayName}”？它的配置（网络名称、密钥等）会一起删除，无法恢复。正在运行的话会先断开。",
+                            $"Delete network \"{net.DisplayName}\"? Its config (network name, secret and so on) is deleted too and can't be recovered. If it's running, it's disconnected first."),
+                        primaryText: Tr("删除", "Delete"), danger: true))
                 {
                     return;
                 }
@@ -158,12 +160,12 @@ public sealed partial class MainWindow
         }
 
         // Merged Peer Nodes Card
-        var peerCard = CreateCard("组网 Peer 节点列表");
+        var peerCard = CreateCard(Tr("组网 Peer 节点列表", "Peers on the network"));
         var peerStack = (StackPanel)peerCard.Child!;
 
         var filterBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         var filterCombo = new ComboBox { MinWidth = 220 };
-        filterCombo.Items.Add(new ComboBoxItem { Content = "全部在线网络", Tag = "__all__" });
+        filterCombo.Items.Add(new ComboBoxItem { Content = Tr("全部在线网络", "All online networks"), Tag = "__all__" });
         foreach (var n in _config.Networks)
         {
             filterCombo.Items.Add(new ComboBoxItem { Content = $"{n.DisplayName} ({n.NetworkName})", Tag = n.NetworkId });
@@ -177,7 +179,7 @@ public sealed partial class MainWindow
                 RefreshOverviewPeersRows();
             }
         };
-        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, "刷新节点");
+        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, Tr("刷新节点", "Refresh peers"));
         refreshBtn.Click += (_, _) => RefreshOverviewInPlace();
         filterBar.Children.Add(filterCombo);
         filterBar.Children.Add(refreshBtn);
@@ -193,7 +195,8 @@ public sealed partial class MainWindow
         headerRow.Children.Add(filterBar);
         peerStack.Children.Insert(0, headerRow);
 
-        peerStack.Children.Add(CreatePeerRow("所属网络", "主机名", "虚拟 IP", "传输模式", "延迟 (RTT)", "丢包率", "NAT 类型", isHeader: true));
+        peerStack.Children.Add(CreatePeerRow(Tr("所属网络", "Network"), Tr("主机名", "Hostname"), Tr("虚拟 IP", "Virtual IP"), Tr("传输模式", "Transport"),
+            Tr("延迟 (RTT)", "Latency (RTT)"), Tr("丢包率", "Packet loss"), Tr("NAT 类型", "NAT type"), isHeader: true));
         _overviewPeerRowsPanel = new StackPanel();
         peerStack.Children.Add(new ScrollViewer
         {
@@ -234,15 +237,16 @@ public sealed partial class MainWindow
         string text;
         if (!available)
         {
-            text = $"警告: ./core/{PlatformInfo.CoreExeName} 缺失";
+            text = Tr($"警告: ./core/{PlatformInfo.CoreExeName} 缺失", $"Warning: ./core/{PlatformInfo.CoreExeName} is missing");
         }
         else if (OperatingSystem.IsWindows())
         {
-            text = $"核心就绪 ({PlatformInfo.CoreExeName})";
+            text = Tr($"核心就绪 ({PlatformInfo.CoreExeName})", $"Core ready ({PlatformInfo.CoreExeName})");
         }
         else
         {
-            text = $"核心就绪 ({PlatformInfo.CoreExeName}) · 启动方式: {_etManager.CoreLaunchDescription}";
+            text = Tr($"核心就绪 ({PlatformInfo.CoreExeName}) · 启动方式: {_etManager.CoreLaunchDescription}",
+                $"Core ready ({PlatformInfo.CoreExeName}) · Launch mode: {_etManager.CoreLaunchDescription}");
         }
 
         _overviewCoreInfoText.Text = text;
@@ -372,7 +376,7 @@ public sealed partial class MainWindow
         {
             _overviewPeerRowsPanel.Children.Add(new TextBlock
             {
-                Text = "当前暂无在线节点",
+                Text = Tr("当前暂无在线节点", "No peers online"),
                 Foreground = RgbBrush(107, 114, 128),
                 Margin = new Thickness(8, 12, 8, 4)
             });

@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Native;
 
@@ -12,8 +13,8 @@ namespace EasyTierExt.App.Native;
 /// </summary>
 public sealed class ViewportSlotHost : Decorator
 {
-    internal const string PoppedOutText = "画面已在独立窗口中显示";
-    internal const string RestoreButtonText = "收回到页面";
+    internal static string PoppedOutText => Tr("画面已在独立窗口中显示", "Shown in a separate window");
+    internal static string RestoreButtonText => Tr("收回到页面", "Bring back to page");
 
     private Control? _placeholder;
     private Button? _restoreButton;

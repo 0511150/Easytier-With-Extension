@@ -8,6 +8,7 @@ using EasyTierExt.App.Controls;
 using EasyTierExt.App.Native;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -127,7 +128,7 @@ public sealed class PluginPageWindow : Window
             _contentHost.Children.Clear();
             _contentHost.Children.Add(new TextBlock
             {
-                Text = "正在等待插件初始化界面...",
+                Text = Tr("正在等待插件初始化界面...", "Waiting for the plugin to load its page..."),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 Foreground = new SolidColorBrush(Color.FromRgb(156, 163, 175))

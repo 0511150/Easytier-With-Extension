@@ -1,3 +1,5 @@
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace RemoteEasyTier.Remote;
 
 /// <summary>一条远程命令的结果。</summary>
@@ -9,7 +11,7 @@ public sealed record RemoteResult(int ExitCode, string Stdout, string Stderr)
     public string ErrorText =>
         Stderr.Trim() is { Length: > 0 } e ? e
         : Stdout.Trim() is { Length: > 0 } o ? o
-        : $"退出码 {ExitCode}";
+        : Tr($"退出码 {ExitCode}", $"Exit code {ExitCode}");
 }
 
 /// <summary>远程执行命令的连接（SSH 实现为 <see cref="Ssh.SshNetShell"/>，测试用假连接）。</summary>

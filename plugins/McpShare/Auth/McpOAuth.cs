@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Auth;
 
@@ -36,7 +37,7 @@ public sealed class OAuthToken
 /// </summary>
 public static partial class McpOAuth
 {
-    public const string ClientName = "EasyTier MCP 共享";
+    public static string ClientName => Tr("EasyTier MCP 共享", "EasyTier MCP Share");
 
     /// <summary>OAuth 请求走系统代理（授权服务器都在互联网上）。</summary>
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
@@ -64,7 +65,7 @@ public static partial class McpOAuth
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         string redirect = $"http://127.0.0.1:{port}/callback";
 
-        if (register is null) throw new InvalidOperationException("该服务不支持自动注册客户端，无法在这里登录（可在“编辑”里填写 Authorization 请求头）");
+        if (register is null) throw new InvalidOperationException(Tr("该服务不支持自动注册客户端，无法在这里登录（可在“编辑”里填写 Authorization 请求头）", "This service doesn't support automatic client registration, so you can't sign in here (you can enter an Authorization header in \"Edit\")"));
         var (clientId, clientSecret) = await RegisterAsync(register, redirect, scope, ct).ConfigureAwait(false);
 
         string verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
@@ -88,7 +89,7 @@ public static partial class McpOAuth
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new TimeoutException("等待浏览器授权超时");
+            throw new TimeoutException(Tr("等待浏览器授权超时", "Timed out waiting for browser authorization"));
         }
 
         var form = new Dictionary<string, string>
@@ -109,7 +110,7 @@ public static partial class McpOAuth
     /// <summary>用 refresh_token 刷新；没有 refresh_token 或刷新被拒时抛出异常（需要重新登录）。</summary>
     public static async Task<OAuthToken> RefreshAsync(OAuthToken old, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(old.RefreshToken)) throw new InvalidOperationException("登录已过期，请重新登录");
+        if (string.IsNullOrEmpty(old.RefreshToken)) throw new InvalidOperationException(Tr("登录已过期，请重新登录", "Sign-in expired. Please sign in again."));
         var form = new Dictionary<string, string>
         {
             ["grant_type"] = "refresh_token", ["refresh_token"] = old.RefreshToken!, ["client_id"] = old.ClientId
@@ -151,7 +152,7 @@ public static partial class McpOAuth
             using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (resp.StatusCode != HttpStatusCode.Unauthorized && resp.IsSuccessStatusCode)
             {
-                throw new InvalidOperationException("该服务不需要登录");
+                throw new InvalidOperationException(Tr("该服务不需要登录", "This service doesn't require sign-in"));
             }
             foreach (var h in resp.Headers.WwwAuthenticate)
             {
@@ -221,9 +222,9 @@ public static partial class McpOAuth
         if (!string.IsNullOrWhiteSpace(scope)) body["scope"] = scope;
         using var resp = await Http.PostAsync(endpoint, new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"), ct).ConfigureAwait(false);
         var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode) throw new InvalidOperationException($"注册客户端失败（HTTP {(int)resp.StatusCode}）{Brief(text)}");
-        var o = JsonNode.Parse(text) as JsonObject ?? throw new InvalidDataException("注册客户端的响应无法解析");
-        return (Str(o, "client_id") ?? throw new InvalidDataException("注册客户端的响应没有 client_id"), Str(o, "client_secret"));
+        if (!resp.IsSuccessStatusCode) throw new InvalidOperationException(Tr($"注册客户端失败（HTTP {(int)resp.StatusCode}）{Brief(text)}", $"Client registration failed (HTTP {(int)resp.StatusCode}) {Brief(text)}"));
+        var o = JsonNode.Parse(text) as JsonObject ?? throw new InvalidDataException(Tr("注册客户端的响应无法解析", "Can't parse the client registration response"));
+        return (Str(o, "client_id") ?? throw new InvalidDataException(Tr("注册客户端的响应没有 client_id", "The client registration response has no client_id")), Str(o, "client_secret"));
     }
 
     private static async Task<OAuthToken> TokenRequestAsync(string endpoint, Dictionary<string, string> form, CancellationToken ct)
@@ -237,7 +238,7 @@ public static partial class McpOAuth
         if (!resp.IsSuccessStatusCode || o is null || Str(o, "access_token") is not { Length: > 0 } access)
         {
             string err = Str(o, "error_description") ?? Str(o, "error") ?? Brief(text);
-            throw new InvalidOperationException($"获取令牌失败（HTTP {(int)resp.StatusCode}）{(err.Length > 0 ? "：" + err : string.Empty)}");
+            throw new InvalidOperationException(Tr($"获取令牌失败（HTTP {(int)resp.StatusCode}）{(err.Length > 0 ? "：" + err : string.Empty)}", $"Failed to get a token (HTTP {(int)resp.StatusCode}){(err.Length > 0 ? ": " + err : string.Empty)}"));
         }
         long? expires = o["expires_in"] is JsonValue v && v.TryGetValue<long>(out var n) ? n
             : o["expires_in"] is JsonValue sv && sv.TryGetValue<string>(out var ns) && long.TryParse(ns, out var n2) ? n2 : null;
@@ -268,21 +269,21 @@ public static partial class McpOAuth
             var q = ParseQuery(target);
             if (q.GetValueOrDefault("state") != state)
             {
-                await RespondAsync(stream, 400, Page("登录失败", "回调参数不匹配，请回到 EasyTier 重新登录。"), ct).ConfigureAwait(false);
+                await RespondAsync(stream, 400, Page(Tr("登录失败", "Sign-in failed"), Tr("回调参数不匹配，请回到 EasyTier 重新登录。", "The callback parameters don't match. Go back to EasyTier and sign in again.")), ct).ConfigureAwait(false);
                 continue;
             }
             if (q.GetValueOrDefault("error") is { } error)
             {
                 string desc = q.GetValueOrDefault("error_description") ?? error;
-                await RespondAsync(stream, 200, Page("登录未完成", desc), ct).ConfigureAwait(false);
-                throw new InvalidOperationException(error == "access_denied" ? "已取消授权" : "授权失败：" + desc);
+                await RespondAsync(stream, 200, Page(Tr("登录未完成", "Sign-in not completed"), desc), ct).ConfigureAwait(false);
+                throw new InvalidOperationException(error == "access_denied" ? Tr("已取消授权", "Authorization canceled") : Tr("授权失败：", "Authorization failed: ") + desc);
             }
             if (q.GetValueOrDefault("code") is not { Length: > 0 } code)
             {
-                await RespondAsync(stream, 400, Page("登录失败", "回调里没有授权码。"), ct).ConfigureAwait(false);
+                await RespondAsync(stream, 400, Page(Tr("登录失败", "Sign-in failed"), Tr("回调里没有授权码。", "The callback has no authorization code.")), ct).ConfigureAwait(false);
                 continue;
             }
-            await RespondAsync(stream, 200, Page("登录成功", "可以关闭此页面，回到 EasyTier。"), ct).ConfigureAwait(false);
+            await RespondAsync(stream, 200, Page(Tr("登录成功", "Signed in"), Tr("可以关闭此页面，回到 EasyTier。", "You can close this page and go back to EasyTier.")), ct).ConfigureAwait(false);
             return code;
         }
     }

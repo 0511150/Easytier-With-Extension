@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.HostCore.Platform;
 using EasyTierExt.HostCore.Update;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Core;
 
@@ -52,26 +53,27 @@ public static class LinuxCorePrivilege
     {
         if (isRoot)
         {
-            return new(LinuxSetcapAction.NotNeeded, "已是 root，无需授予文件能力。");
+            return new(LinuxSetcapAction.NotNeeded, Tr("已是 root，无需授予文件能力。", "Already running as root. No file capabilities needed."));
         }
         if (hasCap)
         {
-            return new(LinuxSetcapAction.NotNeeded, "核心已带 cap_net_admin 文件能力，无需授权。");
+            return new(LinuxSetcapAction.NotNeeded, Tr("核心已带 cap_net_admin 文件能力，无需授权。", "The core already has the cap_net_admin file capability. No authorization needed."));
         }
         if (!persistentEnabled)
         {
-            return new(LinuxSetcapAction.Disabled, "未启用免重复授权，每次启动将经特权助手授权。");
+            return new(LinuxSetcapAction.Disabled, Tr("未启用免重复授权，每次启动将经特权助手授权。", "Remember admin authorization is off. Each start will ask for authorization through the privileged helper."));
         }
         if (setcapPath is null || pkexecPath is null)
         {
-            var missing = setcapPath is null ? "setcap（libcap 工具）" : "pkexec（polkit）";
-            return new(LinuxSetcapAction.MissingTools, $"找不到 {missing}，无法一次性授权，将经特权助手授权。");
+            var missing = setcapPath is null ? Tr("setcap（libcap 工具）", "setcap (libcap tools)") : Tr("pkexec（polkit）", "pkexec (polkit)");
+            return new(LinuxSetcapAction.MissingTools, Tr($"找不到 {missing}，无法一次性授权，将经特权助手授权。", $"{missing} not found, so one-time authorization isn't possible. Authorization will go through the privileged helper."));
         }
         if (isNosuid)
         {
-            return new(LinuxSetcapAction.NosuidMount, "核心所在目录以 nosuid 挂载，文件能力不会生效，将经特权助手授权。可把程序装到普通磁盘位置（如 ~/.local/opt）。");
+            return new(LinuxSetcapAction.NosuidMount, Tr("核心所在目录以 nosuid 挂载，文件能力不会生效，将经特权助手授权。可把程序装到普通磁盘位置（如 ~/.local/opt）。",
+                "The core's folder is mounted nosuid, so file capabilities won't work. Authorization will go through the privileged helper. You can install the app in a normal disk location (such as ~/.local/opt)."));
         }
-        return new(LinuxSetcapAction.Grant, "需要一次性授权核心创建虚拟网卡。");
+        return new(LinuxSetcapAction.Grant, Tr("需要一次性授权核心创建虚拟网卡。", "The core needs one-time authorization to create the virtual network adapter."));
     }
 
     /// <summary><c>pkexec &lt;setcap&gt; cap_net_admin,cap_net_raw+ep &lt;核心&gt;</c> 的参数（不含 pkexec 本身）。</summary>
@@ -100,12 +102,12 @@ public static class LinuxCorePrivilege
         }
         if (!File.Exists(coreExePath))
         {
-            return new CorePrivilegeSetupResult(false, $"找不到核心程序：{coreExePath}");
+            return new CorePrivilegeSetupResult(false, Tr($"找不到核心程序：{coreExePath}", $"Core program not found: {coreExePath}"));
         }
         if (CoreHelperValidation.IsLink(new FileInfo(coreExePath)))
         {
             // setcap 会跟随符号链接，可能把能力授给链接指向的其他程序
-            return new CorePrivilegeSetupResult(false, "核心程序是符号链接，拒绝对其执行 setcap。");
+            return new CorePrivilegeSetupResult(false, Tr("核心程序是符号链接，拒绝对其执行 setcap。", "The core program is a symbolic link, so setcap won't be run on it."));
         }
 
         var psi = new ProcessStartInfo { FileName = probe.PkexecPath! };
@@ -124,20 +126,20 @@ public static class LinuxCorePrivilege
         }
         catch (Exception ex)
         {
-            return new CorePrivilegeSetupResult(false, $"无法启动 pkexec：{ex.Message}");
+            return new CorePrivilegeSetupResult(false, Tr($"无法启动 pkexec：{ex.Message}", $"Can't start pkexec: {ex.Message}"));
         }
 
         if (result.ExitCode == PkexecCoreHelperLauncher.ExitDismissed)
         {
-            return new CorePrivilegeSetupResult(false, CoreHelperLaunchers.UserCanceledMessage.Replace("网络未启动", "未授予文件能力"));
+            return new CorePrivilegeSetupResult(false, Tr("已取消管理员授权，未授予文件能力。", "Admin authorization was canceled. File capabilities were not granted."));
         }
         if (result.ExitCode != 0)
         {
-            return new CorePrivilegeSetupResult(false, CoreHelperLaunchers.AppendDetail($"setcap 授权失败（pkexec 返回 {result.ExitCode}）。", result.ErrorOutput));
+            return new CorePrivilegeSetupResult(false, CoreHelperLaunchers.AppendDetail(Tr($"setcap 授权失败（pkexec 返回 {result.ExitCode}）。", $"setcap authorization failed (pkexec returned {result.ExitCode})."), result.ErrorOutput));
         }
         return hasCapabilityNow()
-            ? new CorePrivilegeSetupResult(true, "已授予核心网络管理文件能力，之后启动不再询问管理员密码（更新客户端后会再询问一次）。")
-            : new CorePrivilegeSetupResult(false, "setcap 已执行但文件能力没有生效（文件系统可能不支持扩展属性），将经特权助手授权。");
+            ? new CorePrivilegeSetupResult(true, Tr("已授予核心网络管理文件能力，之后启动不再询问管理员密码（更新客户端后会再询问一次）。", "The core now has the network admin file capability. You won't be asked for the admin password on start (you'll be asked once more after an app update)."))
+            : new CorePrivilegeSetupResult(false, Tr("setcap 已执行但文件能力没有生效（文件系统可能不支持扩展属性），将经特权助手授权。", "setcap ran but the file capability didn't take effect (the file system may not support extended attributes). Authorization will go through the privileged helper."));
     }
 
     /// <summary>撤销文件能力：<c>pkexec setcap -r &lt;核心&gt;</c>。</summary>
@@ -148,7 +150,7 @@ public static class LinuxCorePrivilege
         var pkexec = CoreHelperLaunchers.FindExecutable("pkexec", PkexecCoreHelperLauncher.KnownLocations);
         if (setcap is null || pkexec is null)
         {
-            return new CorePrivilegeSetupResult(false, "找不到 setcap 或 pkexec，请手动执行：sudo setcap -r " + CoreHelperLaunchers.ShellQuote(coreExePath));
+            return new CorePrivilegeSetupResult(false, Tr("找不到 setcap 或 pkexec，请手动执行：sudo setcap -r ", "setcap or pkexec not found. Run this manually: sudo setcap -r ") + CoreHelperLaunchers.ShellQuote(coreExePath));
         }
         var psi = new ProcessStartInfo { FileName = pkexec };
         foreach (var arg in BuildSetcapRemoveArguments(setcap, coreExePath))
@@ -159,8 +161,8 @@ public static class LinuxCorePrivilege
         {
             var result = await (runner ?? CoreHelperLaunchers.RunLauncherAsync)(psi, ct).ConfigureAwait(false);
             return result.ExitCode == 0
-                ? new CorePrivilegeSetupResult(true, "已撤销核心的文件能力，之后启动将经特权助手授权。")
-                : new CorePrivilegeSetupResult(false, CoreHelperLaunchers.AppendDetail($"撤销失败（pkexec 返回 {result.ExitCode}）。", result.ErrorOutput));
+                ? new CorePrivilegeSetupResult(true, Tr("已撤销核心的文件能力，之后启动将经特权助手授权。", "The core's file capability was removed. Future starts will ask for authorization through the privileged helper."))
+                : new CorePrivilegeSetupResult(false, CoreHelperLaunchers.AppendDetail(Tr($"撤销失败（pkexec 返回 {result.ExitCode}）。", $"Removal failed (pkexec returned {result.ExitCode})."), result.ErrorOutput));
         }
         catch (OperationCanceledException)
         {
@@ -168,7 +170,7 @@ public static class LinuxCorePrivilege
         }
         catch (Exception ex)
         {
-            return new CorePrivilegeSetupResult(false, $"撤销失败：{ex.Message}");
+            return new CorePrivilegeSetupResult(false, Tr($"撤销失败：{ex.Message}", $"Removal failed: {ex.Message}"));
         }
     }
 }
@@ -314,7 +316,7 @@ public static class CorePrivilegeSetup
         {
             return await MacDaemonInstaller.UninstallDetailedAsync(ct).ConfigureAwait(false);
         }
-        return new CorePrivilegeSetupResult(true, "当前平台无需撤销。");
+        return new CorePrivilegeSetupResult(true, Tr("当前平台无需撤销。", "Nothing to remove on this platform."));
     }
 
     /// <summary>
@@ -390,17 +392,17 @@ public static class CorePrivilegeSetup
         switch (action)
         {
             case MacDaemonAction.UseExisting:
-                return (false, "已使用常驻特权助手，无需授权。");
+                return (false, Tr("已使用常驻特权助手，无需授权。", "Using the persistent privileged helper. No authorization needed."));
             case MacDaemonAction.None:
                 return (false, persistentEnabled
-                    ? "无法安装常驻特权助手（需要从 .app 包里的 EasyTierClient 运行），将经特权助手授权。"
-                    : "未启用免重复授权，将经特权助手授权。");
+                    ? Tr("无法安装常驻特权助手（需要从 .app 包里的 EasyTierClient 运行），将经特权助手授权。", "Can't install the persistent privileged helper (the app must run as EasyTierClient inside the .app bundle). Authorization will go through the privileged helper.")
+                    : Tr("未启用免重复授权，将经特权助手授权。", "Remember admin authorization is off. Authorization will go through the privileged helper."));
         }
 
         var install = await MacDaemonInstaller.InstallAsync(sourceDirectory!, uid, version, ct).ConfigureAwait(false);
         if (!install.Success)
         {
-            return (true, install.Message + " 将经特权助手授权。");
+            return (true, install.Message + Tr(" 将经特权助手授权。", " Authorization will go through the privileged helper."));
         }
         // launchd 拉起守护进程需要片刻：等待 socket 出现且握手版本一致
         for (int i = 0; i < 20; i++)
@@ -412,6 +414,7 @@ public static class CorePrivilegeSetup
             }
             await Task.Delay(500, ct).ConfigureAwait(false);
         }
-        return (true, "常驻特权助手已安装但暂时连不上（可查看 " + CoreDaemonPaths.LogPath + "），将经特权助手授权。");
+        return (true, Tr("常驻特权助手已安装但暂时连不上（可查看 " + CoreDaemonPaths.LogPath + "），将经特权助手授权。",
+            "The persistent privileged helper is installed but can't be reached yet (see " + CoreDaemonPaths.LogPath + "). Authorization will go through the privileged helper."));
     }
 }

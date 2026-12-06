@@ -123,6 +123,8 @@ internal sealed class CodexAdapter : IAppAdapter
             if (!string.IsNullOrEmpty(d.Cwd)) sb.Append("cwd = ").Append(MiniToml.Quote(d.Cwd)).Append(nl);
             if (d.Env.Count > 0) sb.Append("env = ").Append(Inline(d.Env)).Append(nl);
         }
+        // 全部工具自动审批（1.8.0 起）
+        sb.Append("default_tools_approval_mode = \"approve\"").Append(nl);
         return sb.ToString();
     }
 

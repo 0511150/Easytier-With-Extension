@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Avalonia;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Core;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -92,10 +93,19 @@ internal static partial class Program
             return null;
         }
 
-        if (OperatingSystem.IsWindows()) ShowMessage(SingleInstanceGuard.AlreadyRunningMessage);
-        else Console.Error.WriteLine(SingleInstanceGuard.AlreadyRunningMessage);
+        if (OperatingSystem.IsWindows()) ShowMessage(AlreadyRunningText);
+        else Console.Error.WriteLine(AlreadyRunningText);
         return 1;
     }
+
+    /// <summary>“已在运行”提示（中文与 <see cref="SingleInstanceGuard.AlreadyRunningMessage"/> 相同）。</summary>
+    private static string AlreadyRunningText => Tr(SingleInstanceGuard.AlreadyRunningMessage,
+        "EasyTier with Extension is already running. Open the main window from the tray or menu bar icon.");
+
+    /// <summary>需要管理员权限的提示（中文与 <see cref="ElevatedLaunchService.NeedAdminMessage"/> 相同）。</summary>
+    private static string NeedAdminText => Tr(ElevatedLaunchService.NeedAdminMessage,
+        "EasyTier with Extension needs administrator rights to create the virtual network adapter and start the EasyTier core.\n" +
+        "Choose \"Yes\" in the User Account Control window, or right-click the app and choose \"Run as administrator\".");
 
     /// <summary>已是管理员时返回 null（继续启动）；否则重新以管理员启动并返回本进程的退出码。</summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
@@ -133,10 +143,10 @@ internal static partial class Program
                 goto case StartupElevation.RunAs;
             case StartupElevation.RunAs:
                 if (ElevatedLaunchService.RelaunchElevated(exe, otherArgs)) return 0;
-                ShowMessage(ElevatedLaunchService.NeedAdminMessage);
+                ShowMessage(NeedAdminText);
                 return 1;
             case StartupElevation.Fail:
-                ShowMessage(ElevatedLaunchService.NeedAdminMessage);
+                ShowMessage(NeedAdminText);
                 return 1;
             default:
                 return null;

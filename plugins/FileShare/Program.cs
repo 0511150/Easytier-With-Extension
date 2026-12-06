@@ -5,6 +5,7 @@ using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.PluginKit;
 using FileSharePlugin.Engine;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace FileSharePlugin;
 
@@ -111,7 +112,8 @@ internal static class Program
 
         _hasher = new ShareHasher(_store);
         _server = new FileShareServer(_store);
-        _server.Delivered += (_, _, name) => SetActivity($"{(string.IsNullOrWhiteSpace(name) ? "对方" : name)} 已下载你的分享", "success");
+        _server.Delivered += (_, _, name) => SetActivity(Tr($"{(string.IsNullOrWhiteSpace(name) ? "对方" : name)} 已下载你的分享",
+            $"{(string.IsNullOrWhiteSpace(name) ? "Someone" : name)} downloaded your share"), "success");
         // 先登记网关再登记发现；网关登记失败或宿主不支持时保留旧端口监听
         bool gatewayOk = false;
         if (_host.SupportsGateway)
@@ -219,7 +221,7 @@ internal static class Program
                     .Select(p => p.Trim('"')).Where(p => p.Length > 0).ToList();
                 if (paths.Count == 0)
                 {
-                    SetActivity("请先输入文件路径", "warning");
+                    SetActivity(Tr("请先输入文件路径", "Enter a file path first"), "warning");
                     break;
                 }
                 if (AddShares(paths))
@@ -243,7 +245,7 @@ internal static class Program
                 if (_editingShareId is { } id && _store.Get(id) is { } share)
                 {
                     _store.SetAudience(id, _editAll, _editIds);
-                    SetActivity($"已更新分享对象 {share.Name}", "success");
+                    SetActivity(Tr($"已更新分享对象 {share.Name}", $"Updated recipients of {share.Name}"), "success");
                 }
                 _editingShareId = null;
                 await RebuildSchemaAsync();
@@ -260,7 +262,7 @@ internal static class Program
                 break;
             case "btn_refresh":
                 await RefreshRemoteListsAsync();
-                SetActivity("已刷新文件列表");
+                SetActivity(Tr("已刷新文件列表", "File list refreshed"));
                 break;
             case "incoming" when !string.IsNullOrEmpty(ev.RowId):
                 await HandleIncomingRowAsync(ev.Action, ev.RowId);
@@ -321,7 +323,7 @@ internal static class Program
             case "aud_all":
                 _settings.NewAllDevices = true;
                 SaveSettings();
-                SetActivity("新分享默认给所有人");
+                SetActivity(Tr("新分享默认给所有人", "New shares go to everyone by default"));
                 if (_pendingPaths.Count > 0)
                 {
                     await CloseSettingsAsync(sharePending: true);
@@ -347,7 +349,7 @@ internal static class Program
         {
             if (!_settings.NewAllDevices && _settings.NewDeviceIds.Count == 0)
             {
-                SetActivity("请先选择分享对象", "warning");
+                SetActivity(Tr("请先选择分享对象", "Choose who to share with first"), "warning");
                 return;
             }
             _pendingPaths = [];
@@ -370,7 +372,8 @@ internal static class Program
             targets = IncomingEntries().Where(e => FileShareUi.IsPending(e.State)).Select(e => (e.Peer, e.File)).ToList();
         }
         foreach (var (peer, file) in targets) StartDownload(peer, file);
-        SetActivity(targets.Count == 0 ? "没有待下载的文件" : $"已开始下载 {targets.Count} 个文件");
+        SetActivity(targets.Count == 0 ? Tr("没有待下载的文件", "No files to download")
+            : Tr($"已开始下载 {targets.Count} 个文件", targets.Count == 1 ? "Started downloading 1 file" : $"Started downloading {targets.Count} files"));
     }
 
     /// <summary>请主程序打开文件 / 文件夹，或在文件管理器中显示（只传下载目录、本次下载完成的文件与分享列表里的文件）。</summary>
@@ -380,11 +383,11 @@ internal static class Program
         try
         {
             bool revealed = await _host.OpenPathAsync(MenuId, path, reveal);
-            if (revealed && !reveal) SetActivity("程序类文件已改为在文件夹中显示");
+            if (revealed && !reveal) SetActivity(Tr("程序类文件已改为在文件夹中显示", "Program files are shown in their folder instead"));
         }
         catch (Exception ex)
         {
-            SetActivity("无法打开该文件", "error", ex.Message);
+            SetActivity(Tr("无法打开该文件", "Can't open this file"), "error", ex.Message);
         }
     }
 
@@ -403,7 +406,7 @@ internal static class Program
             case "remove":
                 _store.Remove(id);
                 if (_editingShareId == id) _editingShareId = null;
-                SetActivity($"已取消分享 {share.Name}");
+                SetActivity(Tr($"已取消分享 {share.Name}", $"Stopped sharing {share.Name}"));
                 await RebuildSchemaAsync();
                 break;
             case "reveal":
@@ -418,11 +421,11 @@ internal static class Program
         string[] paths;
         try
         {
-            paths = await _host.PickFilesAsync(MenuId, "选择要分享的文件", allowMultiple: true);
+            paths = await _host.PickFilesAsync(MenuId, Tr("选择要分享的文件", "Choose files to share"), allowMultiple: true);
         }
         catch (Exception ex)
         {
-            SetActivity("无法打开文件选择框", "error", ex.Message);
+            SetActivity(Tr("无法打开文件选择框", "Can't open the file picker"), "error", ex.Message);
             return;
         }
         if (paths.Length == 0) return;
@@ -447,7 +450,7 @@ internal static class Program
         var ids = _settings.NewDeviceIds;
         if (!all && ids.Count == 0)
         {
-            SetActivity("请先选择分享对象", "warning");
+            SetActivity(Tr("请先选择分享对象", "Choose who to share with first"), "warning");
             return false;
         }
         var (added, skipped) = _store.Add(paths, all, ids);
@@ -462,12 +465,12 @@ internal static class Program
         if (_host is null) return;
         try
         {
-            var path = await _host.PickFolderAsync(MenuId, "选择下载目录");
+            var path = await _host.PickFolderAsync(MenuId, Tr("选择下载目录", "Choose download folder"));
             if (path is not null) SetDownloadDirectory(path);
         }
         catch (Exception ex)
         {
-            SetActivity("无法打开文件夹选择框", "error", ex.Message);
+            SetActivity(Tr("无法打开文件夹选择框", "Can't open the folder picker"), "error", ex.Message);
         }
     }
 
@@ -478,17 +481,17 @@ internal static class Program
         try
         {
             path = Path.GetFullPath(path);
-            if (!Path.IsPathFullyQualified(path)) throw new ArgumentException("需要完整路径");
+            if (!Path.IsPathFullyQualified(path)) throw new ArgumentException(Tr("需要完整路径", "A full path is required"));
             Directory.CreateDirectory(path);
         }
         catch (Exception ex)
         {
-            SetActivity("下载目录无效", "error", ex.Message);
+            SetActivity(Tr("下载目录无效", "Invalid download folder"), "error", ex.Message);
             return;
         }
         _settings.DownloadDirectory = path;
         SaveSettings();
-        SetActivity("下载目录已更改", "success");
+        SetActivity(Tr("下载目录已更改", "Download folder changed"), "success");
         _ = Quietly.RunAsync(RebuildSchemaAsync);
     }
 
@@ -563,7 +566,7 @@ internal static class Program
                 }
                 catch (Exception ex)
                 {
-                    lock (Lock) p.Error = ex is FileShareException ? ex.Message : $"无法连接（{ex.Message}）";
+                    lock (Lock) p.Error = ex is FileShareException ? ex.Message : Tr($"无法连接（{ex.Message}）", $"Can't connect ({ex.Message})");
                 }
             }));
             MarkDirty();
@@ -603,7 +606,7 @@ internal static class Program
             case "download" when peer is not null && file is not null:
                 StartDownload(peer, file);
                 // 顶栏通知（只在主程序支持通知时；旧主程序上行内的进度已经说明）
-                if (_notices?.Enabled == true) SetActivity($"已开始下载 {file.Name}");
+                if (_notices?.Enabled == true) SetActivity(Tr($"已开始下载 {file.Name}", $"Started downloading {file.Name}"));
                 break;
             case "cancel":
                 lock (Lock)
@@ -621,7 +624,7 @@ internal static class Program
                 {
                     try { File.Delete(part); } catch { }
                 }
-                SetActivity($"已删除下载进度 {file.Name}");
+                SetActivity(Tr($"已删除下载进度 {file.Name}", $"Deleted partial download of {file.Name}"));
                 break;
         }
     }
@@ -630,7 +633,7 @@ internal static class Program
     {
         string key = $"{peer.Id}|{file.Id}";
         string directory = _settings.DownloadDirectory;
-        var job = new DownloadJob { Name = file.Name, Total = file.Size, Cts = new CancellationTokenSource(), Status = "等待中" };
+        var job = new DownloadJob { Name = file.Name, Total = file.Size, Cts = new CancellationTokenSource(), Status = Tr("等待中", "Queued") };
         lock (Lock)
         {
             if (Downloads.TryGetValue(key, out var existing) && existing.Running) return;
@@ -665,13 +668,13 @@ internal static class Program
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                job.Error = "已取消，已保留进度，可继续下载";
-                SetActivity($"已取消下载 {file.Name}");
+                job.Error = Tr("已取消，已保留进度，可继续下载", "Canceled. Progress is kept, so you can resume");
+                SetActivity(Tr($"已取消下载 {file.Name}", $"Canceled download of {file.Name}"));
             }
             catch (Exception ex)
             {
-                job.Error = ex is FileShareException or IOException or UnauthorizedAccessException ? ex.Message : $"下载失败：{ex.Message}";
-                SetActivity($"下载失败 {file.Name}", "error", job.Error);
+                job.Error = ex is FileShareException or IOException or UnauthorizedAccessException ? ex.Message : Tr($"下载失败：{ex.Message}", $"Download failed: {ex.Message}");
+                SetActivity(Tr($"下载失败 {file.Name}", $"Download failed: {file.Name}"), "error", job.Error);
                 if (ex is FileShareException { Code: FileShareProtocol.ErrorChanged or FileShareProtocol.ErrorNotFound or FileShareProtocol.ErrorOffline })
                 {
                     _ = Task.Run(RefreshRemoteListsAsync);
@@ -713,10 +716,10 @@ internal static class Program
     /// </summary>
     private static void NotifyDownloaded(string name, string key)
     {
-        string text = $"已下载 {name}";
+        string text = Tr($"已下载 {name}", $"Downloaded {name}");
         if (_notices is { Enabled: true } && _host is { } host && host.HasHostFeature(HostFeatures.NotifyActions))
         {
-            _ = host.NotifyAsync(text, [new UiNotifyAction { Id = "open", Label = "打开" }, new UiNotifyAction { Id = "reveal", Label = "位置" }],
+            _ = host.NotifyAsync(text, [new UiNotifyAction { Id = "open", Label = Tr("打开", "Open") }, new UiNotifyAction { Id = "reveal", Label = Tr("位置", "Show in folder") }],
                 notifyId: key, severity: UiNotifySeverities.Success);
             return;
         }
@@ -741,7 +744,7 @@ internal static class Program
     private static void SetActivity(string text, string severity = "info", string? detail = null)
     {
         if (_notices is { Enabled: true } notices) notices.Show(text, severity);
-        else SetLegacyActivity(string.IsNullOrWhiteSpace(detail) ? text : $"{text}：{detail}", severity);
+        else SetLegacyActivity(string.IsNullOrWhiteSpace(detail) ? text : Tr($"{text}：{detail}", $"{text}: {detail}"), severity);
     }
 
     /// <summary>降级显示：旧主程序上原来的“最近动态” / 提示条。</summary>
@@ -788,7 +791,9 @@ internal static class Program
                 ["shares"] = BuildShareRows(),
                 ["incoming"] = BuildIncomingRows(out var progress),
                 ["dl_progress"] = progress,
-                ["activity"] = string.IsNullOrEmpty(_activity) ? "对方必须自己点“下载”才会接收文件，不会强制发送" : _activity
+                ["activity"] = string.IsNullOrEmpty(_activity)
+                    ? Tr("对方必须自己点“下载”才会接收文件，不会强制发送", "Others receive a file only when they click \"Download\". Nothing is pushed to them")
+                    : _activity
             };
             string json = JsonSerializer.Serialize(values);
             if (json == _lastValuesJson) return;
@@ -805,10 +810,11 @@ internal static class Program
     {
         var shares = _store.Snapshot();
         var parts = new List<string> { LocalName() };
-        if (_server?.LastBindError is { } err) parts.Add($"分享服务异常：{err}");
-        else if (_server?.ListeningCount == 0) parts.Add("暂无在线虚拟网络");
-        parts.Add(shares.Count == 0 ? "尚未分享文件" : $"已分享 {shares.Count} 个 · 在线 {shares.Count(s => s.Online)} 个");
-        if (_server?.ActiveUploads is > 0 and var n) parts.Add($"正在发送 {n} 个");
+        if (_server?.LastBindError is { } err) parts.Add(Tr($"分享服务异常：{err}", $"Share service error: {err}"));
+        else if (_server?.ListeningCount == 0) parts.Add(Tr("暂无在线虚拟网络", "No network online"));
+        parts.Add(shares.Count == 0 ? Tr("尚未分享文件", "No files shared yet")
+            : Tr($"已分享 {shares.Count} 个 · 在线 {shares.Count(s => s.Online)} 个", $"{shares.Count} shared · {shares.Count(s => s.Online)} online"));
+        if (_server?.ActiveUploads is > 0 and var n) parts.Add(Tr($"正在发送 {n} 个", $"Sending {n}"));
         return string.Join(" · ", parts);
     }
 
@@ -824,9 +830,9 @@ internal static class Program
                 ["name"] = s.Name,
                 ["size"] = FormatSize(s.Size),
                 ["audience"] = AudienceText(s.AllDevices, s.DeviceIds, names),
-                ["state"] = !s.Online ? "离线（文件已移动或删除）"
-                    : s.Sha256 is null ? (s.Id == hashing ? "在线 · 正在计算校验值" : "在线 · 等待计算校验值")
-                    : "在线",
+                ["state"] = !s.Online ? Tr("离线（文件已移动或删除）", "Offline (file moved or deleted)")
+                    : s.Sha256 is null ? (s.Id == hashing ? Tr("在线 · 正在计算校验值", "Online · Computing checksum") : Tr("在线 · 等待计算校验值", "Online · Waiting to compute checksum"))
+                    : Tr("在线", "Online"),
                 ["downloads"] = DownloadsText(s, names)
             })
             .ToList();
@@ -854,14 +860,14 @@ internal static class Program
                         state = job!.Text();
                         shown ??= job;
                     }
-                    else if (!f.Online) state = "离线（文件已移动或删除）";
-                    else if (peer.Error is { } err) state = $"分享者暂时无法连接：{err}";
+                    else if (!f.Online) state = Tr("离线（文件已移动或删除）", "Offline (file moved or deleted)");
+                    else if (peer.Error is { } err) state = Tr($"分享者暂时无法连接：{err}", $"Can't reach the sharer right now: {err}");
                     else if (job?.Error is { } jerr) state = jerr;
-                    else if (done) state = $"已下载：{Path.GetFileName(c.Path)}";
-                    else if (f.Sha256 is null) state = "在线 · 分享端正在准备";
-                    else if (hasPart) state = "在线 · 已下载一部分，可继续";
-                    else if (Completed.ContainsKey(key)) state = "在线 · 有新版本";
-                    else state = "在线";
+                    else if (done) state = Tr($"已下载：{Path.GetFileName(c.Path)}", $"Downloaded: {Path.GetFileName(c.Path)}");
+                    else if (f.Sha256 is null) state = Tr("在线 · 分享端正在准备", "Online · Sharer is preparing");
+                    else if (hasPart) state = Tr("在线 · 已下载一部分，可继续", "Online · Partly downloaded, can resume");
+                    else if (Completed.ContainsKey(key)) state = Tr("在线 · 有新版本", "Online · New version available");
+                    else state = Tr("在线", "Online");
 
                     rows.Add(new Dictionary<string, object?>
                     {
@@ -884,7 +890,7 @@ internal static class Program
         }
         else
         {
-            progress = new { value = 0, text = "没有进行中的下载" };
+            progress = new { value = 0, text = Tr("没有进行中的下载", "No downloads in progress") };
         }
         return rows;
     }
@@ -963,7 +969,7 @@ internal static class Program
         else if (_server?.LastBindError is { } err && _notices?.Enabled != true)
         {
             // 旧主程序（没有顶栏通知）：显示在提示条里
-            notice = new { message = $"分享服务异常：{err}", severity = "error", visible = true };
+            notice = new { message = Tr($"分享服务异常：{err}", $"Share service error: {err}"), severity = "error", visible = true };
         }
         else
         {
@@ -973,7 +979,7 @@ internal static class Program
         string? bindError = _server?.LastBindError;
         if (_notices?.Enabled == true && bindError != Interlocked.Exchange(ref _notifiedBindError, bindError) && bindError is not null)
         {
-            _notices.Show("分享服务异常：" + bindError, UiNotifySeverities.Error);
+            _notices.Show(Tr("分享服务异常：" + bindError, "Share service error: " + bindError), UiNotifySeverities.Error);
         }
 
         return new Dictionary<string, object?>
@@ -981,8 +987,8 @@ internal static class Program
             ["notice"] = notice,
             ["files"] = files.OrderByDescending(f => f.SharedMs).Select(f => f.Row).ToList(),
             [UiVisibility.Key("drop")] = !_canToggleDrop || _dropOpen,
-            ["btn_add"] = new { label = _canToggleDrop ? FileShareUi.AddButtonLabel(_dropOpen) : "分享文件" },
-            ["pending_badge"] = new { text = $"{pending} 个待下载", severity = "info", visible = pending > 0 },
+            ["btn_add"] = new { label = _canToggleDrop ? FileShareUi.AddButtonLabel(_dropOpen) : Tr("分享文件", "Share files") },
+            ["pending_badge"] = new { text = FileShareUi.PendingBadgeText(pending), severity = "info", visible = pending > 0 },
             ["btn_download_all"] = new { disabled = pending == 0 },
             ["dl_dir"] = _settings.DownloadDirectory
         };
@@ -1010,51 +1016,53 @@ internal static class Program
 
         var shareItems = new List<UiItem>
         {
-            new() { Key = "share_status", Type = "status", Label = "本机", Value = J(string.Empty) },
+            new() { Key = "share_status", Type = "status", Label = Tr("本机", "This device"), Value = J(string.Empty) },
             new()
             {
-                Key = "new_audience", Type = "radio", Label = "分享给",
-                Subtitle = "“所有人”包括现在和以后加入的所有设备、所有网络",
+                Key = "new_audience", Type = "radio", Label = Tr("分享给", "Share with"),
+                Subtitle = Tr("“所有人”包括现在和以后加入的所有设备、所有网络", "\"Everyone\" includes all devices on all networks, now and later"),
                 Value = J(_settings.NewAllDevices ? "all" : "devices"),
-                Options = [UiValues.Option("所有人", "all"), UiValues.Option("指定用户", "devices")]
+                Options = [UiValues.Option(Tr("所有人", "Everyone"), "all"), UiValues.Option(Tr("指定用户", "Specific users"), "devices")]
             }
         };
         if (!_settings.NewAllDevices) shareItems.Add(DeviceChecklist("new_devices", options, _settings.NewDeviceIds));
         if (_canPickFiles)
         {
-            shareItems.Add(new UiItem { Key = "btn_add", Type = "button", Label = "添加文件", Primary = true });
+            shareItems.Add(new UiItem { Key = "btn_add", Type = "button", Label = Tr("添加文件", "Add files"), Primary = true });
         }
         else
         {
             shareItems.Add(new UiItem
             {
-                Key = "add_paths", Type = "textarea", Label = "文件路径",
-                Placeholder = "当前主程序不支持文件选择框（需 2.0.1 及以上），请粘贴文件完整路径，每行一个",
+                Key = "add_paths", Type = "textarea", Label = Tr("文件路径", "File paths"),
+                Placeholder = Tr("当前主程序不支持文件选择框（需 2.0.1 及以上），请粘贴文件完整路径，每行一个",
+                    "This app version has no file picker (needs 2.0.1 or later). Paste full file paths, one per line"),
                 Value = J(_addPaths)
             });
-            shareItems.Add(new UiItem { Key = "btn_add_paths", Type = "button", Label = "添加" });
+            shareItems.Add(new UiItem { Key = "btn_add_paths", Type = "button", Label = Tr("添加", "Add") });
         }
         shareItems.Add(new UiItem
         {
             Key = "shares",
             Type = "table",
-            Placeholder = "还没有分享文件。分享只记录路径，不复制文件；文件留在原处就一直在线",
+            Placeholder = Tr("还没有分享文件。分享只记录路径，不复制文件；文件留在原处就一直在线",
+                "No shared files yet. Sharing only records the path and doesn't copy the file. It stays online as long as it stays where it is"),
             Columns =
             [
-                new() { Key = "name", Label = "文件" },
-                new() { Key = "size", Label = "大小" },
-                new() { Key = "audience", Label = "分享给" },
-                new() { Key = "state", Label = "状态" },
-                new() { Key = "downloads", Label = "已下载" }
+                new() { Key = "name", Label = Tr("文件", "File") },
+                new() { Key = "size", Label = Tr("大小", "Size") },
+                new() { Key = "audience", Label = Tr("分享给", "Shared with") },
+                new() { Key = "state", Label = Tr("状态", "Status") },
+                new() { Key = "downloads", Label = Tr("已下载", "Downloaded by") }
             ],
             RowActions =
             [
-                new() { Id = "edit", Label = "改对象" },
-                new() { Id = "remove", Label = "取消分享" }
+                new() { Id = "edit", Label = Tr("改对象", "Change recipients") },
+                new() { Id = "remove", Label = Tr("取消分享", "Stop sharing") }
             ],
             Rows = []
         });
-        sections.Add(new UiSection { Id = "share", Title = "我分享的文件", Items = shareItems });
+        sections.Add(new UiSection { Id = "share", Title = Tr("我分享的文件", "My shared files"), Items = shareItems });
 
         if (_editingShareId is { } editId && _store.Get(editId) is { } editing)
         {
@@ -1062,71 +1070,64 @@ internal static class Program
             {
                 new()
                 {
-                    Key = "edit_audience", Type = "radio", Label = "分享给",
+                    Key = "edit_audience", Type = "radio", Label = Tr("分享给", "Share with"),
                     Value = J(_editAll ? "all" : "devices"),
-                    Options = [UiValues.Option("所有人", "all"), UiValues.Option("指定用户", "devices")]
+                    Options = [UiValues.Option(Tr("所有人", "Everyone"), "all"), UiValues.Option(Tr("指定用户", "Specific users"), "devices")]
                 }
             };
             if (!_editAll) editItems.Add(DeviceChecklist("edit_devices", options, _editIds));
-            editItems.Add(new UiItem { Key = "btn_edit_cancel", Type = "button", Label = "取消" });
-            editItems.Add(new UiItem { Key = "btn_edit_save", Type = "button", Label = "保存", Primary = true });
-            sections.Add(new UiSection { Id = "edit", Title = $"修改分享对象 · {editing.Name}", Items = editItems });
+            editItems.Add(new UiItem { Key = "btn_edit_cancel", Type = "button", Label = Tr("取消", "Cancel") });
+            editItems.Add(new UiItem { Key = "btn_edit_save", Type = "button", Label = Tr("保存", "Save"), Primary = true });
+            sections.Add(new UiSection { Id = "edit", Title = Tr($"修改分享对象 · {editing.Name}", $"Change recipients · {editing.Name}"), Items = editItems });
         }
 
         var incomingItems = new List<UiItem>();
         if (_canPickFolder)
         {
-            incomingItems.Add(new UiItem { Key = "dl_dir", Type = "status", Label = "下载目录", Value = J(_settings.DownloadDirectory) });
-            incomingItems.Add(new UiItem { Key = "btn_pick_dir", Type = "button", Label = "更改目录" });
+            incomingItems.Add(new UiItem { Key = "dl_dir", Type = "status", Label = Tr("下载目录", "Download folder"), Value = J(_settings.DownloadDirectory) });
+            incomingItems.Add(new UiItem { Key = "btn_pick_dir", Type = "button", Label = Tr("更改目录", "Change folder") });
         }
         else
         {
             incomingItems.Add(new UiItem
             {
-                Key = "dl_dir_input", Type = "input", Label = "下载目录",
-                Subtitle = "输入完整路径后离开输入框即生效",
+                Key = "dl_dir_input", Type = "input", Label = Tr("下载目录", "Download folder"),
+                Subtitle = Tr("输入完整路径后离开输入框即生效", "Enter a full path. It applies when you leave the box"),
                 Value = J(_settings.DownloadDirectory)
             });
         }
-        incomingItems.Add(new UiItem { Key = "btn_refresh", Type = "button", Label = "刷新" });
+        incomingItems.Add(new UiItem { Key = "btn_refresh", Type = "button", Label = Tr("刷新", "Refresh") });
         incomingItems.Add(new UiItem
         {
             Key = "incoming",
             Type = "table",
-            Placeholder = "暂时没有分享给你的文件（对方也需要安装并启用本插件）",
+            Placeholder = Tr("暂时没有分享给你的文件（对方也需要安装并启用本插件）",
+                "No files shared with you yet (the other device also needs this plugin installed and enabled)"),
             Columns =
             [
-                new() { Key = "name", Label = "文件" },
-                new() { Key = "size", Label = "大小" },
-                new() { Key = "sharer", Label = "分享者" },
-                new() { Key = "time", Label = "分享时间" },
-                new() { Key = "state", Label = "状态" }
+                new() { Key = "name", Label = Tr("文件", "File") },
+                new() { Key = "size", Label = Tr("大小", "Size") },
+                new() { Key = "sharer", Label = Tr("分享者", "Shared by") },
+                new() { Key = "time", Label = Tr("分享时间", "Shared at") },
+                new() { Key = "state", Label = Tr("状态", "Status") }
             ],
             RowActions =
             [
-                new() { Id = "download", Label = "下载", WhenKey = "can_download", WhenEquals = J(true) },
-                new() { Id = "cancel", Label = "取消", WhenKey = "can_cancel", WhenEquals = J(true) },
-                new() { Id = "discard", Label = "删进度", WhenKey = "can_discard", WhenEquals = J(true) }
+                new() { Id = "download", Label = Tr("下载", "Download"), WhenKey = "can_download", WhenEquals = J(true) },
+                new() { Id = "cancel", Label = Tr("取消", "Cancel"), WhenKey = "can_cancel", WhenEquals = J(true) },
+                new() { Id = "discard", Label = Tr("删进度", "Delete progress"), WhenKey = "can_discard", WhenEquals = J(true) }
             ],
             Rows = []
         });
-        incomingItems.Add(new UiItem { Key = "dl_progress", Type = "progress", Label = "下载进度", Value = J(0) });
-        incomingItems.Add(new UiItem { Key = "activity", Type = "status", Label = "最近动态", Value = J(string.Empty) });
-        sections.Add(new UiSection { Id = "incoming", Title = "分享给我的文件", Items = incomingItems });
+        incomingItems.Add(new UiItem { Key = "dl_progress", Type = "progress", Label = Tr("下载进度", "Download progress"), Value = J(0) });
+        incomingItems.Add(new UiItem { Key = "activity", Type = "status", Label = Tr("最近动态", "Recent activity"), Value = J(string.Empty) });
+        sections.Add(new UiSection { Id = "incoming", Title = Tr("分享给我的文件", "Shared with me"), Items = incomingItems });
 
         return new UiPageSchema { Sections = sections };
     }
 
     private static UiItem DeviceChecklist(string key, List<(string Id, string Label)> options, List<string> selected) =>
-        options.Count == 0
-            ? new UiItem { Key = key + "_empty", Type = "text", Label = "用户", Value = J("暂未发现其他用户（对方也需安装本插件），可先选择“所有人”") }
-            : new UiItem
-            {
-                Key = key, Type = "checklist", Label = "用户",
-                Subtitle = "按设备识别，对方换了 IP 或网络也不受影响",
-                Value = J(selected),
-                Options = options.Select(o => UiValues.Option(o.Label, o.Id)).ToList()
-            };
+        FileShareUi.DeviceChecklist(key, options, selected);
 
     /// <summary>可选的设备：当前在线的设备和以前见过的设备（离线的标注“离线”）。</summary>
     private static List<(string Id, string Label)> DeviceOptions()
@@ -1136,7 +1137,7 @@ internal static class Program
         return DeviceNames()
             .OrderBy(kv => online.Contains(kv.Key) ? 0 : 1)
             .ThenBy(kv => kv.Value, StringComparer.CurrentCulture)
-            .Select(kv => (kv.Key, online.Contains(kv.Key) ? kv.Value : $"{kv.Value}（离线）"))
+            .Select(kv => (kv.Key, online.Contains(kv.Key) ? kv.Value : Tr($"{kv.Value}（离线）", $"{kv.Value} (offline)")))
             .ToList();
     }
 
@@ -1155,19 +1156,24 @@ internal static class Program
 
     private static string AudienceText(bool all, IReadOnlyCollection<string> ids, Dictionary<string, string>? names = null)
     {
-        if (all) return "所有人";
-        if (ids.Count == 0) return "未选择设备（无人可见）";
+        if (all) return Tr("所有人", "Everyone");
+        if (ids.Count == 0) return Tr("未选择设备（无人可见）", "No devices selected (visible to no one)");
         names ??= DeviceNames();
-        var labels = ids.Select(id => names.GetValueOrDefault(id) ?? "未知设备").ToList();
-        return labels.Count <= 3 ? string.Join("、", labels) : $"{string.Join("、", labels.Take(3))} 等 {labels.Count} 台";
+        var labels = ids.Select(id => names.GetValueOrDefault(id) ?? Tr("未知设备", "Unknown device")).ToList();
+        return JoinNames(labels);
     }
 
     private static string DownloadsText(SharedFile s, Dictionary<string, string> names)
     {
         if (s.Downloads.Count == 0) return "-";
-        var labels = s.Downloads.Select(d => names.GetValueOrDefault(d.DeviceId) is { Length: > 0 } n ? n : string.IsNullOrWhiteSpace(d.Name) ? "未知设备" : d.Name).ToList();
-        return labels.Count <= 3 ? string.Join("、", labels) : $"{string.Join("、", labels.Take(3))} 等 {labels.Count} 台";
+        var labels = s.Downloads.Select(d => names.GetValueOrDefault(d.DeviceId) is { Length: > 0 } n ? n : string.IsNullOrWhiteSpace(d.Name) ? Tr("未知设备", "Unknown device") : d.Name).ToList();
+        return JoinNames(labels);
     }
+
+    /// <summary>设备名列表：最多列出 3 个，其余合计。</summary>
+    private static string JoinNames(List<string> labels) => labels.Count <= 3
+        ? string.Join(Tr("、", ", "), labels)
+        : Tr($"{string.Join("、", labels.Take(3))} 等 {labels.Count} 台", $"{string.Join(", ", labels.Take(3))} and {labels.Count - 3} more");
 
     internal static string FormatSize(long bytes)
     {
@@ -1248,12 +1254,12 @@ internal static class Program
         public string Text()
         {
             if (Status is { } s) return s;
-            if (Verifying) return "正在校验 SHA-256";
+            if (Verifying) return Tr("正在校验 SHA-256", "Verifying SHA-256");
             double pct = Total > 0 ? Received * 100.0 / Total : 100;
             double secs = (Environment.TickCount64 - StartedTick) / 1000.0;
             long delta = StartBytes >= 0 ? Received - StartBytes : 0;
             string speed = secs > 0.5 && delta > 0 ? $" · {FormatSize((long)(delta / secs))}/s" : string.Empty;
-            return $"下载中 {UiNumberFormat.Number(pct)}%{speed}";
+            return Tr($"下载中 {UiNumberFormat.Number(pct)}%{speed}", $"Downloading {UiNumberFormat.Number(pct)}%{speed}");
         }
     }
 }

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Platform.Unix;
 
@@ -77,7 +78,7 @@ public sealed class FfmpegProcess : IDisposable
         {
             if (!process.Start())
             {
-                throw new InvalidOperationException($"无法启动进程：{fileName}");
+                throw new InvalidOperationException(Tr($"无法启动进程：{fileName}", $"Can't start the process: {fileName}"));
             }
         }
         catch

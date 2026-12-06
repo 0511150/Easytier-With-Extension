@@ -1,5 +1,6 @@
 using System.Text.Json;
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.PluginKit;
 
@@ -28,7 +29,7 @@ public sealed class NoticeOverlay
             _shown[section.Id] = signature;
         }
         section.Overlay = string.Empty;
-        section.Items = [.. section.Items, new UiItem { Key = section.Id + AckSuffix, Type = "button", Label = "知道了" }];
+        section.Items = [.. section.Items, new UiItem { Key = section.Id + AckSuffix, Type = "button", Label = Tr("知道了", "Got it") }];
         return section;
     }
 

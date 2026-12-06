@@ -1,4 +1,5 @@
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Platform;
 
@@ -19,7 +20,7 @@ public static class AtomicFile
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(contents);
         var fullPath = Path.GetFullPath(path);
-        var dir = Path.GetDirectoryName(fullPath) ?? throw new ArgumentException($"无效的文件路径：{path}", nameof(path));
+        var dir = Path.GetDirectoryName(fullPath) ?? throw new ArgumentException(Tr($"无效的文件路径：{path}", $"Invalid file path: {path}"), nameof(path));
         Directory.CreateDirectory(dir);
 
         var tempPath = Path.Combine(dir, $".{Path.GetFileName(fullPath)}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp");

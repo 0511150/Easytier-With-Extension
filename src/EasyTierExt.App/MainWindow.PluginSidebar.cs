@@ -10,6 +10,7 @@ using Avalonia.Threading;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Plugins;
 using ShapePath = Avalonia.Controls.Shapes.Path;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -25,7 +26,7 @@ public sealed partial class MainWindow
     /// <summary>文件夹内插件项的缩进。</summary>
     private const double SidebarIndent = 22;
 
-    private const string NewFolderDefaultName = "新建文件夹";
+    private static string NewFolderDefaultName => Tr("新建文件夹", "New folder");
 
     private const string ChevronGeometry = "M 4.5,2.5 L 8,6 L 4.5,9.5";
     private const string FolderGeometry = "M 1.5,3.5 Q 1.5,2.5 2.5,2.5 L 5.2,2.5 L 6.6,4 L 11.5,4 Q 12.5,4 12.5,5 L 12.5,11 Q 12.5,12 11.5,12 L 2.5,12 Q 1.5,12 1.5,11 Z";
@@ -359,7 +360,7 @@ public sealed partial class MainWindow
                 VerticalAlignment = VerticalAlignment.Center
             }
         };
-        ToolTip.SetTip(dots, "更多操作");
+        ToolTip.SetTip(dots, Tr("更多操作", "More actions"));
 
         Grid.SetColumn(chevron, 0);
         Grid.SetColumn(icon, 1);
@@ -446,7 +447,7 @@ public sealed partial class MainWindow
             Padding = new Thickness(4, 2, 4, 2),
             VerticalAlignment = VerticalAlignment.Center,
             MaxLength = PluginSidebarLayout.MaxFolderNameLength,
-            Watermark = "文件夹名称",
+            Watermark = Tr("文件夹名称", "Folder name"),
             Tag = "folder-name-editor"
         };
         bool done = false;
@@ -493,10 +494,10 @@ public sealed partial class MainWindow
     private ContextMenu BuildSidebarFolderMenu(string folderId)
     {
         var menu = new ContextMenu { Placement = PlacementMode.Pointer };
-        var rename = new MenuItem { Header = "重命名" };
+        var rename = new MenuItem { Header = Tr("重命名", "Rename") };
         rename.Click += (_, _) => BeginRenameSidebarFolder(folderId);
-        var delete = new MenuItem { Header = "删除文件夹" };
-        ToolTip.SetTip(delete, "其中的插件移回根级，不会卸载插件");
+        var delete = new MenuItem { Header = Tr("删除文件夹", "Delete folder") };
+        ToolTip.SetTip(delete, Tr("其中的插件移回根级，不会卸载插件", "Its plugins move back to the top level. Nothing is uninstalled"));
         delete.Click += (_, _) => Dispatcher.UIThread.Post(() => UpdateSidebarLayout(SidebarLayout.DeleteFolder(folderId)));
         menu.Items.Add(rename);
         menu.Items.Add(delete);
@@ -511,7 +512,7 @@ public sealed partial class MainWindow
         menu.Opening += (_, _) => RefreshDetachMenuItem(detach, key);
         menu.Items.Add(detach);
         menu.Items.Add(new Separator());
-        var moveTo = new MenuItem { Header = "移动到文件夹" };
+        var moveTo = new MenuItem { Header = Tr("移动到文件夹", "Move to folder") };
         var folders = SidebarLayout.Entries.Where(e => e.IsFolder).ToList();
         foreach (var folder in folders)
         {
@@ -526,10 +527,10 @@ public sealed partial class MainWindow
         }
         if (folders.Count == 0)
         {
-            moveTo.Items.Add(new MenuItem { Header = "（暂无文件夹）", IsEnabled = false });
+            moveTo.Items.Add(new MenuItem { Header = Tr("（暂无文件夹）", "(No folders yet)"), IsEnabled = false });
         }
         moveTo.Items.Add(new Separator());
-        var moveOut = new MenuItem { Header = "移出文件夹", IsEnabled = currentFolderId is not null };
+        var moveOut = new MenuItem { Header = Tr("移出文件夹", "Move out of folder"), IsEnabled = currentFolderId is not null };
         moveOut.Click += (_, _) => Dispatcher.UIThread.Post(() => UpdateSidebarLayout(SidebarLayout.MoveOutOfFolder(key)));
         moveTo.Items.Add(moveOut);
         menu.Items.Add(moveTo);

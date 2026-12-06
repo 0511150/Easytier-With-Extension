@@ -1,9 +1,11 @@
 {
   "id": "mouse-share",
   "name": "共享鼠标",
-  "version": "2.1.0",
+  "name_en": "Mouse Share",
+  "version": "2.1.1",
   "author": "EasyTier Extension",
   "description": "用一套键盘鼠标控制虚拟局域网内的多台电脑：拖动排列各台设备的显示器，光标移到相接的屏幕边缘即切换过去，支持按缩放或屏幕尺寸换算",
+  "description_en": "Control several computers on the virtual LAN with one keyboard and mouse: drag to arrange each device's displays, then move the cursor across a shared screen edge to switch. Converts by display scaling or physical screen size",
   "icon": "🖱️",
   "category": "远程协作",
   "tags": ["专用网络"],
@@ -11,6 +13,6 @@
   "entry": "MouseShare.exe",
   "platforms": ["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"],
   "menus": [
-    { "id": "main", "title": "共享鼠标 - 屏幕排列" }
+    { "id": "main", "title": "共享鼠标 - 屏幕排列", "title_en": "Mouse Share - Screen layout" }
   ]
 }

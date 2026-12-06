@@ -4,6 +4,7 @@ using System.Security;
 using System.Security.Principal;
 using System.Text;
 using EasyTierExt.HostCore.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Configuration;
 
@@ -112,7 +113,7 @@ public static class AutoStartService
     {
         HostOs.Linux => LinuxAutoStart.IsEnabled(exePath, directory),
         HostOs.MacOS => MacAutoStart.IsEnabled(exePath, directory),
-        _ => throw new PlatformNotSupportedException("Windows 的开机自启使用计划任务，请调用 IsEnabled()。")
+        _ => throw new PlatformNotSupportedException(Tr("Windows 的开机自启使用计划任务，请调用 IsEnabled()。", "Start at login on Windows uses a scheduled task. Call IsEnabled()."))
     };
 
     /// <summary>Linux / macOS：写入或删除自启文件；<paramref name="directory"/> 同 <see cref="IsEnabledFor"/>。</summary>
@@ -129,7 +130,7 @@ public static class AutoStartService
                 else MacAutoStart.Disable(directory);
                 break;
             default:
-                throw new PlatformNotSupportedException("Windows 的开机自启使用计划任务，请调用 SetEnabled()。");
+                throw new PlatformNotSupportedException(Tr("Windows 的开机自启使用计划任务，请调用 SetEnabled()。", "Start at login on Windows uses a scheduled task. Call SetEnabled()."));
         }
     }
 
@@ -155,7 +156,7 @@ public static class AutoStartService
                 if (exitCode != 0)
                 {
                     var detail = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
-                    throw new InvalidOperationException($"创建开机自启计划任务失败 (Exit={exitCode}): {detail.Trim()}");
+                    throw new InvalidOperationException(Tr($"创建开机自启计划任务失败 (Exit={exitCode}): {detail.Trim()}", $"Failed to create the start-at-login scheduled task (Exit={exitCode}): {detail.Trim()}"));
                 }
             }
             finally
@@ -169,7 +170,7 @@ public static class AutoStartService
             if (exitCode != 0)
             {
                 var detail = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
-                throw new InvalidOperationException($"删除开机自启计划任务失败 (Exit={exitCode}): {detail.Trim()}");
+                throw new InvalidOperationException(Tr($"删除开机自启计划任务失败 (Exit={exitCode}): {detail.Trim()}", $"Failed to delete the start-at-login scheduled task (Exit={exitCode}): {detail.Trim()}"));
             }
         }
     }
@@ -189,7 +190,7 @@ public static class AutoStartService
             psi.ArgumentList.Add(arg);
         }
 
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动 schtasks.exe");
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException(Tr("无法启动 schtasks.exe", "Can't start schtasks.exe"));
         var stdout = proc.StandardOutput.ReadToEnd();
         var stderr = proc.StandardError.ReadToEnd();
         proc.WaitForExit(5000);

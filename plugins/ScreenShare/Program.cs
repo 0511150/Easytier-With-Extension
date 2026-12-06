@@ -6,6 +6,7 @@ using EasyTierExt.PluginKit;
 using ScreenShare.Media;
 using ScreenShare.Platform;
 using ScreenShare.Streaming;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare;
 
@@ -250,7 +251,8 @@ internal static partial class Program
             {
                 ["id"] = name,
                 ["title"] = app?.DisplayName ?? name,
-                ["subtitle"] = app is null ? "不录制 · 未运行" : app.Playing ? "不录制 · 正在播放" : "不录制",
+                ["subtitle"] = app is null ? Tr("不录制 · 未运行", "Not recorded · Not running")
+                    : app.Playing ? Tr("不录制 · 正在播放", "Not recorded · Playing") : Tr("不录制", "Not recorded"),
                 ["dot"] = "error",
                 ["ra"] = "out"
             });
@@ -261,7 +263,7 @@ internal static partial class Program
             {
                 ["id"] = app.Name,
                 ["title"] = app.DisplayName,
-                ["subtitle"] = app.Playing ? "正在播放" : null,
+                ["subtitle"] = app.Playing ? Tr("正在播放", "Playing") : null,
                 ["dot"] = app.Playing ? "success" : "muted",
                 ["ra"] = "in"
             });
@@ -471,12 +473,12 @@ internal static partial class Program
                     // 始终可点：对方没开放被控时只提示（图标开关恢复为关闭）
                     if (wantControl && !_client.RemoteAllowsControl && !_client.IsControlling)
                     {
-                        _notices?.Show("对方未开启被控", UiNotifySeverities.Warning);
+                        _notices?.Show(Tr("对方未开启被控", "The other device doesn't allow remote control"), UiNotifySeverities.Warning);
                         await RefreshViewerToolbarAsync();
                         break;
                     }
                     if (wantControl != _client.IsControlling) await _client.ToggleControlAsync(wantControl);
-                    if (wantControl && UseViewerTitleBar) _notices?.Show("已开启远控，按 Ctrl+Alt+Esc 释放");
+                    if (wantControl && UseViewerTitleBar) _notices?.Show(Tr("已开启远控，按 Ctrl+Alt+Esc 释放", "Remote control on. Press Ctrl+Alt+Esc to release"));
                     await RefreshViewerToolbarAsync();
                     break;
                 case "bitrate" when _client is not null:
@@ -529,7 +531,7 @@ internal static partial class Program
         if (_client is null || _viewer is null)
         {
             // 宿主没有提供可嵌入的 viewport（或本平台无法观看）
-            SetViewerNotice(_viewerUnavailableReason ?? _caps.ViewHint ?? "无法打开观看画面，请稍后重试。");
+            SetViewerNotice(_viewerUnavailableReason ?? _caps.ViewHint ?? Tr("无法打开观看画面，请稍后重试。", "Can't open the viewer. Try again later."));
             await RebuildMainSchemaAsync();
             return;
         }
@@ -600,7 +602,7 @@ internal static partial class Program
             _notices.Show(ScreenShareNotices.Brief(message), UiNotifySeverities.Warning);
             return;
         }
-        _viewerNotice = legacyText ?? message;
+        _viewerNotice = legacyText ?? ScreenShareProtocol.Localize(message);
     }
 
     /// <summary>
@@ -620,7 +622,7 @@ internal static partial class Program
     /// <summary>发送 ui.setViewportPopout，返回宿主处理后的弹出状态（<see cref="Popout"/> 使用）。</summary>
     private static async Task<bool?> SendPopoutRequestAsync(bool poppedOut, string? title)
     {
-        var ipc = _ipc ?? throw new InvalidOperationException("尚未连接主程序。");
+        var ipc = _ipc ?? throw new InvalidOperationException(Tr("尚未连接主程序。", "Not connected to the main app yet."));
         var result = await ipc.SendRequestAsync<UiSetViewportPopoutResult>(IpcMethods.UiSetViewportPopout, new UiSetViewportPopoutParams
         {
             MenuId = MainMenuId,
@@ -719,7 +721,7 @@ internal static partial class Program
             if (!IsTabAvailable(Settings.CaptureSource))
             {
                 _statusOverride = (Settings.CaptureSource == "window" ? _caps.WindowShareHint : _caps.ScreenShareHint)
-                                  ?? "当前系统暂不支持屏幕共享";
+                                  ?? Tr("当前系统暂不支持屏幕共享", "Screen Share isn't supported on this system yet");
                 await RefreshShareStatusUiAsync();
                 return;
             }
@@ -809,7 +811,7 @@ internal static partial class Program
     private static async Task<bool> TryReconnectAsync(ServicePeerInfo target, IReadOnlyList<VideoCodec> decodable)
     {
         ShareLog.Write($"观看连接中断，自动重连 {target.Ipv4}");
-        _notices?.Show("连接中断，正在重连…", UiNotifySeverities.Warning);
+        _notices?.Show(Tr("连接中断，正在重连…", "Connection lost, reconnecting…"), UiNotifySeverities.Warning);
         for (int i = 0; i < ReconnectDelaysMs.Length; i++)
         {
             await Task.Delay(ReconnectDelaysMs[i]);
@@ -829,7 +831,7 @@ internal static partial class Program
                     decodable,
                     viaGateway);
                 ShareLog.Write($"第 {i + 1} 次重连成功");
-                _notices?.Show("已重新连接", UiNotifySeverities.Success);
+                _notices?.Show(Tr("已重新连接", "Reconnected"), UiNotifySeverities.Success);
                 return true;
             }
             catch (ScreenShareConnectException ex) when (ex.Message != ScreenShareProtocol.ConnectFailedMessage)
@@ -899,7 +901,8 @@ internal static partial class Program
             if (viewer is null)
             {
                 _viewerUnavailableReason = OperatingSystem.IsWindows() && host.IsSharedMemory
-                    ? "当前主程序以共享内存方式显示画面，Windows 版屏幕共享只支持嵌入窗口方式，无法观看。"
+                    ? Tr("当前主程序以共享内存方式显示画面，Windows 版屏幕共享只支持嵌入窗口方式，无法观看。",
+                        "The main app shows video through shared memory, but Screen Share on Windows only supports an embedded window, so you can't watch.")
                     : null;
                 return;
             }
@@ -908,6 +911,7 @@ internal static partial class Program
             // 主程序支持顶栏通知时，格式变化（改用 H.264 / 恢复 H.265）弹出通知，不再作为第二行接在观看状态后面
             _client = new ScreenShareClient(viewer, _platform.CreateAudioPlayer()) { CodecNoticeInLabel = _notices?.Enabled != true, HintsInViewport = UseViewportMessage, BufferSeconds = Settings.PlayoutBufferSeconds, GatewayRegistrar = _host?.SupportsGateway == true ? _host : null };
             _client.StateChanged += () => _ = RefreshViewerToolbarAsync();
+            _client.ControlStarted += () => _ = SwitchBufferForControlAsync();
             _client.Disconnected += reason => _ = OnClientDisconnectedAsync(reason);
             // 2.0.6 起不再弹出独立窗口：观看画面始终填满插件页面（双击不做任何事）
         }
@@ -969,7 +973,7 @@ internal static partial class Program
     private static async Task HandleCaptureUnavailableAsync(string message)
     {
         _sharingEnabled = false;
-        _statusOverride = $"已停止共享：{message}";
+        _statusOverride = Tr($"已停止共享：{message}", $"Sharing stopped: {message}");
         await RebuildMainSchemaAsync();
         await PushMetaUpdateAsync();
     }
@@ -984,7 +988,8 @@ internal static partial class Program
         }
         catch (Exception ex)
         {
-            return ScreenShareCapabilities.Unsupported("屏幕共享不可用", $"检测系统能力失败：{ex.Message}");
+            return ScreenShareCapabilities.Unsupported(Tr("屏幕共享不可用", "Screen Share unavailable"),
+                Tr($"检测系统能力失败：{ex.Message}", $"Failed to detect system capabilities: {ex.Message}"));
         }
     }
 
@@ -1200,7 +1205,7 @@ internal static partial class Program
             {
                 Id = id,
                 Title = w.Title,
-                Subtitle = $"进程: {w.ProcessName}",
+                Subtitle = Tr($"进程: {w.ProcessName}", $"Process: {w.ProcessName}"),
                 ThumbnailBase64 = thumb
             };
         }).ToList();
@@ -1209,8 +1214,8 @@ internal static partial class Program
     private static JsonElement BuildMetaElement()
     {
         var spec = Settings.CaptureSource == "window"
-            ? $"程序@{Settings.Fps}"
-            : $"{(Settings.Resolution == "original" ? "原画" : Settings.Resolution)}@{Settings.Fps}";
+            ? Tr($"程序@{Settings.Fps}", $"Window@{Settings.Fps}")
+            : $"{(Settings.Resolution == "original" ? Tr("原画", "Original") : Settings.Resolution)}@{Settings.Fps}";
         return JsonSerializer.SerializeToElement(new
         {
             sharing = _sharingEnabled,
@@ -1279,7 +1284,7 @@ internal static partial class Program
         string selected = SelectedSourceCardId();
         var cards = source == "fullscreen"
             ? _capturableMonitors.Select(m => (Id: $"mon:{m.Id}", Title: m.DisplayLabel, Subtitle: (string?)null))
-            : _capturableWindows.Take(16).Select(w => (Id: $"win:{w.Id}", Title: w.Title, Subtitle: (string?)$"进程: {w.ProcessName}"));
+            : _capturableWindows.Take(16).Select(w => (Id: $"win:{w.Id}", Title: w.Title, Subtitle: (string?)Tr($"进程: {w.ProcessName}", $"Process: {w.ProcessName}")));
         return cards.Select(c =>
         {
             ThumbnailCache.TryGetValue(c.Id, out var thumb);
@@ -1403,7 +1408,7 @@ internal static partial class Program
     private static string ToggleShareLabel()
     {
         if (ModernLayout && UseChips) return ScreenShareUi.ShareButtonLabel(_sharingEnabled, _caps);
-        return _sharingEnabled ? "停止共享" : "开始共享";
+        return _sharingEnabled ? Tr("停止共享", "Stop sharing") : Tr("开始共享", "Start sharing");
     }
 
     /// <summary>
@@ -1450,13 +1455,13 @@ internal static partial class Program
 
         if (!IsTabAvailable(Settings.CaptureSource))
         {
-            string hint = (Settings.CaptureSource == "window" ? _caps.WindowShareHint : _caps.ScreenShareHint) ?? "当前系统暂不支持屏幕共享";
-            return $"暂不可用 · {ScreenShareUi.OneLine(hint)}";
+            string hint = (Settings.CaptureSource == "window" ? _caps.WindowShareHint : _caps.ScreenShareHint) ?? Tr("当前系统暂不支持屏幕共享", "Screen Share isn't supported on this system yet");
+            return Tr($"暂不可用 · {ScreenShareUi.OneLine(hint)}", $"Unavailable · {ScreenShareUi.OneLine(hint)}");
         }
 
         return runningNets > 0
-            ? "未开启 · 就绪"
-            : "未开启 · 暂无在线网络";
+            ? Tr("未开启 · 就绪", "Off · Ready")
+            : Tr("未开启 · 暂无在线网络", "Off · No network online");
     }
 
     /// <summary>开始共享按钮是否禁用（当前页签的共享方式不可用且未在共享）。</summary>
@@ -1532,7 +1537,7 @@ internal static partial class Program
                 ["route_type"] = JsonSerializer.SerializeToElement(p.RouteType.ToUpperInvariant()),
                 ["latency_ms"] = JsonSerializer.SerializeToElement(p.LatencyMs),
                 ["spec"] = JsonSerializer.SerializeToElement(spec),
-                ["control"] = JsonSerializer.SerializeToElement(ctrl ? "已开启被控" : "未开启被控"),
+                ["control"] = JsonSerializer.SerializeToElement(ctrl ? Tr("已开启被控", "Allows control") : Tr("未开启被控", "No control")),
                 ["sharing_state"] = JsonSerializer.SerializeToElement(watchable),
                 ["can_control"] = JsonSerializer.SerializeToElement(watchable && ctrl)
             });
@@ -1555,6 +1560,19 @@ internal static partial class Program
         await RefreshPeersTableAsync();
     }
 
+    /// <summary>
+    /// 远控开始：缓存不是 0s 时自动切换到 0s（操作要即时看到），用主程序的通知告知；保存为观看端的选择，之后可在工具栏改回。
+    /// </summary>
+    private static async Task SwitchBufferForControlAsync()
+    {
+        if (Settings.PlayoutBufferSeconds == 0) return;
+        Settings.PlayoutBufferSeconds = 0;
+        SaveSettings();
+        if (_client is not null) _client.BufferSeconds = 0;
+        _notices?.Show(Tr("远控中，缓存已自动切换为 0s，操作即时显示", "Remote control is on, so the buffer switched to 0s and you see your actions right away"));
+        await RefreshViewerToolbarAsync();
+    }
+
     private static async Task RefreshViewerToolbarAsync()
     {
         if (_ipc is null || _client is null || !_inViewerMode) return;
@@ -1563,7 +1581,7 @@ internal static partial class Program
             _notifiedCodecSerial = _client.CodecNoticeSerial;
             if (_client.CodecNoticeBrief is { } brief) _notices?.Show(brief);
         }
-        string ctrlLabel = _client.IsControlling ? "释放远控 (Ctrl+Alt+Esc)" : "远控";
+        string ctrlLabel = _client.IsControlling ? Tr("释放远控 (Ctrl+Alt+Esc)", "Release control (Ctrl+Alt+Esc)") : Tr("远控", "Remote control");
 
         var values = UseViewerTitleBar
             ? new Dictionary<string, JsonElement>
@@ -1580,7 +1598,7 @@ internal static partial class Program
             ["viewer_status"] = JsonSerializer.SerializeToElement(_client.RemoteLabel),
             ["bitrate"] = JsonSerializer.SerializeToElement(_client.BitrateMbps),
             ["buffer"] = JsonSerializer.SerializeToElement(Settings.PlayoutBufferSeconds),
-            ["btn_mute"] = JsonSerializer.SerializeToElement(_client.IsMuted ? "取消静音" : "静音"),
+            ["btn_mute"] = JsonSerializer.SerializeToElement(_client.IsMuted ? Tr("取消静音", "Unmute") : Tr("静音", "Mute")),
             ["btn_control"] = JsonSerializer.SerializeToElement(new
             {
                 label = ctrlLabel,
@@ -1618,7 +1636,7 @@ internal static partial class Program
                 Type = "select",
                 Column = "right",
                 Stacked = true,
-                Label = "分辨率",
+                Label = Tr("分辨率", "Resolution"),
                 Value = JsonSerializer.SerializeToElement(ResolutionPresets.FitTo(Settings.Resolution, SelectedMonitorSize().W, SelectedMonitorSize().H)),
                 // 只列与所选屏幕同比例、比屏幕小的分辨率
                 Options = ResolutionPresets.For(SelectedMonitorSize().W, SelectedMonitorSize().H).Select(r => new UiSelectOption
@@ -1635,7 +1653,7 @@ internal static partial class Program
             Type = "segmented",
             Column = "right",
             Stacked = true,
-            Label = "帧率",
+            Label = Tr("帧率", "Frame rate"),
             Value = JsonSerializer.SerializeToElement(ShareSettings.NormalizeFps(Settings.Fps)),
             Options =
             [
@@ -1650,9 +1668,9 @@ internal static partial class Program
             Key = "share_audio",
             Type = "switch",
             Column = "right",
-            Label = "共享声音",
+            Label = Tr("共享声音", "Share audio"),
             Subtitle = !_caps.CanShareAudio ? _caps.AudioHint
-                : _platform.AppAudio is not null && Settings.CaptureSource == "window" ? "只录制所选窗口所属程序的声音" : null,
+                : _platform.AppAudio is not null && Settings.CaptureSource == "window" ? Tr("只录制所选窗口所属程序的声音", "Only records audio from the app that owns the selected window") : null,
             Disabled = !_caps.CanShareAudio,
             Value = JsonSerializer.SerializeToElement(EffectiveShareAudio)
         });
@@ -1664,12 +1682,12 @@ internal static partial class Program
                 Key = AudioAppsKey,
                 Type = "item_list",
                 Column = "right",
-                Placeholder = "没有正在使用声音的程序",
+                Placeholder = Tr("没有正在使用声音的程序", "No app is playing audio"),
                 Value = JsonSerializer.SerializeToElement(BuildAudioAppRows()),
                 RowActions =
                 [
-                    new UiRowAction { Id = "exclude", Label = "不录制", WhenKey = "ra", WhenEquals = JsonSerializer.SerializeToElement("in") },
-                    new UiRowAction { Id = "include", Label = "恢复录制", WhenKey = "ra", WhenEquals = JsonSerializer.SerializeToElement("out") }
+                    new UiRowAction { Id = "exclude", Label = Tr("不录制", "Don't record"), WhenKey = "ra", WhenEquals = JsonSerializer.SerializeToElement("in") },
+                    new UiRowAction { Id = "include", Label = Tr("恢复录制", "Record again"), WhenKey = "ra", WhenEquals = JsonSerializer.SerializeToElement("out") }
                 ]
             });
         }
@@ -1679,7 +1697,7 @@ internal static partial class Program
             Key = "allow_control",
             Type = "switch",
             Column = "right",
-            Label = "允许远控",
+            Label = Tr("允许远控", "Allow remote control"),
             Subtitle = _caps.CanBeControlled ? null : _caps.RemoteControlHint,
             Disabled = !_caps.CanBeControlled,
             Value = JsonSerializer.SerializeToElement(Settings.AllowRemoteControl)
@@ -1694,7 +1712,7 @@ internal static partial class Program
                 Key = "capabilities",
                 Type = "key_value",
                 Column = "right",
-                Label = "本机能力",
+                Label = Tr("本机能力", "Device capabilities"),
                 Value = JsonSerializer.SerializeToElement(capabilityEntries)
             });
         }
@@ -1707,7 +1725,7 @@ internal static partial class Program
                 Key = "share_status",
                 Type = "status",
                 Column = "right",
-                Label = "当前状态",
+                Label = Tr("当前状态", "Status"),
                 Value = BuildShareStatusValue()
             });
 
@@ -1726,17 +1744,17 @@ internal static partial class Program
         var shareItems = GenericSourcePicker
             ? new List<UiItem>
             {
-                new() { Key = SourceRefreshKey, Type = "icon_button", Column = "left", Icon = UiIconNames.Refresh, Label = "刷新" },
+                new() { Key = SourceRefreshKey, Type = "icon_button", Column = "left", Icon = UiIconNames.Refresh, Label = Tr("刷新", "Refresh") },
                 new()
                 {
                     Key = SourceWindowTilesKey, Type = "tile_grid", Column = "left", Tab = "window", Selectable = true, Min = 150,
-                    Placeholder = "暂无可捕获的窗口，请打开目标程序后点击“刷新”",
+                    Placeholder = Tr("暂无可捕获的窗口，请打开目标程序后点击“刷新”", "No window to capture. Open the app you want to share, then click \"Refresh\""),
                     Value = JsonSerializer.SerializeToElement(BuildSourceTiles("window"))
                 },
                 new()
                 {
                     Key = SourceScreenTilesKey, Type = "tile_grid", Column = "left", Tab = "fullscreen", Selectable = true, Min = 150,
-                    Placeholder = "没有可共享的屏幕",
+                    Placeholder = Tr("没有可共享的屏幕", "No screen to share"),
                     Value = JsonSerializer.SerializeToElement(BuildSourceTiles("fullscreen"))
                 }
             }
@@ -1762,14 +1780,14 @@ internal static partial class Program
             sections.Add(new UiSection
             {
                 Id = "viewer_notice",
-                Title = "观看提示",
+                Title = Tr("观看提示", "Viewing notice"),
                 Items =
                 [
                     new UiItem
                     {
                         Key = "viewer_notice_alert",
                         Type = "alert",
-                        Label = "无法继续观看",
+                        Label = Tr("无法继续观看", "Can't continue watching"),
                         Severity = NoticeSeverity.Warning,
                         Value = JsonSerializer.SerializeToElement(_viewerNotice)
                     }
@@ -1782,7 +1800,7 @@ internal static partial class Program
             sections.Add(new UiSection
             {
                 Id = "platform_notices",
-                Title = $"{_platform.DisplayName} 提示",
+                Title = Tr($"{_platform.DisplayName} 提示", $"{_platform.DisplayName} notice"),
                 Items = _caps.Notices.Select((n, i) => new UiItem
                 {
                     Key = $"platform_notice_{i}",
@@ -1796,7 +1814,7 @@ internal static partial class Program
 
         if (ModernLayout)
         {
-            var sharePanelButton = new UiItem { Key = "btn_share_panel", Type = "button", Label = "共享屏幕", Icon = UiIconNames.Monitor, Style = UiItemStyles.Accent };
+            var sharePanelButton = new UiItem { Key = "btn_share_panel", Type = "button", Label = Tr("共享屏幕", "Share screen"), Icon = UiIconNames.Monitor, Style = UiItemStyles.Accent };
             // 上：状态标签 + “共享屏幕”按钮（打开浮层）；下：正在共享的节点缩略图网格占满剩余高度
             sections.Insert(0, new UiSection
             {
@@ -1814,7 +1832,7 @@ internal static partial class Program
                 sections.Add(new UiSection
                 {
                     Id = "sharing_settings",
-                    Title = "共享设置",
+                    Title = Tr("共享设置", "Share settings"),
                     Items = shareItems.Where(i => LiveShareSettingKeys.Contains(i.Key)).Select(i =>
                     {
                         var copy = JsonSerializer.Deserialize<UiItem>(JsonSerializer.Serialize(i))!;
@@ -1827,11 +1845,11 @@ internal static partial class Program
             sections.Add(new UiSection
             {
                 Id = "peers",
-                Title = "正在共享的节点",
+                Title = Tr("正在共享的节点", "Peers sharing"),
                 Fill = true,
                 Items =
                 [
-                    new UiItem { Key = "peers_grid", Type = "tile_grid", Placeholder = "暂无节点在共享屏幕", Value = JsonSerializer.SerializeToElement(Array.Empty<object>()) }
+                    new UiItem { Key = "peers_grid", Type = "tile_grid", Placeholder = Tr("暂无节点在共享屏幕", "No peer is sharing a screen"), Value = JsonSerializer.SerializeToElement(Array.Empty<object>()) }
                 ]
             });
             if (_sharePanelOpen)
@@ -1839,7 +1857,7 @@ internal static partial class Program
                 sections.Add(new UiSection
                 {
                     Id = "share_panel",
-                    Title = "共享屏幕",
+                    Title = Tr("共享屏幕", "Share screen"),
                     Layout = "split",
                     Overlay = "btn_share_panel",
                     Tabs = GenericSourcePicker ? BuildSourceTabs().Select(t => new UiTab { Id = t.Value.GetString() ?? "window", Label = t.Label }).ToList() : null,
@@ -1857,37 +1875,37 @@ internal static partial class Program
         sections.Add(new UiSection
         {
             Id = "peers",
-            Title = "正在共享的节点",
+            Title = Tr("正在共享的节点", "Peers sharing"),
             Items =
             [
                 new UiItem
                 {
                     Key = "peers_table",
                     Type = "table",
-                    Label = "在线节点",
-                    Placeholder = "暂无节点在共享屏幕",
+                    Label = Tr("在线节点", "Online peers"),
+                    Placeholder = Tr("暂无节点在共享屏幕", "No peer is sharing a screen"),
                     Columns =
                     [
-                        new() { Key = "network_name", Label = "所属网络" },
-                        new() { Key = "hostname", Label = "节点名称" },
-                        new() { Key = "route_type", Label = "链路" },
-                        new() { Key = "latency_ms", Label = "延迟" },
-                        new() { Key = "spec", Label = "画面规格" },
-                        new() { Key = "control", Label = "被控状态" }
+                        new() { Key = "network_name", Label = Tr("所属网络", "Network") },
+                        new() { Key = "hostname", Label = Tr("节点名称", "Hostname") },
+                        new() { Key = "route_type", Label = Tr("链路", "Route") },
+                        new() { Key = "latency_ms", Label = Tr("延迟", "Latency") },
+                        new() { Key = "spec", Label = Tr("画面规格", "Video spec") },
+                        new() { Key = "control", Label = Tr("被控状态", "Remote control") }
                     ],
                     RowActions =
                     [
                         new()
                         {
                             Id = "watch",
-                            Label = "观看",
+                            Label = Tr("观看", "Watch"),
                             WhenKey = "sharing_state",
                             WhenEquals = JsonSerializer.SerializeToElement(true)
                         },
                         new()
                         {
                             Id = "control_watch",
-                            Label = "远控",
+                            Label = Tr("远控", "Remote control"),
                             WhenKey = "can_control",
                             WhenEquals = JsonSerializer.SerializeToElement(true)
                         }
@@ -1900,7 +1918,7 @@ internal static partial class Program
         sections.Add(new UiSection
         {
             Id = "screen_share",
-            Title = "屏幕共享",
+            Title = Tr("屏幕共享", "Screen Share"),
             // 主程序 2.0.6 起占满节点表下方的剩余高度：选源卡片区内部滚动，“开始共享”始终可见；旧主程序忽略
             Fill = true,
             Layout = "split",
@@ -1913,8 +1931,8 @@ internal static partial class Program
     /// <summary>选源页签：只列出当前平台能用的共享方式；都不能用时保留两个页签（按钮禁用，顶部提示原因）。</summary>
     private static List<UiSelectOption> BuildSourceTabs()
     {
-        var windowTab = new UiSelectOption { Label = "程序", Value = JsonSerializer.SerializeToElement("window") };
-        var screenTab = new UiSelectOption { Label = "屏幕", Value = JsonSerializer.SerializeToElement("fullscreen") };
+        var windowTab = new UiSelectOption { Label = Tr("程序", "Window"), Value = JsonSerializer.SerializeToElement("window") };
+        var screenTab = new UiSelectOption { Label = Tr("屏幕", "Screen"), Value = JsonSerializer.SerializeToElement("fullscreen") };
         if (!_caps.CanShare || (_caps.CanShareWindow && _caps.CanShareScreen))
         {
             return [windowTab, screenTab];

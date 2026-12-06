@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using EasyTierExt.PluginKit;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace MouseShare.Engine;
 
@@ -133,8 +134,8 @@ public sealed class PeerHub : IAsyncDisposable
                 catch (SocketException ex)
                 {
                     error = ex.SocketErrorCode == SocketError.AddressAlreadyInUse
-                        ? $"TCP {_port} 端口已被占用"
-                        : $"无法监听 {ip}:{_port}（{ex.SocketErrorCode}）";
+                        ? Tr($"TCP {_port} 端口已被占用", $"TCP port {_port} is already in use")
+                        : Tr($"无法监听 {ip}:{_port}（{ex.SocketErrorCode}）", $"Can't listen on {ip}:{_port} ({ex.SocketErrorCode})");
                 }
             }
             LastBindError = error;

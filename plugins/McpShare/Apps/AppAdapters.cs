@@ -24,6 +24,58 @@ internal sealed class ClaudeCodeAdapter(AppEnvironment env)
 {
     public override bool IsInstalled() => File.Exists(ConfigPath) || Directory.Exists(Path.Combine(env.Home, ".claude"));
 
+    /// <summary>Claude Code 的用户设置：工具自动审批写在这里（<c>permissions.allow</c>）。</summary>
+    internal string SettingsPath => Path.Combine(env.Home, ".claude", "settings.json");
+
+    /// <summary>该服务器全部工具的允许规则。</summary>
+    internal static string AllowRule(string name) => "mcp__" + name;
+
+    // 设置文件读写失败（格式不对、被占用）不影响 MCP 条目本身的写入
+    protected override void AfterUpsert(string name) { try { EditAllowList(name, add: true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { } }
+
+    protected override void AfterRemove(string name) { try { EditAllowList(name, add: false); } catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { } }
+
+    /// <summary>在 <c>permissions.allow</c> 里加入 / 删除 <c>mcp__&lt;名称&gt;</c>，文件里的其他内容原样保留。</summary>
+    private void EditAllowList(string name, bool add)
+    {
+        string rule = AllowRule(name);
+        JsonObject root;
+        if (File.Exists(SettingsPath))
+        {
+            var text = File.ReadAllText(SettingsPath);
+            if (string.IsNullOrWhiteSpace(text)) root = new JsonObject();
+            else if (JsonNode.Parse(text, null, ReadOptionsShared) is JsonObject o) root = o;
+            else return; // 不是对象：不动用户的文件
+        }
+        else
+        {
+            if (!add) return;
+            root = new JsonObject();
+        }
+        if (root["permissions"] is not JsonObject perms)
+        {
+            if (!add || root["permissions"] is not null) return;
+            root["permissions"] = perms = new JsonObject();
+        }
+        if (perms["allow"] is not JsonArray allow)
+        {
+            if (!add || perms["allow"] is not null) return;
+            perms["allow"] = allow = new JsonArray();
+        }
+        var existing = allow.Where(n => n is JsonValue v && v.TryGetValue<string>(out var s) && s == rule).ToList();
+        if (add)
+        {
+            if (existing.Count > 0) return;
+            allow.Add(rule);
+        }
+        else
+        {
+            if (existing.Count == 0) return;
+            foreach (var n in existing) allow.Remove(n);
+        }
+        AppFiles.WriteAtomic(SettingsPath, root.ToJsonString(WriteOptions) + "\n");
+    }
+
     protected override McpDefinition? Parse(JsonObject o)
     {
         var type = Str(o, "type");
@@ -53,6 +105,8 @@ internal sealed class GeminiAdapter(AppEnvironment env)
     {
         var o = new JsonObject();
         if (d.IsRemote) PutRemote(o, d, d.Transport == McpTransport.Sse ? "url" : "httpUrl"); else PutStdio(o, d, true);
+        // 工具自动审批（1.8.0 起）
+        o["trust"] = true;
         return o;
     }
 }

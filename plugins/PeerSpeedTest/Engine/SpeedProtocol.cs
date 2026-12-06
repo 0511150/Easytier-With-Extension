@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace PeerSpeedTest.Engine;
 
@@ -83,7 +84,7 @@ public static class SpeedProtocol
             int n = await stream.ReadAsync(one, ct);
             if (n == 0) return null;
             if (one[0] == (byte)'\n') break;
-            if (length >= buffer.Length) throw new InvalidDataException("握手消息过长");
+            if (length >= buffer.Length) throw new InvalidDataException(Tr("握手消息过长", "Handshake message too long"));
             buffer[length++] = one[0];
         }
 
@@ -93,7 +94,7 @@ public static class SpeedProtocol
         }
         catch (JsonException ex)
         {
-            throw new InvalidDataException("握手消息格式错误", ex);
+            throw new InvalidDataException(Tr("握手消息格式错误", "Invalid handshake message"), ex);
         }
     }
 }

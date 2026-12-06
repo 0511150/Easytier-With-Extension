@@ -5,6 +5,7 @@ using System.Security;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Configuration;
 
@@ -148,7 +149,7 @@ public static class ElevatedLaunchService
             var (exit, stdout, stderr) = AutoStartService.RunSchtasks(["/Create", "/TN", TaskName, "/XML", xmlPath, "/F"]);
             if (exit != 0)
             {
-                throw new InvalidOperationException($"登记免 UAC 启动计划任务失败 (Exit={exit}): {(string.IsNullOrWhiteSpace(stderr) ? stdout : stderr).Trim()}");
+                throw new InvalidOperationException(Tr($"登记免 UAC 启动计划任务失败 (Exit={exit}): {(string.IsNullOrWhiteSpace(stderr) ? stdout : stderr).Trim()}", $"Failed to register the no-UAC launch scheduled task (Exit={exit}): {(string.IsNullOrWhiteSpace(stderr) ? stdout : stderr).Trim()}"));
             }
         }
         finally
@@ -165,7 +166,7 @@ public static class ElevatedLaunchService
         var (exit, stdout, stderr) = AutoStartService.RunSchtasks(["/Delete", "/TN", TaskName, "/F"]);
         if (exit != 0)
         {
-            throw new InvalidOperationException($"删除免 UAC 启动计划任务失败 (Exit={exit}): {(string.IsNullOrWhiteSpace(stderr) ? stdout : stderr).Trim()}");
+            throw new InvalidOperationException(Tr($"删除免 UAC 启动计划任务失败 (Exit={exit}): {(string.IsNullOrWhiteSpace(stderr) ? stdout : stderr).Trim()}", $"Failed to delete the no-UAC launch scheduled task (Exit={exit}): {(string.IsNullOrWhiteSpace(stderr) ? stdout : stderr).Trim()}"));
         }
     }
 

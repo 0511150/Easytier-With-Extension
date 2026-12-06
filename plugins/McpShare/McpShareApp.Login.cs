@@ -4,6 +4,7 @@ using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using McpShare.Auth;
 using McpShare.Model;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare;
 
@@ -94,11 +95,11 @@ internal sealed partial class McpShareApp
         MarkDirty();
         try
         {
-            await NotifyAsync($"正在打开浏览器登录 {row.Name}…");
+            await NotifyAsync(Tr($"正在打开浏览器登录 {row.Name}…", $"Opening the browser to sign in to {row.Name}…"));
             var token = await McpOAuth.LoginAsync(url, OpenBrowser, TimeSpan.FromMinutes(5), _cts.Token);
             lock (_lock) TokensLocked()[McpOAuth.KeyOf(url)] = token;
             SaveTokens();
-            await NotifyAsync($"已登录 {row.Name}", UiNotifySeverities.Success);
+            await NotifyAsync(Tr($"已登录 {row.Name}", $"Signed in to {row.Name}"), UiNotifySeverities.Success);
         }
         catch (OperationCanceledException)
         {
@@ -106,7 +107,7 @@ internal sealed partial class McpShareApp
         }
         catch (Exception ex)
         {
-            await NotifyAsync($"登录 {row.Name} 失败：{Shorten(ex.Message, 60)}", UiNotifySeverities.Error);
+            await NotifyAsync(Tr($"登录 {row.Name} 失败：{Shorten(ex.Message, 60)}", $"Failed to sign in to {row.Name}: {Shorten(ex.Message, 60)}"), UiNotifySeverities.Error);
             return;
         }
         finally
@@ -128,7 +129,7 @@ internal sealed partial class McpShareApp
         await SyncGatewayAsync();
         Interlocked.Increment(ref _rev);
         ProbeRow(row);
-        await NotifyAsync($"已退出 {row.Name} 的登录");
+        await NotifyAsync(Tr($"已退出 {row.Name} 的登录", $"Signed out of {row.Name}"));
     }
 
     private static void OpenBrowser(string url)

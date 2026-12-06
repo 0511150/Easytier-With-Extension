@@ -17,6 +17,7 @@
 
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Platform.MacOS;
 
@@ -250,7 +251,7 @@ internal static unsafe class MacNative
             {
                 if (!NativeLibrary.TryGetExport(cg, name, out _))
                 {
-                    s_loadError = $"CoreGraphics 缺少 {name}";
+                    s_loadError = Tr($"CoreGraphics 缺少 {name}", $"CoreGraphics is missing {name}");
                     return null;
                 }
             }

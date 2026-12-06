@@ -12,6 +12,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Controls;
 
@@ -839,7 +840,7 @@ public sealed partial class DeclarativePluginRenderer
         }
         var headerBorder = new Border { Padding = new Thickness(12, 4, 12, 4), Child = headerGrid };
 
-        var placeholder = WrapText(string.IsNullOrWhiteSpace(item.Placeholder) ? "暂无数据" : item.Placeholder!, 13, TextMuted);
+        var placeholder = WrapText(string.IsNullOrWhiteSpace(item.Placeholder) ? Tr("暂无数据", "No data") : item.Placeholder!, 13, TextMuted);
         placeholder.Margin = new Thickness(12, 8, 12, 8);
 
         // 行容器：填充分组用虚拟化列表，否则为普通纵向排列 + 分页
@@ -866,8 +867,8 @@ public sealed partial class DeclarativePluginRenderer
             rowsHost = pagePanel;
         }
 
-        var prev = new Button { Content = "上一页", MinWidth = 0, Padding = new Thickness(10, 3, 10, 3), FontSize = 12 };
-        var next = new Button { Content = "下一页", MinWidth = 0, Padding = new Thickness(10, 3, 10, 3), FontSize = 12 };
+        var prev = new Button { Content = Tr("上一页", "Previous"), MinWidth = 0, Padding = new Thickness(10, 3, 10, 3), FontSize = 12 };
+        var next = new Button { Content = Tr("下一页", "Next"), MinWidth = 0, Padding = new Thickness(10, 3, 10, 3), FontSize = 12 };
         var pageText = new TextBlock { FontSize = 12, Foreground = Brush(TextSecondary), VerticalAlignment = VerticalAlignment.Center };
         var pager = new FlowPanel { ColumnSpacing = 8, RowSpacing = 6, AlignRight = true, IsVisible = false, Margin = new Thickness(0, 6, 0, 0) };
         pager.Children.Add(pageText);
@@ -963,7 +964,7 @@ public sealed partial class DeclarativePluginRenderer
             placeholder.IsVisible = rows.Count == 0;
             rowsHost.IsVisible = rows.Count > 0;
             pager.IsVisible = pages > 1;
-            pageText.Text = $"第 {page + 1} / {pages} 页 · 共 {rows.Count} 条";
+            pageText.Text = Tr($"第 {page + 1} / {pages} 页 · 共 {rows.Count} 条", $"Page {page + 1} of {pages} · {rows.Count} " + (rows.Count == 1 ? "item" : "items"));
             prev.IsEnabled = page > 0;
             next.IsEnabled = page < pages - 1;
         }

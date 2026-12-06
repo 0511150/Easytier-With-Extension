@@ -11,6 +11,7 @@ using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Platform;
 using EasyTierExt.HostCore.Update;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -57,7 +58,7 @@ public sealed partial class MainWindow
         {
             if (await Task.Run(() => CoreUpdateService.RestoreFromCache(_config.CoreVersion, CoreDirectory, _dataRootDir)))
             {
-                ShowNotification($"已恢复 EasyTier 核心 {_config.CoreVersion}", UiNotifySeverities.Info);
+                ShowNotification(Tr($"已恢复 EasyTier 核心 {_config.CoreVersion}", $"Restored EasyTier core {_config.CoreVersion}"), UiNotifySeverities.Info);
             }
         }
         catch
@@ -86,20 +87,20 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// 一张状态卡片：版本号（点击弹出版本列表，列表顶部可切换是否显示 Beta，点一个版本直接下载安装）、是否最新，
+    /// 一行状态（与其他设置项同样式）：版本号（点击弹出版本列表，列表顶部可切换是否显示 Beta，点一个版本直接下载安装）、是否最新，
     /// 有新版本时右侧“更新到 vX”一键更新。
     /// </summary>
     private Control BuildCoreManagementSection()
     {
         var stack = new StackPanel { Spacing = 12 };
-        stack.Children.Add(SubTitle("EasyTier 核心"));
+        stack.Children.Add(SubTitle(Tr("EasyTier 核心", "EasyTier core")));
 
-        // ---- 状态卡片 ----
-        var iconHost = new ContentControl { Width = 28, Height = 28, VerticalAlignment = VerticalAlignment.Center };
-        var versionText = new TextBlock { Text = "读取中…", FontSize = 17, FontWeight = FontWeight.SemiBold, Foreground = RgbBrush(243, 244, 246), Tag = CoreVersionTextTag, VerticalAlignment = VerticalAlignment.Center };
-        var versionRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        // ---- 状态行：与上面的设置项同样式（左侧标题 + 灰色说明，右侧按钮） ----
+        var iconHost = new ContentControl { Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center };
+        var versionText = new TextBlock { Text = Tr("读取中…", "Loading…"), FontSize = 13.5, Foreground = RgbBrush(229, 231, 235), Tag = CoreVersionTextTag, VerticalAlignment = VerticalAlignment.Center };
+        var versionRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         versionRow.Children.Add(versionText);
-        if (UiIcons.Create(UiIconNames.ChevronDown, 14, RgbBrush(156, 163, 175)) is { } chevron)
+        if (UiIcons.Create(UiIconNames.ChevronDown, 12, RgbBrush(156, 163, 175)) is { } chevron)
         {
             chevron.VerticalAlignment = VerticalAlignment.Center;
             versionRow.Children.Add(chevron);
@@ -113,15 +114,27 @@ public sealed partial class MainWindow
             BorderThickness = new Thickness(0),
             Padding = new Thickness(4, 0),
             Margin = new Thickness(-4, 0, 0, 0),
+            MinHeight = 0,
             HorizontalAlignment = HorizontalAlignment.Left,
             Cursor = new Cursor(StandardCursorType.Hand)
         };
-        ToolTip.SetTip(versionButton, "切换版本（回退旧版本或试用 Beta）");
-        var statusText = new TextBlock { FontSize = 12.5, Foreground = RgbBrush(156, 163, 175), TextWrapping = TextWrapping.Wrap, Tag = CoreStatusTextTag };
+        ToolTip.SetTip(versionButton, Tr("切换版本（回退旧版本或试用 Beta）", "Switch version (roll back or try a beta)"));
+        var statusText = new TextBlock { FontSize = 12, Foreground = RgbBrush(107, 114, 128), TextWrapping = TextWrapping.Wrap, Tag = CoreStatusTextTag, VerticalAlignment = VerticalAlignment.Center };
+        var statusRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 6 };
+        statusRow.Children.Add(iconHost);
+        Grid.SetColumn(statusText, 1);
+        statusRow.Children.Add(statusText);
         var texts = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         texts.Children.Add(versionButton);
-        texts.Children.Add(statusText);
-        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, "检查更新");
+        texts.Children.Add(statusRow);
+        var refreshContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        if (UiIcons.Create(UiIconNames.Refresh, 14, RgbBrush(229, 231, 235)) is { } refreshIcon)
+        {
+            refreshIcon.VerticalAlignment = VerticalAlignment.Center;
+            refreshContent.Children.Add(refreshIcon);
+        }
+        refreshContent.Children.Add(new TextBlock { Text = Tr("检查更新", "Check for updates"), VerticalAlignment = VerticalAlignment.Center });
+        var refreshBtn = new Button { Content = refreshContent, VerticalAlignment = VerticalAlignment.Center };
         var updateBtn = new Button
         {
             Tag = CoreUpdateButtonTag,
@@ -135,25 +148,15 @@ public sealed partial class MainWindow
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         actions.Children.Add(refreshBtn);
         actions.Children.Add(updateBtn);
-        var cardGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12 };
-        cardGrid.Children.Add(iconHost);
-        Grid.SetColumn(texts, 1);
-        cardGrid.Children.Add(texts);
-        Grid.SetColumn(actions, 2);
-        cardGrid.Children.Add(actions);
-        stack.Children.Add(new Border
-        {
-            Background = RgbBrush(39, 39, 46),
-            BorderBrush = RgbBrush(52, 52, 60),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(14, 12),
-            Child = cardGrid
-        });
+        var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 16, MinHeight = 36 };
+        rowGrid.Children.Add(texts);
+        Grid.SetColumn(actions, 1);
+        rowGrid.Children.Add(actions);
+        stack.Children.Add(rowGrid);
 
         string? installed = null;
         bool loadingReleases = true;
-        string Source() => string.IsNullOrWhiteSpace(_config.CoreVersion) ? "随主程序" : "手动安装";
+        string Source() => string.IsNullOrWhiteSpace(_config.CoreVersion) ? Tr("随主程序", "Bundled with the app") : Tr("手动安装", "Installed manually");
 
         if (!CoreUpdateService.IsSupported)
         {
@@ -163,9 +166,9 @@ public sealed partial class MainWindow
             async Task ShowMacAsync()
             {
                 installed = await ReadCoreVersionAsync();
-                versionText.Text = installed is null ? "版本未知" : $"v{installed}";
-                statusText.Text = "macOS 上核心随主程序一起更新";
-                iconHost.Content = UiIcons.Create(UiIconNames.CheckCircle, 24, RgbBrush(52, 211, 153));
+                versionText.Text = installed is null ? Tr("版本未知", "Unknown version") : $"v{installed}";
+                statusText.Text = Tr("macOS 上核心随主程序一起更新", "On macOS the core updates together with the app");
+                iconHost.Content = UiIcons.Create(UiIconNames.CheckCircle, 14, RgbBrush(52, 211, 153));
             }
             return stack;
         }
@@ -183,16 +186,17 @@ public sealed partial class MainWindow
         void ShowStatus()
         {
             if (_installingCore) return;
-            versionText.Text = installed is null ? "版本未知" : $"EasyTier v{installed}";
+            versionText.Text = installed is null ? Tr("版本未知", "Unknown version") : $"EasyTier v{installed}";
             var target = UpdateTarget();
             updateBtn.IsVisible = target is not null;
-            if (target is not null) updateBtn.Content = $"更新到 v{target.Version}";
-            (string icon, IBrush brush, string text) = installed is null ? (UiIconNames.Warning, RgbBrush(251, 191, 36), "没能读取核心版本")
-                : loadingReleases ? (UiIconNames.Refresh, RgbBrush(156, 163, 175), $"{Source()} · 正在检查更新…")
-                : _coreReleases is null ? (UiIconNames.Warning, RgbBrush(251, 191, 36), $"{Source()} · 检查更新失败，点右侧按钮重试")
-                : target is not null ? (UiIconNames.Download, RgbBrush(167, 139, 250), $"{Source()} · 有新版本 v{target.Version}")
-                : (UiIconNames.CheckCircle, RgbBrush(52, 211, 153), $"{Source()} · 已是最新{(_config.CoreIncludeBeta ? "" : "稳定")}版本");
-            iconHost.Content = UiIcons.Create(icon, 24, brush);
+            if (target is not null) updateBtn.Content = Tr($"更新到 v{target.Version}", $"Update to v{target.Version}");
+            (string icon, IBrush brush, string text) = installed is null ? (UiIconNames.Warning, RgbBrush(251, 191, 36), Tr("没能读取核心版本", "Couldn't read the core version"))
+                : loadingReleases ? (UiIconNames.Refresh, RgbBrush(156, 163, 175), Tr($"{Source()} · 正在检查更新…", $"{Source()} · Checking for updates…"))
+                : _coreReleases is null ? (UiIconNames.Warning, RgbBrush(251, 191, 36), Tr($"{Source()} · 检查更新失败，点右侧按钮重试", $"{Source()} · Update check failed. Click the button on the right to try again"))
+                : target is not null ? (UiIconNames.Download, RgbBrush(167, 139, 250), Tr($"{Source()} · 有新版本 v{target.Version}", $"{Source()} · New version v{target.Version} available"))
+                : (UiIconNames.CheckCircle, RgbBrush(52, 211, 153), Tr($"{Source()} · 已是最新{(_config.CoreIncludeBeta ? "" : "稳定")}版本",
+                    _config.CoreIncludeBeta ? $"{Source()} · Up to date" : $"{Source()} · Latest stable version"));
+            iconHost.Content = UiIcons.Create(icon, 14, brush);
             statusText.Text = text;
         }
 
@@ -210,7 +214,7 @@ public sealed partial class MainWindow
                 }
                 catch (Exception ex)
                 {
-                    if (force) await ShowErrorAsync("读取 EasyTier 版本列表失败", ex);
+                    if (force) await ShowErrorAsync(Tr("读取 EasyTier 版本列表失败", "Couldn't load the EasyTier version list"), ex);
                     else ClientLog.Write($"读取 EasyTier 版本列表失败：{ex}");
                 }
                 finally
@@ -229,14 +233,14 @@ public sealed partial class MainWindow
             if (_installingCore) return;
             _installingCore = true;
             updateBtn.IsEnabled = refreshBtn.IsEnabled = versionButton.IsEnabled = false;
-            string installing = $"正在安装 v{release.Version}…";
-            if (progressButton is not null) progressButton.Content = "下载中…";
+            string installing = Tr($"正在安装 v{release.Version}…", $"Installing v{release.Version}…");
+            if (progressButton is not null) progressButton.Content = Tr("下载中…", "Downloading…");
             statusText.Text = installing;
             var progress = new Progress<double>(p => Dispatcher.UIThread.Post(() =>
             {
                 if (!_installingCore) return;
-                if (progressButton is not null) progressButton.Content = $"下载中 {p:0}%";
-                else statusText.Text = $"{installing} 下载中 {p:0}%";
+                if (progressButton is not null) progressButton.Content = Tr($"下载中 {p:0}%", $"Downloading {p:0}%");
+                else statusText.Text = Tr($"{installing} 下载中 {p:0}%", $"{installing} Downloading {p:0}%");
             }));
             try
             {
@@ -250,11 +254,11 @@ public sealed partial class MainWindow
                     // 新文件没有之前设置的 cap_net_admin：按“免重复授权”重新设置
                     try { await EasyTierExt.HostCore.Core.CorePrivilegeSetup.PrepareAtStartupAsync(_config.PersistentPrivilege, CoreDirectory); } catch { }
                 }
-                ShowNotification($"已安装 EasyTier 核心 v{release.Version}，重新连接网络后生效", UiNotifySeverities.Success);
+                ShowNotification(Tr($"已安装 EasyTier 核心 v{release.Version}，重新连接网络后生效", $"Installed EasyTier core v{release.Version}. It takes effect after you reconnect the network"), UiNotifySeverities.Success);
             }
             catch (Exception ex)
             {
-                await ShowErrorAsync("安装 EasyTier 核心失败", ex);
+                await ShowErrorAsync(Tr("安装 EasyTier 核心失败", "Couldn't install the EasyTier core"), ex);
             }
             finally
             {
@@ -302,14 +306,14 @@ public sealed partial class MainWindow
             Padding = new Thickness(8, 3),
             VerticalAlignment = VerticalAlignment.Center
         };
-        void SyncBetaContent() => UiIcons.SetLabeledContent(betaToggle, betaToggle.IsChecked == true ? UiIconNames.Check : UiIconNames.Plus, "显示 Beta");
+        void SyncBetaContent() => UiIcons.SetLabeledContent(betaToggle, betaToggle.IsChecked == true ? UiIconNames.Check : UiIconNames.Plus, Tr("显示 Beta", "Show beta"));
         SyncBetaContent();
-        ToolTip.SetTip(betaToggle, "列表里同时列出预发布版本");
+        ToolTip.SetTip(betaToggle, Tr("列表里同时列出预发布版本", "Also list pre-release versions"));
 
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(8, 0, 0, 8) };
         header.Children.Add(new TextBlock
         {
-            Text = "EasyTier 核心版本", FontSize = 14, FontWeight = FontWeight.SemiBold,
+            Text = Tr("EasyTier 核心版本", "EasyTier core versions"), FontSize = 14, FontWeight = FontWeight.SemiBold,
             Foreground = RgbBrush(243, 244, 246), VerticalAlignment = VerticalAlignment.Center
         });
         Grid.SetColumn(betaToggle, 1);
@@ -326,7 +330,9 @@ public sealed partial class MainWindow
             {
                 list.Children.Add(new TextBlock
                 {
-                    Text = loading() ? "读取中…" : _coreReleases is null ? "读取失败，点卡片右侧的按钮重试" : "没有可用版本",
+                    Text = loading() ? Tr("读取中…", "Loading…")
+                        : _coreReleases is null ? Tr("读取失败，点卡片右侧的按钮重试", "Couldn't load. Click the button on the right of the card to try again")
+                        : Tr("没有可用版本", "No versions available"),
                     Foreground = RgbBrush(156, 163, 175), Margin = new Thickness(8, 6)
                 });
                 return;
@@ -416,18 +422,18 @@ public sealed partial class MainWindow
     {
         var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         title.Children.Add(new TextBlock { Text = $"v{r.Version}", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = RgbBrush(243, 244, 246), VerticalAlignment = VerticalAlignment.Center });
-        if (current) title.Children.Add(MarketVersionTagChip("当前", RgbBrush(74, 222, 128), new SolidColorBrush(Color.FromArgb(40, 34, 197, 94))));
+        if (current) title.Children.Add(MarketVersionTagChip(Tr("当前", "Current"), RgbBrush(74, 222, 128), new SolidColorBrush(Color.FromArgb(40, 34, 197, 94))));
         if (r.Prerelease) title.Children.Add(MarketVersionTagChip("Beta", RgbBrush(251, 191, 36), new SolidColorBrush(Color.FromArgb(40, 251, 191, 36))));
-        else if (latestStable) title.Children.Add(MarketVersionTagChip("最新稳定版", RgbBrush(196, 181, 253), new SolidColorBrush(Color.FromArgb(50, 124, 92, 255))));
+        else if (latestStable) title.Children.Add(MarketVersionTagChip(Tr("最新稳定版", "Latest stable"), RgbBrush(196, 181, 253), new SolidColorBrush(Color.FromArgb(50, 124, 92, 255))));
 
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
         row.Children.Add(title);
         var right = current
-            ? new TextBlock { Text = "正在使用", FontSize = 11.5, Foreground = RgbBrush(142, 146, 159), VerticalAlignment = VerticalAlignment.Center }
-            : new TextBlock { Text = "安装", FontSize = 12, Foreground = RgbBrush(167, 139, 250), VerticalAlignment = VerticalAlignment.Center };
+            ? new TextBlock { Text = Tr("正在使用", "In use"), FontSize = 11.5, Foreground = RgbBrush(142, 146, 159), VerticalAlignment = VerticalAlignment.Center }
+            : new TextBlock { Text = Tr("安装", "Install"), FontSize = 12, Foreground = RgbBrush(167, 139, 250), VerticalAlignment = VerticalAlignment.Center };
         if (!current && r.PublishedAt is { } published)
         {
-            right.Text = $"{published.ToLocalTime():yyyy-MM-dd} · 安装";
+            right.Text = Tr($"{published.ToLocalTime():yyyy-MM-dd} · 安装", $"{published.ToLocalTime():yyyy-MM-dd} · Install");
         }
         Grid.SetColumn(right, 1);
         row.Children.Add(right);
@@ -444,7 +450,7 @@ public sealed partial class MainWindow
             Padding = new Thickness(8, 7),
             CornerRadius = new CornerRadius(8)
         };
-        if (!current) ToolTip.SetTip(button, $"下载并安装 v{r.Version}（重新连接网络后生效）");
+        if (!current) ToolTip.SetTip(button, Tr($"下载并安装 v{r.Version}（重新连接网络后生效）", $"Download and install v{r.Version} (takes effect after you reconnect the network)"));
         button.Click += (_, _) => onClick();
         return button;
     }

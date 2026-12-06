@@ -1,4 +1,5 @@
 using ClipboardShare.Clipboard;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ClipboardShare.Platform.Windows;
 
@@ -24,7 +25,7 @@ public sealed class WindowsClipboardBackend : IClipboardBackend
     /// <summary>Windows 上不在界面显示“系统支持”（与 1.0 一致：监听失败只在“最近动态”中提示）。</summary>
     public ClipboardCapabilities Capabilities => new()
     {
-        BackendName = "Windows 剪贴板",
+        BackendName = Tr("Windows 剪贴板", "Windows clipboard"),
         CanMonitor = _monitor.IsRunning,
         CanWrite = _monitor.IsRunning,
         SupportsImages = true,

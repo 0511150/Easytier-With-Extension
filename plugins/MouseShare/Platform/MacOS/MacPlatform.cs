@@ -11,6 +11,8 @@
 // 约束：只用 P/Invoke 调用系统框架，不依赖 NSApplication 主线程；所有方法不得抛异常。
 // =====================================================================================
 
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace MouseShare.Platform.MacOS;
 
 /// <summary>macOS 平台实现：CoreGraphics 显示器、CGEventTap 捕获、CGEventPost 注入。</summary>
@@ -50,7 +52,7 @@ public sealed class MacPlatform : IMouseSharePlatform
         }
         catch (Exception ex)
         {
-            return PlatformCapability.Unsupported("无法检测系统支持情况", ex.Message);
+            return PlatformCapability.Unsupported(Tr("无法检测系统支持情况", "Can't check system support"), ex.Message);
         }
     }
 

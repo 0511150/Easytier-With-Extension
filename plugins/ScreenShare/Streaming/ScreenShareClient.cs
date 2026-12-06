@@ -8,6 +8,7 @@ using System.Text.Json;
 using EasyTierExt.PluginKit;
 using ScreenShare.Media;
 using ScreenShare.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Streaming;
 
@@ -57,6 +58,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
     /// <summary>解码器收到关键帧之后，连续这么多帧送入仍没有画面输出，判定解码器故障。</summary>
     private const int MaxFramesWithoutOutput = 90;
+
+    private static string InvalidHandshakeMessage => Tr("对方的握手响应无效。", "The other device sent an invalid handshake response.");
 
     /// <summary>新解码器还没收到关键帧时，每丢弃这么多帧再请求一次关键帧（整帧丢失的关键帧不会触发缺片重传请求）。</summary>
     private const int KeyFrameRetryFrames = 30;
@@ -152,8 +155,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
     public string? CodecNoticeBrief => CodecNotice is null
         ? null
         : _noticeCodec == VideoCodecs.Preference[0]
-            ? $"已恢复 {VideoCodecs.DisplayName(_noticeCodec)}"
-            : $"对方使用 {VideoCodecs.DisplayName(_noticeCodec)}";
+            ? Tr($"已恢复 {VideoCodecs.DisplayName(_noticeCodec)}", $"Back to {VideoCodecs.DisplayName(_noticeCodec)}")
+            : Tr($"对方使用 {VideoCodecs.DisplayName(_noticeCodec)}", $"The other device uses {VideoCodecs.DisplayName(_noticeCodec)}");
 
     /// <summary>
     /// 是否把 <see cref="CodecNotice"/> 作为第二行接在 <see cref="RemoteLabel"/> 后面（默认是；主程序支持顶栏通知时插件改为弹出通知并关闭它）。
@@ -210,7 +213,9 @@ public sealed class ScreenShareClient : IAsyncDisposable
     /// <summary>共享端当前码率（welcome / bitrate_state），工具栏据此显示。</summary>
     public int BitrateMbps { get; private set; } = VideoBitrates.Default;
 
-    public string RemoteLabel { get; private set; } = "未连接任何共享节点";
+    public string RemoteLabel { get; private set; } = NotConnectedLabel;
+
+    private static string NotConnectedLabel => Tr("未连接任何共享节点", "Not connected to any sharing peer");
 
     /// <summary>
     /// 宿主支持画面区域居中提示（viewport_message）时为 true：还没出画面的原因不再接在 <see cref="RemoteLabel"/> 后面（太长会撑乱工具栏），
@@ -228,6 +233,9 @@ public sealed class ScreenShareClient : IAsyncDisposable
     public string? CenterMessage { get; private set; } = ScreenShareUi.ViewerConnectingMessage;
 
     public event Action? StateChanged;
+
+    /// <summary>共享端同意远控（从未远控变为远控中）。</summary>
+    public event Action? ControlStarted;
 
     /// <summary>连接被对方关闭或因错误断开（参数为给用户看的原因）。调用 <see cref="DisconnectAsync"/> 主动断开时不触发。</summary>
     public event Action<string>? Disconnected;
@@ -369,7 +377,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
             });
 
             var welcomeLine = await reader.ReadLineAsync(handshake.Token)
-                ?? throw new ScreenShareConnectException("对方没有响应握手，请稍后重试。");
+                ?? throw new ScreenShareConnectException(Tr("对方没有响应握手，请稍后重试。", "The other device didn't respond to the handshake. Try again later."));
             welcome = ParseWelcome(welcomeLine);
             welcomeCodec = ResolveCodec(welcome.Codec, decodable);
             ShareLog.Write($"观看 {displayLabel}：{(viaGateway ? "经统一端口网关 " : "旧端口 ")}TCP {targetVirtualIp}:{port}（对端 {sharerAddress}），" +
@@ -394,7 +402,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
         _noticeCodec = welcomeCodec;
         CodecNotice = welcomeCodec == VideoCodecs.Preference[0]
             ? null
-            : welcome.CodecNote ?? $"对方使用 {VideoCodecs.DisplayName(welcomeCodec)}（同码率下画质略低）。";
+            : welcome.CodecNote ?? Tr($"对方使用 {VideoCodecs.DisplayName(welcomeCodec)}（同码率下画质略低）。",
+                $"The other device uses {VideoCodecs.DisplayName(welcomeCodec)} (slightly lower quality at the same bitrate).");
         ApplyStreamConfig(welcome.Width, welcome.Height, welcome.Fps);
         BitrateMbps = welcome.BitrateMbps is { } mbps && VideoBitrates.IsValid(mbps) ? mbps : VideoBitrates.Default;
         IsMuted = StartMuted;
@@ -451,7 +460,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
     {
         if (!VideoCodecs.TryParseWire(wire, out var codec))
         {
-            throw new ScreenShareConnectException($"对方使用了本机不认识的视频格式（{wire}），请升级屏幕共享插件。");
+            throw new ScreenShareConnectException(Tr($"对方使用了本机不认识的视频格式（{wire}），请升级屏幕共享插件。",
+                $"The other device uses a video format this device doesn't recognize ({wire}). Update the Screen Share plugin."));
         }
         if (!decodable.Contains(codec))
         {
@@ -476,15 +486,15 @@ public sealed class ScreenShareClient : IAsyncDisposable
         }
         if (msg is null)
         {
-            throw new ScreenShareConnectException("对方的握手响应无效。");
+            throw new ScreenShareConnectException(InvalidHandshakeMessage);
         }
         if (msg.Type == ScreenShareProtocol.Types.Error)
         {
-            throw new ScreenShareConnectException(string.IsNullOrWhiteSpace(msg.Message) ? "对方拒绝了连接。" : msg.Message!);
+            throw new ScreenShareConnectException(string.IsNullOrWhiteSpace(msg.Message) ? Tr("对方拒绝了连接。", "The other device refused the connection.") : msg.Message!);
         }
         if (msg.Type != ScreenShareProtocol.Types.Welcome)
         {
-            throw new ScreenShareConnectException("对方的握手响应无效。");
+            throw new ScreenShareConnectException(InvalidHandshakeMessage);
         }
         if (msg.Proto is not >= ScreenShareProtocol.Version)
         {
@@ -563,9 +573,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
                         StateChanged?.Invoke();
                         break;
                     case ScreenShareProtocol.Types.ControlResult:
-                        IsControlling = msg.Granted && RemoteAllowsControl;
-                        _viewer.ControlEnabled = IsControlling;
-                        StateChanged?.Invoke();
+                        ApplyControlResult(msg.Granted);
                         break;
                     case ScreenShareProtocol.Types.VideoConfig when msg.Width >= 64 && msg.Height >= 64:
                         if (msg.Codec is not null)
@@ -592,7 +600,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
                             {
                                 CodecNotice = codec == VideoCodecs.Preference[0]
                                     ? VideoCodecNegotiation.RestoredNote(codec)
-                                    : $"对方已改用 {VideoCodecs.DisplayName(codec)}（同码率下画质略低）。";
+                                    : Tr($"对方已改用 {VideoCodecs.DisplayName(codec)}（同码率下画质略低）。",
+                                        $"The other device switched to {VideoCodecs.DisplayName(codec)} (slightly lower quality at the same bitrate).");
                                 _noticeCodec = codec;
                             }
                         }
@@ -637,6 +646,16 @@ public sealed class ScreenShareClient : IAsyncDisposable
         {
             await EndSessionAsync(session, reason);
         }
+    }
+
+    /// <summary>共享端对远控请求的答复：从未远控变为远控中时触发 <see cref="ControlStarted"/>。</summary>
+    internal void ApplyControlResult(bool granted)
+    {
+        bool wasControlling = IsControlling;
+        IsControlling = granted && RemoteAllowsControl;
+        _viewer.ControlEnabled = IsControlling;
+        if (IsControlling && !wasControlling) ControlStarted?.Invoke();
+        StateChanged?.Invoke();
     }
 
     private void ApplyBufferDelay()
@@ -876,15 +895,15 @@ public sealed class ScreenShareClient : IAsyncDisposable
     {
         get
         {
-            if (string.IsNullOrEmpty(_displayLabel)) return [new ScreenShareUi.Chip("正在连接...")];
+            if (string.IsNullOrEmpty(_displayLabel)) return [new ScreenShareUi.Chip(Tr("正在连接...", "Connecting..."))];
             var chips = new List<ScreenShareUi.Chip>
             {
-                new(_displayLabel, "正在观看", EasyTierExt.Contracts.Models.UiIconNames.Monitor),
-                new($"{_streamWidth}x{_streamHeight}" + (_streamFps > 0 ? $"@{_streamFps}" : string.Empty), "分辨率与帧率")
+                new(_displayLabel, Tr("正在观看", "Watching"), EasyTierExt.Contracts.Models.UiIconNames.Monitor),
+                new($"{_streamWidth}x{_streamHeight}" + (_streamFps > 0 ? $"@{_streamFps}" : string.Empty), Tr("分辨率与帧率", "Resolution and frame rate"))
             };
             if (_decoding && _waitingForKeyFrame)
             {
-                chips.Add(new ScreenShareUi.Chip("丢包", ScreenShareProtocol.WaitingForKeyFrameHint, EasyTierExt.Contracts.Models.UiIconNames.Warning, "warning"));
+                chips.Add(new ScreenShareUi.Chip(Tr("丢包", "Packet loss"), ScreenShareProtocol.WaitingForKeyFrameHint, EasyTierExt.Contracts.Models.UiIconNames.Warning, "warning"));
             }
             return chips;
         }
@@ -892,7 +911,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
     /// <summary>顶栏的解码方式标签（如“H.265 硬解”，软件解码为黄色）；还没出画面时为空。</summary>
     public IReadOnlyList<ScreenShareUi.Chip> TitleCodecChips => _decoding
-        ? [new ScreenShareUi.Chip($"{VideoCodecs.DisplayName(_streamCodec)} {(_decoderSoftware ? "软解" : "硬解")}",
+        ? [new ScreenShareUi.Chip($"{VideoCodecs.DisplayName(_streamCodec)} {(_decoderSoftware ? Tr("软解", "SW") : Tr("硬解", "HW"))}",
             VideoCodecs.DecoderDescriptionOf(_streamCodec, _decoderSoftware), null, _decoderSoftware ? "warning" : null)]
         : [];
 
@@ -910,7 +929,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
         }
         else if (_waitingForKeyFrame) suffix += $" · {ScreenShareProtocol.WaitingForKeyFrameHint}";
         else if (_noVideoHint && !_decoding) suffix += $" · {ScreenShareProtocol.NoVideoYetHint}";
-        RemoteLabel = $"正在观看: {_displayLabel} ({_streamWidth}x{_streamHeight}@{_streamFps}fps{suffix})" +
+        RemoteLabel = Tr($"正在观看: {_displayLabel} ({_streamWidth}x{_streamHeight}@{_streamFps}fps{suffix})",
+                          $"Watching: {_displayLabel} ({_streamWidth}x{_streamHeight}@{_streamFps}fps{suffix})") +
                       (!CodecNoticeInLabel || string.IsNullOrWhiteSpace(CodecNotice) ? string.Empty : "\n" + CodecNotice);
     }
 
@@ -1247,7 +1267,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
             _waitingForKeyFrame = false;
         }
         SafeViewer(_viewer.ResetCursor);
-        RemoteLabel = "未连接任何共享节点";
+        RemoteLabel = NotConnectedLabel;
         cts?.Dispose();
         StateChanged?.Invoke();
         return Task.CompletedTask;

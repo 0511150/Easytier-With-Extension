@@ -4,6 +4,7 @@ using Avalonia.Threading;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Plugins;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -39,7 +40,7 @@ public sealed partial class MainWindow
     internal sealed class MarketInstallJob
     {
         public double Percent { get; set; }
-        public string Text { get; set; } = "准备下载...";
+        public string Text { get; set; } = Tr("准备下载...", "Preparing...");
 
         /// <summary>“全部更新”中排队等待的插件（不显示进度条）。</summary>
         public bool Waiting { get; init; }
@@ -82,13 +83,13 @@ public sealed partial class MainWindow
         {
             button.IsVisible = true;
             button.IsEnabled = false;
-            button.Content = $"更新中 {_marketUpdateAllDone}/{_marketUpdateAllTotal}";
+            button.Content = Tr($"更新中 {_marketUpdateAllDone}/{_marketUpdateAllTotal}", $"Updating {_marketUpdateAllDone}/{_marketUpdateAllTotal}");
             return;
         }
         int count = MarketUpdatableItems().Count(i => !_marketJobs.ContainsKey(i.Entry.Id));
         button.IsVisible = count > 0;
         button.IsEnabled = count > 0;
-        button.Content = $"全部更新 ({count})";
+        button.Content = Tr($"全部更新 ({count})", $"Update all ({count})");
     }
 
     /// <summary>并行更新所有有新版本的插件（最多 <see cref="MarketUpdateConcurrency"/> 个同时进行，其余排队）；失败的在最后汇总提示，不打断其余插件。</summary>
@@ -104,7 +105,7 @@ public sealed partial class MainWindow
         try
         {
             // 先把所有待更新的插件标成“等待更新”，切页面回来也能看到
-            foreach (var item in targets) _marketJobs[item.Entry.Id] = new MarketInstallJob { Text = "等待更新", Waiting = true };
+            foreach (var item in targets) _marketJobs[item.Entry.Id] = new MarketInstallJob { Text = Tr("等待更新", "Waiting"), Waiting = true };
             MarketRerenderIfActive();
             RefreshMarketUpdateAllButton();
             // 都在界面线程上继续（await 回到界面线程），计数与失败列表不需要加锁
@@ -141,12 +142,14 @@ public sealed partial class MainWindow
         int ok = targets.Count - failures.Count;
         if (failures.Count == 0)
         {
-            ShowNotification($"已更新 {ok} 个插件", UiNotifySeverities.Success);
+            ShowNotification(Tr($"已更新 {ok} 个插件", ok == 1 ? "Updated 1 plugin" : $"Updated {ok} plugins"), UiNotifySeverities.Success);
         }
         else
         {
             // 完整原因已写入日志（MarketInstallAsync），通知只说数量
-            ShowNotification($"{failures.Count} 个插件更新失败，详见日志", UiNotifySeverities.Error);
+            ShowNotification(Tr($"{failures.Count} 个插件更新失败，详见日志",
+                failures.Count == 1 ? "1 plugin failed to update. See the log for details" : $"{failures.Count} plugins failed to update. See the log for details"),
+                UiNotifySeverities.Error);
         }
     }
 
@@ -174,7 +177,7 @@ public sealed partial class MainWindow
         {
             if (!_marketJobs.TryGetValue(entry.Id, out var current) || !ReferenceEquals(current, job)) return;
             job.Percent = Math.Clamp(pct, 0, 100);
-            job.Text = job.Percent >= 100 ? "安装中..." : $"下载中 {(int)job.Percent}%";
+            job.Text = job.Percent >= 100 ? Tr("安装中...", "Installing...") : Tr($"下载中 {(int)job.Percent}%", $"Downloading {(int)job.Percent}%");
             UpdateMarketJobView(entry.Id);
         }));
 
@@ -194,7 +197,7 @@ public sealed partial class MainWindow
                 }
                 Dispatcher.UIThread.Post(() =>
                 {
-                    job.Text = "安装中...";
+                    job.Text = Tr("安装中...", "Installing...");
                     UpdateMarketJobView(entry.Id);
                 });
                 await _pluginManager.StopPluginAsync(m.Id);
@@ -220,8 +223,9 @@ public sealed partial class MainWindow
             if (!_marketUpdatingAll)
             {
                 ShowNotification(pinnedVersion is not null
-                    ? $"已安装 {manifest.Name} v{manifest.Version}"
-                    : $"{(isUpdate ? "已更新" : "已安装")} {manifest.Name}", UiNotifySeverities.Success);
+                    ? Tr($"已安装 {manifest.Name} v{manifest.Version}", $"Installed {manifest.DisplayName} v{manifest.Version}")
+                    : isUpdate ? Tr($"已更新 {manifest.Name}", $"Updated {manifest.DisplayName}") : Tr($"已安装 {manifest.Name}", $"Installed {manifest.DisplayName}"),
+                    UiNotifySeverities.Success);
             }
             if (refreshedEntry is not null)
             {
@@ -243,7 +247,8 @@ public sealed partial class MainWindow
             MarketRerenderIfActive();
             RefreshMarketUpdateAllButton();
             var failTitle = $"{(isUpdate ? "更新" : "安装")} {entry.Name} 失败";
-            if (showErrorDialog) await ShowErrorAsync(failTitle, ex);
+            if (showErrorDialog)
+                await ShowErrorAsync(Tr(failTitle, isUpdate ? $"Couldn't update {entry.DisplayName}" : $"Couldn't install {entry.DisplayName}"), ex);
             else ClientLog.Write($"{failTitle}：{ex}");
             return ClientLog.Brief(ex);
         }

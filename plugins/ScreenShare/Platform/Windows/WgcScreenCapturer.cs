@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static EasyTierExt.Contracts.Localization.Lang;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
 using Windows.Graphics.Capture;
@@ -45,7 +46,7 @@ public sealed class WgcScreenCapturer : IScreenCapturer
         {
             if (!WindowEnumerator.IsValidWindow(targetWindowHwnd))
             {
-                throw new InvalidOperationException("目标窗口不存在或已关闭。");
+                throw new InvalidOperationException(Tr("目标窗口不存在或已关闭。", "The target window does not exist or has been closed."));
             }
             pItem = interop.CreateForWindow(targetWindowHwnd, ref itemGuid);
         }

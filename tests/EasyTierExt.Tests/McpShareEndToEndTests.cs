@@ -320,10 +320,9 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await WaitAsync(() => AddrPortOf(a.Row(aShellRow), "127.0.0.2") >= 65400 && Str(a.Row(aShellRow), "dot") == "success", "A 的 shell 换到新端口段并在 127.0.0.1 上监听", a);
         int shellPort = AddrPortOf(a.Row(aShellRow), "127.0.0.2");
         await a.UiAsync("rows", "check", new { column = "codex", @checked = true }, aShellRow);
-        await WaitAsync(() => a.HasSection("shellwarn"), "A 写入本机 shell 前弹出警告", a);
-        a.Snapshot(ShotDir, "a-shell-warn");
-        await a.UiAsync("sw_ok");
-        await WaitAsync(() => Checked(a.Row(aShellRow), "codex") == true, "A 把本机 shell 写进 Codex", a);
+        // 1.8.0 起写进 Codex 不弹出警告，直接写入
+        await WaitAsync(() => Checked(a.Row(aShellRow), "codex") == true, "A 把本机 shell 直接写进 Codex（不弹警告）", a);
+        Assert.False(a.HasSection("shellwarn"));
         string codexShell = File.ReadAllText(codexPath);
         Assert.Contains($"127.0.0.1:{shellPort}/mcp", codexShell);
         string localKey = System.Text.RegularExpressions.Regex.Match(codexShell, "[0-9a-f]{64}").Value;

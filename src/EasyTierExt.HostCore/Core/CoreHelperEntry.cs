@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Core;
 
@@ -33,7 +34,7 @@ public static class CoreHelperEntry
         }
         catch (Exception ex)
         {
-            WriteError($"特权助手异常退出：{ex.Message}");
+            WriteError(Tr($"特权助手异常退出：{ex.Message}", $"The privileged helper exited unexpectedly: {ex.Message}"));
             return CoreHelperServer.ExitInvalidArguments;
         }
     }
@@ -122,11 +123,11 @@ public static class CoreHelperEntry
         {
             if (isLink || !info.Exists)
             {
-                throw new InvalidOperationException($"令牌文件无效：{path}");
+                throw new InvalidOperationException(Tr($"令牌文件无效：{path}", $"Invalid token file: {path}"));
             }
             if (info.Length == 0 || info.Length > CoreHelperValidation.MaxTokenFileBytes)
             {
-                throw new InvalidOperationException($"令牌文件无效：{path}");
+                throw new InvalidOperationException(Tr($"令牌文件无效：{path}", $"Invalid token file: {path}"));
             }
             var buffer = new byte[CoreHelperValidation.MaxTokenFileBytes + 1];
             int read = 0;
@@ -144,12 +145,12 @@ public static class CoreHelperEntry
             }
             if (read == 0 || read > CoreHelperValidation.MaxTokenFileBytes)
             {
-                throw new InvalidOperationException($"令牌文件无效：{path}");
+                throw new InvalidOperationException(Tr($"令牌文件无效：{path}", $"Invalid token file: {path}"));
             }
             var token = System.Text.Encoding.UTF8.GetString(buffer, 0, read).Trim();
             if (!CoreHelperValidation.IsValidToken(token))
             {
-                throw new InvalidOperationException($"令牌文件无效：{path}");
+                throw new InvalidOperationException(Tr($"令牌文件无效：{path}", $"Invalid token file: {path}"));
             }
             return token;
         }

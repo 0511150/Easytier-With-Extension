@@ -2,6 +2,7 @@ using System.Text.Json;
 using EasyTierExt.Contracts.Models;
 using RemoteEasyTier.Model;
 using RemoteEasyTier.Remote;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace RemoteEasyTier;
 
@@ -102,15 +103,15 @@ public static class RemoteUi
         if (v.Connected && v.Toml is not null)
         {
             sections.Add(HasEditor(hasFeature)
-                ? new UiSection { Id = "config", Fill = true, Items = [new UiItem { Key = KeyConfig, Type = "network_config", Label = v.Selected?.DisplayName ?? "网络配置" }] }
+                ? new UiSection { Id = "config", Fill = true, Items = [new UiItem { Key = KeyConfig, Type = "network_config", Label = v.Selected?.DisplayName ?? Tr("网络配置", "Network Config") }] }
                 : new UiSection
                 {
                     // 旧主程序没有网络配置编辑器：直接编辑 TOML
-                    Id = "config", Title = "网络配置（TOML）",
+                    Id = "config", Title = Tr("网络配置（TOML）", "Network Config (TOML)"),
                     Items =
                     [
                         new UiItem { Key = KeyConfigText, Type = "textarea", Stacked = true, Value = J(v.Toml) },
-                        new UiItem { Key = "legacy_save", Type = "button", Label = "保存配置" },
+                        new UiItem { Key = "legacy_save", Type = "button", Label = Tr("保存配置", "Save config") },
                         new UiItem { Key = "legacy_save_restart", Type = "button", Label = RestartLabel(v), Style = "accent" }
                     ]
                 });
@@ -121,16 +122,18 @@ public static class RemoteUi
             bool running = rp.IsRunning;
             sections.Add(new UiSection
             {
-                Id = OverlayRestart, Title = running ? "重启服务" : "启动服务", Icon = running ? UiIconNames.Restart : UiIconNames.Play, Overlay = "",
+                Id = OverlayRestart, Title = running ? Tr("重启服务", "Restart service") : Tr("启动服务", "Start service"), Icon = running ? UiIconNames.Restart : UiIconNames.Play, Overlay = "",
                 Items =
                 [
                     new UiItem
                     {
                         Key = "rs_text", Type = "text",
-                        Value = J(running ? "配置已保存，重启服务后生效。现在重启吗？" : "配置已保存。现在启动服务吗？")
+                        Value = J(running
+                            ? Tr("配置已保存，重启服务后生效。现在重启吗？", "Config saved. It takes effect after the service restarts. Restart now?")
+                            : Tr("配置已保存。现在启动服务吗？", "Config saved. Start the service now?"))
                     },
-                    new UiItem { Key = "rs_later", Type = "button", Label = "稍后" },
-                    new UiItem { Key = "rs_ok", Type = "button", Label = running ? "重启" : "启动", Primary = true }
+                    new UiItem { Key = "rs_later", Type = "button", Label = Tr("稍后", "Later") },
+                    new UiItem { Key = "rs_ok", Type = "button", Label = running ? Tr("重启", "Restart") : Tr("启动", "Start"), Primary = true }
                 ]
             });
         }
@@ -138,12 +141,12 @@ public static class RemoteUi
         {
             sections.Add(new UiSection
             {
-                Id = OverlayDelete, Title = "删除服务器", Icon = UiIconNames.Trash, Overlay = "btn_settings",
+                Id = OverlayDelete, Title = Tr("删除服务器", "Delete server"), Icon = UiIconNames.Trash, Overlay = "btn_settings",
                 Items =
                 [
-                    new UiItem { Key = "del_text", Type = "text", Value = J($"删除 {del.DisplayName}？只删除本机保存的连接信息，服务器上的 EasyTier 不受影响。") },
-                    new UiItem { Key = "del_cancel", Type = "button", Label = "取消" },
-                    new UiItem { Key = "del_ok", Type = "button", Label = "删除", Primary = true, Danger = true, Style = "danger" }
+                    new UiItem { Key = "del_text", Type = "text", Value = J(Tr($"删除 {del.DisplayName}？只删除本机保存的连接信息，服务器上的 EasyTier 不受影响。", $"Delete {del.DisplayName}? Only the connection info saved on this device is removed. EasyTier on the server is not affected.")) },
+                    new UiItem { Key = "del_cancel", Type = "button", Label = Tr("取消", "Cancel") },
+                    new UiItem { Key = "del_ok", Type = "button", Label = Tr("删除", "Delete"), Primary = true, Danger = true, Style = "danger" }
                 ]
             });
         }
@@ -165,18 +168,18 @@ public static class RemoteUi
             // 下拉只显示名称（地址在悬停提示与状态标签的提示里），一行放得下
             items.Add(new UiItem
             {
-                Key = KeyServer, Type = "select", Placeholder = "选择服务器", Value = v.SelectedId is null ? null : J(v.SelectedId),
+                Key = KeyServer, Type = "select", Placeholder = Tr("选择服务器", "Select server"), Value = v.SelectedId is null ? null : J(v.SelectedId),
                 Options = v.Servers.Select(s => Opt(s.DisplayName, s.Id)).ToList()
             });
         }
-        items.Add(new UiItem { Key = "btn_add", Type = "icon_button", Label = "添加服务器", Icon = UiIconNames.Plus });
+        items.Add(new UiItem { Key = "btn_add", Type = "icon_button", Label = Tr("添加服务器", "Add server"), Icon = UiIconNames.Plus });
         if (v.Selected is not null)
         {
             // 编辑连接、更新核心、删除都在服务器设置里
-            items.Add(new UiItem { Key = "btn_settings", Type = "icon_button", Label = "服务器设置", Icon = UiIconNames.Settings });
+            items.Add(new UiItem { Key = "btn_settings", Type = "icon_button", Label = Tr("服务器设置", "Server settings"), Icon = UiIconNames.Settings });
             items.Add(v.Connected || v.Connecting
-                ? new UiItem { Key = "btn_connect", Type = "icon_button", Label = "断开", Icon = UiIconNames.Unlink }
-                : new UiItem { Key = "btn_connect", Type = "icon_button", Label = "连接", Icon = UiIconNames.Link, Style = "accent" });
+                ? new UiItem { Key = "btn_connect", Type = "icon_button", Label = Tr("断开", "Disconnect"), Icon = UiIconNames.Unlink }
+                : new UiItem { Key = "btn_connect", Type = "icon_button", Label = Tr("连接", "Connect"), Icon = UiIconNames.Link, Style = "accent" });
         }
         return new UiSection { Id = "toolbar", Compact = true, Items = items };
     }
@@ -195,22 +198,23 @@ public static class RemoteUi
         }
         else if (p.IsRunning)
         {
-            text = $"运行中 · {ShortVersion(p.CoreVersion)}" + (v.Node is { } n ? $" · {n.PeerCount} 个节点" : string.Empty);
+            text = Tr($"运行中 · {ShortVersion(p.CoreVersion)}", $"Running · {ShortVersion(p.CoreVersion)}")
+                + (v.Node is { } n ? Tr($" · {n.PeerCount} 个节点", n.PeerCount == 1 ? " · 1 peer" : $" · {n.PeerCount} peers") : string.Empty);
             icon = UiIconNames.CheckCircle;
             severity = "success";
         }
         else
         {
             bool failed = p.Active == "failed";
-            text = $"{(failed ? "启动失败" : "已停止")} · {ShortVersion(p.CoreVersion)}";
+            text = $"{(failed ? Tr("启动失败", "Failed to start") : Tr("已停止", "Stopped"))} · {ShortVersion(p.CoreVersion)}";
             icon = UiIconNames.Warning;
             severity = failed ? "error" : "warning";
         }
         var tip = new List<string> { v.Selected!.Address };
         if (p.Os.Length > 0) tip.Add(p.Os);
         if (p.Machine.Length > 0) tip.Add(p.Machine);
-        var lines = new List<string> { string.Join(" · ", tip), $"服务 easytier@{v.Selected.ConfigName} · 开机自启" };
-        if (!v.ConfigExists) lines.Add("服务器上还没有该配置，保存后创建");
+        var lines = new List<string> { string.Join(" · ", tip), Tr($"服务 easytier@{v.Selected.ConfigName} · 开机自启", $"Service easytier@{v.Selected.ConfigName} · Starts at boot") };
+        if (!v.ConfigExists) lines.Add(Tr("服务器上还没有该配置，保存后创建", "This config isn't on the server yet. It will be created when you save"));
         values[KeyStateChip] = new[] { new { text, tip = string.Join("\n", lines), icon, severity } };
     }
 
@@ -222,21 +226,21 @@ public static class RemoteUi
     {
         var d = f.Draft;
         bool key = d.Auth == ServerProfile.AuthKey;
-        string Saved(string? stored, string empty) => string.IsNullOrEmpty(stored) ? empty : "已保存，留空不修改";
+        string Saved(string? stored, string empty) => string.IsNullOrEmpty(stored) ? empty : Tr("已保存，留空不修改", "Saved. Leave blank to keep it");
         var items = new List<UiItem>
         {
-            new() { Key = "f_name", Type = "input", Label = "名称", Placeholder = "可选，如 香港 VPS", Value = J(d.Name) },
+            new() { Key = "f_name", Type = "input", Label = Tr("名称", "Name"), Placeholder = Tr("可选，如 香港 VPS", "Optional, e.g. Hong Kong VPS"), Value = J(d.Name) },
             // 主机与端口合成一栏：不写端口时连接 22
             new()
             {
-                Key = "f_host", Type = "input", Label = "主机", Placeholder = "IP 或域名，默认端口 22（其他端口写 主机:端口）",
+                Key = "f_host", Type = "input", Label = Tr("主机", "Host"), Placeholder = Tr("IP 或域名，默认端口 22（其他端口写 主机:端口）", "IP or domain, port 22 by default (for another port, use host:port)"),
                 Value = J(ServerProfile.FormatHostPort(d.Host, d.Port))
             },
-            new() { Key = "f_user", Type = "input", Label = "用户名", Value = J(d.User) },
+            new() { Key = "f_user", Type = "input", Label = Tr("用户名", "Username"), Value = J(d.User) },
             new()
             {
-                Key = "f_auth", Type = "segmented", Label = "认证方式", Value = J(d.Auth),
-                Options = [Opt("密码", ServerProfile.AuthPassword), Opt("私钥", ServerProfile.AuthKey)]
+                Key = "f_auth", Type = "segmented", Label = Tr("认证方式", "Authentication"), Value = J(d.Auth),
+                Options = [Opt(Tr("密码", "Password"), ServerProfile.AuthPassword), Opt(Tr("私钥", "Private key"), ServerProfile.AuthKey)]
             }
         };
         if (key)
@@ -246,61 +250,61 @@ public static class RemoteUi
             {
                 items.Add(new UiItem
                 {
-                    Key = "f_pick", Type = "button", Label = "私钥文件", Subtitle = string.IsNullOrEmpty(d.KeyPath) ? null : d.KeyPath,
-                    Value = J(string.IsNullOrEmpty(d.KeyPath) ? "选择…" : Path.GetFileName(d.KeyPath)), Icon = UiIconNames.Folder
+                    Key = "f_pick", Type = "button", Label = Tr("私钥文件", "Private key file"), Subtitle = string.IsNullOrEmpty(d.KeyPath) ? null : d.KeyPath,
+                    Value = J(string.IsNullOrEmpty(d.KeyPath) ? Tr("选择…", "Choose…") : Path.GetFileName(d.KeyPath)), Icon = UiIconNames.Folder
                 });
             }
             else
             {
-                items.Add(new UiItem { Key = "f_key", Type = "input", Label = "私钥文件", Placeholder = "如 ~/.ssh/id_ed25519", Value = J(d.KeyPath ?? string.Empty) });
+                items.Add(new UiItem { Key = "f_key", Type = "input", Label = Tr("私钥文件", "Private key file"), Placeholder = Tr("如 ~/.ssh/id_ed25519", "e.g. ~/.ssh/id_ed25519"), Value = J(d.KeyPath ?? string.Empty) });
             }
             // 私钥口令与 sudo 密码只在需要时显示（私钥有口令 / sudo 需要密码，或已保存过）
             if (f.ShowPassphrase)
             {
-                items.Add(new UiItem { Key = "f_passphrase", Type = "password", Label = "私钥口令", Placeholder = Saved(d.KeyPassphrase, "私钥设了口令") });
+                items.Add(new UiItem { Key = "f_passphrase", Type = "password", Label = Tr("私钥口令", "Key passphrase"), Placeholder = Saved(d.KeyPassphrase, Tr("私钥设了口令", "The private key has a passphrase")) });
             }
             if (f.ShowSudoPassword)
             {
                 items.Add(new UiItem
                 {
-                    Key = "f_sudo", Type = "password", Label = "sudo 密码", Subtitle = "该用户执行 sudo 需要密码",
-                    Placeholder = Saved(d.SudoPassword, "sudo 密码")
+                    Key = "f_sudo", Type = "password", Label = Tr("sudo 密码", "sudo password"), Subtitle = Tr("该用户执行 sudo 需要密码", "This user needs a password for sudo"),
+                    Placeholder = Saved(d.SudoPassword, Tr("sudo 密码", "sudo password"))
                 });
             }
         }
         else
         {
-            items.Add(new UiItem { Key = "f_password", Type = "password", Label = "密码", Subtitle = "非 root 用户也用它执行 sudo", Placeholder = Saved(d.Password, "登录密码") });
+            items.Add(new UiItem { Key = "f_password", Type = "password", Label = Tr("密码", "Password"), Subtitle = Tr("非 root 用户也用它执行 sudo", "Also used for sudo if the user isn't root"), Placeholder = Saved(d.Password, Tr("登录密码", "Login password")) });
         }
         // 服务器设置（编辑已有服务器）：核心更新 / 重装与删除也在这里
         if (!f.IsNew && v.Connected && v.Probe is { IsSystemd: true, CoreVersion: { } ver })
         {
             items.Add(new UiItem
             {
-                Key = "f_core", Type = "button", Label = "EasyTier 核心", Subtitle = $"当前 {ShortVersion(ver)}",
-                Value = J(UpdateTag(v) is { } tag ? $"更新到 {tag}" : "重新安装"), Icon = UiIconNames.Download
+                Key = "f_core", Type = "button", Label = Tr("EasyTier 核心", "EasyTier core"), Subtitle = Tr($"当前 {ShortVersion(ver)}", $"Current: {ShortVersion(ver)}"),
+                Value = J(UpdateTag(v) is { } tag ? Tr($"更新到 {tag}", $"Update to {tag}") : Tr("重新安装", "Reinstall")), Icon = UiIconNames.Download
             });
         }
         if (!f.IsNew)
         {
             items.Add(new UiItem
             {
-                Key = "f_delete", Type = "button", Label = "删除服务器", Subtitle = "只删除本机保存的连接信息",
-                Value = J("删除"), Icon = UiIconNames.Trash, Style = "danger"
+                Key = "f_delete", Type = "button", Label = Tr("删除服务器", "Delete server"), Subtitle = Tr("只删除本机保存的连接信息", "Only removes the connection info saved on this device"),
+                Value = J(Tr("删除", "Delete")), Icon = UiIconNames.Trash, Style = "danger"
             });
         }
         // 底部按钮（新主程序固定在浮层底部，内容在上方滚动）：图标 + 文字
-        items.Add(new UiItem { Key = "f_test", Type = "button", Label = "测试连接", Icon = UiIconNames.Link });
-        items.Add(new UiItem { Key = "f_cancel", Type = "button", Label = "取消", Icon = UiIconNames.Close });
-        items.Add(new UiItem { Key = "f_save", Type = "button", Label = "保存", Primary = true, Icon = UiIconNames.Check });
+        items.Add(new UiItem { Key = "f_test", Type = "button", Label = Tr("测试连接", "Test connection"), Icon = UiIconNames.Link });
+        items.Add(new UiItem { Key = "f_cancel", Type = "button", Label = Tr("取消", "Cancel"), Icon = UiIconNames.Close });
+        items.Add(new UiItem { Key = "f_save", Type = "button", Label = Tr("保存", "Save"), Primary = true, Icon = UiIconNames.Check });
         return new UiSection
         {
-            Id = OverlayForm, Title = f.IsNew ? "添加服务器" : $"{d.DisplayName} 设置", Icon = f.IsNew ? UiIconNames.Plus : UiIconNames.Settings,
+            Id = OverlayForm, Title = f.IsNew ? Tr("添加服务器", "Add server") : Tr($"{d.DisplayName} 设置", $"{d.DisplayName} settings"), Icon = f.IsNew ? UiIconNames.Plus : UiIconNames.Settings,
             Overlay = f.IsNew ? "btn_add" : "btn_settings", Items = items
         };
     }
 
-    private static string RestartLabel(RemoteView v) => v.Probe?.IsRunning == true ? "保存并重启" : "保存并启动";
+    private static string RestartLabel(RemoteView v) => v.Probe?.IsRunning == true ? Tr("保存并重启", "Save and restart") : Tr("保存并启动", "Save and start");
 
     /// <summary>界面上会变化的值（每次 <c>ui.updateValues</c> 推送）。</summary>
     public static Dictionary<string, object?> BuildValues(RemoteView v, Func<string, bool> hasFeature)
@@ -315,7 +319,7 @@ public static class RemoteUi
                 ["toml"] = v.Toml,
                 ["logs"] = v.Logs,
                 ["hostname"] = v.Probe?.Hostname,
-                ["dev_name"] = "核心默认",
+                ["dev_name"] = Tr("核心默认", "Core default"),
                 ["busy"] = v.Busy is not null,
                 ["restart_label"] = RestartLabel(v),
                 // 不显示“保存并重启”：保存后弹出浮层询问是否重启
@@ -329,8 +333,8 @@ public static class RemoteUi
 
     public static string Summary(RemoteView v)
     {
-        if (v.Servers.Count == 0) return "还没有服务器，点 + 添加后通过 SSH 管理其上的 EasyTier";
-        if (v.Selected is not { } s) return "选择一台服务器";
+        if (v.Servers.Count == 0) return Tr("还没有服务器，点 + 添加后通过 SSH 管理其上的 EasyTier", "No servers yet. Click + to add one and manage its EasyTier over SSH");
+        if (v.Selected is not { } s) return Tr("选择一台服务器", "Select a server");
         if (v.Connected && v.Probe is { } p)
         {
             var parts = new List<string> { s.Address };
@@ -353,13 +357,13 @@ public static class RemoteUi
         }
         if (v.Connecting)
         {
-            return new { text = $"正在连接 {v.Selected?.Address}…", busy = true, actions };
+            return new { text = Tr($"正在连接 {v.Selected?.Address}…", $"Connecting to {v.Selected?.Address}…"), busy = true, actions };
         }
         if (!v.Connected)
         {
-            if (v.Error is null) return new { text = "未连接", sub = "点“连接”后读取服务器上的 EasyTier", actions };
-            if (v.HostKeyChanged) Act(ActTrust, "信任新指纹", "danger");
-            Act(ActRetry, "重试");
+            if (v.Error is null) return new { text = Tr("未连接", "Not connected"), sub = Tr("点“连接”后读取服务器上的 EasyTier", "Click \"Connect\" to read EasyTier on the server"), actions };
+            if (v.HostKeyChanged) Act(ActTrust, Tr("信任新指纹", "Trust new fingerprint"), "danger");
+            Act(ActRetry, Tr("重试", "Retry"));
             return new { text = v.Error, severity = "error", actions };
         }
 
@@ -367,33 +371,35 @@ public static class RemoteUi
         var sub = new List<string>();
         if (!p.IsSystemd)
         {
-            return new { text = "服务器不是 systemd 系统，暂不支持", sub = "目前只支持使用 systemd 的 Linux 发行版", severity = "warning", actions };
+            return new { text = Tr("服务器不是 systemd 系统，暂不支持", "The server doesn't use systemd, which isn't supported yet"), sub = Tr("目前只支持使用 systemd 的 Linux 发行版", "Only Linux distributions with systemd are supported for now"), severity = "warning", actions };
         }
         if (p.CoreVersion is null)
         {
-            Act(ActInstall, "安装 EasyTier", "accent");
-            sub.Add("核心将安装到 /opt/easytier，并注册 systemd 服务 easytier@" + v.Selected?.ConfigName);
-            return new { text = "服务器上还没有 EasyTier", sub = string.Join(" · ", sub), severity = "warning", actions };
+            Act(ActInstall, Tr("安装 EasyTier", "Install EasyTier"), "accent");
+            sub.Add(Tr("核心将安装到 /opt/easytier，并注册 systemd 服务 easytier@", "The core will be installed to /opt/easytier and registered as systemd service easytier@") + v.Selected?.ConfigName);
+            return new { text = Tr("服务器上还没有 EasyTier", "EasyTier isn't installed on the server"), sub = string.Join(" · ", sub), severity = "warning", actions };
         }
 
         string text;
         string severity;
         if (p.IsRunning)
         {
-            text = $"运行中 · EasyTier {ShortVersion(p.CoreVersion)}";
+            text = Tr($"运行中 · EasyTier {ShortVersion(p.CoreVersion)}", $"Running · EasyTier {ShortVersion(p.CoreVersion)}");
             if (v.Node is { } n)
             {
-                text += $" · {n.PeerCount} 个节点";
+                text += Tr($" · {n.PeerCount} 个节点", n.PeerCount == 1 ? " · 1 peer" : $" · {n.PeerCount} peers");
             }
             severity = "success";
         }
         else
         {
-            text = p.Active == "failed" ? $"启动失败 · EasyTier {ShortVersion(p.CoreVersion)}" : $"已停止 · EasyTier {ShortVersion(p.CoreVersion)}";
+            text = p.Active == "failed"
+                ? Tr($"启动失败 · EasyTier {ShortVersion(p.CoreVersion)}", $"Failed to start · EasyTier {ShortVersion(p.CoreVersion)}")
+                : Tr($"已停止 · EasyTier {ShortVersion(p.CoreVersion)}", $"Stopped · EasyTier {ShortVersion(p.CoreVersion)}");
             severity = p.Active == "failed" ? "error" : "info";
         }
-        sub.Add($"服务 easytier@{v.Selected?.ConfigName}");
-        if (!v.ConfigExists) sub.Add("服务器上还没有该配置，保存后创建");
+        sub.Add(Tr($"服务 easytier@{v.Selected?.ConfigName}", $"Service easytier@{v.Selected?.ConfigName}"));
+        if (!v.ConfigExists) sub.Add(Tr("服务器上还没有该配置，保存后创建", "This config isn't on the server yet. It will be created when you save"));
         return new { text, sub = string.Join(" · ", sub), severity, actions };
     }
 }

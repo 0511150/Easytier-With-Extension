@@ -1,11 +1,12 @@
 using System.Net;
 using System.Net.Sockets;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Configuration;
 
 /// <summary>启动前发现与正在运行的网络冲突：不启动，也不替用户改配置，由用户决定怎么改。</summary>
 public sealed class NetworkStartConflictException(string displayName, IReadOnlyList<string> conflicts)
-    : InvalidOperationException($"网络“{displayName}”没有启动：\n" + string.Join("\n", conflicts.Select(c => "• " + c)))
+    : InvalidOperationException(Tr($"网络“{displayName}”没有启动：\n", $"Network \"{displayName}\" was not started:\n") + string.Join("\n", conflicts.Select(c => "• " + c)))
 {
     public IReadOnlyList<string> Conflicts { get; } = conflicts;
 }
@@ -39,12 +40,15 @@ public static class NetworkStartConflicts
             {
                 if (a.Address.Equals(b.Address))
                 {
-                    result.Add($"虚拟 IP {a.Address} 已被正在运行的网络“{other.DisplayName}”使用。同一台电脑上的两个网络不能用相同的虚拟 IP，" +
-                               "请修改其中一个网络的地址（建议用不同网段，例如 10.10.20.x）或改用 DHCP。");
+                    result.Add(Tr($"虚拟 IP {a.Address} 已被正在运行的网络“{other.DisplayName}”使用。同一台电脑上的两个网络不能用相同的虚拟 IP，" +
+                                  "请修改其中一个网络的地址（建议用不同网段，例如 10.10.20.x）或改用 DHCP。",
+                        $"Virtual IP {a.Address} is already used by the running network \"{other.DisplayName}\". Two networks on the same computer can't use the same virtual IP. " +
+                        "Change the address of one of them (preferably to a different range, such as 10.10.20.x) or use DHCP."));
                 }
                 else if (a.Prefix < 32 && b.Prefix < 32 && Overlaps(a, b))
                 {
-                    result.Add($"虚拟网段 {a} 与正在运行的网络“{other.DisplayName}”的网段 {b} 重叠，访问重叠地址的流量可能走错网络。请改用不重叠的网段。");
+                    result.Add(Tr($"虚拟网段 {a} 与正在运行的网络“{other.DisplayName}”的网段 {b} 重叠，访问重叠地址的流量可能走错网络。请改用不重叠的网段。",
+                        $"Virtual range {a} overlaps range {b} of the running network \"{other.DisplayName}\". Traffic to overlapping addresses may go to the wrong network. Use ranges that don't overlap."));
                 }
             }
 
@@ -52,7 +56,8 @@ public static class NetworkStartConflicts
             {
                 if (ParseListeners(other.ConfigToml).Any(theirs => mine.ConflictsWith(theirs)))
                 {
-                    result.Add($"监听端口 {mine.Transport.ToUpperInvariant()} {mine.Port}（{mine.Text}）已被正在运行的网络“{other.DisplayName}”使用。请改用其他端口或删除这项监听。");
+                    result.Add(Tr($"监听端口 {mine.Transport.ToUpperInvariant()} {mine.Port}（{mine.Text}）已被正在运行的网络“{other.DisplayName}”使用。请改用其他端口或删除这项监听。",
+                        $"Listening port {mine.Transport.ToUpperInvariant()} {mine.Port} ({mine.Text}) is already used by the running network \"{other.DisplayName}\". Use another port or remove this listener."));
                 }
             }
         }

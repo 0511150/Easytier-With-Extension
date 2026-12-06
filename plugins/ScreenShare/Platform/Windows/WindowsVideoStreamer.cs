@@ -1,4 +1,5 @@
 using ScreenShare.Media;
+using static EasyTierExt.Contracts.Localization.Lang;
 using ScreenShare.Streaming;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -26,7 +27,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
     internal const int StaticRefreshIntervalMs = 1000;
 
     private string EncoderFaultMessage =>
-        $"{VideoCodecs.DisplayName(_options.Codec)} {(_software ? "软件" : "硬件")}编码器多次出错，已停止共享。";
+        Tr($"{VideoCodecs.DisplayName(_options.Codec)} {(_software ? "软件" : "硬件")}编码器多次出错，已停止共享。", $"The {VideoCodecs.DisplayName(_options.Codec)} {(_software ? "software" : "hardware")} encoder failed repeatedly. Sharing has stopped.");
 
     private readonly VideoStreamOptions _options;
     private volatile MfVideoEncoder? _encoder;
@@ -73,7 +74,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
         var device = CreateCaptureDevice();
         if (device is null)
         {
-            return VideoStreamResult.Unavailable("无法创建 Direct3D 11 设备，无法采集屏幕。请更新显卡驱动后重试。");
+            return VideoStreamResult.Unavailable(Tr("无法创建 Direct3D 11 设备，无法采集屏幕。请更新显卡驱动后重试。", "Could not create a Direct3D 11 device, so the screen cannot be captured. Update the GPU driver and try again."));
         }
         var context = device.ImmediateContext;
         // 只在有观众时持有 1ms 定时器精度（服务端光标采样线程同样只在有观众时工作）
@@ -317,7 +318,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
             }
             else
             {
-                unavailable ??= $"屏幕采集出错，已停止共享：{ex.Message}";
+                unavailable ??= Tr($"屏幕采集出错，已停止共享：{ex.Message}", $"Screen capture failed. Sharing has stopped: {ex.Message}");
             }
         }
         finally

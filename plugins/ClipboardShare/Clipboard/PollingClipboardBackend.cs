@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace ClipboardShare.Clipboard;
 
 /// <summary>
@@ -122,7 +124,7 @@ public abstract class PollingClipboardBackend : IClipboardBackend
     {
         CanMonitor = false,
         CanWrite = false,
-        Problem = $"无法访问系统剪贴板：{ex.Message}"
+        Problem = Tr($"无法访问系统剪贴板：{ex.Message}", $"Can't access the system clipboard: {ex.Message}")
     };
 
     // ---------------- 供子类使用 ----------------

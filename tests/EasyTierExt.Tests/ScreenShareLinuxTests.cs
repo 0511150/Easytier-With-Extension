@@ -656,9 +656,9 @@ public class ScreenShareLinuxTests(Xunit.Abstractions.ITestOutputHelper output)
         Assert.Equal(NoticeSeverity.Warning, LinuxHints.HardwareDriverNotice.Severity);
 
         // 硬件不可用的原因只说硬件（驱动、渲染节点、ffmpeg 组件），不提 libx264 / 软件编解码
-        var hardwareTexts = typeof(LinuxHints).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
-            .Where(f => f.FieldType == typeof(string) && f.Name != nameof(LinuxHints.HardwareDriverAdvice))
-            .Select(f => (string)f.GetValue(null)!)
+        var hardwareTexts = StaticTexts.Of(typeof(LinuxHints))
+            .Where(t => t.Name != nameof(LinuxHints.HardwareDriverAdvice))
+            .Select(t => t.Text)
             .Concat(
             [
                 tried.Reason,

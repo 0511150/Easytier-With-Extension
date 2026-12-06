@@ -1,4 +1,5 @@
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Apps;
 
@@ -182,7 +183,7 @@ public static class MiniToml
         {
             int line = 1;
             for (int i = 0; i < _p && i < s.Length; i++) if (s[i] == '\n') line++;
-            return new InvalidDataException($"Codex 的 config.toml 无法解析（第 {line} 行）：{msg}");
+            return new InvalidDataException(Tr($"Codex 的 config.toml 无法解析（第 {line} 行）：{msg}", $"Can't parse Codex config.toml (line {line}): {msg}"));
         }
 
         private void SkipWs() { while (_p < s.Length && s[_p] is ' ' or '\t') _p++; }
@@ -197,7 +198,7 @@ public static class MiniToml
 
         private void Expect(char c)
         {
-            if (_p >= s.Length || s[_p] != c) throw Fail($"缺少“{c}”");
+            if (_p >= s.Length || s[_p] != c) throw Fail(Tr($"缺少“{c}”", $"Missing \"{c}\""));
             _p++;
         }
 
@@ -206,7 +207,7 @@ public static class MiniToml
             SkipWs();
             if (_p < s.Length && s[_p] == '#') while (_p < s.Length && s[_p] is not ('\n' or '\r')) _p++;
             if (_p >= s.Length) return;
-            if (s[_p] is not ('\n' or '\r')) throw Fail("一行里有多余内容");
+            if (s[_p] is not ('\n' or '\r')) throw Fail(Tr("一行里有多余内容", "Unexpected content at the end of the line"));
             SkipEol();
         }
 
@@ -227,14 +228,14 @@ public static class MiniToml
             while (true)
             {
                 SkipWs();
-                if (_p >= s.Length) throw Fail("键不完整");
+                if (_p >= s.Length) throw Fail(Tr("键不完整", "Incomplete key"));
                 if (s[_p] == '"') parts.Add(ParseBasic());
                 else if (s[_p] == '\'') parts.Add(ParseLiteral());
                 else
                 {
                     int st = _p;
                     while (_p < s.Length && s[_p] is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '-') _p++;
-                    if (_p == st) throw Fail("无法识别的键");
+                    if (_p == st) throw Fail(Tr("无法识别的键", "Unrecognized key"));
                     parts.Add(s[st.._p]);
                 }
                 SkipWs();
@@ -246,7 +247,7 @@ public static class MiniToml
 
         private TomlValue ParseValue()
         {
-            if (_p >= s.Length) throw Fail("缺少值");
+            if (_p >= s.Length) throw Fail(Tr("缺少值", "Missing value"));
             char c = s[_p];
             if (c == '"') return StartsWith("\"\"\"") ? Str(ParseMultiBasic()) : Str(ParseBasic());
             if (c == '\'') return StartsWith("'''") ? Str(ParseMultiLiteral()) : Str(ParseLiteral());
@@ -257,13 +258,13 @@ public static class MiniToml
                 while (true)
                 {
                     SkipAll();
-                    if (_p >= s.Length) throw Fail("数组没有结束");
+                    if (_p >= s.Length) throw Fail(Tr("数组没有结束", "Unterminated array"));
                     if (s[_p] == ']') { _p++; return arr; }
                     arr.Items.Add(ParseValue());
                     SkipAll();
                     if (_p < s.Length && s[_p] == ',') _p++;
                     else if (_p < s.Length && s[_p] == ']') { _p++; return arr; }
-                    else throw Fail("数组里缺少“,”或“]”");
+                    else throw Fail(Tr("数组里缺少“,”或“]”", "Missing \",\" or \"]\" in array"));
                 }
             }
             if (c == '{')
@@ -273,7 +274,7 @@ public static class MiniToml
                 while (true)
                 {
                     SkipAll();
-                    if (_p >= s.Length) throw Fail("内联表没有结束");
+                    if (_p >= s.Length) throw Fail(Tr("内联表没有结束", "Unterminated inline table"));
                     if (s[_p] == '}') { _p++; return tbl; }
                     var key = ParseKey();
                     SkipAll();
@@ -283,12 +284,12 @@ public static class MiniToml
                     SkipAll();
                     if (_p < s.Length && s[_p] == ',') _p++;
                     else if (_p < s.Length && s[_p] == '}') { _p++; return tbl; }
-                    else throw Fail("内联表里缺少“,”或“}”");
+                    else throw Fail(Tr("内联表里缺少“,”或“}”", "Missing \",\" or \"}\" in inline table"));
                 }
             }
             int st = _p;
             while (_p < s.Length && s[_p] is not (',' or ']' or '}' or '#' or ' ' or '\t' or '\n' or '\r')) _p++;
-            if (_p == st) throw Fail("无法识别的值");
+            if (_p == st) throw Fail(Tr("无法识别的值", "Unrecognized value"));
             return new TomlValue { Kind = TomlKind.Raw, Text = s[st.._p] };
         }
 
@@ -300,7 +301,7 @@ public static class MiniToml
             var sb = new StringBuilder();
             while (true)
             {
-                if (_p >= s.Length || s[_p] is '\n' or '\r') throw Fail("字符串没有结束");
+                if (_p >= s.Length || s[_p] is '\n' or '\r') throw Fail(Tr("字符串没有结束", "Unterminated string"));
                 char c = s[_p++];
                 if (c == '"') return sb.ToString();
                 if (c == '\\') Escape(sb); else sb.Append(c);
@@ -311,7 +312,7 @@ public static class MiniToml
         {
             int st = ++_p;
             while (_p < s.Length && s[_p] is not ('\'' or '\n' or '\r')) _p++;
-            if (_p >= s.Length || s[_p] != '\'') throw Fail("字符串没有结束");
+            if (_p >= s.Length || s[_p] != '\'') throw Fail(Tr("字符串没有结束", "Unterminated string"));
             return s[st.._p++];
         }
 
@@ -323,7 +324,7 @@ public static class MiniToml
             var sb = new StringBuilder();
             while (true)
             {
-                if (_p >= s.Length) throw Fail("多行字符串没有结束");
+                if (_p >= s.Length) throw Fail(Tr("多行字符串没有结束", "Unterminated multi-line string"));
                 if (StartsWith("\"\"\""))
                 {
                     int extra = 0;
@@ -352,7 +353,7 @@ public static class MiniToml
             if (_p < s.Length && s[_p] == '\n') _p++;
             int st = _p;
             while (_p < s.Length && !StartsWith("'''")) _p++;
-            if (_p >= s.Length) throw Fail("多行字符串没有结束");
+            if (_p >= s.Length) throw Fail(Tr("多行字符串没有结束", "Unterminated multi-line string"));
             int extra = 0;
             while (extra < 2 && _p + 3 + extra < s.Length && s[_p + 3 + extra] == '\'') extra++;
             var res = s[st..(_p + extra)];
@@ -362,7 +363,7 @@ public static class MiniToml
 
         private void Escape(StringBuilder sb)
         {
-            if (_p >= s.Length) throw Fail("转义不完整");
+            if (_p >= s.Length) throw Fail(Tr("转义不完整", "Incomplete escape"));
             char e = s[_p++];
             switch (e)
             {
@@ -376,11 +377,11 @@ public static class MiniToml
                 case 'u' or 'U':
                     int n = e == 'u' ? 4 : 8;
                     if (_p + n > s.Length || !int.TryParse(s.AsSpan(_p, n), System.Globalization.NumberStyles.HexNumber, null, out int cp) || cp > 0x10FFFF)
-                        throw Fail("无效的 \\u 转义");
+                        throw Fail(Tr("无效的 \\u 转义", "Invalid \\u escape"));
                     _p += n;
                     sb.Append(char.ConvertFromUtf32(cp));
                     break;
-                default: throw Fail($"无效的转义 \\{e}");
+                default: throw Fail(Tr($"无效的转义 \\{e}", $"Invalid escape \\{e}"));
             }
         }
     }

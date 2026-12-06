@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using EasyTierExt.PluginKit;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace FileSharePlugin.Engine;
 
@@ -205,12 +206,12 @@ public sealed class FileShareServer : IAsyncDisposable
         if (request is null) return;
         if (request.Magic != FileShareProtocol.Magic || request.V != FileShareProtocol.Version)
         {
-            await TrySendAsync(stream, FileMessage.Error(FileShareProtocol.ErrorVersion, $"协议版本 {FileShareProtocol.Version}"), ct).ConfigureAwait(false);
+            await TrySendAsync(stream, FileMessage.Error(FileShareProtocol.ErrorVersion, Tr($"协议版本 {FileShareProtocol.Version}", $"Protocol version {FileShareProtocol.Version}")), ct).ConfigureAwait(false);
             return;
         }
         if (!FileShareProtocol.IsValidDeviceId(request.DeviceId))
         {
-            await TrySendAsync(stream, FileMessage.Error(FileShareProtocol.ErrorBadRequest, "设备 ID 无效"), ct).ConfigureAwait(false);
+            await TrySendAsync(stream, FileMessage.Error(FileShareProtocol.ErrorBadRequest, Tr("设备 ID 无效", "Invalid device ID")), ct).ConfigureAwait(false);
             return;
         }
 
@@ -223,7 +224,7 @@ public sealed class FileShareServer : IAsyncDisposable
                 await SendFileAsync(stream, request, ct).ConfigureAwait(false);
                 return;
             default:
-                await TrySendAsync(stream, FileMessage.Error(FileShareProtocol.ErrorBadRequest, "未知请求"), ct).ConfigureAwait(false);
+                await TrySendAsync(stream, FileMessage.Error(FileShareProtocol.ErrorBadRequest, Tr("未知请求", "Unknown request")), ct).ConfigureAwait(false);
                 return;
         }
     }

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using static EasyTierExt.Contracts.Localization.Lang;
 using System.Runtime.InteropServices;
 using ScreenShare.Streaming;
 
@@ -262,7 +263,7 @@ internal sealed class ProcessLoopbackSource : IDisposable
             var handler = new AppAudioNative.CompletionHandler();
             var iid = WasapiNative.IID_IAudioClient;
             Marshal.ThrowExceptionForHR(AppAudioNative.ActivateAudioInterfaceAsync(AppAudioNative.ProcessLoopbackDevice, ref iid, variant, handler, out var op));
-            if (!handler.Done.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("激活程序声音采集超时");
+            if (!handler.Done.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException(Tr("激活程序声音采集超时", "Timed out while activating app audio capture"));
             Marshal.ThrowExceptionForHR(op.GetActivateResult(out int hr, out var obj));
             Marshal.ThrowExceptionForHR(hr);
             var client = (WasapiNative.IAudioClient)obj!;

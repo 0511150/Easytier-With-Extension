@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using EasyTierExt.HostCore.Core;
 using EasyTierExt.HostCore.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Update;
 
@@ -153,7 +154,7 @@ public sealed class CoreUpdateService
             await ClientUpdateService.DownloadWithOptionalMirrorAsync(release.DownloadUrl, zip, mirrorPrefix, progress, ct).ConfigureAwait(false);
             var extract = Path.Combine(temp, "x");
             ClientUpdateService.ExtractArchive(zip, extract);
-            var source = FindCoreDirectory(extract) ?? throw new InvalidDataException($"{release.AssetName} 里找不到 {PlatformInfo.CoreExeName}。");
+            var source = FindCoreDirectory(extract) ?? throw new InvalidDataException(Tr($"{release.AssetName} 里找不到 {PlatformInfo.CoreExeName}。", $"{PlatformInfo.CoreExeName} not found in {release.AssetName}."));
 
             var cache = CacheDirectory(dataRoot, release.Tag);
             if (Directory.Exists(cache)) Directory.Delete(cache, true);

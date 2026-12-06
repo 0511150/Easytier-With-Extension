@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace FileSharePlugin.Engine;
 
@@ -94,9 +95,9 @@ public static class FileShareProtocol
         var header = new byte[4];
         if (!await ReadExactlyOrEofAsync(stream, header, ct).ConfigureAwait(false)) return null;
         int length = BinaryPrimitives.ReadInt32LittleEndian(header);
-        if (length <= 0 || length > maxBytes) throw new InvalidDataException($"帧长度无效：{length}");
+        if (length <= 0 || length > maxBytes) throw new InvalidDataException(Tr($"帧长度无效：{length}", $"Invalid frame length: {length}"));
         var body = new byte[length];
-        if (!await ReadExactlyOrEofAsync(stream, body, ct).ConfigureAwait(false)) throw new EndOfStreamException("连接在帧中途关闭");
+        if (!await ReadExactlyOrEofAsync(stream, body, ct).ConfigureAwait(false)) throw new EndOfStreamException(ClosedMidFrameText);
         return Decode(body);
     }
 
@@ -104,13 +105,15 @@ public static class FileShareProtocol
     {
         try
         {
-            return JsonSerializer.Deserialize<FileMessage>(json, JsonOptions) ?? throw new InvalidDataException("空消息");
+            return JsonSerializer.Deserialize<FileMessage>(json, JsonOptions) ?? throw new InvalidDataException(Tr("空消息", "Empty message"));
         }
         catch (JsonException ex)
         {
-            throw new InvalidDataException("消息格式无效", ex);
+            throw new InvalidDataException(Tr("消息格式无效", "Invalid message format"), ex);
         }
     }
+
+    private static string ClosedMidFrameText => Tr("连接在帧中途关闭", "Connection closed in the middle of a frame");
 
     private static async Task<bool> ReadExactlyOrEofAsync(Stream stream, byte[] buffer, CancellationToken ct)
     {
@@ -121,7 +124,7 @@ public static class FileShareProtocol
             if (n == 0)
             {
                 if (read == 0) return false;
-                throw new EndOfStreamException("连接在帧中途关闭");
+                throw new EndOfStreamException(ClosedMidFrameText);
             }
             read += n;
         }
@@ -131,14 +134,15 @@ public static class FileShareProtocol
     /// <summary>错误码对应的中文说明（接收方界面使用）。</summary>
     public static string DescribeError(string? code, string? message) => code switch
     {
-        ErrorNotFound => "对方已取消分享或不再分享给你",
-        ErrorOffline => "文件已离线（分享端已移动或删除该文件）",
-        ErrorNotReady => "分享端正在计算校验值，请稍后再试",
-        ErrorChanged => "文件内容已更新，请刷新后重新下载",
-        ErrorVersion => "双方插件版本不兼容",
-        ErrorRange => "续传位置无效",
-        ErrorIo => string.IsNullOrWhiteSpace(message) ? "分享端读取文件失败" : $"分享端读取文件失败：{message}",
-        _ => string.IsNullOrWhiteSpace(message) ? "请求失败" : message
+        ErrorNotFound => Tr("对方已取消分享或不再分享给你", "The sharer stopped sharing this file or no longer shares it with you"),
+        ErrorOffline => Tr("文件已离线（分享端已移动或删除该文件）", "File is offline (the sharer moved or deleted it)"),
+        ErrorNotReady => Tr("分享端正在计算校验值，请稍后再试", "The sharer is still computing the checksum, try again later"),
+        ErrorChanged => Tr("文件内容已更新，请刷新后重新下载", "The file has changed, refresh and download again"),
+        ErrorVersion => Tr("双方插件版本不兼容", "The plugin versions on the two devices aren't compatible"),
+        ErrorRange => Tr("续传位置无效", "Invalid resume position"),
+        ErrorIo => string.IsNullOrWhiteSpace(message) ? Tr("分享端读取文件失败", "The sharer couldn't read the file")
+            : Tr($"分享端读取文件失败：{message}", $"The sharer couldn't read the file: {message}"),
+        _ => string.IsNullOrWhiteSpace(message) ? Tr("请求失败", "Request failed") : message
     };
 }
 

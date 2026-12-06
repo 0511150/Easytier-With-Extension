@@ -19,6 +19,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
 using EasyTierExt.PluginKit.MacOS;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Platform.MacOS;
 
@@ -293,16 +294,16 @@ public static class MacCursorBitmaps
     {
         if (width <= 0 || height <= 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(width), "光标尺寸必须为正数。");
+            throw new ArgumentOutOfRangeException(nameof(width), Tr("光标尺寸必须为正数。", "The cursor size must be positive."));
         }
         int rowBytes = checked(width * 4);
         if (bytesPerRow < rowBytes)
         {
-            throw new ArgumentOutOfRangeException(nameof(bytesPerRow), "每行字节数小于宽度 × 4。");
+            throw new ArgumentOutOfRangeException(nameof(bytesPerRow), Tr("每行字节数小于宽度 × 4。", "Bytes per row is less than width x 4."));
         }
         if ((long)bytesPerRow * (height - 1) + rowBytes > premultiplied.Length)
         {
-            throw new ArgumentException("光标像素数据长度不足。", nameof(premultiplied));
+            throw new ArgumentException(Tr("光标像素数据长度不足。", "The cursor pixel data is too short."), nameof(premultiplied));
         }
         var bgra = new byte[rowBytes * height];
         for (int y = 0; y < height; y++)

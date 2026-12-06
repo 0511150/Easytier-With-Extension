@@ -8,6 +8,7 @@ using Avalonia.Styling;
 using EasyTierExt.App.Controls;
 using EasyTierExt.App.Native;
 using EasyTierExt.HostCore.Configuration;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -27,7 +28,7 @@ public sealed class TomlEditorWindow : Window
     internal TomlEditorWindow(string title, string toml, Func<string, Task<string?>> save)
     {
         _save = save;
-        Title = $"文件编辑 · {title}";
+        Title = Tr($"文件编辑 · {title}", $"Edit file · {title}");
         Width = 860;
         Height = 680;
         MinWidth = MinimumSize.Width;
@@ -73,12 +74,13 @@ public sealed class TomlEditorWindow : Window
         var tip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         tip.Children.Add(new TextBlock
         {
-            Text = "直接编辑 EasyTier 的配置文件（TOML），也可以在官方配置生成器里调整后粘贴到这里：",
+            Text = Tr("直接编辑 EasyTier 的配置文件（TOML），也可以在官方配置生成器里调整后粘贴到这里：",
+                "Edit the EasyTier config file (TOML) directly, or adjust it in the official config generator and paste it here:"),
             FontSize = 12.5,
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = new SolidColorBrush(Color.FromRgb(156, 163, 175))
         });
-        var link = new HyperlinkButton { Content = "配置生成器", Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
+        var link = new HyperlinkButton { Content = Tr("配置生成器", "Config generator"), Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
         link.Click += (_, _) => PlatformShell.OpenUrl(NetworkConfigToml.AssistantUrl);
         ToolTip.SetTip(link, NetworkConfigToml.AssistantUrl);
         tip.Children.Add(link);
@@ -107,14 +109,14 @@ public sealed class TomlEditorWindow : Window
 
         _saveButton = new Button
         {
-            Content = "保存",
+            Content = Tr("保存", "Save"),
             MinWidth = 96,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             Background = new SolidColorBrush(Color.FromRgb(124, 92, 255)),
             Foreground = Brushes.White
         };
         _saveButton.Click += async (_, _) => await SaveAsync();
-        var cancel = new Button { Content = "取消", MinWidth = 96, HorizontalContentAlignment = HorizontalAlignment.Center };
+        var cancel = new Button { Content = Tr("取消", "Cancel"), MinWidth = 96, HorizontalContentAlignment = HorizontalAlignment.Center };
         cancel.Click += (_, _) => Close();
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(cancel);
@@ -167,7 +169,7 @@ public sealed class TomlEditorWindow : Window
         {
             var toml = (_editor.Text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
             var error = await _save(toml);
-            _error.Text = error is null ? string.Empty : $"未保存：{error}";
+            _error.Text = error is null ? string.Empty : Tr($"未保存：{error}", $"Not saved: {error}");
             _error.IsVisible = error is not null;
             if (error is null) Close();
         }

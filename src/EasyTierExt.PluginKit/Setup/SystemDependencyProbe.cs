@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.PluginKit.Setup;
 
@@ -26,9 +27,9 @@ public sealed record DependencyCheck(
     public string Describe()
     {
         var parts = new List<string>();
-        if (Missing.Count > 0) parts.Add("缺少 " + string.Join("、", Missing.Select(SystemDependencyPlanner.DisplayName)));
-        if (AddToGroups.Count > 0) parts.Add("当前用户无权使用显卡硬件编解码");
-        return string.Join("；", parts);
+        if (Missing.Count > 0) parts.Add(Tr("缺少 ", "Missing ") + string.Join(Tr("、", ", "), Missing.Select(SystemDependencyPlanner.DisplayName)));
+        if (AddToGroups.Count > 0) parts.Add(Tr("当前用户无权使用显卡硬件编解码", "The current user can't use GPU hardware encoding/decoding"));
+        return string.Join(Tr("；", "; "), parts);
     }
 }
 
@@ -129,7 +130,7 @@ public static class SystemDependencyProbe
         }
         if (vendors.Contains(GpuVendor.Nvidia) && vendors.Count == 1 && !view.FileExists("/proc/driver/nvidia/version"))
         {
-            notes.Add("NVIDIA 显卡需要官方驱动（含 NVENC / NVDEC），请用发行版的驱动管理器安装。");
+            notes.Add(Tr("NVIDIA 显卡需要官方驱动（含 NVENC / NVDEC），请用发行版的驱动管理器安装。", "NVIDIA GPUs need the official driver (with NVENC / NVDEC). Install it with your distribution's driver manager."));
         }
 
         var nodes = RenderNodes(view);

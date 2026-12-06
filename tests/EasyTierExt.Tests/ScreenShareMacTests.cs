@@ -738,9 +738,8 @@ public class ScreenShareMacTests(Xunit.Abstractions.ITestOutputHelper output)
     [Fact]
     public void MacHints_MentionOnlyHardware_NoSoftwareCodecs()
     {
-        var texts = typeof(MacHints).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
-            .Where(f => f.FieldType == typeof(string))
-            .Select(f => (string)f.GetValue(null)!)
+        var texts = StaticTexts.Of(typeof(MacHints))
+            .Select(t => t.Text)
             .Concat([
                 MacHints.EncoderMissing(MacHints.HardwareEncoderProblem(true)),
                 MacHints.EncoderMissing(MacHints.HardwareEncoderProblem(false)),

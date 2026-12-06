@@ -1,9 +1,11 @@
 {
   "id": "peer-speedtest",
   "name": "对端测速",
-  "version": "2.0.9",
+  "name_en": "Peer Speed Test",
+  "version": "2.0.10",
   "author": "EasyTier Extension",
   "description": "经对方同意后测试 EasyTier 虚拟局域网内到其他节点的延迟、抖动与上下行带宽（各 15 秒，取最后 5 秒均值），单线程 / 多线程可选，实时速率曲线与可展开的测速记录",
+  "description_en": "With the other side's consent, test latency, jitter and upload/download bandwidth to other peers on the EasyTier virtual network (15 seconds each, averaging the last 5 seconds). Single or multi-stream, with a live speed chart and expandable test history",
   "icon": "⚡",
   "category": "网络工具",
   "tags": ["公用网络"],
@@ -11,6 +13,6 @@
   "entry": "PeerSpeedTest.exe",
   "platforms": ["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"],
   "menus": [
-    { "id": "main", "title": "对端测速 - 测速" }
+    { "id": "main", "title": "对端测速 - 测速", "title_en": "Peer Speed Test - Test" }
   ]
 }

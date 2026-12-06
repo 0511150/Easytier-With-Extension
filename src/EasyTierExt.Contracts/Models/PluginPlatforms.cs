@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.Contracts.Models;
 
@@ -65,7 +66,9 @@ public static class PluginPlatforms
     public static string DescribeDeclared(IReadOnlyCollection<string>? platforms)
     {
         var declared = Effective(platforms);
-        return declared.Count > 0 ? string.Join("、", declared) : "无（插件清单缺少 platforms）";
+        return declared.Count > 0
+            ? string.Join(Tr("、", ", "), declared)
+            : Tr("无（插件清单缺少 platforms）", "none (the plugin manifest has no platforms)");
     }
 
     /// <summary>
@@ -120,7 +123,7 @@ public static class PluginPlatforms
         var name = entry.Trim().Replace('\\', '/');
         if (name.Length == 0 || name.Contains('/') || name == "." || name == "..")
         {
-            throw new InvalidDataException($"manifest.entry 必须是插件目录内的文件名：{entry}");
+            throw new InvalidDataException(Tr($"manifest.entry 必须是插件目录内的文件名：{entry}", $"manifest.entry must be a file name inside the plugin folder: {entry}"));
         }
         bool hasExe = name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
         if (IsWindowsRid(rid))

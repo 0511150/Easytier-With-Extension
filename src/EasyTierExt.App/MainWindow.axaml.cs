@@ -15,6 +15,7 @@ using EasyTierExt.HostCore.Gateway;
 using EasyTierExt.HostCore.Platform;
 using EasyTierExt.HostCore.Plugins;
 using EasyTierExt.HostCore.Update;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -77,6 +78,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     internal MainWindow(MainWindowOptions options)
     {
         InitializeComponent();
+        ApplyStaticTexts();
         FitInitialSizeToScreen();
 
         _options = options;
@@ -182,9 +184,10 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
         _etManager.CoreExitedUnexpectedly += exit => Dispatcher.UIThread.Post(async () =>
         {
-            var logs = exit.RecentLogs.Count > 0 ? "\n\n最近的日志：\n" + string.Join("\n", exit.RecentLogs) : string.Empty;
-            await ShowMessageAsync("网络已断开",
-                $"网络“{exit.DisplayName}”的核心进程意外退出（{exit.ExitCodeText}），连接已断开。{logs}");
+            var logs = exit.RecentLogs.Count > 0 ? Tr("\n\n最近的日志：\n", "\n\nRecent logs:\n") + string.Join("\n", exit.RecentLogs) : string.Empty;
+            await ShowMessageAsync(Tr("网络已断开", "Network disconnected"),
+                Tr($"网络“{exit.DisplayName}”的核心进程意外退出（{exit.ExitCodeText}），连接已断开。{logs}",
+                    $"The core process of network \"{exit.DisplayName}\" exited unexpectedly ({exit.ExitCodeText}). The connection was lost.{logs}"));
         });
 
         _etManager.LogAppended += (netId, _) => Dispatcher.UIThread.Post(() =>
@@ -210,6 +213,17 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
     /// <summary>初始尺寸之外为系统标题栏与边框预留的空间（DIP）。</summary>
     internal static readonly Size WindowChromeAllowance = new(16, 48);
+
+    /// <summary>XAML 中的界面文字（XAML 默认中文）按当前语言重新设置。</summary>
+    private void ApplyStaticTexts()
+    {
+        CoreMenuHeaderText.Text = Tr("EASYTIER 核心", "EASYTIER CORE");
+        PluginMenuHeaderText.Text = Tr("扩展插件", "PLUGINS");
+        ToolTip.SetTip(NewFolderButton, Tr("新建文件夹", "New folder"));
+        ToolTip.SetTip(AppVersionLink, Tr("点击检查更新", "Click to check for updates"));
+        PageTitleText.Text = Tr("网络概览", "Overview");
+        StatusPillText.Text = Tr("在线网络: 0", "Online networks: 0");
+    }
 
     /// <summary>
     /// 首次显示前按所在屏幕的工作区收紧初始尺寸。Width / Height 是客户区尺寸（DIP，不含标题栏）：
@@ -311,8 +325,8 @@ public sealed partial class MainWindow : Window, IHostUiBridge
                 try { await _pluginManager.StartPluginAsync(plugin.Manifest.Id); }
                 catch (Exception ex)
                 {
-                    var name = string.IsNullOrWhiteSpace(plugin.Manifest.Name) ? plugin.Manifest.Id : plugin.Manifest.Name;
-                    autoStartErrors.Add($"插件“{name}”没有启动：{ex.Message}");
+                    var name = string.IsNullOrWhiteSpace(plugin.Manifest.DisplayName) ? plugin.Manifest.Id : plugin.Manifest.DisplayName;
+                    autoStartErrors.Add(Tr($"插件“{name}”没有启动：{ex.Message}", $"Plugin \"{name}\" didn't start: {ex.Message}"));
                 }
             }
         }
@@ -321,7 +335,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         foreach (var net in _config.Networks.Where(n => n.AutoStart && !_etManager.IsNetworkRunning(n.NetworkId)))
         {
             try { await _etManager.StartNetworkAsync(net, () => _config.Networks); }
-            catch (Exception ex) { autoStartErrors.Add(ex is NetworkStartConflictException ? ex.Message : $"网络“{net.DisplayName}”没有启动：{ex.Message}"); }
+            catch (Exception ex) { autoStartErrors.Add(ex is NetworkStartConflictException ? ex.Message : Tr($"网络“{net.DisplayName}”没有启动：{ex.Message}", $"Network \"{net.DisplayName}\" didn't start: {ex.Message}")); }
         }
 
         NavigateTo("core:overview");
@@ -329,23 +343,27 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
         if (ClientUpdateService.TakeUpdateFailure(_updateFailureFile) is { } updateFailure)
         {
-            await ShowMessageAsync("上次更新没有完成", updateFailure, UiNotifySeverities.Warning);
+            await ShowMessageAsync(Tr("上次更新没有完成", "The last update didn't finish"), updateFailure, UiNotifySeverities.Warning);
         }
 
         if (pipeError is not null)
         {
-            await ShowMessageAsync("插件通信管道创建失败",
-                $"插件将无法运行（已跳过插件自动启动），请重新启动本程序后再试。\n{pipeError.Message}");
+            await ShowMessageAsync(Tr("插件通信管道创建失败", "Couldn't create the plugin pipe"),
+                Tr($"插件将无法运行（已跳过插件自动启动），请重新启动本程序后再试。\n{pipeError.Message}",
+                    $"Plugins can't run (plugin auto-start was skipped). Please restart the app and try again.\n{pipeError.Message}"));
         }
 
         if (autoStartErrors.Count > 0)
         {
-            await ShowMessageAsync(autoStartErrors.Count > 1 ? $"{autoStartErrors.Count} 项自动启动失败" : "自动启动失败", string.Join("\n\n", autoStartErrors));
+            await ShowMessageAsync(autoStartErrors.Count > 1
+                    ? Tr($"{autoStartErrors.Count} 项自动启动失败", $"{autoStartErrors.Count} items failed to start automatically")
+                    : Tr("自动启动失败", "Auto-start failed"),
+                string.Join("\n\n", autoStartErrors));
         }
 
         if (adoptNotes.Count > 0)
         {
-            await ShowMessageAsync("接管运行中的核心", string.Join("\n\n", adoptNotes), UiNotifySeverities.Info);
+            await ShowMessageAsync(Tr("接管运行中的核心", "Took over running cores"), string.Join("\n\n", adoptNotes), UiNotifySeverities.Info);
         }
     }
 
@@ -376,7 +394,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             _config.RunOnStartup = AutoStartService.IsEnabled();
             if (showErrorDialog)
             {
-                await ShowErrorAsync("开机自启动设置失败", ex);
+                await ShowErrorAsync(Tr("开机自启动设置失败", "Couldn't change Start at login"), ex);
             }
         }
         finally
@@ -585,7 +603,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         }
         catch (Exception ex)
         {
-            if (manual) ShowNotification($"检查更新失败：{ex.Message}", UiNotifySeverities.Error);
+            if (manual) ShowNotification(Tr($"检查更新失败：{ex.Message}", $"Couldn't check for updates: {ex.Message}"), UiNotifySeverities.Error);
         }
         finally
         {
@@ -598,10 +616,10 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     {
         if (_applyingUpdate || _latestUpdate is null || !_latestUpdate.HasUpdate) return;
         _applyingUpdate = true;
-        SetUpdateLinkProgress("准备下载");
+        SetUpdateLinkProgress(Tr("准备下载", "Preparing download"));
 
         var progress = new Progress<double>(pct =>
-            Dispatcher.UIThread.Post(() => SetUpdateLinkProgress($"下载中 {(int)pct}%")));
+            Dispatcher.UIThread.Post(() => SetUpdateLinkProgress(Tr($"下载中 {(int)pct}%", $"Downloading {(int)pct}%"))));
 
         try
         {
@@ -610,7 +628,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
                 _config.GithubMirrorPrefix,
                 progress);
 
-            SetUpdateLinkProgress("正在重启");
+            SetUpdateLinkProgress(Tr("正在重启", "Restarting"));
             _isExitingForReal = true;
             // 更新后重启：核心继续运行（新版主程序启动后接管），只结束插件与界面；新版主程序按原逻辑启动已启用的（更新后的）插件
             _etManager.KeepCoresRunningOnDispose();
@@ -625,7 +643,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         {
             _applyingUpdate = false;
             SetUpdateLinkProgress(null);
-            ShowNotification($"更新失败：{ex.Message}", UiNotifySeverities.Error);
+            ShowNotification(Tr($"更新失败：{ex.Message}", $"Update failed: {ex.Message}"), UiNotifySeverities.Error);
         }
     }
 
@@ -723,6 +741,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     public void ShowPluginNotification(string pluginId, string pluginName, string text, string severity, int durationMs) =>
         Dispatcher.UIThread.Post(() =>
         {
+            pluginName = PluginDisplayName(pluginId, pluginName);
             // 页面已分离到独立窗口：通知显示在那个窗口的顶栏
             if (TryShowDetachedNotification(pluginId, pluginName, text, severity, durationMs)) return;
             TopNotification.Show("plugin:" + pluginId, pluginName, text, severity, TimeSpan.FromMilliseconds(durationMs));
@@ -733,10 +752,17 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         IReadOnlyList<UiNotifyAction> actions, Action<string> onAction) =>
         Dispatcher.UIThread.Post(() =>
         {
+            pluginName = PluginDisplayName(pluginId, pluginName);
             var duration = TimeSpan.FromMilliseconds(durationMs);
             var target = _pluginWindows.Values.FirstOrDefault(w => w.PluginId == pluginId)?.Notification ?? TopNotification;
             target.Show("plugin:" + pluginId, pluginName, text, severity, duration, actions, onAction);
         });
+
+    /// <summary>插件在当前界面语言下的名称（清单的 <c>name_en</c>）；找不到时用传入的名称。</summary>
+    private string PluginDisplayName(string pluginId, string fallback) =>
+        _pluginManager.GetInstalledPlugins().FirstOrDefault(p => p.Manifest.Id == pluginId)?.Manifest.DisplayName is { Length: > 0 } name
+            ? name
+            : fallback;
 
     /// <summary>ui.putAssets：保存插件的图片资源，引用它们的控件随之刷新。</summary>
     public void PutAssets(string pluginId, IReadOnlyList<(string Id, byte[] Data)> assets) =>
@@ -755,10 +781,10 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     public IReadOnlyList<string> HostFeatureList => ShellFeatures;
 
     public Task<string[]> PickFilesAsync(string pluginId, string menuId, string? title, bool allowMultiple) =>
-        RunPluginPickerAsync(pluginId, menuId, () => PlatformShell.PickFilesAsync(this, title ?? "选择文件", allowMultiple));
+        RunPluginPickerAsync(pluginId, menuId, () => PlatformShell.PickFilesAsync(this, title ?? Tr("选择文件", "Choose files"), allowMultiple));
 
     public Task<string?> PickFolderAsync(string pluginId, string menuId, string? title) =>
-        RunPluginPickerAsync(pluginId, menuId, () => PlatformShell.PickFolderAsync(this, title ?? "选择文件夹"));
+        RunPluginPickerAsync(pluginId, menuId, () => PlatformShell.PickFolderAsync(this, title ?? Tr("选择文件夹", "Choose a folder")));
 
     /// <summary>
     /// 插件请求的文件 / 文件夹选择框：只在该插件页面正在显示时打开（避免后台插件随意弹框），同一时间只开一个。
@@ -768,11 +794,11 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         {
             if (_activeRoute != $"plugin:{pluginId}:{menuId}")
             {
-                throw new InvalidOperationException("请在插件页面上操作后再选择文件。");
+                throw new InvalidOperationException(Tr("请在插件页面上操作后再选择文件。", "Open the plugin page before choosing files."));
             }
             if (_pluginPickerOpen)
             {
-                throw new InvalidOperationException("已有文件选择框打开。");
+                throw new InvalidOperationException(Tr("已有文件选择框打开。", "A file picker is already open."));
             }
             _pluginPickerOpen = true;
             try
@@ -794,7 +820,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         {
             if (_activeRoute != $"plugin:{pluginId}:{menuId}")
             {
-                throw new InvalidOperationException("请在插件页面上操作后再打开文件。");
+                throw new InvalidOperationException(Tr("请在插件页面上操作后再打开文件。", "Open the plugin page before opening files."));
             }
             return Task.Run(() => PlatformShell.OpenPath(path, reveal));
         });

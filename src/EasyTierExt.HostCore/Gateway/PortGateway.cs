@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Gateway;
 
@@ -87,16 +88,16 @@ public sealed class PortGateway : IAsyncDisposable
     {
         if (!PortGatewayProtocol.IsServiceOwnedBy(req.Service, pluginId))
         {
-            throw new ArgumentException($"服务名 {req.Service} 必须是插件 ID 或以“插件ID.”开头。");
+            throw new ArgumentException(Tr($"服务名 {req.Service} 必须是插件 ID 或以“插件ID.”开头。", $"Service name {req.Service} must be the plugin ID or start with \"<plugin ID>.\"."));
         }
         if (req.TcpPort is < 0 or > 65535 || req.UdpPort is < 0 or > 65535 || req.TcpPort == 0 && req.UdpPort == 0)
         {
-            throw new ArgumentException("无效的回环端口。");
+            throw new ArgumentException(Tr("无效的回环端口。", "Invalid loopback port."));
         }
         if (req.UdpPort > 0 && _byUdpPort.TryGetValue(req.UdpPort, out var other) &&
             !string.Equals(other.PluginId, pluginId, StringComparison.Ordinal))
         {
-            throw new ArgumentException("该 UDP 端口已被其他插件登记。");
+            throw new ArgumentException(Tr("该 UDP 端口已被其他插件登记。", "This UDP port is already registered by another plugin."));
         }
 
         var secret = _secrets.GetOrAdd(pluginId, _ => Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant());
@@ -105,7 +106,7 @@ public sealed class PortGateway : IAsyncDisposable
             int tcp = req.TcpPort, udp = req.UdpPort;
             if (_services.TryGetValue(req.Service, out var old))
             {
-                if (!string.Equals(old.PluginId, pluginId, StringComparison.Ordinal)) throw new ArgumentException("服务名已被占用。");
+                if (!string.Equals(old.PluginId, pluginId, StringComparison.Ordinal)) throw new ArgumentException(Tr("服务名已被占用。", "The service name is already taken."));
                 // 同一服务名可以分开登记 TCP 与 UDP（如 GatewayTcpListener 与 GatewayUdpChannel），这里合并
                 if (tcp == 0) tcp = old.TcpPort;
                 if (udp == 0) udp = old.UdpPort;
@@ -166,7 +167,7 @@ public sealed class PortGateway : IAsyncDisposable
     {
         if (!channel.StartsWith(PortGatewayProtocol.HostChannelPrefix, StringComparison.Ordinal) || !PortGatewayProtocol.IsValidServiceName(channel))
         {
-            throw new ArgumentException("内部频道必须以 host. 开头。", nameof(channel));
+            throw new ArgumentException(Tr("内部频道必须以 host. 开头。", "Internal channels must start with host."), nameof(channel));
         }
         _hostChannels[channel] = handler;
     }

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text;
 using ClipboardShare.Clipboard;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ClipboardShare.Platform.Windows;
 
@@ -90,7 +91,7 @@ public sealed class ClipboardMonitor : IDisposable
         ClipboardContent? content = null;
         await RunOnThreadAsync(() =>
         {
-            if (!OpenClipboardWithRetry()) throw new IOException("剪贴板被其他程序占用");
+            if (!OpenClipboardWithRetry()) throw new IOException(Tr("剪贴板被其他程序占用", "The clipboard is in use by another app"));
             try
             {
                 content = ReadOpenClipboard(includeOwn: true).Content;
@@ -105,10 +106,10 @@ public sealed class ClipboardMonitor : IDisposable
 
     private void WithClipboard(Action setFormats)
     {
-        if (!OpenClipboardWithRetry()) throw new IOException("剪贴板被其他程序占用");
+        if (!OpenClipboardWithRetry()) throw new IOException(Tr("剪贴板被其他程序占用", "The clipboard is in use by another app"));
         try
         {
-            if (!EmptyClipboard()) throw new IOException("无法清空剪贴板");
+            if (!EmptyClipboard()) throw new IOException(Tr("无法清空剪贴板", "Can't clear the clipboard"));
             setFormats();
             if (_fmtMarker != 0) SetData(_fmtMarker, [1, 0, 0, 0]);
         }
@@ -135,7 +136,7 @@ public sealed class ClipboardMonitor : IDisposable
         if (SetClipboardData(format, h) == IntPtr.Zero)
         {
             GlobalFree(h);
-            throw new IOException("写入剪贴板失败");
+            throw new IOException(Tr("写入剪贴板失败", "Failed to write to the clipboard"));
         }
         // 成功后内存归系统所有，不能再释放
     }
@@ -145,7 +146,7 @@ public sealed class ClipboardMonitor : IDisposable
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         if (_hwnd == IntPtr.Zero)
         {
-            tcs.SetException(new InvalidOperationException("剪贴板监听未启动"));
+            tcs.SetException(new InvalidOperationException(ClipboardMessages.NotRunning));
             return tcs.Task;
         }
         _work.Enqueue(() =>
@@ -309,7 +310,7 @@ public sealed class ClipboardMonitor : IDisposable
         }
         if (IsClipboardFormatAvailable(CF_HDROP))
         {
-            return (null, "暂不支持同步文件，仅同步文字与图片");
+            return (null, Tr("暂不支持同步文件，仅同步文字与图片", "Syncing files isn't supported yet, only text and images"));
         }
         return (null, null);
     }

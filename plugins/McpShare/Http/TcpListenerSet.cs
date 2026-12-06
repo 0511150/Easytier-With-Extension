@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Http;
 
@@ -65,7 +66,7 @@ public sealed class TcpListenerSet : IAsyncDisposable
                 catch (Exception ex)
                 {
                     error = ex is SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse or SocketError.AccessDenied }
-                        ? $"{ip}:{Port} 已被占用"
+                        ? Tr($"{ip}:{Port} 已被占用", $"{ip}:{Port} is already in use")
                         : $"{ip}:{Port} {ex.Message}";
                 }
             }

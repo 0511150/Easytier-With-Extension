@@ -1,3 +1,5 @@
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace ScreenShare.Platform;
 
 /// <summary>
@@ -131,7 +133,7 @@ public sealed class PcmMixer
     /// <summary>混出一帧（20 ms）到 <paramref name="frame"/>；没有任何一路有声音数据时返回 false（不发包，与系统环回静音时一致）。</summary>
     public bool ReadFrame(Span<short> frame)
     {
-        if (frame.Length < FrameSamples) throw new ArgumentException("帧太短", nameof(frame));
+        if (frame.Length < FrameSamples) throw new ArgumentException(Tr("帧太短", "Frame is too short"), nameof(frame));
         bool any = false;
         lock (_lock)
         {

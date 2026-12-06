@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using EasyTierExt.App.Controls;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Configuration;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
 
@@ -17,14 +18,19 @@ public sealed partial class MainWindow
     /// <summary>“高级设置”标签的内容。<paramref name="get"/> / <paramref name="set"/> 读写页面当前的 TOML。</summary>
     private Control BuildAdvancedTab(Func<string> get, Action<string> set) =>
         NetworkConfigForms.BuildAdvancedTab(get, set, () => this,
-            NetworkConfigToml.GetDefaultDeviceName(HostCore.Platform.HostOsInfo.Current) ?? "系统分配");
+            NetworkConfigToml.GetDefaultDeviceName(HostCore.Platform.HostOsInfo.Current) ?? Tr("系统分配", "Assigned by the system"));
 
-    internal const string TrustNetworkLabel = "完全信任该网络（所有插件都无需配对，无需申请同意）";
+    internal static string TrustNetworkLabel => Tr("完全信任该网络（所有插件都无需配对，无需申请同意）",
+        "Fully trust this network (no pairing or approval needed for any plugin)");
 
-    internal const string TrustNetworkWarning =
+    internal static string TrustNetworkWarning => Tr(
         "勾选后，这个网络里的所有设备都可以直接使用本机的插件功能，不再需要配对或经你同意：" +
         "读写剪贴板、控制本机的鼠标和键盘、调用本机的 MCP 与命令行工具（开启 Full Shell Access 时可以在本机执行任意命令）。" +
-        "MCP 共享和共享鼠标只在勾选了这一项的网络中可用。\n\n只在确定网络里都是自己的设备时勾选。";
+        "MCP 共享和共享鼠标只在勾选了这一项的网络中可用。\n\n只在确定网络里都是自己的设备时勾选。",
+        "When checked, every device on this network can use this device's plugin features directly, without pairing or your approval: " +
+        "reading and writing the clipboard, controlling this device's mouse and keyboard, and calling this device's MCP and command-line tools " +
+        "(with Full Shell Access on, they can run any command on this device). " +
+        "MCP Share and Mouse Share are only available on networks with this option checked.\n\nOnly check it if every device on the network is yours.");
 
     /// <summary>
     /// 普通设置里的“完全信任该网络”：本程序自己的设置（不写入 TOML），切换后立即保存并通知插件；
@@ -38,7 +44,7 @@ public sealed partial class MainWindow
         {
             if (reverting) return;
             bool wanted = trustBox.IsChecked == true;
-            if (wanted && !profile.TrustNetwork && !await ConfirmInWindowAsync("完全信任该网络？", TrustNetworkWarning, "信任该网络", danger: true))
+            if (wanted && !profile.TrustNetwork && !await ConfirmInWindowAsync(Tr("完全信任该网络？", "Fully trust this network?"), TrustNetworkWarning, Tr("信任该网络", "Trust this network"), danger: true))
             {
                 reverting = true;
                 trustBox.IsChecked = false;
@@ -59,8 +65,8 @@ public sealed partial class MainWindow
         _etManager.NotifyNetworksChanged(_config.Networks);
     }
 
-    internal const string AclSectionTitle = NetworkConfigForms.AclSectionTitle;
-    internal const string PortForwardSectionTitle = NetworkConfigForms.PortForwardSectionTitle;
+    internal static string AclSectionTitle => NetworkConfigForms.AclSectionTitle;
+    internal static string PortForwardSectionTitle => NetworkConfigForms.PortForwardSectionTitle;
 
     private static TextBlock SubTitle(string text) => NetworkConfigForms.SubTitle(text);
 

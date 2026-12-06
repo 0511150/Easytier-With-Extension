@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Configuration;
 
@@ -55,40 +56,41 @@ public static class AdvancedNetworkConfig
     public const string AclAnyProtocol = "Any";
 
     /// <summary>规则链类型与显示名。</summary>
-    public static readonly (string Type, string Label)[] ChainTypes = [(AclInbound, "入站"), (AclOutbound, "出站"), (AclForward, "转发")];
+    public static (string Type, string Label)[] ChainTypes => [(AclInbound, Tr("入站", "Inbound")), (AclOutbound, Tr("出站", "Outbound")), (AclForward, Tr("转发", "Forward"))];
 
     /// <summary>规则协议与显示名。</summary>
-    public static readonly (string Value, string Label)[] Protocols = [(AclAnyProtocol, "任意"), ("TCP", "TCP"), ("UDP", "UDP"), ("ICMP", "ICMP"), ("ICMPv6", "ICMPv6")];
+    public static (string Value, string Label)[] Protocols => [(AclAnyProtocol, Tr("任意", "Any")), ("TCP", "TCP"), ("UDP", "UDP"), ("ICMP", "ICMP"), ("ICMPv6", "ICMPv6")];
 
     /// <summary>VPN Portal 开启时的默认客户端网段与监听地址。</summary>
     public const string DefaultVpnPortalCidr = "10.14.14.0/24";
     public const string DefaultVpnPortalListen = "0.0.0.0:11013";
     public const int DefaultSocks5Port = 1080;
 
-    public static readonly IReadOnlyList<AdvancedFlag> Flags =
+    /// <summary>界面上的功能开关（标签与说明随当前语言）。</summary>
+    public static IReadOnlyList<AdvancedFlag> Flags =>
     [
-        new("flags", "latency_first", "开启延迟优先模式", "尽量走延迟最低的路径转发流量，默认走跳数最少的路径"),
-        new("flags", "enable_ipv6", "禁用 IPv6", "不使用 IPv6 连接其他节点", CoreDefault: true, Inverted: true),
-        new("", "ipv6_public_addr_auto", "自动获取公网 IPv6", "从共享了公网 IPv6 子网的节点自动获取一个公网 IPv6 地址"),
-        new("flags", "disable_kcp_input", "禁用 KCP 输入", "不允许其他节点用 KCP 代理访问本节点，对方改用原始 TCP"),
-        new("flags", "disable_quic_input", "禁用 QUIC 输入", "不允许其他节点用 QUIC 代理访问本节点，对方改用原始 TCP"),
-        new("flags", "disable_p2p", "禁用 P2P", "不主动与其他节点直连，流量经中转节点转发（标记了需要 P2P 的节点除外）"),
-        new("flags", "p2p_only", "仅 P2P", "只与已经直连的节点通信，不经中转"),
-        new("flags", "lazy_p2p", "延迟 P2P", "有流量要发给某个节点时才尝试与它直连"),
-        new("flags", "no_tun", "无 TUN 模式", "不创建虚拟网卡，本机不能直接访问虚拟网络，只能通过子网代理等方式被访问"),
-        new("flags", "enable_exit_node", "启用出口节点", "允许其他节点把本节点设为出口，经本节点访问外网"),
-        new("flags", "relay_all_peer_rpc", "转发 RPC 包", "即使对方不在网络白名单中也转发它的 RPC 包，帮助白名单外的节点建立 P2P"),
-        new("flags", "need_p2p", "需要 P2P", "即使其他节点开了延迟 P2P，也要求它们主动与本节点直连"),
-        new("flags", "multi_thread", "启用多线程", "核心使用多线程运行", CoreDefault: true),
-        new("flags", "proxy_forward_by_system", "系统转发", "子网代理的数据包交给系统内核转发，不用内置 NAT"),
-        new("flags", "enable_encryption", "禁用加密", "节点之间通信不加密，必须与其他节点一致", CoreDefault: true, Inverted: true),
-        new("flags", "disable_tcp_hole_punching", "禁用 TCP 打洞", "不尝试 TCP 打洞直连"),
-        new("flags", "disable_udp_hole_punching", "禁用 UDP 打洞", "不尝试 UDP 打洞直连"),
-        new("flags", "enable_udp_broadcast_relay", "UDP 广播中继", "仅 Windows：把本机的 UDP 广播转发给其他节点，帮助局域网游戏发现房间"),
-        new("flags", "disable_upnp", "禁用 UPnP", "不使用 UPnP / NAT-PMP 自动映射监听端口"),
-        new("flags", "disable_sym_hole_punching", "禁用对称 NAT 打洞", "不对对称 NAT（NAT4）尝试生日攻击式打洞，这种方式可能被运营商拦截"),
-        new("flags", "accept_dns", "启用魔法 DNS", "可用 节点名.et.net 访问其他节点；会修改系统 DNS 设置"),
-        new("flags", "private_mode", "启用私有模式", "只允许网络密钥相同的节点经本节点中转"),
+        new("flags", "latency_first", Tr("开启延迟优先模式", "Latency-first mode"), Tr("尽量走延迟最低的路径转发流量，默认走跳数最少的路径", "Route traffic over the lowest-latency path instead of the fewest hops")),
+        new("flags", "enable_ipv6", Tr("禁用 IPv6", "Disable IPv6"), Tr("不使用 IPv6 连接其他节点", "Don't use IPv6 to connect to other peers"), CoreDefault: true, Inverted: true),
+        new("", "ipv6_public_addr_auto", Tr("自动获取公网 IPv6", "Get a public IPv6 automatically"), Tr("从共享了公网 IPv6 子网的节点自动获取一个公网 IPv6 地址", "Get a public IPv6 address from a peer that shares a public IPv6 subnet")),
+        new("flags", "disable_kcp_input", Tr("禁用 KCP 输入", "Disable KCP input"), Tr("不允许其他节点用 KCP 代理访问本节点，对方改用原始 TCP", "Don't let other peers reach this device through the KCP proxy; they use plain TCP instead")),
+        new("flags", "disable_quic_input", Tr("禁用 QUIC 输入", "Disable QUIC input"), Tr("不允许其他节点用 QUIC 代理访问本节点，对方改用原始 TCP", "Don't let other peers reach this device through the QUIC proxy; they use plain TCP instead")),
+        new("flags", "disable_p2p", Tr("禁用 P2P", "Disable P2P"), Tr("不主动与其他节点直连，流量经中转节点转发（标记了需要 P2P 的节点除外）", "Don't connect directly to other peers; traffic goes through relay peers (except peers marked as needing P2P)")),
+        new("flags", "p2p_only", Tr("仅 P2P", "P2P only"), Tr("只与已经直连的节点通信，不经中转", "Only talk to directly connected peers, never through relays")),
+        new("flags", "lazy_p2p", Tr("延迟 P2P", "Lazy P2P"), Tr("有流量要发给某个节点时才尝试与它直连", "Only try a direct connection to a peer when there is traffic for it")),
+        new("flags", "no_tun", Tr("无 TUN 模式", "No TUN mode"), Tr("不创建虚拟网卡，本机不能直接访问虚拟网络，只能通过子网代理等方式被访问", "Don't create a virtual adapter; this device can't access the virtual network directly and can only be reached through subnet proxies and similar")),
+        new("flags", "enable_exit_node", Tr("启用出口节点", "Enable exit node"), Tr("允许其他节点把本节点设为出口，经本节点访问外网", "Let other peers use this device as an exit node to reach the internet")),
+        new("flags", "relay_all_peer_rpc", Tr("转发 RPC 包", "Relay RPC packets"), Tr("即使对方不在网络白名单中也转发它的 RPC 包，帮助白名单外的节点建立 P2P", "Relay RPC packets even for peers not in the network whitelist, helping them set up P2P")),
+        new("flags", "need_p2p", Tr("需要 P2P", "Need P2P"), Tr("即使其他节点开了延迟 P2P，也要求它们主动与本节点直连", "Ask other peers to connect directly to this device even if they use lazy P2P")),
+        new("flags", "multi_thread", Tr("启用多线程", "Multi-threading"), Tr("核心使用多线程运行", "Run the core with multiple threads"), CoreDefault: true),
+        new("flags", "proxy_forward_by_system", Tr("系统转发", "System forwarding"), Tr("子网代理的数据包交给系统内核转发，不用内置 NAT", "Let the system kernel forward subnet proxy packets instead of the built-in NAT")),
+        new("flags", "enable_encryption", Tr("禁用加密", "Disable encryption"), Tr("节点之间通信不加密，必须与其他节点一致", "Don't encrypt traffic between peers; must match the other peers"), CoreDefault: true, Inverted: true),
+        new("flags", "disable_tcp_hole_punching", Tr("禁用 TCP 打洞", "Disable TCP hole punching"), Tr("不尝试 TCP 打洞直连", "Don't try TCP hole punching for direct connections")),
+        new("flags", "disable_udp_hole_punching", Tr("禁用 UDP 打洞", "Disable UDP hole punching"), Tr("不尝试 UDP 打洞直连", "Don't try UDP hole punching for direct connections")),
+        new("flags", "enable_udp_broadcast_relay", Tr("UDP 广播中继", "UDP broadcast relay"), Tr("仅 Windows：把本机的 UDP 广播转发给其他节点，帮助局域网游戏发现房间", "Windows only: relay this device's UDP broadcasts to other peers so LAN games can find rooms")),
+        new("flags", "disable_upnp", Tr("禁用 UPnP", "Disable UPnP"), Tr("不使用 UPnP / NAT-PMP 自动映射监听端口", "Don't use UPnP / NAT-PMP to map listening ports automatically")),
+        new("flags", "disable_sym_hole_punching", Tr("禁用对称 NAT 打洞", "Disable symmetric NAT hole punching"), Tr("不对对称 NAT（NAT4）尝试生日攻击式打洞，这种方式可能被运营商拦截", "Don't try birthday-style hole punching for symmetric NAT (NAT4); ISPs may block it")),
+        new("flags", "accept_dns", Tr("启用魔法 DNS", "Enable magic DNS"), Tr("可用 节点名.et.net 访问其他节点；会修改系统 DNS 设置", "Reach other peers as hostname.et.net; changes the system DNS settings")),
+        new("flags", "private_mode", Tr("启用私有模式", "Private mode"), Tr("只允许网络密钥相同的节点经本节点中转", "Only relay for peers with the same network secret")),
     ];
 
     // ---------------- 功能开关 ----------------
@@ -382,8 +384,8 @@ public static class AdvancedNetworkConfig
     public static string DescribeMatch(AclRule r)
     {
         var parts = new List<string> { Protocols.FirstOrDefault(p => p.Value == r.Protocol).Label ?? r.Protocol };
-        string src = r.SourceIps.Count > 0 ? string.Join(",", r.SourceIps) : "任意";
-        string dst = r.DestinationIps.Count > 0 ? string.Join(",", r.DestinationIps) : "任意";
+        string src = r.SourceIps.Count > 0 ? string.Join(",", r.SourceIps) : Tr("任意", "Any");
+        string dst = r.DestinationIps.Count > 0 ? string.Join(",", r.DestinationIps) : Tr("任意", "Any");
         if (r.SourcePorts.Count > 0) src += ":" + string.Join(",", r.SourcePorts);
         if (r.Ports.Count > 0) dst += ":" + string.Join(",", r.Ports);
         parts.Add($"{src} → {dst}");

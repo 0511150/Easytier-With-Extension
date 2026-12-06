@@ -1,4 +1,5 @@
 using ScreenShare.Media;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Streaming;
 
@@ -38,35 +39,41 @@ public static class VideoCodecNegotiation
         string preferred = VideoCodecs.DisplayName(VideoCodecs.Preference[0]);
         bool software = softwareEncodable?.Contains(chosen) == true;
         string how = software
-            ? $"{VideoCodecs.DisplayName(chosen)} 软件编码（CPU 占用较高）"
-            : $"{VideoCodecs.DisplayName(chosen)}（同码率下画质略低）";
-        if (encoderFailed) return $"共享端的 {preferred} 硬件编码器无法使用，已改用 {how}。";
+            ? Tr($"{VideoCodecs.DisplayName(chosen)} 软件编码（CPU 占用较高）", $"{VideoCodecs.DisplayName(chosen)} software encoding (higher CPU usage)")
+            : Tr($"{VideoCodecs.DisplayName(chosen)}（同码率下画质略低）", $"{VideoCodecs.DisplayName(chosen)} (slightly lower quality at the same bitrate)");
+        if (encoderFailed) return Tr($"共享端的 {preferred} 硬件编码器无法使用，已改用 {how}。", $"The sharer's {preferred} hardware encoder can't be used. Switched to {how}.");
         if (!encodable.Contains(VideoCodecs.Preference[0]))
         {
             return software
-                ? $"共享端没有可用的 H.265 / H.264 硬件编码器，使用 {how}。"
-                : $"共享端没有可用的 {preferred} 硬件编码器，使用 {how}。";
+                ? Tr($"共享端没有可用的 H.265 / H.264 硬件编码器，使用 {how}。", $"The sharer has no H.265 / H.264 hardware encoder. Using {how}.")
+                : Tr($"共享端没有可用的 {preferred} 硬件编码器，使用 {how}。", $"The sharer has no {preferred} hardware encoder. Using {how}.");
         }
         var lacking = viewers.Where(v => !v.Decoders.Contains(VideoCodecs.Preference[0])).Select(v => v.Name).Distinct().ToList();
-        if (lacking.Count == 0) return $"使用 {how}。";
-        string who = lacking.Count <= 3 ? string.Join("、", lacking) : $"{string.Join("、", lacking.Take(3))} 等 {lacking.Count} 位观看者";
-        return $"{who} 不支持 {preferred} 硬件解码，整场改用 {how}。";
+        if (lacking.Count == 0) return Tr($"使用 {how}。", $"Using {how}.");
+        string who = lacking.Count <= 3
+            ? string.Join(Tr("、", ", "), lacking)
+            : Tr($"{string.Join("、", lacking.Take(3))} 等 {lacking.Count} 位观看者", $"{string.Join(", ", lacking.Take(3))} and others ({lacking.Count} viewers)");
+        return Tr($"{who} 不支持 {preferred} 硬件解码，整场改用 {how}。",
+            lacking.Count == 1 ? $"{who} doesn't support {preferred} hardware decoding, so everyone switched to {how}."
+                : $"{who} don't support {preferred} hardware decoding, so everyone switched to {how}.");
     }
 
     /// <summary>从备用格式恢复到首选格式时的提示。</summary>
-    public static string RestoredNote(VideoCodec chosen) => $"已恢复 {VideoCodecs.DisplayName(chosen)}。";
+    public static string RestoredNote(VideoCodec chosen) => Tr($"已恢复 {VideoCodecs.DisplayName(chosen)}。", $"Back to {VideoCodecs.DisplayName(chosen)}.");
 
     /// <summary>新观众与共享端 / 在场观众没有共同格式时，回给新观众的 error。</summary>
     /// <param name="current">在场观众时整场当前的格式（新观众与他们无法共用一路码流）；没有其他观众时为 null。</param>
     public static string RejectMessage(IReadOnlyCollection<VideoCodec> encodable, IReadOnlyCollection<VideoCodec> newViewer, VideoCodec? current)
     {
         string Names(IEnumerable<VideoCodec> codecs) =>
-            string.Join(" / ", VideoCodecs.Preference.Where(codecs.Contains).Select(VideoCodecs.DisplayName)) is { Length: > 0 } s ? s : "无";
+            string.Join(" / ", VideoCodecs.Preference.Where(codecs.Contains).Select(VideoCodecs.DisplayName)) is { Length: > 0 } s ? s : Tr("无", "none");
         if (current is { } c && VideoCodecs.Preference.Any(x => encodable.Contains(x) && newViewer.Contains(x)))
         {
             string name = VideoCodecs.DisplayName(c);
-            return $"对方正在用 {name} 给其他观看者共享（他们不支持别的格式），本机不支持 {name} 解码，暂时无法同时观看。";
+            return Tr($"对方正在用 {name} 给其他观看者共享（他们不支持别的格式），本机不支持 {name} 解码，暂时无法同时观看。",
+                $"The other device is sharing in {name} with other viewers (they don't support other formats), and this device can't decode {name}, so you can't watch at the same time right now.");
         }
-        return $"双方没有共同支持的视频格式：共享端能编码 {Names(encodable)}，本机能解码 {Names(newViewer)}。";
+        return Tr($"双方没有共同支持的视频格式：共享端能编码 {Names(encodable)}，本机能解码 {Names(newViewer)}。",
+            $"No video format is supported by both devices: the sharer can encode {Names(encodable)}, this device can decode {Names(newViewer)}.");
     }
 }

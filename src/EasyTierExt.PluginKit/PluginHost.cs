@@ -1,6 +1,7 @@
 using System.Text.Json;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.PluginKit;
 
@@ -59,7 +60,7 @@ public sealed class PluginHost : IAsyncDisposable, IGatewayRegistrar
     public PluginLaunchArgs Launch { get; }
 
     /// <summary>底层 JSON-RPC 连接（<see cref="ConnectAsync"/> 之后可用），用于本类没有封装的请求。</summary>
-    public JsonRpcPipeConnection Ipc => _ipc ?? throw new InvalidOperationException("尚未连接宿主");
+    public JsonRpcPipeConnection Ipc => _ipc ?? throw new InvalidOperationException(Tr("尚未连接宿主", "Not connected to the host yet"));
 
     public bool IsConnected => _ipc is not null;
 
@@ -72,7 +73,7 @@ public sealed class PluginHost : IAsyncDisposable, IGatewayRegistrar
     /// <summary>连接宿主并握手。</summary>
     public async Task ConnectAsync()
     {
-        if (_ipc is not null) throw new InvalidOperationException("已经连接宿主");
+        if (_ipc is not null) throw new InvalidOperationException(Tr("已经连接宿主", "Already connected to the host"));
         // Linux / macOS 上带 CurrentUserOnly：只连接属于当前用户的宿主套接字（见 PipeEndpoint.ClientOptions）
         _pipe = PipeEndpoint.CreateClient(Launch.PipeName);
         await _pipe.ConnectAsync(ConnectTimeoutMs).ConfigureAwait(false);
@@ -303,7 +304,7 @@ public sealed class PluginHost : IAsyncDisposable, IGatewayRegistrar
             Service = service,
             TcpPort = tcpPort,
             UdpPort = udpPort
-        }).ConfigureAwait(false) ?? throw new InvalidOperationException("宿主没有返回网关登记结果。");
+        }).ConfigureAwait(false) ?? throw new InvalidOperationException(Tr("宿主没有返回网关登记结果。", "The host didn't return a gateway registration result."));
 
     /// <summary>注销服务名（<paramref name="kind"/> 为 tcp / udp 时只注销该部分）；未连接或宿主出错时忽略。</summary>
     public async Task UnregisterGatewayAsync(string service, string? kind = null)

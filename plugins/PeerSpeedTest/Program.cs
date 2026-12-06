@@ -4,6 +4,7 @@ using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.PluginKit;
 using PeerSpeedTest.Engine;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace PeerSpeedTest;
 
@@ -50,7 +51,8 @@ internal static class Program
         // 主程序支持全局浮层时请求直接弹在当前页面上，不跳转
         () => _host!.HasUiFeature(UiFeatures.GlobalOverlay) ? Task.CompletedTask : _host.NavigateToAsync(MainMenuId),
         text => UpdateValuesAsync(new() { [ConsentPrompt<ConsentRequest>.StatusKey] = text }),
-        (r, left) => $"{SpeedTestUi.Who(r.Hostname, r.RemoteIp)} 请求与你测速：上传 15 秒 + 下载 15 秒 · {left} 秒后自动拒绝",
+        (r, left) => Tr($"{SpeedTestUi.Who(r.Hostname, r.RemoteIp)} 请求与你测速：上传 15 秒 + 下载 15 秒 · {left} 秒后自动拒绝",
+            $"{SpeedTestUi.Who(r.Hostname, r.RemoteIp)} wants to run a speed test with you: 15 s upload + 15 s download · Auto-declines in {left} s"),
         StateLock);
 
     public static async Task Main(string[] args)
@@ -354,7 +356,7 @@ internal static class Program
         try
         {
             if (!IPAddress.TryParse(target.Ipv4, out var ip))
-                throw new SpeedTestException("对方虚拟 IP 无效");
+                throw new SpeedTestException(Tr("对方虚拟 IP 无效", "Invalid virtual IP for the other device"));
             var network = _networks.FirstOrDefault(n => n.NetworkId == peer?.NetworkId);
             IPAddress? local = HostNetworks.ParseAddress(network?.Ipv4);
             string myName = string.IsNullOrWhiteSpace(network?.Hostname) ? Environment.MachineName : network!.Hostname;
@@ -369,7 +371,7 @@ internal static class Program
             RequestRender();
 
             var ping = await client.PingAsync(PingCount, PingIntervalMs, ct);
-            if (ping.Received == 0) throw new SpeedTestException("延迟测试无响应");
+            if (ping.Received == 0) throw new SpeedTestException(Tr("延迟测试无响应", "No response to the latency test"));
             lock (StateLock) Machine.SetPing(runId, ping);
             entry.PingMs = ping.AvgMs;
             entry.JitterMs = ping.JitterMs;
@@ -394,7 +396,7 @@ internal static class Program
             {
                 // 用户取消时状态机已是“已取消”；兜底超时时已是“失败”
                 if (Machine.RunId == runId && Machine.IsActive) Machine.Cancel(runId);
-                entry.Error = Machine.RunId == runId && Machine.Phase == SpeedTestPhase.Failed ? Machine.Message : "已取消";
+                entry.Error = Machine.RunId == runId && Machine.Phase == SpeedTestPhase.Failed ? Machine.Message : Tr("已取消", "Canceled");
             }
         }
         catch (SpeedTestException ex)
@@ -408,7 +410,7 @@ internal static class Program
         }
         catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or InvalidDataException or TimeoutException)
         {
-            entry.Error = "连接中断";
+            entry.Error = Tr("连接中断", "Connection lost");
             lock (StateLock) Machine.Fail(runId, entry.Error);
         }
 
@@ -483,8 +485,8 @@ internal static class Program
             .ToList();
 
         IncomingView? incoming = _server?.CurrentSession is { } s ? new IncomingView(s.Hostname, s.RemoteIp.ToString()) : null;
-        string? notice = _server?.LastBindError is { } err ? $"本机测速服务异常：{err}"
-            : (_server?.ListeningCount ?? 0) == 0 ? "暂无在线虚拟网络" : null;
+        string? notice = _server?.LastBindError is { } err ? Tr($"本机测速服务异常：{err}", $"Speed test service error on this device: {err}")
+            : (_server?.ListeningCount ?? 0) == 0 ? Tr("暂无在线虚拟网络", "No network online") : null;
 
         return new SpeedPageModel(Machine.Snapshot(), peers, incoming, BusyElsewhere, notice, _history.ToList(),
             _curveExpanded, _expandedHistoryId, _settings.Streams, now, _historyOpen);
@@ -521,7 +523,7 @@ internal static class Program
             if (signature != _legacySignature)
             {
                 _legacySignature = signature;
-                await _host.SetSchemaAsync(MainMenuId, SpeedTestUi.BuildSchema(model, false, Consent.BuildSection("测速请求")));
+                await _host.SetSchemaAsync(MainMenuId, SpeedTestUi.BuildSchema(model, false, Consent.BuildSection(Tr("测速请求", "Speed test request"))));
                 Pushed.Clear();
             }
         }
@@ -551,7 +553,7 @@ internal static class Program
             SpeedPageModel model;
             lock (StateLock) model = BuildModel(DateTime.Now);
             _legacySignature = SpeedTestUi.StructureSignature(model);
-            await _host.SetSchemaAsync(MainMenuId, SpeedTestUi.BuildSchema(model, _modern, Consent.BuildSection("测速请求")));
+            await _host.SetSchemaAsync(MainMenuId, SpeedTestUi.BuildSchema(model, _modern, Consent.BuildSection(Tr("测速请求", "Speed test request"))));
             Pushed.Clear();
             await PushValuesAsync(SpeedTestUi.BuildValues(model, _modern));
         }

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using EasyTierExt.PluginKit;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace FileSharePlugin.Engine;
 
@@ -150,12 +151,12 @@ public sealed class ShareStore
                 }
                 catch
                 {
-                    skipped.Add((raw, "路径无效"));
+                    skipped.Add((raw, Tr("路径无效", "Invalid path")));
                     continue;
                 }
                 if (_stat(path) is not { } stat)
                 {
-                    skipped.Add((raw, "文件不存在（只能分享文件，不能分享文件夹）"));
+                    skipped.Add((raw, Tr("文件不存在（只能分享文件，不能分享文件夹）", "File not found (only files can be shared, not folders)")));
                     continue;
                 }
                 var existing = _shares.FirstOrDefault(s => PathEquals(s.Path, path));
@@ -168,7 +169,7 @@ public sealed class ShareStore
                 }
                 if (_shares.Count >= MaxShares)
                 {
-                    skipped.Add((raw, $"最多分享 {MaxShares} 个文件"));
+                    skipped.Add((raw, Tr($"最多分享 {MaxShares} 个文件", $"You can share up to {MaxShares} files")));
                     continue;
                 }
                 var share = new SharedFile

@@ -1,3 +1,5 @@
+using static EasyTierExt.Contracts.Localization.Lang;
+
 namespace ScreenShare.Media;
 
 /// <summary>
@@ -39,10 +41,10 @@ public static class VideoCodecs
     public const string Name = "H.265";
 
     /// <summary>共享状态里显示的编码方式（H.265）。</summary>
-    public const string EncoderDescription = "H.265 硬件编码";
+    public static string EncoderDescription => Tr("H.265 硬件编码", "H.265 hardware encoding");
 
     /// <summary>观看状态里显示的解码方式（H.265）。</summary>
-    public const string DecoderDescription = "H.265 硬解";
+    public static string DecoderDescription => Tr("H.265 硬解", "H.265 hardware decoding");
 
     public static string DisplayName(VideoCodec codec) => codec == VideoCodec.H264 ? "H.264" : "H.265";
 
@@ -57,17 +59,17 @@ public static class VideoCodecs
 
     public const int SoftwareMaxHeight = 1080;
 
-    public static string EncoderDescriptionOf(VideoCodec codec) => $"{DisplayName(codec)} 硬件编码";
+    public static string EncoderDescriptionOf(VideoCodec codec) => Tr($"{DisplayName(codec)} 硬件编码", $"{DisplayName(codec)} hardware encoding");
 
     /// <summary>如“H.264 硬件编码”或“H.264 软件编码（CPU 占用较高）”。</summary>
     public static string EncoderDescriptionOf(VideoCodec codec, bool software) =>
-        software ? $"{DisplayName(codec)} 软件编码（CPU 占用较高）" : EncoderDescriptionOf(codec);
+        software ? Tr($"{DisplayName(codec)} 软件编码（CPU 占用较高）", $"{DisplayName(codec)} software encoding (higher CPU usage)") : EncoderDescriptionOf(codec);
 
-    public static string DecoderDescriptionOf(VideoCodec codec) => $"{DisplayName(codec)} 硬解";
+    public static string DecoderDescriptionOf(VideoCodec codec) => Tr($"{DisplayName(codec)} 硬解", $"{DisplayName(codec)} hardware decoding");
 
     /// <summary>如“H.264 硬解”或“H.264 软件解码”。</summary>
     public static string DecoderDescriptionOf(VideoCodec codec, bool software) =>
-        software ? $"{DisplayName(codec)} 软件解码" : DecoderDescriptionOf(codec);
+        software ? Tr($"{DisplayName(codec)} 软件解码", $"{DisplayName(codec)} software decoding") : DecoderDescriptionOf(codec);
 
     /// <summary>软件编码的实际帧率：不超过 <see cref="SoftwareMaxFps"/>。</summary>
     public static int SoftwareFps(int fps) => Math.Clamp(fps, 1, SoftwareMaxFps);

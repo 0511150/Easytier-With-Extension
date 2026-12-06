@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.HostCore.Platform;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.HostCore.Core;
 
@@ -221,7 +222,7 @@ public sealed class CoreHelperServer
         }
         catch (Exception ex)
         {
-            WriteError($"无法创建私有配置目录，改为按路径传递配置文件：{ex.Message}");
+            WriteError(Tr($"无法创建私有配置目录，改为按路径传递配置文件：{ex.Message}", $"Can't create the private config folder; passing the config file by path instead: {ex.Message}"));
         }
         return null;
     }
@@ -238,7 +239,7 @@ public sealed class CoreHelperServer
         }
         catch (Exception ex)
         {
-            WriteError($"无法连接主程序：{ex.Message}");
+            WriteError(Tr($"无法连接主程序：{ex.Message}", $"Can't connect to the app: {ex.Message}"));
             return ExitConnectFailed;
         }
         if (!OperatingSystem.IsWindows())
@@ -281,7 +282,7 @@ public sealed class CoreHelperServer
             }
             catch (Exception ex)
             {
-                WriteError($"主程序拒绝了特权助手：{HelperCoreProcessHost.TranslateError(ex).Message}");
+                WriteError(Tr($"主程序拒绝了特权助手：{HelperCoreProcessHost.TranslateError(ex).Message}", $"The app rejected the privileged helper: {HelperCoreProcessHost.TranslateError(ex).Message}"));
                 accepted = false;
             }
 
@@ -414,7 +415,7 @@ public sealed class CoreHelperServer
         }
         if (!accepted)
         {
-            throw new InvalidOperationException("特权助手尚未完成鉴权");
+            throw new InvalidOperationException(Tr("特权助手尚未完成鉴权", "The privileged helper hasn't finished authentication"));
         }
 
         switch (method)
@@ -439,7 +440,7 @@ public sealed class CoreHelperServer
                 });
                 return new HelperOkResult { Ok = true };
             default:
-                throw new InvalidOperationException($"不支持的请求：{method}");
+                throw new InvalidOperationException(Tr($"不支持的请求：{method}", $"Unsupported request: {method}"));
         }
     }
 
@@ -467,12 +468,12 @@ public sealed class CoreHelperServer
             CorePrivateFiles.CreateDirectory(dir, enforceMode: false);
             return dir;
         }
-        root ??= _options.PrivateDirectoryRoot ?? throw new InvalidOperationException("没有可用的核心日志目录");
+        root ??= _options.PrivateDirectoryRoot ?? throw new InvalidOperationException(Tr("没有可用的核心日志目录", "No core log folder is available"));
         var logDir = Path.Combine(root, CoreLogDirectoryPrefix + uidPart);
         Directory.CreateDirectory(logDir);
         if (CoreHelperValidation.IsLink(new DirectoryInfo(logDir)))
         {
-            throw new InvalidOperationException($"核心日志目录不能是符号链接：{logDir}");
+            throw new InvalidOperationException(Tr($"核心日志目录不能是符号链接：{logDir}", $"The core log folder must not be a symbolic link: {logDir}"));
         }
         if (!OperatingSystem.IsWindows())
         {
@@ -510,7 +511,7 @@ public sealed class CoreHelperServer
         else if (privateDirectory is null)
         {
             // 守护进程模式不按用户给的路径读取文件：没有私有目录就不能启动
-            throw new InvalidOperationException("常驻特权助手没有可用的私有配置目录，无法启动核心");
+            throw new InvalidOperationException(Tr("常驻特权助手没有可用的私有配置目录，无法启动核心", "The persistent privileged helper has no private config folder, so the core can't be started"));
         }
         if (privateDirectory is not null && CoreHelperValidation.ValidateConfigText(request.ConfigText) is { } textError)
         {
@@ -519,7 +520,7 @@ public sealed class CoreHelperServer
         var coreExePath = _options.CoreExePath;
         if (!File.Exists(coreExePath))
         {
-            throw new InvalidOperationException($"找不到核心程序: {coreExePath}");
+            throw new InvalidOperationException(Tr($"找不到核心程序: {coreExePath}", $"Core program not found: {coreExePath}"));
         }
 
         var networkId = request.NetworkId;
@@ -528,11 +529,11 @@ public sealed class CoreHelperServer
         {
             if (_shuttingDown)
             {
-                throw new InvalidOperationException("特权助手正在退出");
+                throw new InvalidOperationException(Tr("特权助手正在退出", "The privileged helper is exiting"));
             }
             if (_instances.ContainsKey(networkId))
             {
-                throw new InvalidOperationException($"网络 {networkId} 的核心仍在运行");
+                throw new InvalidOperationException(Tr($"网络 {networkId} 的核心仍在运行", $"The core for network {networkId} is still running"));
             }
             _instances[networkId] = instance;
         }

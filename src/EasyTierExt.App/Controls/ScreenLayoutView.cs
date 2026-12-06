@@ -10,6 +10,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using EasyTierExt.Contracts.Models;
 using Path = Avalonia.Controls.Shapes.Path;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Controls;
 
@@ -74,7 +75,7 @@ internal sealed class ScreenLayoutView
         _dots = new Path { Fill = new SolidColorBrush(DotColor), IsHitTestVisible = false };
         _placeholder = new TextBlock
         {
-            Text = string.IsNullOrWhiteSpace(item.Placeholder) ? "暂无显示器" : item.Placeholder,
+            Text = string.IsNullOrWhiteSpace(item.Placeholder) ? Tr("暂无显示器", "No displays") : item.Placeholder,
             FontSize = 13,
             Foreground = new SolidColorBrush(TextSecondary),
             HorizontalAlignment = HorizontalAlignment.Center,

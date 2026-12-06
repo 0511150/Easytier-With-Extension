@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using McpShare.Mcp;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Cli;
 
@@ -36,25 +37,28 @@ public static class ShellAccess
     public static JsonArray ToolDefinitions(CliTarget t)
     {
         var (_, _, shellName) = Resolve();
-        string privilege = t.Admin ? "管理员权限" : "当前用户权限";
+        string privilege = t.Admin ? Tr("管理员权限", "admin rights") : Tr("当前用户权限", "current user rights");
         return
         [
             new JsonObject
             {
                 ["name"] = ToolName,
-                ["title"] = $"{t.DeviceName} 的 shell",
-                ["description"] = $"在远端设备 {t.DeviceName}（{OsName}）上用 {shellName} 执行一条命令（{privilege}），支持管道、重定向与多条命令。" +
+                ["title"] = Tr($"{t.DeviceName} 的 shell", $"Shell on {t.DeviceName}"),
+                ["description"] = Tr($"在远端设备 {t.DeviceName}（{OsName}）上用 {shellName} 执行一条命令（{privilege}），支持管道、重定向与多条命令。" +
                                   (OperatingSystem.IsWindows() ? "使用 PowerShell 语法。" : "使用 bash 语法。") +
                                   "不能交互输入（需要输入的命令会等到超时）。返回退出码、标准输出与标准错误。",
+                                  $"Runs one command with {shellName} on remote device {t.DeviceName} ({OsName}, {privilege}); pipes, redirection and multiple commands are supported. " +
+                                  (OperatingSystem.IsWindows() ? "Use PowerShell syntax. " : "Use bash syntax. ") +
+                                  "Interactive input is not possible (commands that wait for input run until the timeout). Returns the exit code, standard output and standard error."),
                 ["inputSchema"] = new JsonObject
                 {
                     ["type"] = "object",
                     ["properties"] = new JsonObject
                     {
-                        ["command"] = new JsonObject { ["type"] = "string", ["description"] = "要执行的命令" },
-                        ["cwd"] = new JsonObject { ["type"] = "string", ["description"] = "工作目录（远端设备上的路径，可选，默认用户主目录）" },
-                        ["stdin"] = new JsonObject { ["type"] = "string", ["description"] = "写入标准输入的文本（可选）" },
-                        ["timeout_sec"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = CliBackend.MaxTimeoutSec, ["description"] = $"超时秒数，默认 {CliBackend.DefaultTimeoutSec}" }
+                        ["command"] = new JsonObject { ["type"] = "string", ["description"] = Tr("要执行的命令", "The command to run") },
+                        ["cwd"] = new JsonObject { ["type"] = "string", ["description"] = Tr("工作目录（远端设备上的路径，可选，默认用户主目录）", "Working directory (a path on the remote device, optional, defaults to the user's home directory)") },
+                        ["stdin"] = new JsonObject { ["type"] = "string", ["description"] = Tr("写入标准输入的文本（可选）", "Text to write to standard input (optional)") },
+                        ["timeout_sec"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = CliBackend.MaxTimeoutSec, ["description"] = Tr($"超时秒数，默认 {CliBackend.DefaultTimeoutSec}", $"Timeout in seconds, default {CliBackend.DefaultTimeoutSec}") }
                     },
                     ["required"] = new JsonArray("command")
                 },
@@ -77,7 +81,8 @@ public static class ShellAccess
         }
         if (elevated is not { Running: true })
         {
-            return new CliResult(-1, string.Empty, "管理员 shell 没有运行：请在共享设备上的 MCP 共享里点“启动管理员 shell”，并在系统提示（UAC）中确认。", false, false, 0);
+            return new CliResult(-1, string.Empty, Tr("管理员 shell 没有运行：请在共享设备上的 MCP 共享里点“启动管理员 shell”，并在系统提示（UAC）中确认。",
+                "The admin shell isn't running. On the sharing device, click \"Start admin shell\" in MCP Share and confirm the system prompt (UAC)."), false, false, 0);
         }
         return await elevated.RunAsync(path, args, cwd, stdin, timeout, ct).ConfigureAwait(false);
     }

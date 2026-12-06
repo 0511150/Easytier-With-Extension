@@ -1,20 +1,21 @@
 using System.Diagnostics;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace ScreenShare.Streaming;
 
-/// <summary>观看端直播缓存的可选时长（秒）。</summary>
+/// <summary>观看端直播缓存的可选时长（秒）。0 为不缓存（2.0.23 起可选；远控开始时自动切换到 0）。</summary>
 public static class PlayoutBufferSeconds
 {
     public const int Default = 1;
 
-    public static IReadOnlyList<int> Options { get; } = [1, 2, 3, 5];
+    public static IReadOnlyList<int> Options { get; } = [0, 1, 2, 3, 5];
 
-    public static bool IsValid(int seconds) => seconds is 1 or 2 or 3 or 5;
+    public static bool IsValid(int seconds) => seconds is 0 or 1 or 2 or 3 or 5;
 
     public static int Normalize(int seconds) => IsValid(seconds) ? seconds : Default;
 
     /// <summary>工具栏下拉里的写法，如“缓存 2s”。</summary>
-    public static string Label(int seconds) => $"缓存 {seconds}s";
+    public static string Label(int seconds) => Tr($"缓存 {seconds}s", $"Buffer {seconds}s");
 }
 
 /// <summary>
