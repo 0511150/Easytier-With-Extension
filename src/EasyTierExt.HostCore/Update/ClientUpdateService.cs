@@ -654,7 +654,12 @@ if ($rc -ge 8) { $failed = '{{UpdateCopyFailedMessage}}' + "（robocopy 退出�
 elseif (-not (Test-Path -LiteralPath $exe)) { $failed = '{{UpdateExecutableMissingMessage}}' }
 if ($failed -and $marker) { Set-Content -LiteralPath $marker -Value $failed -Encoding UTF8 }
 
-if (Test-Path -LiteralPath $exe) {
+# 3.0.2 起的 Windows 包：程序目录是 app 子目录，从包根目录的启动器 EasyTier.exe 启动（与用户平时双击的一致）
+$launcher = Join-Path (Split-Path -Parent $dst) '{{EasyTierExt.Contracts.Update.UpdatePackages.WindowsLauncherName}}'
+if ((Split-Path -Leaf $dst) -eq '{{EasyTierExt.Contracts.Update.UpdatePackages.WindowsAppSubdirectory}}' -and (Test-Path -LiteralPath $launcher) -and (Test-Path -LiteralPath $exe)) {
+    Start-Process -FilePath $launcher -WorkingDirectory (Split-Path -Parent $dst)
+}
+elseif (Test-Path -LiteralPath $exe) {
     Start-Process -FilePath $exe -WorkingDirectory $dst
 }
 

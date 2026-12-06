@@ -67,7 +67,7 @@ pwsh -NoProfile -File scripts/build-dist.ps1 -ExtractRids win-arm64,win-x64   # 
 ### 发布目录结构
 
 ```text
-dist/win-x64/                       # Windows（win-arm64 同理，core 下没有 WinDivert64.sys）
+dist/win-x64/                       # Windows（win-arm64 同理，core 下没有 WinDivert64.sys）；zip 包内为启动器 EasyTier.exe + app\（即本目录，3.0.2 起）
 ├── EasyTierClient.exe
 └── core/
     ├── easytier-core.exe           # EasyTier v2.6.4 核心
@@ -116,7 +116,10 @@ DistPackager update-parts --input <目录> --rid <rid> --version <版本号> --o
 DistPackager update-merge --input dist/updates --version <版本号> --output <update.json>
 DistPackager update-reuse --manifest <update.json> [--previous <上一版 update.json>] --upload-list <文件>
 DistPackager update-split --package <完整客户端包> --rid <rid> --version <版本号> --output <目录> [--base-url <地址前缀>]
+DistPackager win-launcher --input <程序目录> --output <EasyTier.exe>   # 复制 EasyTierClient.exe 并把程序路径改为 app\EasyTierClient.dll
 ```
+
+Windows 包（3.0.2 起）：根目录只有启动器 `EasyTier.exe`（apphost 副本，运行 `app\` 里的程序）与程序目录 `app\`。程序目录仍是 `app\`，增量更新包按它打包（不含启动器，包内路径与之前相同），旧版本更新时按“唯一的子目录”找到它；更新后从启动器重启。
 
 测试：`tests/EasyTierExt.Tests/DistPackagerTests.cs`、`DistPackagerVerifyArchTests.cs`、`IncrementalUpdateTests.cs`（测试工程引用了该工具项目并定义编译符号 `DISTPACKAGER_TESTS`）。
 

@@ -35,10 +35,9 @@ internal static partial class Program
     /// <summary>本次启动是否已记录过硬件解码检查（只记一次）。</summary>
     private static bool _hardwareDecodeLogged;
     /// <summary>共享中直接显示在页面“共享设置”里的项（帧率、共享声音、允许远控）。</summary>
-    private static readonly HashSet<string> LiveShareSettingKeys = ["fps", "share_audio", AudioAppsHintKey, AudioAppsKey, "allow_control"];
+    private static readonly HashSet<string> LiveShareSettingKeys = ["fps", "share_audio", AudioAppsKey, "allow_control"];
 
     private const string AudioAppsKey = "audio_apps";
-    private const string AudioAppsHintKey = "audio_apps_hint";
     private static List<HostNetworkStatus> _networks = [];
     private static List<ServicePeerInfo> _servicePeers = [];
     private static List<CapturableWindowInfo> _capturableWindows = [];
@@ -1187,7 +1186,7 @@ internal static partial class Program
                 {
                     Id = id,
                     Title = m.DisplayLabel,
-                    Subtitle = m.DeviceName,
+                    // 不显示设备名（如 DISPLAY1）
                     ThumbnailBase64 = thumb
                 };
             }).ToList();
@@ -1279,7 +1278,7 @@ internal static partial class Program
     {
         string selected = SelectedSourceCardId();
         var cards = source == "fullscreen"
-            ? _capturableMonitors.Select(m => (Id: $"mon:{m.Id}", Title: m.DisplayLabel, Subtitle: (string?)m.DeviceName))
+            ? _capturableMonitors.Select(m => (Id: $"mon:{m.Id}", Title: m.DisplayLabel, Subtitle: (string?)null))
             : _capturableWindows.Take(16).Select(w => (Id: $"win:{w.Id}", Title: w.Title, Subtitle: (string?)$"进程: {w.ProcessName}"));
         return cards.Select(c =>
         {
@@ -1388,16 +1387,23 @@ internal static partial class Program
     {
         if (!UseChips) return JsonSerializer.SerializeToElement(BuildShareStatusText());
         var (status, caps) = BuildChipGroups();
-        if (ModernLayout) return JsonSerializer.SerializeToElement(ScreenShareUi.SplitForPanel(status, caps).Top);
+        if (ModernLayout) return JsonSerializer.SerializeToElement(ScreenShareUi.SplitForPanel(status).Top);
         status.AddRange(caps);
         return JsonSerializer.SerializeToElement(status);
     }
 
-    /// <summary>新布局“共享屏幕”浮层里的详细标签：在线网络或编码尺寸、码率、当前编码与本机能力。</summary>
+    /// <summary>新布局“共享屏幕”浮层里的详细标签：在线网络或编码尺寸、码率、当前编码（本机的共享编码在按钮上）。</summary>
     private static JsonElement BuildShareDetailsValue()
     {
-        var (status, caps) = BuildChipGroups();
-        return JsonSerializer.SerializeToElement(ScreenShareUi.SplitForPanel(status, caps).Details);
+        var (status, _) = BuildChipGroups();
+        return JsonSerializer.SerializeToElement(ScreenShareUi.SplitForPanel(status).Details);
+    }
+
+    /// <summary>“开始共享”按钮文字：新布局（chips）下未共享时带上本机的共享编码，如“开始共享 · H.265 HW”。</summary>
+    private static string ToggleShareLabel()
+    {
+        if (ModernLayout && UseChips) return ScreenShareUi.ShareButtonLabel(_sharingEnabled, _caps);
+        return _sharingEnabled ? "停止共享" : "开始共享";
     }
 
     /// <summary>
@@ -1461,8 +1467,8 @@ internal static partial class Program
         if (_ipc is null || _inViewerMode) return;
         // 按钮状态：Windows 上始终可用，保持 1.x 的 {label, danger}；不可用时才附带 disabled
         object button = ToggleShareDisabled
-            ? new { label = _sharingEnabled ? "停止共享" : "开始共享", danger = _sharingEnabled, disabled = true }
-            : new { label = _sharingEnabled ? "停止共享" : "开始共享", danger = _sharingEnabled };
+            ? new { label = ToggleShareLabel(), danger = _sharingEnabled, disabled = true }
+            : new { label = ToggleShareLabel(), danger = _sharingEnabled };
         var values = new Dictionary<string, JsonElement>
         {
             ["share_status"] = BuildShareStatusValue(),
@@ -1652,14 +1658,7 @@ internal static partial class Program
         });
         if (ShowAudioApps)
         {
-            // 共享屏幕：可以不录制某些程序（如语音软件，否则对方会从共享声音里听到自己说话）
-            rightItems.Add(new UiItem
-            {
-                Key = AudioAppsHintKey,
-                Type = "text",
-                Column = "right",
-                Value = JsonSerializer.SerializeToElement("不录制声音的程序：")
-            });
+            // 共享屏幕：可以不录制某些程序（如语音软件，否则对方会从共享声音里听到自己说话）；行操作“不录制 / 恢复录制”自带说明，不再加标题
             rightItems.Add(new UiItem
             {
                 Key = AudioAppsKey,
@@ -1720,7 +1719,7 @@ internal static partial class Program
             Primary = true,
             Danger = _sharingEnabled,
             Disabled = ToggleShareDisabled,
-            Label = _sharingEnabled ? "停止共享" : "开始共享"
+            Label = ToggleShareLabel()
         });
 
         // 主程序 2.1.0 起：选源改用通用的分组页签 + 可选中缩略图网格（缩略图作为图片资源上传一次）；旧主程序仍用 source_picker

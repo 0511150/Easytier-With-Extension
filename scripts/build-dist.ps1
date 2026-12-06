@@ -8,7 +8,7 @@
   2. 对每个 RID 发布主程序（自包含 + ReadyToRun）到 dist/<rid>/，复制该平台的 EasyTier 核心到 core/，macOS 再组装 .app；
      Windows（win-x64 / win-arm64）发布目录（含 core）用 DistPackager verify-arch 检查所有 PE 文件都是目标架构；
   3. 生成 artifacts/EasyTier-with-Extension-<rid>-v<版本>.zip（Windows、macOS）或 .tar.gz（Linux），带 Unix 权限
-     （包名与 ClientUpdateService.GetPackageFileName 一致）；
+     （包名与 ClientUpdateService.GetPackageFileName 一致）；Windows 包根目录只有启动器 EasyTier.exe 与程序目录 app（3.0.2 起）；
   4. -ExtractRids 中的平台（默认 win-arm64）把刚生成的包解压到 artifacts/<包名去掉扩展名>/（与发出去的包内容完全一致），
      例如 artifacts/EasyTier-with-Extension-win-arm64-v<版本>/；
   5. 同时为每个 RID 生成增量更新包到 dist/updates/<rid>/：app-<rid>-v<版本>.zip|.tar.gz、runtime-<rid>-<指纹>.zip、
@@ -381,10 +381,17 @@ try {
             Invoke-DistPackager tar --input $PublishDir --output $Pkg --root "EasyTier-with-Extension-$Rid"
         }
         else {
-            Write-Host "[客户端 $Rid] 生成 $Base.zip..."
+            # Windows（3.0.2 起）：包根目录只放启动器 EasyTier.exe 与程序目录 app，解压后一眼能找到主程序；
+            # 增量更新包仍按程序目录打包（见下），旧版本更新时按“唯一的子目录”找到 app            Write-Host "[客户端 $Rid] 生成 $Base.zip（EasyTier.exe + app）..."
+            $WinPkgDir = Join-Path $Stage "winpkg-$Rid"
+            Remove-DirectorySafe $WinPkgDir
+            New-Item -ItemType Directory -Path $WinPkgDir -Force | Out-Null
+            Copy-Item -Path $PublishDir -Destination (Join-Path $WinPkgDir 'app') -Recurse -Force
+            Invoke-DistPackager win-launcher --input (Join-Path $WinPkgDir 'app') --output (Join-Path $WinPkgDir 'EasyTier.exe')
             $Pkg = Join-Path $Artifacts "$Base.zip"
             if (Test-Path $Pkg) { Remove-Item $Pkg -Force }
-            Invoke-DistPackager zip --input $PublishDir --output $Pkg
+            Invoke-DistPackager zip --input $WinPkgDir --output $Pkg
+            Remove-DirectorySafe $WinPkgDir
         }
         Write-Host ("  -> {0}（{1:N1} MB）" -f $Pkg, ((Get-Item $Pkg).Length / 1MB))
 

@@ -108,10 +108,10 @@ public static class ScreenShareUi
     }
 
     /// <summary>
-    /// 页面顶栏只放主要状态（共享中 / 未开启 / 就绪 / 观众人数 / 警告），其余（在线网络数或编码尺寸、码率、当前编码、本机能力）
-    /// 放进“共享屏幕”浮层。
+    /// 页面顶栏只放主要状态（共享中 / 未开启 / 就绪 / 观众人数 / 警告），其余（在线网络数或编码尺寸、码率、当前编码）
+    /// 放进“共享屏幕”浮层；本机的共享（上传）编码并入“开始共享”按钮（<see cref="ShareButtonLabel"/>），观看能力不在这里显示。
     /// </summary>
-    public static (List<Chip> Top, List<Chip> Details) SplitForPanel(List<Chip> status, List<Chip> capabilities)
+    public static (List<Chip> Top, List<Chip> Details) SplitForPanel(List<Chip> status)
     {
         var top = new List<Chip>();
         var details = new List<Chip>();
@@ -121,8 +121,15 @@ public static class ScreenShareUi
             bool primary = !sharing || i == 0 || status[i].Text.StartsWith("观众 ", StringComparison.Ordinal);
             (primary ? top : details).Add(status[i]);
         }
-        details.AddRange(capabilities);
         return (top, details);
+    }
+
+    /// <summary>“开始共享”按钮文字：未共享且本机能共享时带上共享编码，如“开始共享 · H.265 HW”；共享中为“停止共享”。</summary>
+    public static string ShareButtonLabel(bool sharing, ScreenShareCapabilities caps)
+    {
+        ArgumentNullException.ThrowIfNull(caps);
+        if (sharing) return "停止共享";
+        return caps.CanShare ? $"开始共享 · {CapabilityChips(caps)[0].Text}" : "开始共享";
     }
 
     /// <summary>本机能力标签：共享（上传图标）与观看（下载图标）各一个，如“H.265 HW”“H.264 SW”“不可用”，原因在提示里。</summary>

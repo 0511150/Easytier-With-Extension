@@ -12,7 +12,8 @@ namespace McpShare;
 
 /// <summary>
 /// 页面：上方一行工具栏（状态、本机 / 组网切换、搜索、按钮），下方占满剩余高度的列表（MCP 与命令行工具在同一个列表里）；
-/// 每行显示 MCP 的工具（启动时读取，之后手动刷新）；添加 / 编辑、共享设备、调用记录、设置是浮层，对端共享请求为全局浮层。
+/// 每行显示 MCP 的工具（启动时读取，之后手动刷新）；添加 / 编辑、设备、设置是浮层。
+/// 组网共享只在本机完全信任的网络中可用：其中的设备默认都可以使用本机的服务，“设备”里选择接受哪些设备，不需要对方同意。
 /// </summary>
 internal sealed partial class McpShareApp
 {
@@ -90,7 +91,7 @@ internal sealed partial class McpShareApp
                     new UiItem { Key = "btn_refresh", Type = "icon_button", Label = "刷新", Icon = UiIconNames.Refresh },
                     new UiItem { Key = "btn_settings", Type = "icon_button", Label = "设置（端口段）", Icon = UiIconNames.Settings },
                     // 只用图标（文字作悬停提示），与插件规范的推荐图标一致：设备 monitor、添加 plus（主要操作蓝底）
-                    new UiItem { Key = "btn_devices", Type = "icon_button", Label = "共享设备", Icon = UiIconNames.Monitor },
+                    new UiItem { Key = "btn_devices", Type = "icon_button", Label = "设备（接受哪些设备）", Icon = UiIconNames.Monitor },
                     new UiItem { Key = "btn_add", Type = "icon_button", Label = "添加", Icon = UiIconNames.Plus, Style = UiItemStyles.Accent }
                 ]
             },
@@ -103,18 +104,22 @@ internal sealed partial class McpShareApp
             }
         };
         if (OverlaySection() is { } overlay) sections.Add(overlay);
-        if (_consent.BuildSection("MCP 共享请求") is { } consent) sections.Add(consent);
         return sections;
     }
 
     private string Placeholder()
     {
         if (_tab == TabLocal) return "各 AI 应用里还没有 MCP，也没有检测到命令行工具，可点“添加”";
-        if (_tab == TabAll) return "还没有 MCP 或命令行工具，可点“添加”，或点“设备”与其他设备共享";
-        bool anyShared;
-        lock (_lock) anyShared = _settings.Paired.Count > 0 || _networks.Any(n => n.Running && n.Trusted);
-        return anyShared ? "共享的设备上还没有 MCP 或命令行工具" : "还没有与其他设备共享，点“设备”选择要共享的设备";
+        if (!AnyTrustedNetwork()) return _tab == TabAll ? "还没有 MCP 或命令行工具，可点“添加”。" + TrustHint : TrustHint;
+        if (_tab == TabAll) return "还没有 MCP 或命令行工具，可点“添加”";
+        return "信任的网络里还没有其他设备共享 MCP 或命令行工具（双方都需要安装本插件并信任该网络）";
     }
+
+    /// <summary>没有完全信任的网络时的说明（列表与“设备”的空白提示）。</summary>
+    private const string TrustHint = "MCP 共享只在完全信任的网络中可用：在主程序网络配置的“普通设置”里勾选“完全信任该网络”";
+
+    /// <summary>“设备”里的勾选列：接受（默认勾选）。</summary>
+    private const string AcceptColumn = "accept";
 
     /// <summary>
     /// 行操作：主程序支持勾选列（2.2.5 起）时每个应用一列复选框（右对齐），只剩“更多”图标；旧主程序为“应用”菜单与“更多”。
@@ -246,10 +251,15 @@ internal sealed partial class McpShareApp
         return new UiSection { Id = "edit", Title = e.IsNew ? "添加" : $"编辑 {e.Name}", Icon = UiIconNames.Edit, Overlay = e.IsNew ? "btn_add" : string.Empty, Items = items };
     }
 
+    /// <summary>
+    /// “设备”：本机完全信任的网络里运行本插件的设备（及离线的不接受的设备），勾选接受哪些设备（默认全部接受，不需要对方同意）。
+    /// 主程序不支持勾选列时为“接受 / 不接受”行操作。
+    /// </summary>
     private UiSection DevicesSection() => new()
     {
         Id = "devices",
-        Title = "共享设备",
+        Title = "设备",
+        Icon = UiIconNames.Monitor,
         Overlay = "btn_devices",
         Items =
         [
@@ -258,13 +268,12 @@ internal sealed partial class McpShareApp
                 Key = KeyDevices,
                 Type = "item_list",
                 Style = UiItemStyles.Inline,
-                Placeholder = "组网内还没有其他设备运行 MCP 共享（双方都需要安装并启用本插件）",
-                RowActions =
+                Placeholder = AnyTrustedNetwork() ? "信任的网络里还没有其他设备运行 MCP 共享（双方都需要安装本插件）" : TrustHint,
+                Columns = UseChecks ? [new UiTableColumn { Key = AcceptColumn, Label = "接受", Badge = "接受", Color = "#22C55E" }] : null,
+                RowActions = UseChecks ? null :
                 [
-                    new() { Id = "share", Label = "共享", WhenKey = "can_share", WhenEquals = J(true) },
-                    new() { Id = "pause", Label = "暂停", WhenKey = "can_pause", WhenEquals = J(true) },
-                    new() { Id = "resume", Label = "恢复", WhenKey = "can_resume", WhenEquals = J(true) },
-                    new() { Id = "unpair", Label = "取消共享", WhenKey = "can_unpair", WhenEquals = J(true) }
+                    new() { Id = "accept", Label = "接受", WhenKey = "accepted", WhenEquals = J(false) },
+                    new() { Id = "reject", Label = "不接受", WhenKey = "accepted", WhenEquals = J(true) }
                 ]
             }
         ]
@@ -338,9 +347,9 @@ internal sealed partial class McpShareApp
             local += _clis.Count;
             remote = _remotes.Values.Where(d => d.Online && d.Catalog is { State: CatalogShareState.Shared })
                 .Sum(d => d.Catalog!.Services.Count);
-            shared = _settings.Paired.Count;
+            shared = _remotes.Values.Count(d => d.Online && !_settings.Blocked.Any(b => b.DeviceId == d.Id));
         }
-        return $"本机 {local} · 组网 {remote} · 共享 {shared} 台";
+        return $"本机 {local} · 组网 {remote} · 接受 {shared} 台";
     }
 
     private bool Matches(params string?[] fields)
@@ -499,7 +508,7 @@ internal sealed partial class McpShareApp
         }
         var (_, _, shellName) = ShellAccess.Resolve();
         bool helperMissing = enabled && admin && OperatingSystem.IsWindows() && !ShellAccess.IsPrivileged && ElevatedShell is not { Running: true };
-        string text = !enabled ? "未开启 · 开启后共享的设备可以在本机执行任意命令"
+        string text = !enabled ? "未开启 · 开启后接受的设备可以在本机执行任意命令"
             : helperMissing ? "管理员 shell 没有运行，在“⋯”中启动"
             : $"{shellName} · {(admin ? "管理员权限" : "当前用户权限")}";
         string dot = !enabled ? "muted" : helperMissing || admin ? "warning" : "success";
@@ -521,7 +530,7 @@ internal sealed partial class McpShareApp
             ["id"] = "s:" + ShellAccess.ServiceId,
             ["title"] = ShellAccess.DisplayName,
             ["subtitle"] = text,
-            ["tip"] = "等于把本机的执行权限交给共享的设备（支持管道与多条命令）" + (admin ? "；管理员权限时还可以修改系统" : string.Empty),
+            ["tip"] = "等于把本机的执行权限交给接受的设备（支持管道与多条命令）" + (admin ? "；管理员权限时还可以修改系统" : string.Empty),
             ["dot"] = dot,
             ["detail"] = UseExpand ? ToolsDetail(tools) : null,
             ["addr"] = enabled ? AddressOf(s) : string.Empty,
@@ -539,7 +548,7 @@ internal sealed partial class McpShareApp
         {
             case "shell_on":
                 await SetShellAsync(true, null);
-                await NotifyAsync("已开启 Full Shell Access：共享的设备可以在本机执行命令", UiNotifySeverities.Warning);
+                await NotifyAsync("已开启 Full Shell Access：接受的设备可以在本机执行命令", UiNotifySeverities.Warning);
                 return;
             case "shell_off":
                 await SetShellAsync(false, null);
@@ -609,7 +618,8 @@ internal sealed partial class McpShareApp
         lock (_lock)
         {
             devices = _remotes.Values.Where(d => d.Online && d.Version == CatalogProtocol.Version)
-                .Where(d => d.Catalog is { State: CatalogShareState.Shared } || (d.Error is not null && _settings.Paired.Any(p => p.DeviceId == d.Id)))
+                .Where(d => !_settings.Blocked.Any(b => b.DeviceId == d.Id))
+                .Where(d => d.Catalog is { State: CatalogShareState.Shared } || d.Error is not null)
                 .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }
         foreach (var d in devices)
@@ -680,68 +690,57 @@ internal sealed partial class McpShareApp
         new { id = "copyurl", label = "复制地址到搜索框" }
     ];
 
-    /// <summary>“共享设备”列表：组网内运行本插件的设备，以及离线的已共享设备（标题为设备名，说明为网络名，右侧为状态与操作）。</summary>
+    /// <summary>“设备”列表：本机完全信任的网络里运行本插件的设备，以及离线的不接受的设备（标题为设备名，说明为网络名与状态）。</summary>
     private List<Dictionary<string, object?>> DeviceRows()
     {
         var rows = new List<Dictionary<string, object?>>();
+        bool checks = UseChecks;
         lock (_lock)
         {
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var d in _remotes.Values.Where(d => d.Online).OrderBy(d => d.Name, StringComparer.CurrentCulture))
             {
                 seen.Add(d.Id);
-                var paired = _settings.Paired.FirstOrDefault(p => p.DeviceId == d.Id);
-                bool compatible = d.Version == CatalogProtocol.Version;
-                bool busy = _pairing.Contains(d.Id);
-                bool trusted = HostNetworks.IsTrustedNetwork(_networks, d.NetworkId);
-                string remoteState = d.Catalog?.State ?? string.Empty;
-                string state = DeviceStateText(d, paired, compatible, busy, trusted, _autoPairTried.Contains(d.Id));
-                rows.Add(new Dictionary<string, object?>
-                {
-                    ["id"] = d.Id,
-                    ["title"] = d.Name,
-                    ["subtitle"] = d.NetworkName,
-                    ["status"] = state,
-                    ["dot"] = paired is not null || remoteState == CatalogShareState.Shared ? UiTones.Success : UiTones.Muted,
-                    ["can_share"] = compatible && !busy && (paired is null || remoteState == CatalogShareState.None),
-                    ["can_pause"] = paired is { Paused: false },
-                    ["can_resume"] = paired is { Paused: true },
-                    ["can_unpair"] = paired is not null && !busy
-                });
+                bool accepted = !_settings.Blocked.Any(b => b.DeviceId == d.Id);
+                string state = DeviceStateText(d, accepted);
+                rows.Add(DeviceRow(d.Id, d.Name, $"{d.NetworkName} · {state}", accepted,
+                    accepted && d.Catalog is { State: CatalogShareState.Shared } ? UiTones.Success : UiTones.Muted, checks));
             }
-            foreach (var p in _settings.Paired.Where(p => !seen.Contains(p.DeviceId)).OrderBy(p => p.Name, StringComparer.CurrentCulture))
+            foreach (var b in _settings.Blocked.Where(b => !seen.Contains(b.DeviceId)).OrderBy(b => b.Name, StringComparer.CurrentCulture))
             {
-                rows.Add(new Dictionary<string, object?>
-                {
-                    ["id"] = p.DeviceId,
-                    ["title"] = p.Name,
-                    ["status"] = p.Paused ? "离线 · 已暂停" : "离线",
-                    ["dot"] = UiTones.Muted,
-                    ["can_pause"] = !p.Paused,
-                    ["can_resume"] = p.Paused,
-                    ["can_unpair"] = true
-                });
+                rows.Add(DeviceRow(b.DeviceId, b.Name, "离线 · 未接受", false, UiTones.Muted, checks));
             }
         }
         return rows;
     }
 
-    private static string DeviceStateText(RemoteDevice d, PairedDevice? paired, bool compatible, bool busy, bool trusted, bool autoTried)
+    private static Dictionary<string, object?> DeviceRow(string id, string name, string subtitle, bool accepted, string dot, bool checks)
     {
-        if (!compatible) return "插件版本不兼容";
-        if (busy) return "等待对方同意…";
-        string remote = d.Catalog?.State ?? string.Empty;
-        if (paired is null)
+        var row = new Dictionary<string, object?>
         {
-            if (remote == CatalogShareState.Shared) return d.Catalog!.Trusted ? "对方信任该网络 · 可使用对方的服务" : "可使用对方的服务";
-            if (d.Error is not null) return "未共享 · " + Shorten(d.Error, 20);
-            return trusted ? autoTried ? "未共享 · 对方没有信任该网络" : "信任网络 · 正在自动共享" : "未共享";
-        }
-        if (remote == CatalogShareState.None && d.Catalog is not null) return "对方已取消共享";
-        if (paired.Paused) return remote == CatalogShareState.Paused ? "双方都已暂停" : "已暂停 · 仍可使用对方的服务";
-        if (remote == CatalogShareState.Paused) return "对方已暂停";
-        if (d.Error is not null) return "共享中 · " + Shorten(d.Error, 20);
-        return "双向共享";
+            ["id"] = id,
+            ["title"] = name,
+            ["subtitle"] = subtitle,
+            ["dot"] = dot,
+            ["accepted"] = accepted
+        };
+        if (checks) row["checks"] = new Dictionary<string, bool> { [AcceptColumn] = accepted };
+        return row;
+    }
+
+    /// <summary>设备状态：本机不接受 / 插件版本不兼容 / 对方是否接受本机。</summary>
+    private static string DeviceStateText(RemoteDevice d, bool accepted)
+    {
+        if (!accepted) return "未接受";
+        if (d.Version != CatalogProtocol.Version) return "插件版本不兼容";
+        if (d.Error is not null) return "读取失败：" + Shorten(d.Error, 20);
+        return d.Catalog?.State switch
+        {
+            CatalogShareState.Shared => "可以使用对方的 MCP",
+            CatalogShareState.Paused => "对方没有接受本机",
+            CatalogShareState.None => "对方没有信任该网络",
+            _ => "正在读取…"
+        };
     }
 
     private List<object> SelfInfo() =>
@@ -754,7 +753,6 @@ internal sealed partial class McpShareApp
 
     private async Task HandleUiActionAsync(EventUiActionParams ev)
     {
-        if (_consent.TryHandleAction(ev.Key, ev.Action)) return;
         await _uiGate.WaitAsync();
         try
         {
@@ -851,36 +849,17 @@ internal sealed partial class McpShareApp
                 await RebuildSchemaAsync();
                 return;
             }
-            case KeyDevices when ev.RowId is { } deviceId:
-                await HandleDeviceAsync(ev.Action, deviceId);
+            case KeyDevices when ev.Action == "check" && ev.RowId is { } checkedDevice && ev.Value is { ValueKind: JsonValueKind.Object } dv:
+                await SetAcceptedAsync(checkedDevice, dv.TryGetProperty("checked", out var acc) && acc.ValueKind == JsonValueKind.True);
+                return;
+            case KeyDevices when ev.RowId is { } deviceId && ev.Action is "accept" or "reject":
+                await SetAcceptedAsync(deviceId, ev.Action == "accept");
                 return;
         }
         if (ev.Key.StartsWith("ed_", StringComparison.Ordinal) && _edit is not null)
         {
             await HandleEditAsync(ev);
         }
-    }
-
-    private async Task HandleDeviceAsync(string action, string deviceId)
-    {
-        RemoteDevice? device;
-        lock (_lock) _remotes.TryGetValue(deviceId, out device);
-        switch (action)
-        {
-            case "share" when device is { Online: true }:
-                Quietly.Fire(() => PairWithAsync(device, auto: false));
-                break;
-            case "pause":
-                SetPaused(deviceId, true);
-                break;
-            case "resume":
-                SetPaused(deviceId, false);
-                break;
-            case "unpair":
-                await UnpairWithAsync(deviceId);
-                break;
-        }
-        MarkDirty();
     }
 
     /// <summary>勾选列：把一行写入 / 移出某个应用（已经是想要的状态时不做任何事）。</summary>
@@ -1227,7 +1206,7 @@ internal sealed partial class McpShareApp
     }
 
     /// <summary>
-    /// 经组网直接连接其他设备的服务并读取工具（带配对密钥），结果显示在组网列表的行里；
+    /// 经组网直接连接其他设备的服务并读取工具，结果显示在组网列表的行里；
     /// <paramref name="deviceId"/> 为 null 时刷新全部共享设备。
     /// </summary>
     private void ProbeRemoteServices(string? deviceId, string? serviceId = null)
@@ -1242,8 +1221,7 @@ internal sealed partial class McpShareApp
         }
         foreach (var (d, s) in targets)
         {
-            var headers = KeyFor(d.Id) is { } key ? new Dictionary<string, string> { [CatalogProtocol.KeyHeader] = key } : null;
-            ProbeDefinition($"r:{d.Id}/{s.Id}", McpDefinition.ForUrl($"http://{d.Ip}:{s.Port}{s.Path}"), headers);
+            ProbeDefinition($"r:{d.Id}/{s.Id}", McpDefinition.ForUrl($"http://{d.Ip}:{s.Port}{s.Path}"), null);
         }
     }
 

@@ -27,6 +27,11 @@ public static class UpdateSplitter
                 if (apps.Length != 1) throw new InvalidDataException($"{Path.GetFileName(packagePath)} 中应有且只有一个 .app。");
                 baseSubdir = Path.GetFileName(apps[0]) + "/Contents/MacOS";
             }
+            else if (rid.StartsWith("win-", StringComparison.OrdinalIgnoreCase) && !File.Exists(Path.Combine(work, "EasyTierClient.exe")) && Directory.GetDirectories(work) is [var only] && File.Exists(Path.Combine(only, "EasyTierClient.exe")))
+            {
+                // Windows 3.0.2 起：根目录是启动器 EasyTier.exe 与程序目录 app。增量包只按程序目录打包（不含启动器），与之前的包布局一致
+                input = only;
+            }
             else if (rid.StartsWith("linux-", StringComparison.OrdinalIgnoreCase))
             {
                 var dirs = Directory.GetDirectories(work);

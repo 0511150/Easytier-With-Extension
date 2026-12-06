@@ -36,8 +36,11 @@ internal static partial class Program
     private static List<HostNetworkStatus> _networks = [];
     private static List<ServicePeerInfo> _servicePeers = [];
     private static readonly HashSet<string> Pairing = new(StringComparer.Ordinal);
-    /// <summary>本次运行已自动发起过添加请求的设备（受 StateLock 保护）。</summary>
-    private static readonly HashSet<string> AutoPaired = new(StringComparer.Ordinal);
+    /// <summary>上次自动发起添加的时间（TickCount64，受 StateLock 保护）：失败后隔 <see cref="PairRetryMs"/> 再试。</summary>
+    private static readonly Dictionary<string, long> PairAttemptAt = new(StringComparer.Ordinal);
+    /// <summary>自动添加失败的原因（设备列表里显示，受 StateLock 保护）。</summary>
+    private static readonly Dictionary<string, string> PairFailures = new(StringComparer.Ordinal);
+    private const int PairRetryMs = 30_000;
     private static readonly Dictionary<string, long> OnlineSince = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, int> DialAttempts = new(StringComparer.Ordinal);
 
@@ -60,14 +63,6 @@ internal static partial class Program
 
     private static string LocalId => _settings.DeviceId;
 
-    private static readonly ConsentPrompt<PairRequestInfo> Consent = new(
-        RebuildSchemaAsync,
-        // 主程序支持全局浮层时请求直接弹在当前页面上，不跳转
-        () => _host!.HasUiFeature(UiFeatures.GlobalOverlay) ? Task.CompletedTask : _host.NavigateToAsync(MainMenuId),
-        text => UpdateValuesAsync(new() { [ConsentPrompt<PairRequestInfo>.StatusKey] = text }),
-        ConsentText,
-        StateLock);
-
     public static async Task Main(string[] args)
     {
         // 最先创建平台实现：Windows 在这里把进程设为 Per-Monitor V2 DPI 感知（钩子、SetCursorPos 与显示器枚举都依赖物理像素）
@@ -85,8 +80,9 @@ internal static partial class Program
             {
                 _networks = ev.Networks;
                 ApplyBindings();
+                EnforceTrust();
                 AutoPairTrusted();
-                MarkDirty(DirtyStatus);
+                MarkDirty(DirtyStatus | DirtyDevices);
                 return Task.CompletedTask;
             },
             DiscoveryUpdated = ev =>
@@ -105,10 +101,11 @@ internal static partial class Program
         RefreshLocalMonitors();
         _deps = await Task.Run(CheckDependencies);
 
+        // 2.1.0 起只在完全信任的网络中共享：其中的设备自动互相添加（不询问），本机在“设备”里选择接受哪些设备
         _hub = new PeerHub(LocalId, LocalName, GetKey)
         {
-            ConsentAsync = (request, ct) => Consent.AskAsync(request, TimeSpan.FromMilliseconds(Protocol.ConsentTimeoutMs), ct),
-            PairDecider = (remote, auto) => TrustedPairing.Decide(_networks, remote, auto),
+            PairDecider = (remote, _) => HostNetworks.IsTrustedAddress(_networks, remote) ? PairRequestDecision.AutoAccept : PairRequestDecision.SilentReject,
+            Allowed = IsAllowed,
             Paired = OnPairedByRemote,
             RemoteUnpaired = id => RemovePeer(id, notify: false)
         };
@@ -146,7 +143,6 @@ internal static partial class Program
 
         await _host.Exited;
 
-        Consent.Cancel();
         _platform.Displays.DisplaysChanged -= OnDisplaysChanged;
         _engine.Dispose();
         _platform.Dispose();
@@ -156,7 +152,6 @@ internal static partial class Program
 
     private static async Task HandleUiActionAsync(EventUiActionParams ev)
     {
-        if (Consent.TryHandleAction(ev.Key, ev.Action)) return;
         if (Issues.TryHandleAction(ev.Key, ev.Action))
         {
             await Quietly.RunAsync(RebuildSchemaAsync);
@@ -213,11 +208,8 @@ internal static partial class Program
                 SetInches(v.GetDouble());
                 await AfterSelectionChangedAsync();
                 break;
-            case "devices" when ev.Action == "add" && !string.IsNullOrEmpty(ev.RowId):
-                StartPairing(ev.RowId);
-                break;
-            case "devices" when ev.Action == "remove" && !string.IsNullOrEmpty(ev.RowId):
-                RemovePeer(ev.RowId, notify: true);
+            case "devices" when ev.Action is "accept" or "reject" && !string.IsNullOrEmpty(ev.RowId):
+                SetAccepted(ev.RowId, ev.Action == "accept");
                 break;
             case "btn_identify":
                 Identify();
@@ -239,30 +231,68 @@ internal static partial class Program
         }
     }
 
-    // ---------------- 配对 ----------------
+    // ---------------- 信任网络与接受的设备 ----------------
 
-    /// <summary>信任网络中尚未添加的同插件设备：自动发起一次添加请求（每台设备每次运行最多一次，失败不提示）。</summary>
+    /// <summary>本机有正在运行、完全信任的网络（没有时共享鼠标不可用）。</summary>
+    private static bool AnyTrustedNetwork => _networks.Any(n => n.Running && n.Trusted);
+
+    private static bool IsBlocked(string id)
+    {
+        lock (StateLock) return _settings.Blocked.Any(b => b.Id == id);
+    }
+
+    /// <summary>连接 / 配对是否允许：来源在本机完全信任的网络中，且本机接受该设备。</summary>
+    private static bool IsAllowed(IPAddress remote, string id) => HostNetworks.IsTrustedAddress(_networks, remote) && !IsBlocked(id);
+
+    /// <summary>信任的网络变化后：断开来源已不在信任网络中的连接。</summary>
+    private static void EnforceTrust() =>
+        _hub?.DisconnectWhere(s => s.Remote?.Address is not { } a || !IsAllowed(a, s.PeerId));
+
+    /// <summary>接受 / 不接受某台设备：不接受时移除它（通知对方），接受时立即自动添加；不需要对方同意。</summary>
+    private static void SetAccepted(string id, bool accepted)
+    {
+        string name;
+        lock (StateLock)
+        {
+            bool blocked = _settings.Blocked.Any(b => b.Id == id);
+            if (accepted != blocked) return;
+            name = _peers.FirstOrDefault(p => p.Id == id)?.Name ?? _servicePeers.FirstOrDefault(s => MetaId(s) == id)?.Hostname
+                ?? _settings.Blocked.FirstOrDefault(b => b.Id == id)?.Name ?? "设备";
+            if (accepted) _settings.Blocked.RemoveAll(b => b.Id == id);
+            else _settings.Blocked.Add(new BlockedPeer { Id = id, Name = name });
+            PairAttemptAt.Remove(id);
+            PairFailures.Remove(id);
+        }
+        _store.Save("settings.json", _settings);
+        if (accepted) AutoPairTrusted();
+        else RemovePeer(id, notify: true);
+        SetNotice(accepted ? $"已接受 {name}" : $"已不再接受 {name}");
+        MarkDirty(DirtyDevices | DirtyStatus);
+    }
+
+    /// <summary>
+    /// 信任网络中尚未添加、本机接受的同插件设备：自动发起添加（对方信任该网络且接受本机时直接成功）；
+    /// 失败后隔 30 秒再试，原因显示在设备列表里。
+    /// </summary>
     private static void AutoPairTrusted()
     {
         if (_hub is null) return;
+        long now = Environment.TickCount64;
         foreach (var sp in _servicePeers)
         {
             if (MetaId(sp) is not { } id || id == LocalId || MetaVersion(sp) != Protocol.Version) continue;
-            bool paired, inProgress, attempted;
+            if (!IPAddress.TryParse(sp.Ipv4, out var remote) || !IsAllowed(remote, id)) continue;
             lock (StateLock)
             {
-                paired = _peers.Any(p => p.Id == id);
-                inProgress = Pairing.Contains(id);
-                attempted = AutoPaired.Contains(id);
+                if (_peers.Any(p => p.Id == id) || Pairing.Contains(id)) continue;
+                if (PairAttemptAt.TryGetValue(id, out var at) && now - at < PairRetryMs) continue;
+                PairAttemptAt[id] = now;
             }
-            IPAddress.TryParse(sp.Ipv4, out var remote);
-            if (!TrustedPairing.ShouldAutoPair(_networks, remote, online: true, paired, inProgress, attempted)) continue;
-            lock (StateLock) AutoPaired.Add(id);
-            StartPairing(id, auto: true);
+            StartPairing(id);
         }
     }
 
-    private static void StartPairing(string deviceId, bool auto = false)
+    private static void StartPairing(string deviceId)
     {
         var target = FindServicePeer(deviceId);
         if (target is null || !IPAddress.TryParse(target.Ipv4, out var ip)) return;
@@ -277,38 +307,21 @@ internal static partial class Program
         string? service = PortGatewayClient.ResolveService(target, Protocol.ServiceName);
         _ = Task.Run(async () =>
         {
-            var (outcome, name) = await _hub!.RequestPairAsync(deviceId, endpoint, key, CancellationToken.None, auto, service);
+            var (outcome, name) = await _hub!.RequestPairAsync(deviceId, endpoint, key, CancellationToken.None, auto: true, service);
             string displayName = string.IsNullOrWhiteSpace(name) ? target.Hostname : name;
-            lock (StateLock) Pairing.Remove(deviceId);
-            switch (outcome)
+            lock (StateLock)
             {
-                case PairOutcome.Accepted:
-                    AddPeer(deviceId, displayName, key, needsPlacement: true);
-                    _hub.Connect(deviceId, endpoint, service);
-                    break;
-                case PairOutcome.Rejected when auto:
-                case PairOutcome.Failed when auto:
-                    break; // 自动发起的请求失败时不打扰用户
-                case PairOutcome.Rejected:
-                    SetNotice($"{displayName} 拒绝了添加请求", UiNotifySeverities.Warning);
-                    break;
-                default:
-                    SetNotice($"无法连接 {displayName}", UiNotifySeverities.Error);
-                    break;
+                Pairing.Remove(deviceId);
+                if (outcome == PairOutcome.Accepted) PairFailures.Remove(deviceId);
+                else PairFailures[deviceId] = outcome == PairOutcome.Rejected ? "对方没有信任该网络或没有接受本机" : "无法连接";
+            }
+            if (outcome == PairOutcome.Accepted)
+            {
+                AddPeer(deviceId, displayName, key, needsPlacement: true);
+                _hub.Connect(deviceId, endpoint, service);
             }
             MarkDirty(DirtyDevices | DirtyStatus | DirtyLayout);
         });
-    }
-
-    private static string ConsentText(PairRequestInfo request, int left)
-    {
-        if (request.ReplacesExistingKey)
-        {
-            // 设备 ID 会在握手时发给任何连接者：冒用已配对设备的 ID 也能走到这里
-            return $"注意：{request.Name} 自称是已配对的设备，要求更换配对密钥。" +
-                   $"同意后原设备将无法再连接；如果不是对方刚刚重新配对，请拒绝 · {left} 秒后自动拒绝";
-        }
-        return $"{request.Name} 请求共享键盘和鼠标 · {left} 秒后自动拒绝";
     }
 
     private static void OnPairedByRemote(string id, string name, byte[] key) =>
@@ -457,6 +470,7 @@ internal static partial class Program
             {
                 RefreshLocalMonitors();
                 ConnectPeers();
+                AutoPairTrusted(); // 失败的自动添加隔 30 秒重试
                 UpdateHooks();
                 await RefreshCapabilityAsync();
                 if (_notice is { } n && Environment.TickCount64 > n.Until)
@@ -518,7 +532,8 @@ internal static partial class Program
                 OnlineSince.Remove(peer.Id);
                 continue;
             }
-            var candidates = ServicePeersOf(peer.Id).ToList();
+            // 只连接本机完全信任的网络中、本机接受的设备
+            var candidates = IsBlocked(peer.Id) ? [] : ServicePeersOf(peer.Id).Where(sp => HostNetworks.IsTrustedNetwork(_networks, sp.NetworkId)).ToList();
             if (candidates.Count == 0)
             {
                 OnlineSince.Remove(peer.Id);
@@ -850,7 +865,8 @@ internal static partial class Program
         else if (state is { Remote: true, TargetDevice: { } target }) text = $"正在控制 {DeviceName(target)}";
         else if (state?.ControlledBy is { } by) text = $"{DeviceName(by)} 正在控制本机";
         else if (_hub?.LastBindError is { } err) text = $"本机共享服务异常：{err}";
-        else if (_peers.Count == 0) text = "未添加设备";
+        else if (!AnyTrustedNetwork) text = TrustHint;
+        else if (_peers.Count == 0) text = "信任的网络里还没有其他设备";
         else
         {
             int connected = _peers.Count(p => _hub?.IsConnected(p.Id) == true);
@@ -905,36 +921,51 @@ internal static partial class Program
         return new { id = $"{p.DeviceId}|{p.MonitorId}", x = Math.Round(p.X, 4), y = Math.Round(p.Y, 4) };
     }
 
+    /// <summary>没有完全信任的网络时的说明（状态行与设备列表的空白提示）。</summary>
+    private const string TrustHint = "共享鼠标只在完全信任的网络中可用：在主程序网络配置的“普通设置”里勾选“完全信任该网络”";
+
+    /// <summary>
+    /// 设备列表：本机完全信任的网络中运行本插件的设备、已添加的设备与不接受的设备；
+    /// 行操作“接受 / 不接受”（默认接受，不需要对方同意）。
+    /// </summary>
     private static List<Dictionary<string, object?>> BuildDeviceRows()
     {
         var ids = new List<string>();
         ids.AddRange(_peers.Select(p => p.Id));
         foreach (var sp in _servicePeers)
         {
-            if (MetaId(sp) is { } id && id != LocalId && !ids.Contains(id)) ids.Add(id);
+            if (MetaId(sp) is { } id && id != LocalId && !ids.Contains(id) && HostNetworks.IsTrustedNetwork(_networks, sp.NetworkId)) ids.Add(id);
+        }
+        foreach (var b in _settings.Blocked)
+        {
+            if (!ids.Contains(b.Id)) ids.Add(b.Id);
         }
 
         return ids.Select(id =>
         {
             var peer = _peers.FirstOrDefault(p => p.Id == id);
-            var sp = ServicePeersOf(id).FirstOrDefault() ?? _servicePeers.FirstOrDefault(s => MetaId(s) == id);
+            var sp = ServicePeersOf(id).FirstOrDefault(s => HostNetworks.IsTrustedNetwork(_networks, s.NetworkId))
+                     ?? _servicePeers.FirstOrDefault(s => MetaId(s) == id && HostNetworks.IsTrustedNetwork(_networks, s.NetworkId));
+            bool blocked = _settings.Blocked.Any(b => b.Id == id);
             bool connected = peer is not null && _hub?.IsConnected(id) == true;
             bool compatible = sp is null || MetaVersion(sp) == Protocol.Version;
-            bool pairing = Pairing.Contains(id);
-            string state = peer is not null
-                ? connected ? "已连接" : sp is not null ? "连接中" : "离线"
-                : pairing ? "等待对方同意" : compatible ? "未添加" : "版本不兼容";
+            string state = blocked ? "未接受"
+                : !compatible ? "版本不兼容"
+                : connected ? "已连接"
+                : sp is null ? "离线"
+                : Pairing.Contains(id) ? "正在连接…"
+                : PairFailures.TryGetValue(id, out var failure) ? failure
+                : "连接中";
             return new Dictionary<string, object?>
             {
                 ["row_id"] = id,
-                ["name"] = peer is not null ? DeviceName(id) : sp?.Hostname ?? id,
+                ["name"] = peer is not null ? DeviceName(id) : sp?.Hostname ?? _settings.Blocked.FirstOrDefault(b => b.Id == id)?.Name ?? id,
                 ["network"] = sp?.NetworkName ?? "-",
                 ["state"] = state,
-                ["can_add"] = peer is null && !pairing && sp is not null && compatible,
-                ["can_remove"] = peer is not null
+                ["accepted"] = !blocked
             };
         })
-        .OrderBy(r => (bool)r["can_remove"]! ? 0 : 1)
+        .OrderBy(r => (bool)r["accepted"]! ? 0 : 1)
         .ThenBy(r => (string)r["name"]!, StringComparer.CurrentCulture)
         .ToList();
     }
@@ -966,8 +997,6 @@ internal static partial class Program
     private static UiPageSchema BuildSchema()
     {
         var sections = new List<UiSection>();
-
-        if (Consent.BuildSection("添加请求", statusLabel: "") is { } consent) sections.Add(consent);
 
         // 缺少权限 / 依赖或系统不支持（Windows 上通常没有）：弹出为页面中央的浮层，用户关闭后本次运行不再显示（内容变化时再弹出），页面上不常驻
         var capability = _capability;
@@ -1020,7 +1049,7 @@ internal static partial class Program
                     {
                         Key = "devices",
                         Type = "table",
-                        Placeholder = "暂无发现运行共享鼠标的设备",
+                        Placeholder = AnyTrustedNetwork ? "信任的网络里还没有其他设备运行共享鼠标" : TrustHint,
                         Columns =
                         [
                             new() { Key = "name", Label = "设备" },
@@ -1029,8 +1058,8 @@ internal static partial class Program
                         ],
                         RowActions =
                         [
-                            new() { Id = "add", Label = "添加", WhenKey = "can_add", WhenEquals = J(true) },
-                            new() { Id = "remove", Label = "移除", WhenKey = "can_remove", WhenEquals = J(true) }
+                            new() { Id = "accept", Label = "接受", WhenKey = "accepted", WhenEquals = J(false) },
+                            new() { Id = "reject", Label = "不接受", WhenKey = "accepted", WhenEquals = J(true) }
                         ],
                         Rows = []
                     }
@@ -1046,15 +1075,6 @@ internal static partial class Program
         {
             new() { Key = "layout", Type = "screen_layout", Placeholder = "正在读取显示器", Value = J(BuildLayoutValue()) }
         };
-        // 提示常驻：打开显示器设置浮层时页面不变（只增删浮层，不重建页面）
-        {
-            arrangeItems.Add(new UiItem
-            {
-                Key = "arrange_hint",
-                Type = "text",
-                Value = J(HostSupportsContext ? "拖动矩形调整位置；右键显示器可设置它的大小（远端设备的显示器也可以）" : "拖动矩形调整位置；点击显示器可设置它的大小（远端设备的显示器也可以）")
-            });
-        }
         sections.Add(new UiSection
         {
             Id = "arrange",
@@ -1123,6 +1143,7 @@ internal static partial class Program
     private static void LoadState()
     {
         _settings = _store.Load<ShareSettings>("settings.json") ?? new ShareSettings();
+        _settings.Blocked ??= [];
         if (string.IsNullOrWhiteSpace(_settings.DeviceId) || _settings.DeviceId.Contains('|'))
         {
             _settings.DeviceId = Guid.NewGuid().ToString("N");
@@ -1145,6 +1166,15 @@ internal sealed class ShareSettings
 {
     [JsonPropertyName("device_id")] public string DeviceId { get; set; } = string.Empty;
     [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
+    /// <summary>不接受的设备（默认接受完全信任网络中的所有设备）。</summary>
+    [JsonPropertyName("blocked")] public List<BlockedPeer> Blocked { get; set; } = [];
+}
+
+/// <summary>本机不接受的设备：不添加、不连接（离线时仍在设备列表里显示，可重新接受）。</summary>
+internal sealed class BlockedPeer
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
 }
 
 internal sealed class PairedPeer

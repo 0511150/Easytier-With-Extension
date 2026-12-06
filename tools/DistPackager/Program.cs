@@ -16,6 +16,7 @@ public static class Program
           DistPackager update-merge --input <dist/updates> --version <版本号> --output <update.json>
           DistPackager update-reuse --manifest <update.json> [--previous <上一版 update.json>] --upload-list <文件>
           DistPackager update-split --package <完整客户端包> --rid <rid> --version <版本号> --output <目录> [--base-url <地址前缀>]
+          DistPackager win-launcher --input <程序目录> --output <EasyTier.exe>
 
         权限规则：ELF / Mach-O 可执行文件、*.sh、无扩展名的 EasyTierClient / easytier-core / easytier-cli 为 0755，
         其余文件 0644，目录 0755。zip 把权限写入 ExternalAttributes 高 16 位。
@@ -105,6 +106,10 @@ public static class Program
                 Console.WriteLine($"{options["rid"]}：app {p.App!.Size / 1048576.0:N1} MB，runtime {p.Runtime!.Size / 1048576.0:N1} MB（{p.Runtime.Fingerprint![..12]}），core {p.Core!.Size / 1048576.0:N1} MB（{p.Core.Fingerprint![..12]}）");
                 return 0;
             }
+            case "win-launcher":
+                WindowsLauncher.Create(Require("input"), Require("output"));
+                Console.WriteLine("已生成 " + Path.GetFullPath(options["output"]));
+                return 0;
             case "update-reuse":
             {
                 options.TryGetValue("previous", out string? previous);

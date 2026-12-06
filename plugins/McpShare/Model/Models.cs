@@ -131,17 +131,17 @@ public sealed class LocalService
         : "/mcp";
 }
 
-/// <summary>已配对（共享）的设备：双方都保存同一个密钥，之后互相使用对方发布的全部服务，长期有效。</summary>
-public sealed class PairedDevice
+/// <summary>本机在“设备”中不接受的设备：它不能使用本机的服务，本机也不列出、使用它的服务。</summary>
+public sealed class BlockedDevice
 {
     public string DeviceId { get; set; } = string.Empty;
+    /// <summary>设备名（离线时在“设备”中显示）。</summary>
     public string Name { get; set; } = string.Empty;
-    /// <summary>配对密钥（64 位十六进制），请求对方时放在 <c>X-EtMcp-Key</c> 头里。</summary>
-    public string Key { get; set; } = string.Empty;
-    public DateTime PairedAt { get; set; }
-    /// <summary>本机暂停了与该设备的共享：对方暂时不能使用本机的服务（本机仍可使用对方的）。</summary>
-    public bool Paused { get; set; }
+}
 
+/// <summary>旧版本（1.5 及之前）的配对密钥格式：1.6.0 起不再配对，只用于兼容旧版本发来的配对请求。</summary>
+public static class PairedDevice
+{
     public static string NewKey() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
     public static bool IsValidKey(string? key) => key is { Length: 64 } && key.All(Uri.IsHexDigit);
@@ -163,7 +163,8 @@ public sealed class AppBinding
 public sealed class Settings
 {
     public List<LocalService> Services { get; set; } = [];
-    public List<PairedDevice> Paired { get; set; } = [];
+    /// <summary>不接受的设备（默认接受完全信任网络中的所有设备）。</summary>
+    public List<BlockedDevice> Blocked { get; set; } = [];
     public List<AppBinding> Bindings { get; set; } = [];
     /// <summary>用户手动添加的命令行工具（完整路径）。</summary>
     public List<string> CustomClis { get; set; } = [];
@@ -185,7 +186,7 @@ public sealed class Settings
     public void Normalize()
     {
         Services ??= [];
-        Paired ??= [];
+        Blocked ??= [];
         Bindings ??= [];
         CustomClis ??= [];
         HiddenClis ??= [];
@@ -201,7 +202,7 @@ public sealed class Settings
             s.Definition.Env ??= new(StringComparer.Ordinal);
             s.Definition.Headers ??= new(StringComparer.OrdinalIgnoreCase);
         }
-        Paired = Paired.Where(p => p.DeviceId.Length > 0 && PairedDevice.IsValidKey(p.Key)).GroupBy(p => p.DeviceId).Select(g => g.Last()).ToList();
+        Blocked = Blocked.Where(b => b.DeviceId.Length > 0).GroupBy(b => b.DeviceId).Select(g => g.Last()).ToList();
         Services = Services.Where(s => ServiceIds.IsValid(s.Id)).GroupBy(s => s.Id).Select(g => g.First()).ToList();
     }
 }

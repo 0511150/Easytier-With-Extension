@@ -30,6 +30,13 @@ public sealed record ComponentFile(
 public static class UpdatePackages
 {
     public const string CoreDirectory = "core";
+
+    /// <summary>
+    /// Windows 完整包的布局（3.0.2 起）：根目录只有启动器 <c>EasyTier.exe</c> 与程序目录 <c>app</c>（内容与之前的包根目录相同），
+    /// 解压后一眼能找到主程序。增量更新包仍按程序目录（app 的内容）打包，旧版本按“唯一的子目录”找到程序目录。
+    /// </summary>
+    public const string WindowsLauncherName = "EasyTier.exe";
+    public const string WindowsAppSubdirectory = "app";
     public const string InstallManifestFileName = "install-manifest.json";
     public const string UpdateManifestFileName = "update.json";
     public const int SchemaVersion = 1;

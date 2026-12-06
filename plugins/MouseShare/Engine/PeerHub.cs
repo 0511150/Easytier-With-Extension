@@ -52,6 +52,21 @@ public sealed class PeerHub : IAsyncDisposable
     /// <summary>按请求来源地址与是否自动发起判定配对请求的处理方式（“完全信任该网络”）；未设置时一律询问用户。</summary>
     public Func<IPAddress, bool, PairRequestDecision>? PairDecider { get; set; }
 
+    /// <summary>
+    /// 来源地址与设备 ID 是否允许连接 / 配对（共享鼠标 2.1.0 起：只在本机完全信任的网络中、本机接受的设备）；未设置时都允许。
+    /// 不允许的连接回复“未配对”（对方随之移除本机），配对请求直接拒绝。
+    /// </summary>
+    public Func<IPAddress, string, bool>? Allowed { get; set; }
+
+    /// <summary>断开满足条件的会话（如来源网络不再被信任）。</summary>
+    public void DisconnectWhere(Func<PeerSession, bool> predicate)
+    {
+        foreach (var s in _sessions.Values)
+        {
+            if (!s.IsClosed && predicate(s)) s.Close();
+        }
+    }
+
     /// <summary>本机同意配对后保存对方（id、名称、密钥）。</summary>
     public Action<string, string, byte[]>? Paired { get; set; }
 
@@ -187,7 +202,7 @@ public sealed class PeerHub : IAsyncDisposable
                 var auth = Protocol.ParseJson<AuthMsg>(payload);
                 if (auth is null || !Protocol.IsValidId(auth.Id) || auth.Id == _localId) return;
                 var key = _getKey(auth.Id);
-                if (key is null)
+                if (key is null || Allowed?.Invoke(remote?.Address ?? IPAddress.None, auth.Id) == false)
                 {
                     await WriteAsync(stream, Protocol.JsonFrame(MsgType.AuthFail, new AuthFailMsg { Reason = AuthFailMsg.Unpaired }), timeout.Token);
                     return;
@@ -274,7 +289,11 @@ public sealed class PeerHub : IAsyncDisposable
         // 显示与保存的都是清理后的名称（去掉控制字符、截断到 64 字）
         string name = SanitizeName(req.Name, ip.ToString());
         var existing = _getKey(req.Id);
-        if (existing is not null && existing.AsSpan().SequenceEqual(key))
+        if (Allowed?.Invoke(ip, req.Id) == false)
+        {
+            ok = false; // 不在本机信任的网络中，或本机不接受该设备
+        }
+        else if (existing is not null && existing.AsSpan().SequenceEqual(key))
         {
             ok = true; // 已配对过（对方重新请求），无需再次确认
         }

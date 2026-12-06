@@ -27,7 +27,7 @@
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows | x64：`EasyTier-with-Extension-win-x64-v<版本>.zip`；ARM64：`EasyTier-with-Extension-win-arm64-v<版本>.zip` | 解压到任意目录，运行 `EasyTierClient.exe`（启动时立即申请管理员权限：第一次弹出 UAC，之后经“免 UAC 启动”计划任务以管理员身份启动，不再弹出；可在设置“免重复授权”中关闭）。ARM64 版的核心不含 `WinDivert64.sys`（WinDivert 不支持 ARM64，EasyTier 依赖它的功能在 ARM64 上不可用） |
+| Windows | x64：`EasyTier-with-Extension-win-x64-v<版本>.zip`；ARM64：`EasyTier-with-Extension-win-arm64-v<版本>.zip` | 解压到任意目录，运行根目录的 `EasyTier.exe`（3.0.2 起包内只有它和程序目录 `app\`；也可以直接运行 `app\EasyTierClient.exe`。启动时立即申请管理员权限：第一次弹出 UAC，之后经“免 UAC 启动”计划任务以管理员身份启动，不再弹出；可在设置“免重复授权”中关闭）。ARM64 版的核心不含 `WinDivert64.sys`（WinDivert 不支持 ARM64，EasyTier 依赖它的功能在 ARM64 上不可用） |
 | Linux | x64：`EasyTier-with-Extension-linux-x64-v<版本>.tar.gz`；ARM64：`EasyTier-with-Extension-linux-arm64-v<版本>.tar.gz` | `tar xzf` 解压后运行 `./install.sh`（装到 `~/.local/opt/easytier-with-extension` 并创建菜单项；`sudo ./install.sh --system` 装到 `/opt`）；也可直接运行解压目录里的 `EasyTierClient`。卸载用 `./uninstall.sh` |
 | macOS | x64：`EasyTier-with-Extension-osx-x64-v<版本>.zip`；Apple 芯片：`EasyTier-with-Extension-osx-arm64-v<版本>.zip` | 解压得到 `EasyTier with Extension.app`，拖到“应用程序”。首次打开被 Gatekeeper 拦截时右键选择“打开”，或执行 `xattr -dr com.apple.quarantine "EasyTier with Extension.app"` |
 
@@ -50,13 +50,13 @@
 - **合并 Peer 节点列表**：按网络分组展示在线 Peer 节点（每个网络一个描边分组，本机 `LOCAL` 节点在组内第一行；无虚拟 IP 的服务器自动隐藏），支持按所属网络筛选和手动刷新。虚拟 IP 只在这里显示。
 
 ### 2. 网络配置
-- **普通设置**：依次为配置名称、Peer 地址（左侧选协议 TCP / UDP / QUIC / WS / WSS / FakeTCP，右侧只写主机，多个用逗号分隔，留空即独立建网；不写端口用默认端口：TCP / UDP 11010、WS 11011、WSS / QUIC 11012、FakeTCP 11013，WSS 同时连接 443）、网络名称、网络密钥、节点名、地址（`DHCP 自动获取` 可填网段如 `10.10.10.x`，需核心 2.7.1 及以上，旧核心从默认网段分配 / `静态 IPv4`）、协议（`Default` / `KCP` / `QUIC`，新建网络默认 QUIC）、联机兼容（默认开启：为子网代理和 KCP 代理开启用户网络栈，并绑定物理网卡）。
+- **普通设置**：最后一项是“完全信任该网络”（3.0.2 起从高级设置移到这里，勾选前在窗口内弹出警告）。依次为配置名称、Peer 地址（左侧选协议 TCP / UDP / QUIC / WS / WSS / FakeTCP，右侧只写主机，多个用逗号分隔，留空即独立建网；不写端口用默认端口：TCP / UDP 11010、WS 11011、WSS / QUIC 11012、FakeTCP 11013，WSS 同时连接 443）、网络名称、网络密钥、节点名、地址（`DHCP 自动获取` 可填网段如 `10.10.10.x`，需核心 2.7.1 及以上，旧核心从默认网段分配 / `静态 IPv4`）、协议（`Default` / `KCP` / `QUIC`，新建网络默认 QUIC）、联机兼容（默认开启：为子网代理和 KCP 代理开启用户网络栈，并绑定物理网卡）。
 - **提示与报错**：不弹窗，在顶栏通知一行精简说明（2.2.9 起）；完整内容（含异常详情）写在数据目录的 `logs/client.log`。删除网络等不可撤销的操作仍会确认。
 - **客户端设置**（2.2.8 起为单独的标签，在“高级设置”与“运行日志”之间；切换即生效，不需要保存）：
-  - **EasyTier 核心**：状态卡片显示当前核心版本与是否最新，有新版本时点“更新到 vX”一键更新；“其他版本”可从官方 Release 安装任一版本（回退或勾选“含 Beta”试用预发布版）。新版本在重新连接网络后生效；手动安装的版本另存在数据目录 `core-versions/`，主程序在线更新换回随包核心后，下次启动自动恢复。macOS 上核心随主程序更新。
+  - **EasyTier 核心**：状态卡片显示当前核心版本与是否最新，有新版本时点“更新到 vX”一键更新；点版本号弹出版本列表（3.0.2 起），列表顶部“显示 Beta”可列出预发布版，点任一版本直接下载安装（回退或试用）。新版本在重新连接网络后生效；手动安装的版本另存在数据目录 `core-versions/`，主程序在线更新换回随包核心后，下次启动自动恢复。macOS 上核心随主程序更新。
   - 提供**开机自启动**开关，与系统托盘右键菜单双向同步（`--autostart` 静默启动并驻留托盘，后台自动连接已勾选“软件启动后自动开启该网络”的网络）。Windows 通过任务计划程序（`EasyTierWithExtension_AutoStart`，`HighestAvailable` 权限）免 UAC 启动；Linux 写入 XDG autostart（`~/.config/autostart/easytier-with-extension.desktop`）；macOS 使用用户级 LaunchAgent。
   - 内置 **GitHub 在线更新**（`0511150/Easytier-With-Extension`）：启动时后台检查最新 GitHub Release，按当前平台选择更新包（Windows / macOS 为 `.zip`，Linux 为 `.tar.gz`），支持一键下载更新（自动复用 GitHub 下载加速前缀并校验 `SHA256`）、覆盖替换并重启客户端（运行中的网络不断线）。入口在左上角 “with Extension · vX.Y.Z”（2.0.8 起）：有新版本时右侧出现 “Update”，点它下载并重启，进度显示在该处。
-- **高级设置**（含访问控制、端口转发）：参照 [配置生成器](https://easytier.cn/assistant/) 的表单，勾选功能开关、填写子网代理、监听地址、出口节点、MTU 等，并编辑端口转发与访问控制规则链；改完点“保存配置”。其中“完全信任该网络”（按网络保存，勾选后立即生效，主程序 2.2.3 起）会让该网络内的设备使用剪贴板共享、共享鼠标、对端测速时无需配对、无需申请同意，只在确定网络内都是自己的设备时使用。
+- **高级设置**（含访问控制、端口转发）：参照 [配置生成器](https://easytier.cn/assistant/) 的表单，勾选功能开关、填写子网代理、监听地址、出口节点、MTU 等，并编辑端口转发与访问控制规则链；改完点“保存配置”。“完全信任该网络”（按网络保存，勾选后立即生效，主程序 2.2.3 起；3.0.2 起在普通设置里）会让该网络内的设备使用插件时无需配对、无需申请同意；MCP 共享与共享鼠标只在信任的网络中可用。只在确定网络内都是自己的设备时使用。
 - **文件编辑**：在独立窗口里直接编辑该网络的 EasyTier 配置文件（TOML），保存时由核心校验，页面按新文件显示。旧版的子网代理、监听地址、加密、MTU 等设置会自动迁移到配置文件中。
 - **TUN 网卡名称**：Windows 固定默认为 `EasyTier_With_Extension`；Linux 默认为 `easytier_ext`（总长度不超过 15 字节）；多个网络同时运行时，后启动的自动追加 `_2`、`_3`。macOS 不指定名称，由系统分配 `utunN`。
 - **默认不监听端口**：新建网络的 `listeners` 为空，多个网络可同时连接（各自都监听 11010 时只有第一个能启动）。本机仍可主动连接服务器并与其他节点打洞直连；如需让其他节点主动直连本机，可在高级设置的“监听地址”中添加，例如 `tcp://0.0.0.0:11020` 与 `udp://0.0.0.0:11020`，多个网络请使用不同端口。旧版自动写入的 11010 默认监听会在升级后自动关闭一次。

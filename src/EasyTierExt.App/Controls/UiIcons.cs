@@ -72,6 +72,19 @@ internal static class UiIcons
         return icon;
     }
 
+    /// <summary>按钮内容设为“图标 + 文字”（图标颜色跟随按钮文字颜色）。</summary>
+    public static void SetLabeledContent(Button button, string icon, string text)
+    {
+        var row = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 6 };
+        if (CreateFollowingForeground(icon, 15, button) is { } glyph)
+        {
+            glyph.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center;
+            row.Children.Add(glyph);
+        }
+        row.Children.Add(new TextBlock { Text = text, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center });
+        button.Content = row;
+    }
+
     /// <summary>
     /// 只有图标的方形按钮（刷新、设置等），悬停提示与无障碍名称为 <paramref name="tip"/>；
     /// <paramref name="bordered"/> 为 true 时带普通按钮的背景与边框（与旁边的文字按钮并排时用）。

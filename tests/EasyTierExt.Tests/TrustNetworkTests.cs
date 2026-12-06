@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.VisualTree;
 using ClipboardShare.Engine;
@@ -142,21 +143,41 @@ public class TrustNetworkTests
     }
 
     [AvaloniaFact]
-    public void AdvancedTab_TrustCheckbox_SavesImmediatelyToProfile()
+    public void GeneralTab_TrustCheckbox_ConfirmsInWindow_ThenSavesImmediately()
     {
         var dir = Path.Combine(Path.GetTempPath(), $"et_trust_{Guid.NewGuid():N}");
         var main = NetworkAdvancedUiTests.OpenConfigPage(dir, NetworkAdvancedUiTests.SampleToml);
         try
         {
-            main.SelectNetworkConfigTab(MainWindow.NetworkTabAdvanced);
+            main.SelectNetworkConfigTab(MainWindow.NetworkTabGeneral);
             NetworkAdvancedUiTests.Pump(main);
-            var box = main.GetVisualDescendants().OfType<CheckBox>().Single(c => c.Content as string == MainWindow.TrustNetworkLabel);
+            var box = main.GetVisualDescendants().OfType<CheckBox>().Single(c => c.Content as string == MainWindow.TrustNetworkLabel && c.IsEffectivelyVisible);
             Assert.Equal("完全信任该网络（所有插件都无需配对，无需申请同意）", MainWindow.TrustNetworkLabel);
             Assert.False(box.IsChecked);
             Assert.False(main.SelectedProfileForTest.TrustNetwork);
 
+            // 勾选：先在窗口内弹出警告，取消则恢复为不勾选、不保存
             box.IsChecked = true;
             NetworkAdvancedUiTests.Pump(main);
+            Button DialogButton(string tag) => main.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, tag));
+            Assert.Single(main.GetVisualDescendants().OfType<Grid>(), g => Equals(g.Tag, MainWindow.InWindowDialogTag));
+            Assert.False(main.SelectedProfileForTest.TrustNetwork);
+            DialogButton(MainWindow.InWindowDialogCancelTag).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            NetworkAdvancedUiTests.Pump(main);
+            Assert.False(box.IsChecked);
+            Assert.False(main.SelectedProfileForTest.TrustNetwork);
+            Assert.DoesNotContain(main.GetVisualDescendants().OfType<Grid>(), g => Equals(g.Tag, MainWindow.InWindowDialogTag));
+
+            box.IsChecked = true;
+            NetworkAdvancedUiTests.Pump(main);
+            if (AvaloniaTestApp.ShotDirectory is { } shots)
+            {
+                Directory.CreateDirectory(shots);
+                main.CaptureRenderedFrame()?.Save(Path.Combine(shots, "trust-network-confirm.png"));
+            }
+            DialogButton(MainWindow.InWindowDialogConfirmTag).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            NetworkAdvancedUiTests.Pump(main);
+            Assert.True(box.IsChecked);
             Assert.True(main.SelectedProfileForTest.TrustNetwork);
             Assert.True(new ClientConfigStore(dir).Load().Networks.Any(n => n.TrustNetwork)); // 不用点“保存配置”也已落盘
             Assert.DoesNotContain("trust", main.SelectedProfileForTest.ConfigToml, StringComparison.OrdinalIgnoreCase);

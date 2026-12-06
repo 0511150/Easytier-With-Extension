@@ -15,17 +15,40 @@ public sealed partial class MainWindow
     internal NetworkProfile SelectedProfileForTest => GetSelectedProfile();
 
     /// <summary>“高级设置”标签的内容。<paramref name="get"/> / <paramref name="set"/> 读写页面当前的 TOML。</summary>
-    private Control BuildAdvancedTab(Func<string> get, Action<string> set)
-    {
-        // 完全信任该网络：本程序自己的设置（不写入 TOML），切换后立即保存并通知插件
-        var profile = GetSelectedProfile();
-        var trustBox = new CheckBox { Content = TrustNetworkLabel, IsChecked = profile.TrustNetwork, MinWidth = 0 };
-        trustBox.IsCheckedChanged += (_, _) => SetTrustNetwork(profile, trustBox.IsChecked == true);
-        return NetworkConfigForms.BuildAdvancedTab(get, set, () => this,
-            NetworkConfigToml.GetDefaultDeviceName(HostCore.Platform.HostOsInfo.Current) ?? "系统分配", trustBox);
-    }
+    private Control BuildAdvancedTab(Func<string> get, Action<string> set) =>
+        NetworkConfigForms.BuildAdvancedTab(get, set, () => this,
+            NetworkConfigToml.GetDefaultDeviceName(HostCore.Platform.HostOsInfo.Current) ?? "系统分配");
 
     internal const string TrustNetworkLabel = "完全信任该网络（所有插件都无需配对，无需申请同意）";
+
+    internal const string TrustNetworkWarning =
+        "勾选后，这个网络里的所有设备都可以直接使用本机的插件功能，不再需要配对或经你同意：" +
+        "读写剪贴板、控制本机的鼠标和键盘、调用本机的 MCP 与命令行工具（开启 Full Shell Access 时可以在本机执行任意命令）。" +
+        "MCP 共享和共享鼠标只在勾选了这一项的网络中可用。\n\n只在确定网络里都是自己的设备时勾选。";
+
+    /// <summary>
+    /// 普通设置里的“完全信任该网络”：本程序自己的设置（不写入 TOML），切换后立即保存并通知插件；
+    /// 勾选前在窗口内弹出警告，取消时恢复为不勾选。
+    /// </summary>
+    private CheckBox BuildTrustNetworkBox(NetworkProfile profile)
+    {
+        var trustBox = new CheckBox { Content = TrustNetworkLabel, IsChecked = profile.TrustNetwork, MinWidth = 0 };
+        bool reverting = false;
+        trustBox.IsCheckedChanged += async (_, _) =>
+        {
+            if (reverting) return;
+            bool wanted = trustBox.IsChecked == true;
+            if (wanted && !profile.TrustNetwork && !await ConfirmInWindowAsync("完全信任该网络？", TrustNetworkWarning, "信任该网络", danger: true))
+            {
+                reverting = true;
+                trustBox.IsChecked = false;
+                reverting = false;
+                return;
+            }
+            SetTrustNetwork(profile, wanted);
+        };
+        return trustBox;
+    }
 
     /// <summary>切换“完全信任该网络”：保存到该网络的档案，并立即把最新网络列表推送给插件。</summary>
     internal void SetTrustNetwork(NetworkProfile profile, bool trusted)

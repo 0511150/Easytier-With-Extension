@@ -36,6 +36,9 @@ public sealed partial class MainWindow
         string GetToml() => currentToml;
         cardStack.Children.Add(NetworkConfigForms.BuildGeneralForm(GetToml, t => currentToml = t, Environment.MachineName, profile.StaticIpv4));
 
+        // 完全信任该网络（本程序的设置，切换即保存）：放在普通设置最后，勾选前弹出警告
+        cardStack.Children.Add(BuildTrustNetworkBox(profile));
+
         var autoCheck = new CheckBox { Content = "软件启动后自动开启该网络", IsChecked = profile.AutoStart, MinWidth = 0 };
 
         // 校验并保存一份配置文件；成功返回 null，否则返回原因

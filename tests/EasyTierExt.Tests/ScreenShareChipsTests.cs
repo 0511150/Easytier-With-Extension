@@ -51,16 +51,25 @@ public class ScreenShareChipsTests
     [Fact]
     public void SplitForPanel_TopKeepsStatusAndViewers_RestGoesToSharePanel()
     {
-        var caps = ScreenShareUi.CapabilityChips(SoftwareOnly);
         var sharing = ScreenShareUi.StatusChips(null, true, true, null, 1, null, 30, 8, 0, null);
-        var (top, details) = ScreenShareUi.SplitForPanel(sharing, caps);
+        var (top, details) = ScreenShareUi.SplitForPanel(sharing);
         Assert.Equal(["共享中", "观众 0"], top.Select(c => c.Text));
-        Assert.Equal(["1 网络", "8 Mbps", .. caps.Select(c => c.Text)], details.Select(c => c.Text));
+        Assert.Equal(["1 网络", "8 Mbps"], details.Select(c => c.Text));
 
         var idle = ScreenShareUi.StatusChips(null, false, true, null, 1, null, 30, 8, 0, null);
-        (top, details) = ScreenShareUi.SplitForPanel(idle, caps);
+        (top, details) = ScreenShareUi.SplitForPanel(idle);
         Assert.Equal(["未开启", "就绪"], top.Select(c => c.Text));
-        Assert.Equal(caps.Select(c => c.Text), details.Select(c => c.Text));
+        Assert.Empty(details);
+    }
+
+    [Fact]
+    public void ShareButtonLabel_CarriesUploadCodecOnly()
+    {
+        var full = new ScreenShareCapabilities { CanShareScreen = true, CanView = true, EncodeCodecs = [VideoCodec.Hevc, VideoCodec.H264], DecodeCodecs = [VideoCodec.Hevc] };
+        Assert.Equal("开始共享 · H.265 HW", ScreenShareUi.ShareButtonLabel(false, full));
+        Assert.Equal("开始共享 · " + ScreenShareUi.CapabilityChips(SoftwareOnly)[0].Text, ScreenShareUi.ShareButtonLabel(false, SoftwareOnly));
+        Assert.Equal("停止共享", ScreenShareUi.ShareButtonLabel(true, full));
+        Assert.Equal("开始共享", ScreenShareUi.ShareButtonLabel(false, new ScreenShareCapabilities { EncodeCodecs = [], DecodeCodecs = [] }));
     }
 
     [Fact]

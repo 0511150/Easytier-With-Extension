@@ -133,7 +133,7 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>
     /// 紧凑列表：每行一个圆角块，左侧状态圆点 + 标题，下方说明，右侧状态文字与行操作（<c>row_actions</c>，按 <c>when_key</c> 过滤）。
     /// value 为行数组 <c>[{ id, title, subtitle?, tip?, dot?, status?, addr?, menus?, ...条件字段 }]</c>（<c>tip</c>：说明的悬停提示，省略时为说明全文）；没有行时显示 <c>placeholder</c>（省略时什么都不显示）。
-    /// 有勾选列时，带 <c>addr</c>（如 <c>10.10.0.9:65002</c>，主程序 3.0.0 起）的行在复选框右侧显示一个固定宽度、靠左对齐的地址（宽度按 <c>255.255.255.255:65535</c> 预留，3.0.2 起；之前在复选框左侧），空串只占位。
+    /// 有勾选列时，带 <c>addr</c>（如 <c>10.10.0.9:65002</c>，主程序 3.0.0 起）的行在复选框右侧显示一个固定宽度、居中的地址（宽度按 <c>255.255.255.255:65535</c> 预留，3.0.2 起；之前在复选框左侧），空串只占位。
     /// </summary>
     private Control CreateItemList(string pluginId, string menuId, UiItem item, JsonElement? initial)
     {
@@ -336,14 +336,14 @@ public sealed partial class DeclarativePluginRenderer
                 linksPanel = titleLinks;
                 if (Get("addr") is { ValueKind: JsonValueKind.String } addrEl)
                 {
-                    // 地址列：在复选框右侧，固定宽度（按最长的 IPv4:端口 预留）、靠左，各行紧挨复选框对齐
+                    // 地址列：在复选框右侧，固定宽度（按最长的 IPv4:端口 预留），文字居中
                     var addr = addrEl.GetString() ?? string.Empty;
                     var addrText = new TextBlock
                     {
                         Text = addr,
                         FontSize = 12.5,
                         Foreground = Brush(TextSecondary),
-                        TextAlignment = TextAlignment.Left,
+                        TextAlignment = TextAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center,
                         Width = AddressWidth(),
                         Margin = new Thickness(10, 0, 0, 0),

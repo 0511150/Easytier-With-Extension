@@ -244,13 +244,8 @@ public class UiScreenshotTests
     [AvaloniaFact]
     public void ScreenShareTopAndPanelChips()
     {
-        var caps = ScreenShare.Streaming.ScreenShareUi.CapabilityChips(new ScreenShare.Platform.ScreenShareCapabilities
-        {
-            EncodeCodecs = [ScreenShare.Media.VideoCodec.Hevc, ScreenShare.Media.VideoCodec.H264],
-            DecodeCodecs = [ScreenShare.Media.VideoCodec.Hevc, ScreenShare.Media.VideoCodec.H264]
-        });
         var status = ScreenShare.Streaming.ScreenShareUi.StatusChips(null, true, true, null, 1, null, 30, 8, 0, null);
-        var (top, details) = ScreenShare.Streaming.ScreenShareUi.SplitForPanel(status, caps);
+        var (top, details) = ScreenShare.Streaming.ScreenShareUi.SplitForPanel(status);
         var page = new UiPageSchema
         {
             Sections =

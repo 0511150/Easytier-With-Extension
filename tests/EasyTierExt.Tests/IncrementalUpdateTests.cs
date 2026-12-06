@@ -380,6 +380,70 @@ public sealed class IncrementalUpdateTests : IDisposable
     }
 
     [Fact]
+    public void WindowsLauncher_PatchesOnlyTheAppPathSlot()
+    {
+        // apphost：程序路径后面是 0 补齐的缓冲区；版本信息里的同名字符串后面不是 0
+        var bytes = new List<byte>();
+        bytes.AddRange(Encoding.ASCII.GetBytes("MZ-header"));
+        bytes.AddRange(Encoding.UTF8.GetBytes("EasyTierClient.dll\0"));
+        bytes.AddRange(new byte[1100]);
+        bytes.AddRange(Encoding.UTF8.GetBytes("EasyTierClient.dll\0OriginalFilename"));
+        byte[] host = bytes.ToArray();
+        const string target = @"app\EasyTierClient.dll";
+        byte[] patched = WindowsLauncher.Patch(host, "EasyTierClient.dll", target);
+        Assert.Equal(host.Length, patched.Length);
+        Assert.Equal(target + "\0", Encoding.UTF8.GetString(patched, 9, target.Length + 1));
+        Assert.EndsWith("EasyTierClient.dll\0OriginalFilename", Encoding.UTF8.GetString(patched));
+        Assert.Throws<InvalidDataException>(() => WindowsLauncher.Patch(Encoding.UTF8.GetBytes("no slot here"), "EasyTierClient.dll", target));
+    }
+
+    [Fact]
+    public void WindowsLauncher_PatchesRealAppHost()
+    {
+        // 测试输出目录里的 EasyTierClient.exe 就是 SDK 生成的 apphost：只能找到一处程序路径
+        string exe = Path.Combine(AppContext.BaseDirectory, "EasyTierClient.exe");
+        if (!OperatingSystem.IsWindows()) return;
+        Assert.True(File.Exists(exe), exe);
+        var output = Path.Combine(NewDir("launcher"), UpdatePackages.WindowsLauncherName);
+        WindowsLauncher.Create(AppContext.BaseDirectory, output);
+        Assert.Contains(@"app\EasyTierClient.dll" + "\0", Encoding.UTF8.GetString(File.ReadAllBytes(output)));
+        Assert.Equal(new FileInfo(exe).Length, new FileInfo(output).Length);
+    }
+
+    [Fact]
+    public void WindowsPackage_LauncherLayout_SplitsAndStagesFromAppDirectory()
+    {
+        // 3.0.2 起的 Windows 包：根目录 EasyTier.exe + app 子目录（内容与之前的包根目录相同）
+        var pub = NewDir("winpkg");
+        var app = Path.Combine(pub, UpdatePackages.WindowsAppSubdirectory);
+        MakePublishTree(app, "a1", "r1", "c1", "2.0.1", "win-x64");
+        File.WriteAllText(Path.Combine(pub, UpdatePackages.WindowsLauncherName), "launcher");
+        var pkg = Path.Combine(_root, "winpkg.zip");
+        ZipPackager.Create(pub, pkg);
+
+        // 更新仓库拆包：按程序目录拆，包内路径与之前一样没有 app/ 前缀，也不含启动器
+        var outDir = NewDir("winpkg-out");
+        var p = UpdateSplitter.Split(pkg, "win-x64", "2.0.1", outDir, null).Rids["win-x64"];
+        Assert.Equal(InstallManifest.TryRead(app)!.Runtime.Fingerprint, p.Runtime!.Fingerprint);
+        Assert.Equal(RuntimeNames.Order(StringComparer.Ordinal), ZipEntries(Path.Combine(outDir, Path.GetFileName(p.Runtime.Url))).Order(StringComparer.Ordinal));
+        var appEntries = ZipEntries(Path.Combine(outDir, Path.GetFileName(p.App!.Url)));
+        Assert.Contains("EasyTierClient.exe", appEntries);
+        Assert.DoesNotContain(UpdatePackages.WindowsLauncherName, appEntries);
+
+        // 完整包更新（含旧版本的定位规则）：程序目录是 app 子目录
+        var staged = ClientUpdateService.StageFromArchive(pkg, NewDir("winpkg-stage"), "2.0.1", null, "win-x64");
+        Assert.Equal(UpdatePackages.WindowsAppSubdirectory, Path.GetFileName(staged.ExtractedAppRoot));
+    }
+
+    [Fact]
+    public void WindowsUpdaterScript_RestartsFromLauncher_WhenInstalledUnderApp()
+    {
+        var script = ClientUpdateService.BuildUpdaterPowerShellScript(@"C:\s", @"C:\s\extracted", @"C:\EasyTier\app", 1);
+        Assert.Contains("$launcher = Join-Path (Split-Path -Parent $dst) 'EasyTier.exe'", script);
+        Assert.Contains("(Split-Path -Leaf $dst) -eq 'app'", script);
+    }
+
+    [Fact]
     public void UpdateSplit_PackageWithoutInstallManifest_Fails()
     {
         var pub = NewDir("split-old");

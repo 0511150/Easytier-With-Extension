@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using EasyTierExt.App;
@@ -93,38 +94,48 @@ public class CoreUpdateTests
             Assert.True(update.IsVisible);
             Assert.Equal("更新到 v2.6.4", update.Content);
 
-            var combo = main.GetVisualDescendants().OfType<ComboBox>().Single(c => Equals(c.Tag, MainWindow.CoreVersionComboTag));
-            Assert.Single(combo.Items); // 默认只列稳定版
-            Assert.Equal(releases.First(r => !r.Prerelease), (combo.SelectedItem as ComboBoxItem)?.Tag);
+            // 不再有单独的“其他版本”一行：点版本号弹出版本列表
+            Assert.DoesNotContain("其他版本", texts);
             Shot("main-client-settings");
+            List<Button> Rows() => main.CoreVersionsPopup!.Child!.GetLogicalDescendants().OfType<Button>()
+                .Where(b => b.Tag is string t && t.StartsWith(MainWindow.CoreVersionRowTagPrefix, StringComparison.Ordinal)).ToList();
+            void OpenVersions()
+            {
+                main.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, MainWindow.CoreVersionButtonTag)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                NetworkAdvancedUiTests.Pump(main);
+                Assert.NotNull(main.CoreVersionsPopup);
+            }
+            OpenVersions();
+            Assert.Equal([MainWindow.CoreVersionRowTagPrefix + "v2.6.4"], Rows().Select(b => (string)b.Tag!)); // 默认只列稳定版（当前 2.6.3 本平台没有包）
 
-            // 勾选含 Beta：列出预发布版本并默认选最新的，一键更新也指向它
-            main.GetVisualDescendants().OfType<CheckBox>().Single(c => Equals(c.Tag, MainWindow.CoreBetaCheckTag)).IsChecked = true;
+            // 打开“显示 Beta”：列出预发布版本，一键更新也指向它
+            var beta = main.CoreVersionsPopup!.Child!.GetLogicalDescendants().OfType<Avalonia.Controls.Primitives.ToggleButton>().Single(b => Equals(b.Tag, MainWindow.CoreBetaToggleTag));
+            beta.IsChecked = true;
             NetworkAdvancedUiTests.Pump(main);
-            Assert.Equal(2, combo.Items.Count);
-            Assert.True(((combo.SelectedItem as ComboBoxItem)?.Tag as CoreRelease)?.Prerelease);
+            Assert.Equal(2, Rows().Count);
             Assert.Equal("更新到 v2.7.0-rc1", update.Content);
+            Shot("main-client-core-versions");
 
-            // 从“其他版本”装稳定版
-            combo.SelectedIndex = 1;
-            var install = main.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, MainWindow.CoreInstallButtonTag));
-            Assert.True(install.IsEnabled);
-            install.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            // 点一个版本直接安装（没有单独的“安装”按钮），浮层随之关闭
+            Rows().Single(b => Equals(b.Tag, MainWindow.CoreVersionRowTagPrefix + "v2.6.4")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             for (int i = 0; i < 10; i++) { Dispatcher.UIThread.RunJobs(); main.UpdateLayout(); }
+            Assert.Null(main.CoreVersionsPopup);
             Assert.Equal(["v2.6.4"], installedCalls);
             Assert.Equal("EasyTier v2.6.4", Tagged(MainWindow.CoreVersionTextTag).Text);
             Assert.Equal("手动安装 · 有新版本 v2.7.0-rc1", Tagged(MainWindow.CoreStatusTextTag).Text);
-            Assert.Equal("当前版本", install.Content);
-            Assert.False(install.IsEnabled);
             var saved = new HostCore.Configuration.ClientConfigStore(dir, AppContext.BaseDirectory).Load();
             Assert.Equal("v2.6.4", saved.CoreVersion);
             Assert.True(saved.CoreIncludeBeta);
 
-            // 取消 Beta：已是最新稳定版，不再显示更新按钮
-            main.GetVisualDescendants().OfType<CheckBox>().Single(c => Equals(c.Tag, MainWindow.CoreBetaCheckTag)).IsChecked = false;
+            // 当前版本在列表里不可点；关掉 Beta：已是最新稳定版，不再显示更新按钮
+            OpenVersions();
+            Assert.False(Rows().Single(b => Equals(b.Tag, MainWindow.CoreVersionRowTagPrefix + "v2.6.4")).IsEnabled);
+            main.CoreVersionsPopup!.Child!.GetLogicalDescendants().OfType<Avalonia.Controls.Primitives.ToggleButton>().Single(b => Equals(b.Tag, MainWindow.CoreBetaToggleTag)).IsChecked = false;
             NetworkAdvancedUiTests.Pump(main);
             Assert.Equal("手动安装 · 已是最新稳定版本", Tagged(MainWindow.CoreStatusTextTag).Text);
             Assert.False(update.IsVisible);
+            main.CoreVersionsPopup!.Close();
+            NetworkAdvancedUiTests.Pump(main);
             Shot("main-client-settings-latest");
         }
         finally

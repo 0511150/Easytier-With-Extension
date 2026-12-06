@@ -13,9 +13,6 @@ using McpShare.Net;
 
 namespace McpShare;
 
-/// <summary>对端共享（配对）请求（本机用户确认）。</summary>
-internal sealed record PairRequest(string DeviceName, string Ip);
-
 /// <summary>某个 AI 应用的读取结果。</summary>
 internal sealed record AppState(IReadOnlyList<AppMcpEntry> Entries, string? Error, bool Installed);
 
@@ -44,7 +41,6 @@ internal sealed record LocalRow(string Name, McpDefinition Definition, IReadOnly
 internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 {
     public const string MenuId = "main";
-    private static readonly TimeSpan ConsentWait = TimeSpan.FromSeconds(60);
 
     private readonly object _lock = new();
     private readonly SemaphoreSlim _uiGate = new(1, 1);
@@ -65,14 +61,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     /// <summary>同时读取工具的数量上限（启动时 stdio MCP 各要启动一个进程）。</summary>
     private readonly SemaphoreSlim _probeGate = new(3, 3);
     private int _metaDirty;
-    /// <summary>本机用户拒绝某台设备的共享请求后，60 秒内不再询问。</summary>
-    private readonly ConcurrentDictionary<string, DateTime> _pairRejectedUntil = new(StringComparer.Ordinal);
-    /// <summary>正在向这些设备发送共享请求（受 _lock 保护）。</summary>
-    private readonly HashSet<string> _pairing = new(StringComparer.Ordinal);
-    /// <summary>本次运行已自动发起过共享的设备（信任网络内，每台最多一次；受 _lock 保护）。</summary>
-    private readonly HashSet<string> _autoPairTried = new(StringComparer.Ordinal);
     private readonly Gateway _gateway;
-    private readonly ConsentPrompt<PairRequest> _consent;
     private readonly CancellationTokenSource _cts = new();
     private AppConfigWatcher? _watcher;
     private List<CliInfo> _clis = [];
@@ -99,6 +88,8 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             {
                 lock (_lock) _networks = ev.Networks;
                 Quietly.Fire(SyncGatewayAsync);
+                // 信任的网络变化时组网设备随之出现 / 消失
+                Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
                 MarkDirty();
                 return Task.CompletedTask;
             },
@@ -125,11 +116,6 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             },
             UiAction = PluginHostEvents.ForMenu(MenuId, HandleUiActionAsync)
         });
-        _consent = new ConsentPrompt<PairRequest>(
-            rebuildPage: RebuildSchemaAsync,
-            showPage: () => _host.HasUiFeature(UiFeatures.GlobalOverlay) ? Task.CompletedTask : _host.NavigateToAsync(MenuId),
-            showStatus: text => _host.UpdateValuesAsync(MenuId, new Dictionary<string, object?> { [ConsentPrompt<PairRequest>.StatusKey] = text }),
-            statusText: (r, s) => $"{r.DeviceName} 请求与你共享 MCP：同意后双方可以使用对方的全部 MCP 与命令行工具 · {s} 秒后自动拒绝");
     }
 
     public async Task RunAsync()
@@ -640,7 +626,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         if (changed) SaveSettings();
     }
 
-    // ---------------- 共享（配对）与访问控制 ----------------
+    // ---------------- 访问控制：只在完全信任的网络中共享，本机选择接受哪些设备 ----------------
 
     private static IPAddress Normalize(IPAddress ip) => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
 
@@ -683,37 +669,38 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }
     }
 
-    /// <summary>本机完全信任该地址所在的网络（主程序高级设置“完全信任该网络”）：无需配对。</summary>
+    /// <summary>本机完全信任该地址所在的网络（主程序网络设置“完全信任该网络”）：只有这些网络里的设备可以使用本机的服务。</summary>
     private bool IsTrustedIp(IPAddress ip)
     {
         lock (_lock) return HostNetworks.IsTrustedAddress(_networks, Normalize(ip));
     }
 
-    /// <summary>按密钥找配对记录（密钥用定长比较）；发现服务认识该 IP 且设备不符时不算。</summary>
-    private PairedDevice? PairedFor(IPEndPoint remote, string? key)
+    /// <summary>本机有正在运行、完全信任的网络（没有时组网共享不可用）。</summary>
+    private bool AnyTrustedNetwork()
     {
-        if (!PairedDevice.IsValidKey(key)) return null;
-        var bytes = System.Text.Encoding.ASCII.GetBytes(key!.ToLowerInvariant());
-        PairedDevice? found;
-        lock (_lock)
-        {
-            found = _settings.Paired.FirstOrDefault(p => System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
-                System.Text.Encoding.ASCII.GetBytes(p.Key), bytes));
-        }
-        if (found is null) return null;
-        var known = DeviceIdForIp(Normalize(remote.Address).ToString());
-        return known is null || known == found.DeviceId ? found : null;
+        lock (_lock) return _networks.Any(n => n.Running && n.Trusted);
     }
 
-    /// <summary>本机与请求方的共享状态。</summary>
+    /// <summary>本机在“设备”中取消了接受该设备。</summary>
+    private bool IsBlocked(string? deviceId)
+    {
+        if (deviceId is null) return false;
+        lock (_lock) return _settings.Blocked.Any(b => b.DeviceId == deviceId);
+    }
+
+    /// <summary>
+    /// 本机与请求方的共享状态：本机始终共享；来源不在本机完全信任的网络中为 <see cref="CatalogShareState.None"/>；
+    /// 本机没有接受该设备（发现服务按来源地址认出的设备）为 <see cref="CatalogShareState.Paused"/>；其余为共享。
+    /// 旧版本发来的配对密钥不再使用。
+    /// </summary>
     private string ShareStateFor(IPEndPoint remote, string? key, out bool trusted)
     {
+        _ = key;
         trusted = false;
         if (IsSelf(remote.Address)) return CatalogShareState.Shared;
         trusted = IsTrustedIp(remote.Address);
-        var paired = PairedFor(remote, key);
-        if (paired is { Paused: true }) return CatalogShareState.Paused;
-        return paired is not null || trusted ? CatalogShareState.Shared : CatalogShareState.None;
+        if (!trusted) return CatalogShareState.None;
+        return IsBlocked(DeviceIdForIp(Normalize(remote.Address).ToString())) ? CatalogShareState.Paused : CatalogShareState.Shared;
     }
 
     public McpCaller DescribeCaller(IPEndPoint remote)
@@ -727,8 +714,8 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         Task.FromResult(ShareStateFor(remote, key, out _) switch
         {
             CatalogShareState.Shared => AccessDecision.Allow,
-            CatalogShareState.Paused => AccessDecision.Deny($"{SelfName} 暂停了与你的 MCP 共享"),
-            _ => AccessDecision.Deny($"没有与 {SelfName} 共享 MCP：请在 MCP 共享的“设备”中共享")
+            CatalogShareState.Paused => AccessDecision.Deny($"{SelfName} 没有接受这台设备"),
+            _ => AccessDecision.Deny($"{SelfName} 只与完全信任的网络中的设备共享 MCP")
         });
 
     // ---------------- 目录（本机作为服务端） ----------------
@@ -791,139 +778,47 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         return doc;
     }
 
-    /// <summary>对方请求配对：本机信任对方所在网络时直接同意，否则请本机用户确认（对方自动发起的请求不弹确认，直接拒绝）。</summary>
-    public async Task<CatalogReply> PairAsync(IPEndPoint remote, string? claimedId, string claimedName, CatalogPairBody body, CancellationToken ct)
-    {
-        string ip = Normalize(remote.Address).ToString();
-        if (claimedId is null || claimedId == _deviceId) return new CatalogReply { Ok = false, Message = "设备 ID 无效" };
-        if (!PairedDevice.IsValidKey(body.Key)) return new CatalogReply { Ok = false, Message = "密钥无效" };
-        if (DeviceIdForIp(ip) is { } known && known != claimedId) return new CatalogReply { Ok = false, Message = "设备 ID 与发现服务不符" };
-        string name = NameForIp(ip);
-        if (name == ip && claimedName.Length > 0) name = claimedName;
+    /// <summary>旧版本（1.5 及之前）发来的配对请求：不再询问本机用户，来源在本机完全信任的网络中且本机接受该设备时直接同意（不保存密钥）。</summary>
+    public Task<CatalogReply> PairAsync(IPEndPoint remote, string? claimedId, string claimedName, CatalogPairBody body, CancellationToken ct) =>
+        Task.FromResult(ShareStateFor(remote, null, out _) == CatalogShareState.Shared
+            ? new CatalogReply { Ok = true }
+            : new CatalogReply { Ok = false, Message = "对方只与完全信任的网络中、已接受的设备共享 MCP" });
 
-        bool accepted;
-        if (IsTrustedIp(remote.Address)) accepted = true;
-        else if (body.Auto) return new CatalogReply { Ok = false, Message = "对方没有信任该网络" };
-        else
+    /// <summary>旧版本的取消配对：没有配对记录，直接回复成功。</summary>
+    public CatalogReply Unpair(IPEndPoint remote, string? claimedId, string? key) => new() { Ok = true };
+
+    // ---------------- 接受哪些设备 ----------------
+
+    /// <summary>
+    /// 接受 / 不接受某台设备：不接受的设备不能使用本机的服务，本机也不再列出、使用它的服务（删除写入应用的条目）；
+    /// 不需要对方同意。
+    /// </summary>
+    private async Task SetAcceptedAsync(string deviceId, bool accepted)
+    {
+        string name;
+        List<AppBinding> bindings = [];
+        lock (_lock)
         {
-            if (_pairRejectedUntil.TryGetValue(claimedId, out var until) && until > DateTime.UtcNow) return new CatalogReply { Ok = false, Message = "对方刚刚拒绝过，请稍后再试" };
-            bool shown = false;
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(ConsentWait);
-            accepted = await _consent.AskAsync(new PairRequest(name, ip), ConsentWait, cts.Token, answered: _ => shown = true).ConfigureAwait(false);
-            if (!accepted)
+            _remotes.TryGetValue(deviceId, out var device);
+            var blocked = _settings.Blocked.FirstOrDefault(b => b.DeviceId == deviceId);
+            if (accepted == (blocked is null)) return;
+            name = device?.Name ?? blocked?.Name ?? deviceId;
+            if (accepted)
             {
-                // 用户拒绝（或超时未处理）：60 秒内不再打扰；另一个请求正在等待确认时没有显示，不算拒绝
-                if (shown) _pairRejectedUntil[claimedId] = DateTime.UtcNow.AddSeconds(60);
-                return new CatalogReply { Ok = false, Message = shown ? "对方没有同意" : "对方正在处理其他请求" };
+                _settings.Blocked.RemoveAll(b => b.DeviceId == deviceId);
             }
-        }
-        if (!accepted) return new CatalogReply { Ok = false, Message = "对方没有同意" };
-        lock (_lock)
-        {
-            _settings.Paired.RemoveAll(p => p.DeviceId == claimedId);
-            _settings.Paired.Add(new PairedDevice { DeviceId = claimedId, Name = name, Key = body.Key.ToLowerInvariant(), PairedAt = DateTime.Now });
-        }
-        SaveSettings();
-        await NotifyAsync($"已与 {name} 共享 MCP", UiNotifySeverities.Success).ConfigureAwait(false);
-        Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
-        return new CatalogReply { Ok = true };
-    }
-
-    public CatalogReply Unpair(IPEndPoint remote, string? claimedId, string? key)
-    {
-        var paired = PairedFor(remote, key);
-        if (paired is null || (claimedId is not null && paired.DeviceId != claimedId)) return new CatalogReply { Ok = false, Message = "没有配对" };
-        lock (_lock) _settings.Paired.RemoveAll(p => p.DeviceId == paired.DeviceId);
-        SaveSettings();
-        Quietly.Fire(() => NotifyAsync($"{paired.Name} 取消了 MCP 共享"));
-        Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
-        return new CatalogReply { Ok = true };
-    }
-
-    // ---------------- 与其他设备共享（本机发起） ----------------
-
-    private string? KeyFor(string deviceId)
-    {
-        lock (_lock) return _settings.Paired.FirstOrDefault(p => p.DeviceId == deviceId)?.Key;
-    }
-
-    /// <summary>请求与某台设备共享。<paramref name="auto"/>：本机信任该网络时自动发起，对方不信任时静默失败。</summary>
-    private async Task PairWithAsync(RemoteDevice device, bool auto)
-    {
-        lock (_lock)
-        {
-            if (!_pairing.Add(device.Id)) return;
-        }
-        MarkDirty();
-        try
-        {
-            if (!auto) await NotifyAsync($"已向 {device.Name} 发送共享请求，等待对方同意");
-            var key = PairedDevice.NewKey();
-            var reply = await CatalogClient.PairAsync(device.Ip, CatalogViaGateway(device.Ip), _deviceId, SelfName, LocalBindFor(device), key, auto, _cts.Token);
-            if (reply.Ok)
+            else
             {
-                lock (_lock)
-                {
-                    _settings.Paired.RemoveAll(p => p.DeviceId == device.Id);
-                    _settings.Paired.Add(new PairedDevice { DeviceId = device.Id, Name = device.Name, Key = key, PairedAt = DateTime.Now });
-                }
-                SaveSettings();
-                await NotifyAsync($"已与 {device.Name} 共享 MCP", UiNotifySeverities.Success);
+                _settings.Blocked.Add(new BlockedDevice { DeviceId = deviceId, Name = name });
+                bindings = _settings.Bindings.Where(b => b.Source.StartsWith($"remote:{deviceId}/", StringComparison.Ordinal)).ToList();
+                if (device is not null) device.Catalog = null;
             }
-            else if (!auto)
-            {
-                await NotifyAsync($"{device.Name}：{reply.Message}", UiNotifySeverities.Warning);
-            }
-        }
-        finally
-        {
-            lock (_lock) _pairing.Remove(device.Id);
-            MarkDirty();
-        }
-        await RefreshRemotesAsync(onlyChanged: false);
-    }
-
-    /// <summary>取消与某台设备的共享：通知对方，删除配对与写入应用的对方服务条目。</summary>
-    private async Task UnpairWithAsync(string deviceId)
-    {
-        PairedDevice? paired;
-        RemoteDevice? device;
-        lock (_lock)
-        {
-            paired = _settings.Paired.FirstOrDefault(p => p.DeviceId == deviceId);
-            _remotes.TryGetValue(deviceId, out device);
-        }
-        if (paired is null) return;
-        if (device is { Online: true })
-        {
-            await CatalogClient.UnpairAsync(device.Ip, CatalogViaGateway(device.Ip), _deviceId, SelfName, LocalBindFor(device), paired.Key, _cts.Token);
-        }
-        List<AppBinding> bindings;
-        lock (_lock)
-        {
-            _settings.Paired.RemoveAll(p => p.DeviceId == deviceId);
-            bindings = _settings.Bindings.Where(b => b.Source.StartsWith($"remote:{deviceId}/", StringComparison.Ordinal)).ToList();
         }
         foreach (var b in bindings) RemoveFromApp(b.AppId, b.EntryName);
         SaveSettings();
         await SyncGatewayAsync();
-        await NotifyAsync($"已取消与 {paired.Name} 的 MCP 共享");
+        await NotifyAsync(accepted ? $"已接受 {name}：双方可以使用对方的 MCP" : $"已不再接受 {name}：双方都不能再使用对方的 MCP");
         await RefreshRemotesAsync(onlyChanged: false);
-    }
-
-    private void SetPaused(string deviceId, bool paused)
-    {
-        string? name;
-        lock (_lock)
-        {
-            var p = _settings.Paired.FirstOrDefault(x => x.DeviceId == deviceId);
-            if (p is null) return;
-            p.Paused = paused;
-            name = p.Name;
-        }
-        SaveSettings();
-        Quietly.Fire(() => NotifyAsync(paused ? $"已暂停与 {name} 的共享：对方暂时不能使用本机的 MCP" : $"已恢复与 {name} 的共享"));
     }
 
     // ---------------- 组网内其他设备 ----------------
@@ -935,11 +830,15 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         {
             List<ServicePeerInfo> peers;
             lock (_lock) peers = [.. _servicePeers];
+            List<HostNetworkStatus> networks;
+            lock (_lock) networks = [.. _networks];
+            // 只看本机完全信任的网络里的设备（没有信任的网络时组网共享不可用）
             var online = new Dictionary<string, ServicePeerInfo>(StringComparer.Ordinal);
             foreach (var p in ServicePeerMeta.OrderByRoute(peers))
             {
                 var id = ServicePeerMeta.DeviceId(p, CatalogProtocol.IsValidDeviceId);
                 if (id is null || id == _deviceId || online.ContainsKey(id)) continue;
+                if (!HostNetworks.IsTrustedNetwork(networks, p.NetworkId)) continue;
                 online[id] = p;
             }
             static int MetaInt(ServicePeerInfo p, string name) =>
@@ -967,6 +866,13 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                         d.Error = "插件版本不兼容";
                         continue;
                     }
+                    // 本机不接受的设备：不读取它的目录
+                    if (_settings.Blocked.Any(b => b.DeviceId == id))
+                    {
+                        d.Catalog = null;
+                        d.Error = null;
+                        continue;
+                    }
                     if (!onlyChanged || changed) fetch.Add((d, ip));
                 }
             }
@@ -974,7 +880,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             {
                 try
                 {
-                    var doc = await CatalogClient.GetAsync(f.Ip, CatalogViaGateway(f.Ip), _deviceId, SelfName, LocalBindFor(f.Device), KeyFor(f.Device.Id), _cts.Token);
+                    var doc = await CatalogClient.GetAsync(f.Ip, CatalogViaGateway(f.Ip), _deviceId, SelfName, LocalBindFor(f.Device), null, _cts.Token);
                     lock (_lock)
                     {
                         f.Device.Catalog = doc;
@@ -988,18 +894,6 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 }
             }));
             SyncRemoteBindings();
-            // 本机完全信任的网络：自动与其中未共享的设备共享（每台每次运行一次；对方不信任时静默失败）
-            var auto = new List<RemoteDevice>();
-            lock (_lock)
-            {
-                foreach (var d in _remotes.Values)
-                {
-                    if (!d.Online || d.Catalog is not { State: CatalogShareState.None } || _pairing.Contains(d.Id)) continue;
-                    if (!HostNetworks.IsTrustedNetwork(_networks, d.NetworkId) || !_autoPairTried.Add(d.Id)) continue;
-                    auto.Add(d);
-                }
-            }
-            foreach (var d in auto) Quietly.Fire(() => PairWithAsync(d, auto: true));
         }
         finally
         {
@@ -1009,17 +903,13 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     }
 
     /// <summary>
-    /// 组网服务写进应用的定义：直接访问对方的 <c>http://虚拟 IP:端口/路径</c>，请求头带配对密钥（不经本机转发）。
+    /// 组网服务写进应用的定义：直接访问对方的 <c>http://虚拟 IP:端口/路径</c>（不经本机转发；对方按来源网络是否完全信任决定能否访问）。
     /// </summary>
-    private McpDefinition RemoteDefinition(RemoteDevice device, CatalogService service)
-    {
-        var def = McpDefinition.ForUrl($"http://{device.Ip}:{service.Port}{service.Path}");
-        if (KeyFor(device.Id) is { Length: > 0 } key) def.Headers[CatalogProtocol.KeyHeader] = key;
-        return def;
-    }
+    private static McpDefinition RemoteDefinition(RemoteDevice device, CatalogService service) =>
+        McpDefinition.ForUrl($"http://{device.Ip}:{service.Port}{service.Path}");
 
     /// <summary>
-    /// 对方的地址、端口或密钥变了（或是旧版写入的 127.0.0.1 挂载地址）：把写进应用的组网服务改成当前的直连地址。
+    /// 对方的地址或端口变了（或是旧版写入的 127.0.0.1 挂载地址）：把写进应用的组网服务改成当前的直连地址。
     /// 对方离线或已不再提供该服务时保持原样。
     /// </summary>
     private void SyncRemoteBindings()
@@ -1049,7 +939,6 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _cts.Cancel();
-        _consent.Cancel();
         _watcher?.Dispose();
         await _gateway.DisposeAsync();
         if (ElevatedShell is { } elevated) await elevated.DisposeAsync();

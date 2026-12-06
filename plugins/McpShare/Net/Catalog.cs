@@ -63,7 +63,7 @@ public sealed class CatalogService
     public string? Error { get; set; }
     public string? ServerName { get; set; }
     public int? ToolCount { get; set; }
-    /// <summary>Full Shell Access For CLI（kind 为 shell）是否以管理员权限运行（1.5.1 起）。</summary>
+    /// <summary>Full Shell Access For CLI（kind 为 shell）是否以管理员权限运行（1.6.0 起）。</summary>
     public bool? Admin { get; set; }
     public List<CatalogTool>? Tools { get; set; }
     /// <summary>当前使用中的会话数。</summary>
@@ -136,35 +136,6 @@ public static class CatalogClient
         resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadFromJsonAsync<CatalogDocument>(McpJson.Options, cts.Token).ConfigureAwait(false)
                ?? throw new InvalidDataException("目录为空");
-    }
-
-    /// <summary>请求与对方配对（对方用户同意或拒绝后返回，最多约 70 秒；对方完全信任本网络时立即同意）。</summary>
-    public static Task<CatalogReply> PairAsync(string ip, bool viaGateway, string selfId, string selfName, IPAddress? localBind, string key, bool auto, CancellationToken ct) =>
-        PostAsync(ip, viaGateway, "/v1/pair", selfId, selfName, localBind, key, new CatalogPairBody { Key = key, Auto = auto }, TimeSpan.FromSeconds(75), ct);
-
-    /// <summary>通知对方取消配对。</summary>
-    public static Task<CatalogReply> UnpairAsync(string ip, bool viaGateway, string selfId, string selfName, IPAddress? localBind, string key, CancellationToken ct) =>
-        PostAsync(ip, viaGateway, "/v1/unpair", selfId, selfName, localBind, key, new { }, TimeSpan.FromSeconds(8), ct);
-
-    private static async Task<CatalogReply> PostAsync(string ip, bool viaGateway, string path, string selfId, string selfName, IPAddress? localBind, string? key, object body, TimeSpan timeout, CancellationToken ct)
-    {
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(timeout);
-        try
-        {
-            using var req = NewRequest(HttpMethod.Post, ip, viaGateway, path, selfId, selfName, localBind, key, body);
-            using var resp = await ClientFor(viaGateway).SendAsync(req, cts.Token).ConfigureAwait(false);
-            var reply = await resp.Content.ReadFromJsonAsync<CatalogReply>(McpJson.Options, cts.Token).ConfigureAwait(false);
-            return reply ?? new CatalogReply { Ok = false, Message = $"HTTP {(int)resp.StatusCode}" };
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return new CatalogReply { Ok = false, Message = "对方没有回应" };
-        }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException)
-        {
-            return new CatalogReply { Ok = false, Message = McpClient.Describe(ex) };
-        }
     }
 
     public static string DecodeName(string? raw)
