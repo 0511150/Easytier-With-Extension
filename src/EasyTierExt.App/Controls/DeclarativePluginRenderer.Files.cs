@@ -209,8 +209,24 @@ public sealed partial class DeclarativePluginRenderer
             IsEnabled = !item.Disabled
         };
         string? label = item.Label;
-        void SetIcon(string? icon) => btn.Content = UiIcons.CreateFollowingForeground(icon, 18, btn)
-                                                    ?? new TextBlock { Text = string.IsNullOrEmpty(label) ? "?" : label[..1] };
+        string? icon = item.Icon;
+        bool busy = false, disabled = item.Disabled;
+        void SetIcon(string? name)
+        {
+            icon = name;
+            if (busy) return;
+            btn.Content = UiIcons.CreateFollowingForeground(name, 18, btn)
+                          ?? new TextBlock { Text = string.IsNullOrEmpty(label) ? "?" : label[..1] };
+        }
+        // busy：图标换成转圈并暂不可点（主程序 3.0.5 起），结束后恢复图标
+        void SetBusy(bool on)
+        {
+            if (busy == on) return;
+            busy = on;
+            btn.IsEnabled = !busy && !disabled;
+            if (busy) btn.Content = new BusySpinner { Width = 18, Height = 18 };
+            else SetIcon(icon);
+        }
         bool accent = string.Equals(item.Style, UiItemStyles.Accent, StringComparison.OrdinalIgnoreCase);
         if (accent && ButtonFill(false, UiItemStyles.Accent, false) is { } fill) btn.Background = Brush(fill);
         void SetSeverity(string? severity) => btn.Foreground = accent ? Brush(Colors.White) : Brush(string.IsNullOrEmpty(severity) ? TextBody : SeverityColor(severity));
@@ -228,10 +244,15 @@ public sealed partial class DeclarativePluginRenderer
         _updaters[item.Key] = v =>
         {
             if (v.ValueKind != JsonValueKind.Object) return;
-            if (v.TryGetProperty("disabled", out var dis)) btn.IsEnabled = dis.ValueKind != JsonValueKind.True;
+            if (v.TryGetProperty("disabled", out var dis))
+            {
+                disabled = dis.ValueKind == JsonValueKind.True;
+                btn.IsEnabled = !busy && !disabled;
+            }
             if (v.TryGetProperty("label", out var l) && l.ValueKind == JsonValueKind.String) SetLabel(l.GetString());
             if (v.TryGetProperty("icon", out var ic) && ic.ValueKind == JsonValueKind.String) SetIcon(ic.GetString());
             if (v.TryGetProperty("severity", out var sv)) SetSeverity(sv.ValueKind == JsonValueKind.String ? sv.GetString() : null);
+            if (v.TryGetProperty("busy", out var bz)) SetBusy(bz.ValueKind == JsonValueKind.True);
         };
         if (initial is { ValueKind: JsonValueKind.Object } o) _updaters[item.Key](o);
         return btn;

@@ -58,7 +58,8 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private readonly Dictionary<string, AppState> _apps = new(StringComparer.Ordinal);
     private readonly Dictionary<string, RemoteDevice> _remotes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, McpProbeResult> _probes = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, byte> _probing = new(StringComparer.Ordinal);
+    /// <summary>正在读取工具的行（值为读取任务，读完时完成）。</summary>
+    private readonly ConcurrentDictionary<string, Task> _probing = new(StringComparer.Ordinal);
     /// <summary>读取工具时所用定义的指纹：定义变了才重新读取，其余只在手动刷新时读取。</summary>
     private readonly ConcurrentDictionary<string, string> _probeFp = new(StringComparer.Ordinal);
     /// <summary>同时读取工具的数量上限（启动时 stdio MCP 各要启动一个进程）。</summary>
@@ -465,12 +466,16 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     }
 
     /// <summary>重新读取本机列表一行的工具（手动刷新）。</summary>
-    private void ProbeRow(LocalRow row) => ProbeDefinition("l:" + row.Name, row.Definition);
+    private Task ProbeRow(LocalRow row) => ProbeDefinition("l:" + row.Name, row.Definition);
 
-    /// <summary>连接 MCP 并读取工具列表，结果显示在列表行里，也放进给其他设备的目录。</summary>
-    private void ProbeDefinition(string key, McpDefinition def, IReadOnlyDictionary<string, string>? extraHeaders = null)
+    /// <summary>
+    /// 连接 MCP 并读取工具列表，结果显示在列表行里，也放进给其他设备的目录；返回读取任务（已在读取时返回进行中的那次）。
+    /// 读取期间行里保留上次的结果，读完只更新结果变了的行。<paramref name="localBind"/> 为访问其他设备时用的本机虚拟 IP。
+    /// </summary>
+    private Task ProbeDefinition(string key, McpDefinition def, IReadOnlyDictionary<string, string>? extraHeaders = null, IPAddress? localBind = null)
     {
-        if (!_probing.TryAdd(key, 0)) return;
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_probing.TryAdd(key, done.Task)) return _probing.TryGetValue(key, out var running) ? running : Task.CompletedTask;
         _probeFp[key] = def.Fingerprint();
         MarkDirty();
         _ = Task.Run(async () =>
@@ -484,7 +489,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                     if (extraHeaders is not null) foreach (var kv in extraHeaders) headers[kv.Key] = kv.Value;
                     if (extraHeaders is null && await FreshAuthorizationAsync(def, _cts.Token) is { } auth) headers["Authorization"] = auth;
                     _probes[key] = def.IsRemote
-                        ? await McpClient.ProbeHttpAsync(def.Url ?? string.Empty, headers, def.Transport, TimeSpan.FromSeconds(15), _cts.Token)
+                        ? await McpClient.ProbeHttpAsync(def.Url ?? string.Empty, headers, def.Transport, TimeSpan.FromSeconds(15), _cts.Token, localBind)
                         : await McpClient.ProbeStdioAsync(def, TimeSpan.FromSeconds(45), _cts.Token);
                 }
                 finally
@@ -500,8 +505,10 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 _probing.TryRemove(key, out _);
                 if (key.StartsWith("l:", StringComparison.Ordinal)) Interlocked.Exchange(ref _metaDirty, 1);
                 MarkDirty();
+                done.TrySetResult();
             }
         });
+        return done.Task;
     }
 
     // ---------------- 命令行工具 ----------------
@@ -935,12 +942,16 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 try
                 {
                     var doc = await CatalogClient.GetAsync(f.Ip, CatalogViaGateway(f.Ip), _deviceId, SelfName, LocalBindFor(f.Device), null, _cts.Token);
+                    bool shareChanged;
                     lock (_lock)
                     {
+                        shareChanged = f.Device.Catalog?.State != CatalogShareState.Shared || doc.State != CatalogShareState.Shared;
                         f.Device.Catalog = doc;
                         f.Device.Error = null;
                         if (doc.Name.Length > 0) f.Device.Name = doc.Name;
                     }
+                    // 对方共享状态变了（不再共享、重新共享）：之前读到的工具或失败原因已过时，改按目录显示
+                    if (shareChanged) ForgetRemoteProbes(f.Device.Id);
                 }
                 catch (Exception ex)
                 {
@@ -954,6 +965,13 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             _remoteGate.Release();
             MarkDirty();
         }
+    }
+
+    /// <summary>丢弃某台设备各服务上次读取工具的结果。</summary>
+    private void ForgetRemoteProbes(string deviceId)
+    {
+        string prefix = $"r:{deviceId}/";
+        foreach (var key in _probes.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList()) _probes.TryRemove(key, out _);
     }
 
     /// <summary>

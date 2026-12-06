@@ -38,6 +38,12 @@ public sealed partial class MainWindow
     private static readonly IBrush SidebarHoverBrush = new ImmutableSolidColorBrush(Color.FromRgb(37, 37, 43));
 
     private PluginSidebarLayout? _sidebarLayout;
+
+    /// <summary>侧栏布局写盘在后台按顺序进行（不让界面等待磁盘）；退出前等它写完。</summary>
+    internal Task PendingSidebarSave { get; private set; } = Task.CompletedTask;
+
+    /// <summary>正在编辑的文件夹名称输入框：编辑期间插件菜单变化不重建侧栏，保留草稿与焦点。</summary>
+    private TextBox? _sidebarNameEditor;
     private readonly List<SidebarRow> _sidebarRows = [];
     private SidebarDragState? _sidebarDrag;
     private Border? _sidebarDropLine;
@@ -81,16 +87,6 @@ public sealed partial class MainWindow
             _sidebarDrag = null;
         }
 
-        while (PluginMenuPanel.Children.Count > 1)
-        {
-            PluginMenuPanel.Children.RemoveAt(1);
-        }
-        foreach (var key in _navButtons.Keys.Where(k => k.StartsWith("plugin:", StringComparison.Ordinal)).ToList())
-        {
-            _navButtons.Remove(key);
-        }
-        _sidebarRows.Clear();
-
         // 当前可显示的插件项（已启用插件的菜单）与显示名称
         var manifests = _pluginManager.GetInstalledPlugins().ToDictionary(p => p.Manifest.Id, p => p.Manifest, StringComparer.Ordinal);
         var titles = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -114,7 +110,25 @@ public sealed partial class MainWindow
         if (_renamingFolderId is not null && SidebarLayout.FindFolder(_renamingFolderId) is null)
         {
             _renamingFolderId = null;
+            _sidebarNameEditor = null;
         }
+
+        // 正在编辑文件夹名称：不拆掉仍在接收焦点与输入法消息的输入框（编辑结束时一定会重建侧栏）
+        if (_sidebarNameEditor is not null)
+        {
+            SyncPluginWindows(titles);
+            return;
+        }
+
+        while (PluginMenuPanel.Children.Count > 1)
+        {
+            PluginMenuPanel.Children.RemoveAt(1);
+        }
+        foreach (var key in _navButtons.Keys.Where(k => k.StartsWith("plugin:", StringComparison.Ordinal)).ToList())
+        {
+            _navButtons.Remove(key);
+        }
+        _sidebarRows.Clear();
 
         foreach (var node in SidebarLayout.Entries)
         {
@@ -149,14 +163,20 @@ public sealed partial class MainWindow
 
     private void SaveSidebarLayout()
     {
-        try
+        var layout = SidebarLayout;
+        var previous = PendingSidebarSave;
+        PendingSidebarSave = Task.Run(async () =>
         {
-            _configStore.SavePluginSidebarLayout(SidebarLayout);
-        }
-        catch
-        {
-            // 布局保存失败不影响使用（下次启动按默认顺序）
-        }
+            await previous.ConfigureAwait(false);
+            try
+            {
+                _configStore.SavePluginSidebarLayout(layout);
+            }
+            catch
+            {
+                // 布局保存失败不影响使用（下次启动按默认顺序）
+            }
+        });
     }
 
     private void UpdateSidebarLayout(PluginSidebarLayout next)
@@ -191,6 +211,8 @@ public sealed partial class MainWindow
     /// <summary>新建文件夹：在根级末尾显示名称输入框，回车确认、Esc 取消。</summary>
     internal void BeginCreateSidebarFolder()
     {
+        if (_creatingFolder) return;
+        _sidebarNameEditor = null;
         _renamingFolderId = null;
         _creatingFolder = true;
         RebuildPluginMenus();
@@ -199,6 +221,8 @@ public sealed partial class MainWindow
     /// <summary>进入文件夹的内联重命名。</summary>
     internal void BeginRenameSidebarFolder(string folderId)
     {
+        if (_renamingFolderId == folderId) return;
+        _sidebarNameEditor = null;
         _creatingFolder = false;
         _renamingFolderId = folderId;
         RebuildPluginMenus();
@@ -471,10 +495,11 @@ public sealed partial class MainWindow
             Watermark = Tr("文件夹名称", "Folder name"),
             Tag = "folder-name-editor"
         };
+        _sidebarNameEditor = box;
         bool done = false;
         void Finish(bool accept)
         {
-            if (done) return;
+            if (done || _sidebarNameEditor != box) return;
             var normalized = PluginSidebarLayout.NormalizeFolderName(box.Text);
             if (accept && normalized is null) return;
             done = true;
@@ -482,6 +507,8 @@ public sealed partial class MainWindow
             // 在当前输入事件处理完后再重建侧栏（重建会移除这个输入框）
             Dispatcher.UIThread.Post(() =>
             {
+                if (_sidebarNameEditor != box) return;
+                _sidebarNameEditor = null;
                 if (accept) commit(normalized!);
                 else cancel();
             });
@@ -538,7 +565,7 @@ public sealed partial class MainWindow
         });
         box.AttachedToVisualTree += (_, _) => Dispatcher.UIThread.Post(() =>
         {
-            if (done) return;
+            if (done || _sidebarNameEditor != box || TopLevel.GetTopLevel(box) != this) return;
             box.Focus();
             box.SelectAll();
         });

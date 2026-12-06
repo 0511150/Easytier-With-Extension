@@ -94,23 +94,26 @@ public static class McpClient
         ["clientInfo"] = new JsonObject { ["name"] = "easytier-mcp-share", ["version"] = "1.0.0" }
     };
 
-    /// <summary>探测 HTTP 服务器：先按 Streamable HTTP，失败且可能是旧 SSE 传输时再按 SSE。</summary>
-    public static async Task<McpProbeResult> ProbeHttpAsync(string url, IReadOnlyDictionary<string, string>? headers, McpTransport hint, TimeSpan timeout, CancellationToken ct)
+    /// <summary>
+    /// 探测 HTTP 服务器：先按 Streamable HTTP，失败且可能是旧 SSE 传输时再按 SSE。
+    /// <paramref name="localBind"/> 为连接时使用的本机地址（访问其他设备时用本机在该网络里的虚拟 IP，对方据此识别设备）。
+    /// </summary>
+    public static async Task<McpProbeResult> ProbeHttpAsync(string url, IReadOnlyDictionary<string, string>? headers, McpTransport hint, TimeSpan timeout, CancellationToken ct, IPAddress? localBind = null)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
         if (hint != McpTransport.Sse)
         {
-            var first = await TryProbeAsync(() => Task.FromResult<IMcpClientTransport>(new StreamableHttpClientTransport(url, headers)), cts.Token).ConfigureAwait(false);
+            var first = await TryProbeAsync(() => Task.FromResult<IMcpClientTransport>(new StreamableHttpClientTransport(url, headers, localBind)), cts.Token).ConfigureAwait(false);
             if (first.Ok || first.Error is not { } err || !err.StartsWith("HTTP 4", StringComparison.Ordinal)) return first;
             if (err.StartsWith("HTTP 401", StringComparison.Ordinal) || err.StartsWith("HTTP 403", StringComparison.Ordinal))
             {
                 return first with { Error = err.StartsWith("HTTP 401", StringComparison.Ordinal) ? Tr("需要登录授权（401）", "Sign-in required (401)") : Tr("没有访问权限（403）", "Access denied (403)") };
             }
-            var legacy = await TryProbeAsync(() => Task.FromResult<IMcpClientTransport>(new LegacySseClientTransport(url, headers)), cts.Token).ConfigureAwait(false);
+            var legacy = await TryProbeAsync(() => Task.FromResult<IMcpClientTransport>(new LegacySseClientTransport(url, headers, localBind)), cts.Token).ConfigureAwait(false);
             return legacy.Ok ? legacy : first;
         }
-        return await TryProbeAsync(() => Task.FromResult<IMcpClientTransport>(new LegacySseClientTransport(url, headers)), cts.Token).ConfigureAwait(false);
+        return await TryProbeAsync(() => Task.FromResult<IMcpClientTransport>(new LegacySseClientTransport(url, headers, localBind)), cts.Token).ConfigureAwait(false);
     }
 
     /// <summary>探测 stdio 服务器：启动一次进程，问完即结束。</summary>
@@ -257,7 +260,7 @@ public sealed class SessionClientTransport : IMcpClientTransport
 }
 
 /// <summary>Streamable HTTP 客户端传输。</summary>
-public sealed class StreamableHttpClientTransport(string url, IReadOnlyDictionary<string, string>? headers) : IMcpClientTransport
+public sealed class StreamableHttpClientTransport(string url, IReadOnlyDictionary<string, string>? headers, IPAddress? localBind = null) : IMcpClientTransport
 {
     private string? _sessionId;
     private string? _protocolVersion;
@@ -268,6 +271,7 @@ public sealed class StreamableHttpClientTransport(string url, IReadOnlyDictionar
     private HttpRequestMessage NewRequest(HttpMethod method, HttpContent? content)
     {
         var req = new HttpRequestMessage(method, url) { Content = content };
+        if (localBind is not null) req.Options.Set(McpClient.LocalBind, localBind);
         req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
         if (_sessionId is not null) req.Headers.TryAddWithoutValidation(StreamableHttpServer.SessionHeader, _sessionId);
@@ -375,20 +379,23 @@ public sealed class LegacySseClientTransport : IMcpClientTransport
 {
     private readonly string _url;
     private readonly IReadOnlyDictionary<string, string>? _headers;
+    private readonly IPAddress? _localBind;
     private readonly CancellationTokenSource _cts = new();
     private readonly TaskCompletionSource<string> _endpoint = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonObject>> _pending = new(StringComparer.Ordinal);
     private int _nextId;
 
-    public LegacySseClientTransport(string url, IReadOnlyDictionary<string, string>? headers)
+    public LegacySseClientTransport(string url, IReadOnlyDictionary<string, string>? headers, IPAddress? localBind = null)
     {
         _url = url;
         _headers = headers;
+        _localBind = localBind;
         _ = Task.Run(ReadEventsAsync);
     }
 
     private void AddHeaders(HttpRequestMessage req)
     {
+        if (_localBind is not null) req.Options.Set(McpClient.LocalBind, _localBind);
         if (_headers is null) return;
         foreach (var kv in _headers) req.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
     }

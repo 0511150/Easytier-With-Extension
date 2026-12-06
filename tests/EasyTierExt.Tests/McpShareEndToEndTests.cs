@@ -122,8 +122,13 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         // 工具列表（1.8.1 起）：“⋯ → 查看工具”打开浮层，只显示已读取的工具，不自动重新读取
         await a.UiAsync("rows", "more", "tools", "l:echo-stdio");
         await WaitAsync(() => a.HasSection("tools") && a.Values.TryGetValue("tools_list", out var tl) && tl.ToString().Contains("echo"), "A 的工具浮层列出 echo", a);
+        // 标题只有名称（1.8.2 起），工具数在内容里；读取期间保留上次的结果，“刷新”变为不可点的“读取中…”，读完不重建浮层
+        Assert.Equal("echo-stdio", a.Schema!.Sections.Single(s => s.Id == "tools").Title);
+        var toolsSchema = a.Schema;
         await a.UiAsync("tools_refresh");
-        await WaitAsync(() => a.Values.TryGetValue("tools_state", out var ts) && ts.ToString() == "1 个工具", "刷新后重新读取到 1 个工具", a);
+        await WaitAsync(() => a.Values.TryGetValue("tools_state", out var ts) && ts.ToString() == "1 个工具"
+                              && a.Values.TryGetValue("tools_refresh", out var tr) && tr.ToString().Contains("\"disabled\":false"), "刷新后重新读取到 1 个工具", a);
+        Assert.Same(toolsSchema, a.Schema);
         a.Snapshot(ShotDir, "a-tools");
         await a.UiAsync("tools_close");
         await WaitAsync(() => !a.HasSection("tools"), "关闭工具浮层", a);
@@ -310,6 +315,13 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         Assert.DoesNotContain(a.Row(aShellRow)!.Value.GetProperty("menus").GetProperty("more").EnumerateArray(),
             m => m.TryGetProperty("id", out var mid) && mid.GetString() is "shell_on" or "shell_off");
         await WaitAsync(() => Str(b.Row(bSeesShell), "ra") == "apps", "B 直接看到 A 的 Full Shell Access", b);
+        // 顶栏刷新：读完后提示“已刷新”；经组网读取工具时用本机虚拟 IP 连接，A 的 shell 行不会因被当作 A 本机而拒绝（403）变红
+        int refreshNotices = b.Notifications.Count;
+        await b.UiAsync("btn_refresh");
+        await WaitAsync(() => b.Notifications.Skip(refreshNotices).Any(n => n.StartsWith("已刷新", StringComparison.Ordinal)), "B 刷新完成并提示", b);
+        Assert.Equal("已刷新", b.Notifications.Skip(refreshNotices).First(n => n.StartsWith("已刷新", StringComparison.Ordinal)));
+        Assert.NotEqual("error", Str(b.Row(bSeesShell), "dot"));
+        Assert.DoesNotContain("连接失败", Str(b.Row(bSeesShell), "subtitle"));
         // 写入前警告：勾选后先弹浮层，取消不写入
         string bClaudePath = Path.Combine(b.AppHome, ".claude.json");
         await b.UiAsync("rows", "check", new { column = "claude", @checked = true }, bSeesShell);

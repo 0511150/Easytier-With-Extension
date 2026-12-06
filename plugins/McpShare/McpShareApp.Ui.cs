@@ -167,11 +167,14 @@ internal sealed partial class McpShareApp
         }).ToList();
         (string, List<object>) Probe(string key, IReadOnlyList<(string Name, string? Description)>? fallback)
         {
-            if (_probing.ContainsKey(key)) return (Tr("正在读取工具…", "Reading tools…"), fallback is null ? [] : Rows(fallback));
+            // 读取期间保留上次的结果（没有结果时才显示“正在读取”），读完再换成新结果
             if (_probes.TryGetValue(key, out var p))
                 return p.Ok ? (ToolCount(p.Tools.Count), Rows(p.Tools.Select(t => (t.Name, t.Description))))
                     : (Tr("连接失败：", "Connection failed: ") + OneLine(p.Error ?? Tr("未知错误", "Unknown error")), []);
-            return fallback is null ? (Tr("还没有读取工具，点“刷新”读取", "Tools haven't been read yet. Click \"Refresh\"."), []) : (ToolCount(fallback.Count), Rows(fallback));
+            if (fallback is not null) return (ToolCount(fallback.Count), Rows(fallback));
+            return _probing.ContainsKey(key)
+                ? (Tr("正在读取工具…", "Reading tools…"), [])
+                : (Tr("还没有读取工具，点“刷新”读取", "Tools haven't been read yet. Click \"Refresh\"."), []);
         }
         if (rowId.StartsWith("l:", StringComparison.Ordinal))
         {
@@ -223,19 +226,18 @@ internal sealed partial class McpShareApp
     private UiSection ToolsSection(string rowId)
     {
         var view = ToolsView(rowId);
-        _toolsTitle = ToolsTitle(view);
-        var items = new List<UiItem> { new() { Key = KeyTools, Type = "item_list" } };
-        if (view.CanRefresh) items.Add(new UiItem { Key = "tools_refresh", Type = "button", Label = Tr("刷新", "Refresh"), Icon = UiIconNames.Refresh });
+        var items = new List<UiItem>
+        {
+            new() { Key = KeyToolsState, Type = "text" },
+            new() { Key = KeyTools, Type = "item_list" }
+        };
+        if (view.CanRefresh) items.Add(new UiItem { Key = KeyToolsRefresh, Type = "button", Label = Tr("刷新", "Refresh"), Icon = UiIconNames.Refresh });
         items.Add(new UiItem { Key = "tools_close", Type = "button", Label = Tr("关闭", "Close"), Icon = UiIconNames.Close, Primary = true });
-        return new UiSection { Id = "tools", Title = _toolsTitle, Icon = UiIconNames.Code, Overlay = string.Empty, Items = items };
+        // 标题只有名称；工具数、读取中与失败原因都在内容里经值更新，读取前后不重建浮层
+        return new UiSection { Id = "tools", Title = view.Title.Length > 0 ? view.Title : Tr("工具", "Tools"), Icon = UiIconNames.Code, Overlay = string.Empty, Items = items };
     }
 
-    /// <summary>工具浮层标题：名称 · 工具数（或读取中 / 失败原因），不另占一行。</summary>
-    private static string ToolsTitle((string Title, string State, List<object> Rows, bool CanRefresh) view) =>
-        view.Title.Length == 0 ? view.State : view.State.Length == 0 ? view.Title : $"{view.Title} · {view.State}";
-
-    /// <summary>工具浮层当前显示的标题；状态变化（读取完成、失败）时重建浮层。</summary>
-    private string? _toolsTitle;
+    private const string KeyToolsRefresh = "tools_refresh";
 
     /// <summary>登录用行内“登录”链接（已登录不显示），不再放在“⋯”菜单里，也不在说明里写登录状态。</summary>
     private bool UseLoginLink => UseChecks && _host.HasUiFeature(UiFeatures.ItemListCheckLinks);
@@ -407,17 +409,29 @@ internal sealed partial class McpShareApp
                 _ => [.. LocalRowValues(), .. NetworkRows()]
             }
         };
+        // 顶栏刷新：刷新期间转圈且不可点（旧主程序只是不可点），结束后弹出提示
+        bool refreshing = Volatile.Read(ref _refreshing) == 1;
+        values["btn_refresh"] = new Dictionary<string, object?>
+        {
+            ["busy"] = refreshing,
+            ["disabled"] = refreshing,
+            ["label"] = refreshing ? Tr("正在刷新…", "Refreshing…") : Tr("刷新", "Refresh")
+        };
         if (_overlay == "devices") values[KeyDevices] = DeviceRows();
         if (_overlay == "tools" && _toolsRow is not null)
         {
             var view = ToolsView(_toolsRow);
-            if (ToolsTitle(view) != _toolsTitle)
-            {
-                await RebuildSchemaAsync(); // 重建时会再次提交值
-                return;
-            }
             values[KeyToolsState] = view.State;
             values[KeyTools] = view.Rows;
+            if (view.CanRefresh)
+            {
+                bool reading = _probing.ContainsKey(_toolsRow);
+                values[KeyToolsRefresh] = new Dictionary<string, object?>
+                {
+                    ["label"] = reading ? Tr("读取中…", "Reading…") : Tr("刷新", "Refresh"),
+                    ["disabled"] = reading
+                };
+            }
         }
         var json = JsonSerializer.Serialize(values);
         if (!force && json == _lastValues) return;
@@ -463,14 +477,15 @@ internal sealed partial class McpShareApp
     /// <summary>行里的工具说明：(说明, 悬停提示, 圆点)。读取中、失败与工具列表都显示在行里，不弹窗。</summary>
     private (string Text, string Tip, string Dot) ToolsLine(string probeKey, string okDot, IReadOnlyList<(string Name, string? Description)>? fallback = null)
     {
-        if (_probing.ContainsKey(probeKey)) return (Tr("正在读取工具…", "Reading tools…"), string.Empty, "muted");
+        // 读取期间保留上次的结果，读完只有结果变了的行才更新（刷新进度只在顶栏显示）
         if (_probes.TryGetValue(probeKey, out var p))
         {
             return p.Ok
                 ? ToolsText(p.Tools.Select(t => (t.Name, t.Description)).ToList(), okDot)
                 : (Tr("连接失败：", "Connection failed: ") + OneLine(p.Error ?? Tr("未知错误", "Unknown error")), p.Error ?? string.Empty, "error");
         }
-        return fallback is null ? (string.Empty, string.Empty, okDot) : ToolsText(fallback, okDot);
+        if (fallback is not null) return ToolsText(fallback, okDot);
+        return _probing.ContainsKey(probeKey) ? (Tr("正在读取工具…", "Reading tools…"), string.Empty, "muted") : (string.Empty, string.Empty, okDot);
     }
 
     private (string Text, string Tip, string Dot) ToolsText(IReadOnlyList<(string Name, string? Description)> tools, string dot)
@@ -1025,16 +1040,7 @@ internal sealed partial class McpShareApp
                 await RefreshValuesAsync(force: true);
                 return;
             case "btn_refresh":
-                // 手动刷新：重新读取各应用配置、命令行工具与其他设备的目录，并重新读取当前页每个 MCP 的工具
-                foreach (var a in _adapters) ReloadApp(a.Id);
-                if (_tab != TabNetwork)
-                {
-                    foreach (var row in LocalRows()) ProbeRow(row);
-                    Quietly.Fire(ScanClisAsync);
-                }
-                if (_tab != TabLocal) ProbeRemoteServices(null);
-                Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
-                await RefreshValuesAsync(force: true);
+                Quietly.Fire(RefreshAllAsync);
                 return;
             case "btn_devices":
                 await ToggleOverlayAsync("devices");
@@ -1055,7 +1061,7 @@ internal sealed partial class McpShareApp
             case "tools_close":
                 await CloseOverlayAsync();
                 return;
-            case "tools_refresh" when _toolsRow is not null:
+            case KeyToolsRefresh when _toolsRow is not null:
                 RefreshRowTools(_toolsRow);
                 await RefreshValuesAsync(force: true);
                 return;
@@ -1456,7 +1462,7 @@ internal sealed partial class McpShareApp
     /// 经组网直接连接其他设备的服务并读取工具，结果显示在组网列表的行里；
     /// <paramref name="deviceId"/> 为 null 时刷新全部共享设备。
     /// </summary>
-    private void ProbeRemoteServices(string? deviceId, string? serviceId = null)
+    private List<(string Key, Task Task)> ProbeRemoteServices(string? deviceId, string? serviceId = null)
     {
         List<(RemoteDevice Device, CatalogService Service)> targets;
         lock (_lock)
@@ -1466,9 +1472,47 @@ internal sealed partial class McpShareApp
                 .SelectMany(d => d.Catalog!.Services.Where(s => s.Running && (serviceId is null || s.Id == serviceId)).Select(s => (d, s)))
                 .ToList();
         }
-        foreach (var (d, s) in targets)
+        // 用本机在该网络里的虚拟 IP 连接（与读取目录相同），对方据此识别本机；不绑定时同机测试的来源是 127.0.0.1，会被当作本机而拒绝 shell
+        return targets.Select(t =>
         {
-            ProbeDefinition($"r:{d.Id}/{s.Id}", McpDefinition.ForUrl($"http://{d.Ip}:{s.Port}{s.Path}"), null);
+            string key = $"r:{t.Device.Id}/{t.Service.Id}";
+            return (key, ProbeDefinition(key, McpDefinition.ForUrl($"http://{t.Device.Ip}:{t.Service.Port}{t.Service.Path}"), null, LocalBindFor(t.Device)));
+        }).ToList();
+    }
+
+    /// <summary>刷新进行中（顶栏刷新按钮转圈）。</summary>
+    private int _refreshing;
+
+    /// <summary>
+    /// 顶栏“刷新”：重新读取各应用配置、命令行工具与其他设备的目录，并重新读取当前页每个 MCP 的工具。
+    /// 读取期间行里保留上次的结果，进度只在顶栏显示，全部读完后提示“已刷新”（含失败数）。
+    /// </summary>
+    private async Task RefreshAllAsync()
+    {
+        if (Interlocked.Exchange(ref _refreshing, 1) == 1) return;
+        MarkDirty();
+        try
+        {
+            foreach (var a in _adapters) ReloadApp(a.Id);
+            var probes = new List<(string Key, Task Task)>();
+            var work = new List<Task>();
+            if (_tab != TabNetwork)
+            {
+                probes.AddRange(LocalRows().Select(r => ("l:" + r.Name, ProbeRow(r))));
+                work.Add(Quietly.RunAsync(ScanClisAsync));
+            }
+            // 先重新读取其他设备的目录，再按最新目录读取各服务的工具（不读已不再共享的服务）
+            await Quietly.RunAsync(() => RefreshRemotesAsync(onlyChanged: false));
+            if (_tab != TabLocal) probes.AddRange(ProbeRemoteServices(null));
+            await Task.WhenAll(work.Concat(probes.Select(p => p.Task)));
+            int failed = probes.Select(p => p.Key).Distinct().Count(k => _probes.TryGetValue(k, out var r) && !r.Ok);
+            await NotifyAsync(failed == 0 ? Tr("已刷新", "Refreshed") : Tr($"已刷新，{failed} 个失败", $"Refreshed, {failed} failed"),
+                failed == 0 ? UiNotifySeverities.Success : UiNotifySeverities.Warning);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _refreshing, 0);
+            MarkDirty();
         }
     }
 

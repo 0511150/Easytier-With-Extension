@@ -125,6 +125,7 @@ public sealed class PluginSidebarHeadlessTests : IDisposable
             Layout(window);
             Assert.Equal(new[] { "Beta", "Alpha", "Gamma" }, SidebarTexts(window));
 
+            await window.PendingSidebarSave;
             Assert.Equal("beta:main alpha:main gamma:main", Shape(new ClientConfigStore(_dataDir).LoadPluginSidebarLayout()));
         }
         finally
@@ -214,6 +215,7 @@ public sealed class PluginSidebarHeadlessTests : IDisposable
             // 点击文件夹行收起（状态持久化），再点展开
             ClickAt(window, Center(window, Row(window, "远程")));
             Assert.DoesNotContain("Beta", SidebarTexts(window));
+            await window.PendingSidebarSave;
             Assert.False(new ClientConfigStore(_dataDir).LoadPluginSidebarLayout().FindFolder(folder.Id!)!.IsExpanded);
             ClickAt(window, Center(window, Row(window, "远程")));
             Assert.Contains("Beta", SidebarTexts(window));
@@ -226,6 +228,7 @@ public sealed class PluginSidebarHeadlessTests : IDisposable
             window.MouseMove(header);
             window.MouseUp(header, MouseButton.Left);
             Layout(window);
+            await window.PendingSidebarSave;
             Assert.Equal($"[{folder.Id}:] alpha:main beta:main", Shape(new ClientConfigStore(_dataDir).LoadPluginSidebarLayout()));
 
             if (AvaloniaTestApp.ShotDirectory is { } shots)
@@ -251,6 +254,98 @@ public sealed class PluginSidebarHeadlessTests : IDisposable
         {
             await window.ShutdownAndExitAsync();
         }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false, " 远程 ", "远程")]
+    [InlineData(false, "   ", null)]
+    [InlineData(true, " 远程 ", "远程")]
+    [InlineData(true, "   ", "原名称")]
+    public async Task Sidebar_FolderEditorFinishesWhenFocusMoves(bool rename, string draft, string? expected)
+    {
+        var window = CreateWindow();
+        window.Show();
+        try
+        {
+            var folderId = BeginFolderEdit(window, rename);
+            var editor = Editor(window);
+            Assert.True(editor.IsFocused);
+            editor.Text = draft;
+
+            var outside = window.FindControl<Grid>("ContentHost")!;
+            outside.Focusable = true;
+            Assert.True(outside.Focus());
+            Layout(window);
+
+            Assert.True(outside.IsFocused);
+            Assert.Empty(window.PluginMenuPanel.GetLogicalDescendants().OfType<TextBox>());
+            AssertFolderName(window.CurrentSidebarLayout, folderId, expected);
+            await window.PendingSidebarSave;
+            AssertFolderName(new ClientConfigStore(_dataDir).LoadPluginSidebarLayout(), folderId, expected);
+        }
+        finally
+        {
+            await window.ShutdownAndExitAsync();
+        }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sidebar_MenuRefreshPreservesFocusedFolderDraft(bool rename)
+    {
+        var window = CreateWindow();
+        window.Show();
+        try
+        {
+            var folderId = BeginFolderEdit(window, rename);
+            Assert.True(Editor(window).IsFocused);
+            Editor(window).Text = "编辑中的草稿";
+
+            window.OnPluginMenusChanged();
+            Layout(window);
+
+            Assert.Equal("编辑中的草稿", Editor(window).Text);
+            Assert.True(Editor(window).IsFocused);
+            AssertFolderName(window.CurrentSidebarLayout, folderId, rename ? "原名称" : null);
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            Layout(window);
+
+            Assert.Empty(window.PluginMenuPanel.GetLogicalDescendants().OfType<TextBox>());
+            AssertFolderName(window.CurrentSidebarLayout, folderId, "编辑中的草稿");
+        }
+        finally
+        {
+            await window.ShutdownAndExitAsync();
+        }
+    }
+
+    private static string? BeginFolderEdit(MainWindow window, bool rename)
+    {
+        Layout(window);
+        ClickAt(window, Center(window, window.NewFolderButton));
+        if (!rename) return null;
+
+        Editor(window).Text = "原名称";
+        window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        Layout(window);
+        var folderId = Assert.Single(window.CurrentSidebarLayout.Entries, e => e.IsFolder).Id!;
+        window.BeginRenameSidebarFolder(folderId);
+        Layout(window);
+        return folderId;
+    }
+
+    private static void AssertFolderName(PluginSidebarLayout layout, string? folderId, string? expected)
+    {
+        if (expected is null)
+        {
+            Assert.DoesNotContain(layout.Entries, e => e.IsFolder);
+            return;
+        }
+
+        var folder = Assert.Single(layout.Entries, e => e.IsFolder);
+        Assert.Equal(expected, folder.Name);
+        if (folderId is not null) Assert.Equal(folderId, folder.Id);
     }
 
     private static void Layout(Window window)

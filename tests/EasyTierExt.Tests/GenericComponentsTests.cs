@@ -91,6 +91,33 @@ public class GenericComponentsTests
         ]
     };
 
+    [AvaloniaFact]
+    public void IconButton_BusyShowsSpinnerAndRestoresIcon()
+    {
+        using var h = new Harness();
+        h.Render(new UiPageSchema
+        {
+            Sections = [new UiSection { Id = "bar", Compact = true, Items = [new UiItem { Key = "refresh", Type = "icon_button", Icon = UiIconNames.Refresh, Label = "刷新", Column = "left" }] }]
+        });
+        var btn = h.All<Button>().Single(b => ToolTip.GetTip(b) as string == "刷新");
+        Assert.True(btn.IsEnabled);
+        // 刷新中：转圈、不可点、提示换成“正在刷新…”
+        h.Renderer.ApplyValues(new Dictionary<string, JsonElement> { ["refresh"] = J(new { busy = true, disabled = true, label = "正在刷新…" }) });
+        h.Pump();
+        Assert.IsType<BusySpinner>(btn.Content);
+        Assert.False(btn.IsEnabled);
+        Assert.Equal("正在刷新…", ToolTip.GetTip(btn));
+        // 读取期间只改 disabled 不会提前恢复可点
+        h.Renderer.ApplyValues(new Dictionary<string, JsonElement> { ["refresh"] = J(new { disabled = false }) });
+        h.Pump();
+        Assert.False(btn.IsEnabled);
+        h.Renderer.ApplyValues(new Dictionary<string, JsonElement> { ["refresh"] = J(new { busy = false, disabled = false, label = "刷新" }) });
+        h.Pump();
+        Assert.IsNotType<BusySpinner>(btn.Content);
+        Assert.NotNull(btn.Content);
+        Assert.True(btn.IsEnabled);
+    }
+
     private static bool TextVisible(Harness h, string text) =>
         h.All<TextBlock>().Any(t => t.Text == text && t.IsEffectivelyVisible);
 

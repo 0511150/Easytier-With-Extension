@@ -574,6 +574,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         try { await _etManager.DisposeAsync(); } catch { }
         try { _trayIcon?.Dispose(); } catch { }
         try { _guard.Dispose(); } catch { }
+        await PendingSidebarSave;
     }
 
     private void ExitApplication()
