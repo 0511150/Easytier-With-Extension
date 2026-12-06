@@ -39,6 +39,7 @@ public sealed class RemoteApp : IAsyncDisposable
 
     // 远程操作
     private string? _busy;
+    private bool _readingLogs;
     private double? _progress;
     private string? _latestTag;
 
@@ -221,9 +222,6 @@ public sealed class RemoteApp : IAsyncDisposable
                     StartConnect();
                 }
                 return;
-            case "btn_refresh":
-                StartOperation("正在刷新…", async (c, ct) => { await RefreshAsync(c, logs: true, ct).ConfigureAwait(false); return null; });
-                return;
             case RemoteUi.KeyState:
                 HandleStateAction(ev.Action);
                 return;
@@ -289,12 +287,8 @@ public sealed class RemoteApp : IAsyncDisposable
         switch (action)
         {
             case "refresh_logs":
-                StartOperation("正在读取日志…", async (c, ct) =>
-                {
-                    var logs = await c.LogsAsync(ct).ConfigureAwait(false);
-                    lock (_lock) _logs = logs;
-                    return null;
-                });
+                // 主程序停留在“运行日志”时每 5 秒请求一次：静默读取，不显示忙碌、不打断其他操作
+                Background(RefreshLogsQuietlyAsync);
                 break;
             case "save" or "save_restart" when !string.IsNullOrWhiteSpace(toml):
                 bool restart = action == "save_restart";
@@ -694,6 +688,39 @@ public sealed class RemoteApp : IAsyncDisposable
         await RebuildAsync().ConfigureAwait(false);
         if (error is not null) await NotifyAsync(Shorten(error), UiNotifySeverities.Error).ConfigureAwait(false);
         else if (done is not null) await NotifyAsync(done, UiNotifySeverities.Success).ConfigureAwait(false);
+    }
+
+    /// <summary>静默刷新日志：没有连接、有操作在进行或上一次还没读完时跳过；读取失败不提示（下次再试）。</summary>
+    internal async Task RefreshLogsQuietlyAsync()
+    {
+        RemoteEasyTierClient? client;
+        CancellationToken ct;
+        lock (_lock)
+        {
+            client = _client;
+            ct = _connectionCts?.Token ?? CancellationToken.None;
+            if (client is null || _busy is not null || _readingLogs || _probe is not { HasUnit: true }) return;
+            _readingLogs = true;
+        }
+        try
+        {
+            var logs = await client.LogsAsync(ct).ConfigureAwait(false);
+            bool changed;
+            lock (_lock)
+            {
+                changed = _logs != logs;
+                _logs = logs;
+            }
+            if (changed) await PushValuesAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // 连接断开等由连接状态处理；日志下次再读
+        }
+        finally
+        {
+            lock (_lock) _readingLogs = false;
+        }
     }
 
     /// <summary>重新探测服务状态与节点信息（可选读取日志）。</summary>

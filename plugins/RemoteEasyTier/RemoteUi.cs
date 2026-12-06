@@ -164,7 +164,6 @@ public static class RemoteUi
         {
             // 编辑连接、更新核心、删除都在服务器设置里
             items.Add(new UiItem { Key = "btn_settings", Type = "icon_button", Label = "服务器设置", Icon = UiIconNames.Settings });
-            if (v.Connected) items.Add(new UiItem { Key = "btn_refresh", Type = "icon_button", Label = "刷新状态与日志", Icon = UiIconNames.Refresh });
             items.Add(v.Connected || v.Connecting
                 ? new UiItem { Key = "btn_connect", Type = "icon_button", Label = "断开", Icon = UiIconNames.Unlink }
                 : new UiItem { Key = "btn_connect", Type = "icon_button", Label = "连接", Icon = UiIconNames.Link, Style = "accent" });
@@ -252,10 +251,6 @@ public static class RemoteUi
         {
             items.Add(new UiItem { Key = "f_password", Type = "password", Label = "密码", Subtitle = "非 root 用户也用它执行 sudo", Placeholder = Saved(d.Password, "登录密码") });
         }
-        if (!string.IsNullOrEmpty(d.HostKey))
-        {
-            items.Add(new UiItem { Key = "f_hostkey", Type = "status", Label = "主机指纹", Value = J("SHA256:" + d.HostKey) });
-        }
         // 服务器设置（编辑已有服务器）：核心更新 / 重装与删除也在这里
         if (!f.IsNew && v.Connected && v.Probe is { IsSystemd: true, CoreVersion: { } ver })
         {
@@ -273,9 +268,10 @@ public static class RemoteUi
                 Value = J("删除"), Icon = UiIconNames.Trash, Style = "danger"
             });
         }
-        items.Add(new UiItem { Key = "f_test", Type = "button", Label = "测试连接" });
-        items.Add(new UiItem { Key = "f_cancel", Type = "button", Label = "取消" });
-        items.Add(new UiItem { Key = "f_save", Type = "button", Label = "保存", Primary = true });
+        // 底部按钮（新主程序固定在浮层底部，内容在上方滚动）：图标 + 文字
+        items.Add(new UiItem { Key = "f_test", Type = "button", Label = "测试连接", Icon = UiIconNames.Link });
+        items.Add(new UiItem { Key = "f_cancel", Type = "button", Label = "取消", Icon = UiIconNames.Close });
+        items.Add(new UiItem { Key = "f_save", Type = "button", Label = "保存", Primary = true, Icon = UiIconNames.Check });
         return new UiSection
         {
             Id = OverlayForm, Title = f.IsNew ? "添加服务器" : $"{d.DisplayName} 设置", Icon = f.IsNew ? UiIconNames.Plus : UiIconNames.Settings,

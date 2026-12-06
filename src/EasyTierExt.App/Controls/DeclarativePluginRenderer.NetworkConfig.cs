@@ -13,10 +13,14 @@ namespace EasyTierExt.App.Controls;
 /// （普通设置 / 高级设置 / 端口转发 / 访问控制 / 运行日志，<see cref="NetworkConfigForms"/>），编辑插件给出的一份 TOML。
 /// value 为 <c>{ toml, logs?, hostname?, dev_name?, busy?, restart_label?, restart_button?, tabs? }</c>（tabs 如 ["advanced","logs"]，只显示列出的标签；restart_button 为 false 时不显示“保存并重启”，2.2.15 起）：toml 变化时按新配置重建表单（丢弃未保存的修改），
 /// 相同时只刷新日志与忙碌状态；未保存的修改在页面重建（<c>ui.setSchema</c>）后保留。
-/// 回传 <c>action: "save"</c> / <c>"save_restart"</c>（value 为编辑后的 TOML）与 <c>"refresh_logs"</c>。
+/// 回传 <c>action: "save"</c> / <c>"save_restart"</c>（value 为编辑后的 TOML）与 <c>"refresh_logs"</c>
+/// （3.0.2 起没有“刷新日志”按钮：切到“运行日志”时立即回传一次，停留期间每 <see cref="NetworkConfigLogRefreshInterval"/> 回传一次）。
 /// </summary>
 public sealed partial class DeclarativePluginRenderer
 {
+    /// <summary>停留在“运行日志”标签时请插件重新读取日志的间隔。</summary>
+    internal static TimeSpan NetworkConfigLogRefreshInterval { get; set; } = TimeSpan.FromSeconds(5);
+
     public const string NetworkConfigSave = "save";
     public const string NetworkConfigSaveRestart = "save_restart";
     public const string NetworkConfigRefreshLogs = "refresh_logs";
@@ -59,6 +63,25 @@ public sealed partial class DeclarativePluginRenderer
         string baseToml = value.Toml;
         string currentToml = baseToml;
         TextBox? logBox = null;
+        // 停留在“运行日志”标签（且编辑器在界面上）时定时请插件刷新日志
+        bool onLogsTab = false, attached = false;
+        var logTimer = new Avalonia.Threading.DispatcherTimer { Interval = NetworkConfigLogRefreshInterval };
+        logTimer.Tick += async (_, _) => await RaiseAsync(pluginId, menuId, item.Key, NetworkConfigRefreshLogs, null);
+        void SyncLogTimer(bool refreshNow)
+        {
+            bool run = onLogsTab && logBox is not null && attached;
+            if (run && !logTimer.IsEnabled)
+            {
+                logTimer.Start();
+                if (refreshNow) _ = RaiseAsync(pluginId, menuId, item.Key, NetworkConfigRefreshLogs, null);
+            }
+            else if (!run && logTimer.IsEnabled)
+            {
+                logTimer.Stop();
+            }
+        }
+        host.AttachedToVisualTree += (_, _) => { attached = true; SyncLogTimer(refreshNow: true); };
+        host.DetachedFromVisualTree += (_, _) => { attached = false; SyncLogTimer(refreshNow: false); };
         var buttons = new List<Button>();
         var restartButtonRef = new Button[1];
 
@@ -109,16 +132,12 @@ public sealed partial class DeclarativePluginRenderer
                     string.IsNullOrWhiteSpace(v.DevName) ? "核心默认" : v.DevName!), true));
             }
 
-            // 运行日志：插件给出的日志文本，“刷新”请插件重新读取
+            // 运行日志：插件给出的日志文本；停留在这个标签时自动请插件重新读取（没有刷新按钮）
             logBox = null;
             if (Shows(NetworkConfigTabLogs))
             {
-                var refresh = new Button { Content = "刷新日志", HorizontalAlignment = HorizontalAlignment.Right };
-                refresh.Click += async (_, _) => await RaiseAsync(pluginId, menuId, item.Key, NetworkConfigRefreshLogs, null);
                 logBox = NetworkConfigForms.CreateLogBox(v.Logs ?? string.Empty);
-                var logPanel = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 8, Margin = new Thickness(18, 14, 18, 16) };
-                Grid.SetRow(logBox, 1);
-                logPanel.Children.Add(refresh);
+                var logPanel = new Grid { Margin = new Thickness(18, 14, 18, 16) };
                 logPanel.Children.Add(logBox);
                 tabs.Add((NetworkConfigForms.TabLogs, logPanel, false));
             }
@@ -173,8 +192,15 @@ public sealed partial class DeclarativePluginRenderer
             saveRow.Children.Add(fileEdit);
 
             NetworkConfigTabs.TryGetValue(draftKey, out var selected);
-            host.Child = NetworkConfigForms.CreateTabbedCard(tabs, saveRow, selected ?? tabs[0].Title,
-                t => NetworkConfigTabs[draftKey] = t, out _);
+            var initialTab = selected is not null && tabs.Any(t => t.Title == selected) ? selected : tabs[0].Title;
+            host.Child = NetworkConfigForms.CreateTabbedCard(tabs, saveRow, initialTab, t =>
+            {
+                NetworkConfigTabs[draftKey] = t;
+                onLogsTab = t == NetworkConfigForms.TabLogs;
+                SyncLogTimer(refreshNow: true);
+            }, out _);
+            onLogsTab = initialTab == NetworkConfigForms.TabLogs;
+            SyncLogTimer(refreshNow: false);
             ApplyBusy(v.Busy);
         }
 

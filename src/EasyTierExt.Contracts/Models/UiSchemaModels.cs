@@ -383,6 +383,10 @@ public static class UiIconNames
     public const string Power = "power";
     /// <summary>断开连接（锁链 + X，主程序 2.2.14 起）。</summary>
     public const string Unlink = "unlink";
+    /// <summary>关闭 / 取消（X，主程序 3.0.2 起）。</summary>
+    public const string Close = "close";
+    /// <summary>确认 / 保存（对勾，主程序 3.0.2 起）。</summary>
+    public const string Check = "check";
 }
 
 /// <summary>按文件名选择 <c>file_list</c> 行图标（<see cref="UiIconNames"/>），插件与宿主共用。</summary>

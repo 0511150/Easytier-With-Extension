@@ -157,7 +157,7 @@ public sealed class RemoteEasyTierUiHeadlessTests
         var disconnect = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "断开");
         // 重启、开机自启、更新核心、编辑、删除不在顶栏（在服务器设置里，或保存后询问）
         var tips = w.GetVisualDescendants().OfType<Button>().Where(b => b.Content is Viewbox).Select(b => ToolTip.GetTip(b) as string).OfType<string>().ToList();
-        Assert.Equal(["添加服务器", "服务器设置", "刷新状态与日志", "断开"], tips.Where(t => t is "添加服务器" or "服务器设置" or "刷新状态与日志" or "断开").ToList());
+        Assert.Equal(["添加服务器", "服务器设置", "断开"], tips.Where(t => t is "添加服务器" or "服务器设置" or "刷新状态与日志" or "断开").ToList());
         Assert.DoesNotContain(tips, t => t.Contains("重启") || t.Contains("自启") || t.Contains("核心") || t is "编辑服务器" or "删除服务器");
         Assert.True(Math.Abs(settings.TranslatePoint(default, w)!.Value.Y - disconnect.TranslatePoint(default, w)!.Value.Y) < 2, "操作按钮应在同一行");
         Assert.All(new[] { settings, disconnect }, b => Assert.IsType<Viewbox>(b.Content));
@@ -179,8 +179,12 @@ public sealed class RemoteEasyTierUiHeadlessTests
         w.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "VPN Portal").BringIntoView();
         Shot(w, "remote-advanced-rows");
 
+        Assert.DoesNotContain(page.Actions, a => a.Action == DeclarativePluginRenderer.NetworkConfigRefreshLogs);
         ClickTab(w, NetworkConfigForms.TabLogs);
         Assert.Contains(w.GetVisualDescendants().OfType<TextBox>(), t => t.Text?.Contains("route updated") == true);
+        // 没有“刷新日志”按钮：切到运行日志时立即请插件刷新一次，之后每 5 秒一次
+        Assert.DoesNotContain(w.GetVisualDescendants().OfType<Button>(), b => b.Content as string == "刷新日志");
+        Assert.Single(page.Actions, a => a.Key == RemoteUi.KeyConfig && a.Action == DeclarativePluginRenderer.NetworkConfigRefreshLogs);
         Shot(w, "remote-logs");
 
         ClickTab(w, NetworkConfigForms.TabAdvanced);
@@ -190,7 +194,7 @@ public sealed class RemoteEasyTierUiHeadlessTests
         Assert.DoesNotContain(w.GetVisualDescendants().OfType<Button>(), b => b.IsEffectivelyVisible && b.Content as string == "保存并重启");
         ButtonWithText(w, "保存配置").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Layout(w);
-        var save = Assert.Single(page.Actions, a => a.Key == RemoteUi.KeyConfig);
+        var save = Assert.Single(page.Actions, a => a.Key == RemoteUi.KeyConfig && a.Action != DeclarativePluginRenderer.NetworkConfigRefreshLogs);
         Assert.Equal(DeclarativePluginRenderer.NetworkConfigSave, save.Action);
         var saved = save.Value!.Value.GetString()!;
         Assert.Contains("mtu = 1280", saved);
@@ -249,8 +253,17 @@ public sealed class RemoteEasyTierUiHeadlessTests
     public void ServerForm_Overlay()
     {
         var form = new ServerForm { Draft = Hk.Clone() };
-        using var page = Render(Connected(RemoteUi.OverlayForm, form));
+        // 窗口不高：内容在浮层里滚动，标题与底部按钮固定
+        using var page = Render(Connected(RemoteUi.OverlayForm, form), height: 560);
         var texts = page.Window.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+        Assert.DoesNotContain("主机指纹", texts);
+        var scroller = page.Window.GetVisualDescendants().OfType<ScrollViewer>().Single(s => Equals(s.Tag, DeclarativePluginRenderer.OverlayScrollTag));
+        Assert.True(scroller.Extent.Height > scroller.Viewport.Height + 1, $"内容应可滚动：{scroller.Extent.Height} / {scroller.Viewport.Height}");
+        var footer = page.Window.GetVisualDescendants().OfType<Control>().Single(c => Equals(c.Tag, DeclarativePluginRenderer.OverlayButtonRowTag));
+        Assert.DoesNotContain(footer, scroller.GetVisualDescendants());
+        // 底部按钮：图标 + 文字
+        Assert.All(footer.GetVisualDescendants().OfType<Button>(), b => Assert.IsType<StackPanel>(b.Content));
+        Assert.Equal(3, footer.GetVisualDescendants().OfType<Button>().Count());
         Assert.Contains("香港 VPS 设置", texts);
         // 服务器设置里有更新核心与删除
         Assert.Contains("EasyTier 核心", texts);

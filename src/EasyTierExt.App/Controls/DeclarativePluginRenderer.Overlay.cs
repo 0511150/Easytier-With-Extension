@@ -28,6 +28,15 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>当前页面的浮层（键为分组 id），供测试检查。</summary>
     internal Dictionary<string, Popup> Overlays { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>浮层底部按钮行的 Tag：固定在浮层底部，不随内容滚动。</summary>
+    internal const string OverlayButtonRowTag = "overlay-button-row";
+
+    /// <summary>浮层内容滚动区的 Tag（测试用）。</summary>
+    internal const string OverlayScrollTag = "overlay-scroll";
+
+    /// <summary>滚动条占用的宽度：内容右侧留出，滚动条画在卡片的右内边距里。</summary>
+    private const double OverlayScrollGutter = 14;
+
     /// <summary>为 true 时浮层关闭不回传 dismiss（重新渲染时关闭旧浮层）。</summary>
     private bool _closingOverlaysForRender;
 
@@ -287,12 +296,45 @@ public sealed partial class DeclarativePluginRenderer
         {
             var content = card.Child;
             card.Child = null; // 先从卡片上取下，再放进滚动区
-            card.Child = new ScrollViewer
+            // 标题与底部按钮行固定，中间内容滚动（3.0.2 起；之前整体滚动，按钮会滚出视野）
+            Control? header = null, footer = null;
+            if (content is StackPanel stack && stack.Children.Count > 1)
+            {
+                if (Equals(stack.Children[^1].Tag, OverlayButtonRowTag))
+                {
+                    footer = stack.Children[^1];
+                    stack.Children.RemoveAt(stack.Children.Count - 1);
+                }
+                if ((HasRichTitle(section) || !string.IsNullOrWhiteSpace(section.Title)) && stack.Children.Count > 1)
+                {
+                    header = stack.Children[0];
+                    stack.Children.RemoveAt(0);
+                }
+            }
+            // 滚动条画在卡片右侧内边距里，不压住靠右的输入框与按钮
+            var scroller = new ScrollViewer
             {
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Content = content
+                Margin = new Thickness(0, 0, -OverlayScrollGutter, 0),
+                Content = new Border { Padding = new Thickness(0, 0, OverlayScrollGutter, 0), Child = content },
+                Tag = OverlayScrollTag
             };
+            var dock = new DockPanel { LastChildFill = true };
+            if (header is not null)
+            {
+                header.Margin = new Thickness(header.Margin.Left, header.Margin.Top, header.Margin.Right, 12);
+                DockPanel.SetDock(header, Dock.Top);
+                dock.Children.Add(header);
+            }
+            if (footer is not null)
+            {
+                footer.Margin = new Thickness(0, 14, 0, 0);
+                DockPanel.SetDock(footer, Dock.Bottom);
+                dock.Children.Add(footer);
+            }
+            dock.Children.Add(scroller);
+            card.Child = dock;
         }
         card.Focusable = true;
 

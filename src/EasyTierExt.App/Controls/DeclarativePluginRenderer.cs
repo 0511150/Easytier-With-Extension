@@ -288,10 +288,11 @@ public sealed partial class DeclarativePluginRenderer
                 Grid.SetColumn(el, c);
                 grid.Children.Add(el);
             }
+            grid.Tag = OverlayButtonRowTag;
             return grid;
         }
 
-        var row = new FlowPanel { ColumnSpacing = 8, RowSpacing = 8, AlignRight = true };
+        var row = new FlowPanel { ColumnSpacing = 8, RowSpacing = 8, AlignRight = true, Tag = OverlayButtonRowTag };
         foreach (var item in items)
         {
             row.Children.Add(CreateItem(pluginId, menuId, item, ResolveValue(item, cachedValues)));

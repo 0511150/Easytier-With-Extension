@@ -43,6 +43,8 @@ internal static class UiIcons
         [UiIconNames.Volume] = "M4 9h4l5-4v14l-5-4H4z M16.5 9a4 4 0 0 1 0 6 M19 6.5a7.5 7.5 0 0 1 0 11",
         [UiIconNames.More] ="M6 12h0.01 M12 12h0.01 M18 12h0.01",
         [UiIconNames.CheckCircle] = "M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z M8 12l3 3 5-6",
+        [UiIconNames.Close] = "M6 6l12 12 M18 6L6 18",
+        [UiIconNames.Check] = "M5 12.5l4.5 4.5L19 7",
         [UiIconNames.Warning] = "M12 3l10 18H2z M12 10v4 M12 17.5h0.01",
         [UiIconNames.FilePlus] = "M13 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5 M13 3l6 6 M13 3v6h6 M19 13v8 M15 17h8",
         [UiIconNames.Settings] = "M4 7h9 M17 7h3 M15 5v4 M4 17h3 M11 17h9 M9 15v4",

@@ -112,8 +112,6 @@ public sealed class RemoteEasyTierLiveTests
                 }
                 if (app.View.Probe?.IsRunning != true) Act(RemoteUi.KeyState, RemoteUi.ActStart);
                 if (app.View.Probe?.IsAutoStart != true) Act(RemoteUi.KeyState, RemoteUi.ActEnable);
-                Thread.Sleep(5000);
-                Act("btn_refresh", "click");
                 v = app.View;
                 Assert.NotNull(v.Probe!.CoreVersion);
                 Assert.True(v.Probe.IsRunning, Describe(v));
