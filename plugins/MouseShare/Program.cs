@@ -837,7 +837,7 @@ internal static partial class Program
     {
         if (id is null) return string.Empty;
         if (_doc.Devices.TryGetValue(id, out var e) && !string.IsNullOrWhiteSpace(e.Name)) return e.Name;
-        return _peers.FirstOrDefault(p => p.Id == id)?.Name ?? id[..Math.Min(8, id.Length)];
+        return _peers.FirstOrDefault(p => p.Id == id)?.Name ?? "未知设备";
     }
 
     private static string BuildStatusText()

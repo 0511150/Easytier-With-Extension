@@ -1158,14 +1158,14 @@ internal static class Program
         if (all) return "所有人";
         if (ids.Count == 0) return "未选择设备（无人可见）";
         names ??= DeviceNames();
-        var labels = ids.Select(id => names.GetValueOrDefault(id) ?? $"设备 {id[..Math.Min(6, id.Length)]}").ToList();
+        var labels = ids.Select(id => names.GetValueOrDefault(id) ?? "未知设备").ToList();
         return labels.Count <= 3 ? string.Join("、", labels) : $"{string.Join("、", labels.Take(3))} 等 {labels.Count} 台";
     }
 
     private static string DownloadsText(SharedFile s, Dictionary<string, string> names)
     {
         if (s.Downloads.Count == 0) return "-";
-        var labels = s.Downloads.Select(d => names.GetValueOrDefault(d.DeviceId) is { Length: > 0 } n ? n : string.IsNullOrWhiteSpace(d.Name) ? d.DeviceId[..6] : d.Name).ToList();
+        var labels = s.Downloads.Select(d => names.GetValueOrDefault(d.DeviceId) is { Length: > 0 } n ? n : string.IsNullOrWhiteSpace(d.Name) ? "未知设备" : d.Name).ToList();
         return labels.Count <= 3 ? string.Join("、", labels) : $"{string.Join("、", labels.Take(3))} 等 {labels.Count} 台";
     }
 

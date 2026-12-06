@@ -649,7 +649,6 @@ internal sealed partial class McpShareApp
     private List<object> SelfInfo() =>
     [
         new { label = "本机", value = SelfName },
-        new { label = "设备 ID", value = _deviceId[..8] },
         new { label = "目录端口", value = _gateway.CatalogError is { } err ? $"{CatalogProtocol.Port}（{err}）" : _gateway.CatalogViaGateway ? $"{CatalogProtocol.Port}（经主程序网关）" : CatalogProtocol.Port.ToString() }
     ];
 
