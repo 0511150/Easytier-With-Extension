@@ -11,22 +11,26 @@ namespace McpShare.Cli;
 public sealed record CliCallRecord(DateTime Time, string Cli, string Device, string RemoteIp, IReadOnlyList<string> Args, int ExitCode, bool TimedOut, long DurationMs);
 
 /// <summary>被包装成 MCP 的命令行工具。</summary>
-public sealed record CliTarget(string Name, string DisplayName, string Path, string Version, string Description, string? Cwd, string DeviceName);
+/// <param name="IsShell">特殊项 Full Shell Access For CLI：一个工具 shell（<see cref="ShellAccess"/>）。</param>
+/// <param name="Admin">shell 以管理员权限运行。</param>
+public sealed record CliTarget(string Name, string DisplayName, string Path, string Version, string Description, string? Cwd, string DeviceName,
+    bool IsShell = false, bool Admin = false);
 
 /// <summary>
 /// 插件内置的 MCP 服务器：把一个命令行工具包装成 <c>run</c> 与 <c>help</c> 两个工具。参数数组直接作为 argv，不经过 shell。
 /// </summary>
-public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? audit = null) : IMcpBackend
+public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? audit = null, Func<ElevatedShell?>? elevated = null) : IMcpBackend
 {
     public const int DefaultTimeoutSec = 120;
     public const int MaxTimeoutSec = 1800;
 
     public Task<IMcpSession> StartSessionAsync(McpCaller caller, CancellationToken ct) =>
-        Task.FromResult<IMcpSession>(new CliSession(target, caller, audit));
+        Task.FromResult<IMcpSession>(new CliSession(target, caller, audit, elevated));
 
     /// <summary>工具定义（目录与 tools/list 共用）。</summary>
     public static JsonArray ToolDefinitions(CliTarget t)
     {
+        if (t.IsShell) return ShellAccess.ToolDefinitions(t);
         string where = $"{t.DisplayName}{(t.Version.Length > 0 ? " " + t.Version : string.Empty)}（设备 {t.DeviceName}，{t.Path}）";
         return
         [
@@ -67,7 +71,7 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
         ];
     }
 
-    private sealed class CliSession(Func<CliTarget> target, McpCaller caller, Action<CliCallRecord>? audit) : IMcpSession
+    private sealed class CliSession(Func<CliTarget> target, McpCaller caller, Action<CliCallRecord>? audit, Func<ElevatedShell?>? elevated) : IMcpSession
     {
         private readonly Channel<JsonNode> _output = Channel.CreateUnbounded<JsonNode>();
         private readonly ConcurrentDictionary<string, CancellationTokenSource> _running = new(StringComparer.Ordinal);
@@ -100,7 +104,9 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
                         ["protocolVersion"] = requested is not null && JsonRpc.SupportedVersions.Contains(requested) ? requested : JsonRpc.ProtocolVersion,
                         ["capabilities"] = new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = false } },
                         ["serverInfo"] = new JsonObject { ["name"] = "easytier-cli-" + t.Name, ["title"] = t.DisplayName, ["version"] = t.Version.Length > 0 ? t.Version : "1.0.0" },
-                        ["instructions"] = $"{t.DisplayName} 在设备 {t.DeviceName} 上运行。先用 help 了解子命令，再用 run 执行。"
+                        ["instructions"] = t.IsShell
+                            ? $"用 shell 工具在设备 {t.DeviceName}（{ShellAccess.OsName}）上执行命令。"
+                            : $"{t.DisplayName} 在设备 {t.DeviceName} 上运行。先用 help 了解子命令，再用 run 执行。"
                     }));
                     break;
                 case "ping":
@@ -170,6 +176,7 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
                 args.AddRange(SplitArgs(line)); // 容错：模型有时把参数写成一个字符串
             }
             var t = target();
+            if (t.IsShell) return await CallShellAsync(id, name, input, t, ct).ConfigureAwait(false);
             switch (name)
             {
                 case "run":
@@ -186,7 +193,23 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
 
             var result = await CliRunner.RunAsync(t.Path, args, cwd, stdin, TimeSpan.FromSeconds(timeoutSec), null, ct).ConfigureAwait(false);
             audit?.Invoke(new CliCallRecord(DateTime.Now, t.Name, caller.DeviceName, caller.RemoteIp, args, result.ExitCode, result.TimedOut, result.DurationMs));
+            return ToResult(id, result, timeoutSec, isError: name == "run" && (result.ExitCode != 0 || result.TimedOut));
+        }
 
+        private async Task<JsonNode> CallShellAsync(JsonNode? id, string? name, JsonObject input, CliTarget t, CancellationToken ct)
+        {
+            if (name != ShellAccess.ToolName) return JsonRpc.Error(id, JsonRpc.InvalidParams, "未知工具 " + name);
+            var command = JsonRpc.GetString(input, "command");
+            if (string.IsNullOrWhiteSpace(command)) return JsonRpc.Error(id, JsonRpc.InvalidParams, "缺少 command");
+            int timeoutSec = input["timeout_sec"] is JsonValue tv && tv.TryGetValue<int>(out var ts) ? Math.Clamp(ts, 1, MaxTimeoutSec) : DefaultTimeoutSec;
+            string? cwd = JsonRpc.GetString(input, "cwd") is { Length: > 0 } c ? c : t.Cwd;
+            var result = await ShellAccess.RunAsync(t.Admin, command, cwd, JsonRpc.GetString(input, "stdin"), TimeSpan.FromSeconds(timeoutSec), elevated?.Invoke(), ct).ConfigureAwait(false);
+            audit?.Invoke(new CliCallRecord(DateTime.Now, t.Name + (t.Admin ? "(admin)" : string.Empty), caller.DeviceName, caller.RemoteIp, [command], result.ExitCode, result.TimedOut, result.DurationMs));
+            return ToResult(id, result, timeoutSec, isError: result.ExitCode != 0 || result.TimedOut);
+        }
+
+        private static JsonNode ToResult(JsonNode? id, CliResult result, int timeoutSec, bool isError)
+        {
             var text = new StringBuilder();
             text.Append("exit_code: ").Append(result.ExitCode.ToString(CultureInfo.InvariantCulture));
             if (result.TimedOut) text.Append("（超时 ").Append(timeoutSec).Append(" 秒，已结束进程）");
@@ -194,7 +217,6 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
             if (result.Stdout.Length > 0) text.Append("--- stdout ---\n").Append(result.Stdout.TrimEnd()).Append('\n');
             if (result.Stderr.Length > 0) text.Append("--- stderr ---\n").Append(result.Stderr.TrimEnd()).Append('\n');
             if (result.Truncated) text.Append($"（输出超过 {CliRunner.MaxOutputChars} 字符，已截断）\n");
-            bool isError = name == "run" && (result.ExitCode != 0 || result.TimedOut);
             return JsonRpc.Result(id, new JsonObject
             {
                 ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text.ToString() }),

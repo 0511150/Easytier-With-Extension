@@ -299,6 +299,18 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                     changed = true;
                 }
             }
+            // Full Shell Access For CLI：开启后才有对应的服务（关闭时保留，重新开启沿用原端口）
+            if (_settings.ShellEnabled && !_settings.Services.Any(x => x.Kind == ServiceKind.Shell))
+            {
+                _settings.Services.Add(new LocalService
+                {
+                    Id = ServiceIds.Unique(ShellAccess.ServiceId, id => _settings.Services.Any(x => x.Id == id)),
+                    Name = ShellAccess.DisplayName,
+                    Kind = ServiceKind.Shell,
+                    Auto = true
+                });
+                changed = true;
+            }
             foreach (var c in _clis)
             {
                 if (_settings.Services.Any(x => x.Kind == ServiceKind.Cli && PathEquals(x.CliPath, c.Path))) continue;
@@ -501,8 +513,18 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }
     }
 
+    /// <summary>Windows 上管理员 shell 的助手（开启管理员权限后启动）。</summary>
+    public ElevatedShell? ElevatedShell { get; private set; }
+
     public CliTarget CliTargetFor(LocalService service)
     {
+        if (service.Kind == ServiceKind.Shell)
+        {
+            bool admin;
+            lock (_lock) admin = _settings.ShellAdmin;
+            var (shellPath, _, shellName) = ShellAccess.Resolve();
+            return new CliTarget(service.Id, ShellAccess.DisplayName, shellPath, shellName, "本机 shell", null, SelfName, IsShell: true, Admin: admin);
+        }
         CliInfo? info;
         lock (_lock) info = _clis.FirstOrDefault(c => PathEquals(c.Path, service.CliPath));
         string path = service.CliPath ?? string.Empty;
@@ -539,6 +561,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             return _settings.Services.Where(s => s.Port != 0 && s.Kind switch
             {
                 ServiceKind.Cli => !_clisScanned || _clis.Any(c => PathEquals(c.Path, s.CliPath)),
+                ServiceKind.Shell => _settings.ShellEnabled,
                 _ => (!s.Auto || inApps.Contains(s.Name)) && IsServable(s.Definition)
             }).ToList();
         }
@@ -739,10 +762,12 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 Error = status?.Error,
                 Sessions = status?.Sessions ?? 0
             };
-            if (s.Kind == ServiceKind.Cli)
+            if (s.Kind is ServiceKind.Cli or ServiceKind.Shell)
             {
-                var tools = CliBackend.ToolDefinitions(CliTargetFor(s));
+                var target = CliTargetFor(s);
+                var tools = CliBackend.ToolDefinitions(target);
                 entry.ServerName = "easytier-cli-" + s.Id;
+                if (target.IsShell) entry.Admin = target.Admin;
                 entry.ToolCount = tools.Count;
                 entry.Tools = tools.Select(t => new CatalogTool { Name = JsonRpc.GetString(t, "name") ?? string.Empty, Description = JsonRpc.GetString(t, "description") }).ToList();
             }
@@ -1027,6 +1052,42 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         _consent.Cancel();
         _watcher?.Dispose();
         await _gateway.DisposeAsync();
+        if (ElevatedShell is { } elevated) await elevated.DisposeAsync();
         await _host.DisposeAsync();
+    }
+
+    /// <summary>开启 / 关闭 shell 共享或管理员权限；Windows 上开启管理员权限时启动经 UAC 确认的助手。</summary>
+    private async Task SetShellAsync(bool? enabled, bool? admin)
+    {
+        lock (_lock)
+        {
+            if (enabled is { } e) _settings.ShellEnabled = e;
+            if (admin is { } a) _settings.ShellAdmin = a;
+        }
+        SaveSettings();
+        bool wantHelper;
+        lock (_lock) wantHelper = _settings.ShellEnabled && _settings.ShellAdmin && OperatingSystem.IsWindows() && !ShellAccess.IsPrivileged;
+        if (wantHelper) await StartElevatedShellAsync();
+        else if (ElevatedShell is { } helper)
+        {
+            ElevatedShell = null;
+            await helper.DisposeAsync();
+        }
+        ReconcileServices();
+        await SyncGatewayAsync();
+        Interlocked.Increment(ref _rev);
+        Quietly.Fire(() => _host.UpdateDiscoveryMetaAsync(DiscoveryMeta()));
+        MarkDirty();
+    }
+
+    /// <summary>启动 Windows 管理员 shell 助手（弹出 UAC 提示）；失败时通知原因。</summary>
+    private async Task StartElevatedShellAsync()
+    {
+        var helper = ElevatedShell ??= new ElevatedShell();
+        if (helper.Running) return;
+        await NotifyAsync("请在系统提示（UAC）中确认，启动管理员 shell");
+        if (await helper.StartAsync(_cts.Token) is { } error) await NotifyAsync(error, UiNotifySeverities.Warning);
+        else await NotifyAsync("管理员 shell 已启动", UiNotifySeverities.Success);
+        MarkDirty();
     }
 }

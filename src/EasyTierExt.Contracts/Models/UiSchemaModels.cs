@@ -596,6 +596,13 @@ public static class UiFeatures
     public const string ItemListCheckAddr = "item_list_check_addr";
 
     /// <summary>
+    /// <c>item_list</c> 行可展开（主程序 3.0.2 起）：控件设 <c>expandable: true</c>，行数据带 <c>detail</c>
+    /// （<c>[{ title, text? }]</c> 逐行显示，或一段文字如“正在读取…”）的行左侧有箭头，点击行展开 / 收起，回传 <c>action: "toggle"</c> +
+    /// <c>row_id</c> + <c>value: { expanded }</c>（插件可在展开时刷新详情）。行数据更新后保持展开状态。旧主程序不显示详情。
+    /// </summary>
+    public const string ItemListExpand = "item_list_expand";
+
+    /// <summary>
     /// <c>network_config</c> EasyTier 网络配置编辑器（主程序 2.2.11 起）：与主程序网络配置页相同的普通设置 / 高级设置（含访问控制、端口转发）/ 运行日志标签，
     /// 编辑插件给出的一份 TOML。value 为 <c>{ toml, logs?, hostname?, dev_name?, busy?, restart_label?, tabs? }</c>（tabs 如 <c>["advanced","logs"]</c> 时只显示列出的标签，主程序 2.2.12 起）；
     /// 回传 <c>action: "save"</c> / <c>"save_restart"</c>（value 为编辑后的 TOML）与 <c>"refresh_logs"</c>。
@@ -607,7 +614,7 @@ public static class UiFeatures
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
         Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage,
         SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle, TitleControls, ViewportOverlay, ItemListChecks, ItemListCheckLinks,
-        NetworkConfig, ItemListCheckAddr];
+        NetworkConfig, ItemListCheckAddr, ItemListExpand];
 }
 
 public sealed class UiSelectOption

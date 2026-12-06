@@ -98,7 +98,8 @@ internal sealed partial class McpShareApp
             {
                 Id = "list",
                 Fill = true,
-                Items = [new UiItem { Key = KeyRows, Type = "item_list", Style = UiItemStyles.Inline, Placeholder = Placeholder(), RowActions = RowActions(), Columns = UseChecks ? AppColumns() : null }]
+                // 行可展开（主程序 3.0.2 起）：展开看工具列表，每次展开时重新读取
+                Items = [new UiItem { Key = KeyRows, Type = "item_list", Style = UiItemStyles.Inline, Placeholder = Placeholder(), RowActions = RowActions(), Columns = UseChecks ? AppColumns() : null, Expandable = UseExpand }]
             }
         };
         if (OverlaySection() is { } overlay) sections.Add(overlay);
@@ -132,6 +133,26 @@ internal sealed partial class McpShareApp
         ];
 
     private bool UseChecks => _host.HasUiFeature(UiFeatures.ItemListChecks);
+
+    /// <summary>行可展开看工具（主程序 3.0.2 起）；旧主程序仍在悬停提示里列出工具。</summary>
+    private bool UseExpand => _host.HasUiFeature(UiFeatures.ItemListExpand);
+
+    /// <summary>展开后的工具列表（每个工具一行：名称与说明）。</summary>
+    private static object ToolsDetail(IReadOnlyList<(string Name, string? Description)> tools) =>
+        tools.Count == 0
+            ? "没有工具"
+            : tools.Select(t => new { title = t.Name, text = t.Description is { Length: > 0 } d ? Shorten(OneLine(d), 300) : null }).ToArray();
+
+    /// <summary>行展开后显示的内容：读取中、失败原因或工具列表。</summary>
+    private object ProbeDetail(string probeKey, IReadOnlyList<(string Name, string? Description)>? fallback)
+    {
+        if (_probing.ContainsKey(probeKey)) return "正在读取工具…";
+        if (_probes.TryGetValue(probeKey, out var p))
+        {
+            return p.Ok ? ToolsDetail(p.Tools.Select(t => (t.Name, t.Description)).ToList()) : "连接失败：" + OneLine(p.Error ?? "未知错误");
+        }
+        return fallback is null ? "展开时读取工具" : ToolsDetail(fallback);
+    }
 
     /// <summary>登录用行内“登录”链接（已登录不显示），不再放在“⋯”菜单里，也不在说明里写登录状态。</summary>
     private bool UseLoginLink => UseChecks && _host.HasUiFeature(UiFeatures.ItemListCheckLinks);
@@ -219,8 +240,9 @@ internal sealed partial class McpShareApp
                 items.Add(new UiItem { Key = "ed_cwd", Type = "input", Label = "工作目录", Value = J(e.Cwd), Placeholder = "可选" });
             }
         }
-        items.Add(new UiItem { Key = "ed_cancel", Type = "button", Label = "取消" });
-        items.Add(new UiItem { Key = "ed_save", Type = "button", Label = e.IsNew ? "添加" : "保存", Primary = true });
+        // 底部按钮（新主程序固定在浮层底部）：图标 + 文字
+        items.Add(new UiItem { Key = "ed_cancel", Type = "button", Label = "取消", Icon = UiIconNames.Close });
+        items.Add(new UiItem { Key = "ed_save", Type = "button", Label = e.IsNew ? "添加" : "保存", Primary = true, Icon = e.IsNew ? UiIconNames.Plus : UiIconNames.Check });
         return new UiSection { Id = "edit", Title = e.IsNew ? "添加" : $"编辑 {e.Name}", Icon = UiIconNames.Edit, Overlay = e.IsNew ? "btn_add" : string.Empty, Items = items };
     }
 
@@ -353,9 +375,10 @@ internal sealed partial class McpShareApp
         return fallback is null ? (string.Empty, string.Empty, okDot) : ToolsText(fallback, okDot);
     }
 
-    private static (string Text, string Tip, string Dot) ToolsText(IReadOnlyList<(string Name, string? Description)> tools, string dot)
+    private (string Text, string Tip, string Dot) ToolsText(IReadOnlyList<(string Name, string? Description)> tools, string dot)
     {
         if (tools.Count == 0) return ("没有工具", string.Empty, dot);
+        if (UseExpand) return ($"{tools.Count} 个工具", string.Empty, dot); // 工具列表在展开后显示
         var tip = string.Join('\n', tools.Take(40).Select(t => t.Description is { Length: > 0 } d ? $"{t.Name} — {Shorten(OneLine(d), 80)}" : t.Name));
         if (tools.Count > 40) tip += $"\n…共 {tools.Count} 个";
         return ($"{tools.Count} 个工具", tip, dot);
@@ -409,6 +432,7 @@ internal sealed partial class McpShareApp
                 ["subtitle"] = text,
                 ["tip"] = tip.Length > 0 ? tip : null,
                 ["dot"] = dot,
+                ["detail"] = UseExpand ? ProbeDetail(key, null) : null,
                 ["addr"] = AddressOf(IsServable(def) ? row.Service : null),
                 ["checks"] = ChecksFor(row.Apps).Checks,
                 ["checks_disabled"] = ChecksFor(row.Apps).Disabled,
@@ -461,9 +485,78 @@ internal sealed partial class McpShareApp
         return [.. items];
     }
 
+    /// <summary>特殊项 Full Shell Access For CLI：不显示工具数，默认不开启，可选管理员权限（在“⋯”中切换）。</summary>
+    private Dictionary<string, object?>? ShellRow()
+    {
+        if (!Matches(ShellAccess.DisplayName, "shell", "命令行", "终端")) return null;
+        bool enabled, admin;
+        LocalService? s;
+        lock (_lock)
+        {
+            enabled = _settings.ShellEnabled;
+            admin = _settings.ShellAdmin;
+            s = _settings.Services.FirstOrDefault(x => x.Kind == ServiceKind.Shell);
+        }
+        var (_, _, shellName) = ShellAccess.Resolve();
+        bool helperMissing = enabled && admin && OperatingSystem.IsWindows() && !ShellAccess.IsPrivileged && ElevatedShell is not { Running: true };
+        string text = !enabled ? "未开启 · 开启后共享的设备可以在本机执行任意命令"
+            : helperMissing ? "管理员 shell 没有运行，在“⋯”中启动"
+            : $"{shellName} · {(admin ? "管理员权限" : "当前用户权限")}";
+        string dot = !enabled ? "muted" : helperMissing || admin ? "warning" : "success";
+        if (enabled && ServeError(s) is { } serveError)
+        {
+            text = serveError;
+            dot = "error";
+        }
+        var more = new List<object>
+        {
+            enabled ? new { id = "shell_off", label = "关闭共享" } : (object)new { id = "shell_on", label = "开启共享" },
+            new { id = "shell_admin", label = "管理员权限", @checked = admin }
+        };
+        if (helperMissing) more.Add(new { id = "shell_start", label = "启动管理员 shell" });
+        var target = new CliTarget(ShellAccess.ServiceId, ShellAccess.DisplayName, string.Empty, shellName, string.Empty, null, SelfName, IsShell: true, Admin: admin);
+        var tools = CliBackend.ToolDefinitions(target).Select(t => (JsonRpc.GetString(t, "name") ?? string.Empty, JsonRpc.GetString(t, "description"))).ToList();
+        return new Dictionary<string, object?>
+        {
+            ["id"] = "s:" + ShellAccess.ServiceId,
+            ["title"] = ShellAccess.DisplayName,
+            ["subtitle"] = text,
+            ["tip"] = "等于把本机的执行权限交给共享的设备（支持管道与多条命令）" + (admin ? "；管理员权限时还可以修改系统" : string.Empty),
+            ["dot"] = dot,
+            ["detail"] = UseExpand ? ToolsDetail(tools) : null,
+            ["addr"] = enabled ? AddressOf(s) : string.Empty,
+            ["ra"] = "none",
+            ["menus"] = new Dictionary<string, object> { ["more"] = more.ToArray() }
+        };
+    }
+
+    private async Task HandleShellRowAsync(string action, string? menuItem)
+    {
+        if (action != "more") return;
+        bool admin;
+        lock (_lock) admin = _settings.ShellAdmin;
+        switch (menuItem)
+        {
+            case "shell_on":
+                await SetShellAsync(true, null);
+                await NotifyAsync("已开启 Full Shell Access：共享的设备可以在本机执行命令", UiNotifySeverities.Warning);
+                return;
+            case "shell_off":
+                await SetShellAsync(false, null);
+                return;
+            case "shell_admin":
+                await SetShellAsync(null, !admin);
+                return;
+            case "shell_start":
+                await StartElevatedShellAsync();
+                return;
+        }
+    }
+
     private List<object> CliRows()
     {
         var list = new List<object>();
+        if (ShellRow() is { } shell) list.Add(shell);
         List<CliInfo> clis;
         List<LocalService> services;
         bool scanning;
@@ -493,6 +586,7 @@ internal sealed partial class McpShareApp
                 ["subtitle"] = text,
                 ["tip"] = c.Path + (tip.Length > 0 ? "\n\n" + tip : string.Empty),
                 ["dot"] = dot,
+                ["detail"] = UseExpand ? ToolsDetail(tools) : null,
                 ["addr"] = AddressOf(s),
                 ["ra"] = "none",
                 ["menus"] = new Dictionary<string, object>
@@ -543,10 +637,13 @@ internal sealed partial class McpShareApp
                 string entry = RemoteEntryName(d, s);
                 var inApps = AppsContaining(entry);
                 string rowKey = $"r:{d.Id}/{s.Id}";
+                var fallback = s.Tools?.Select(t => (t.Name, t.Description)).ToList();
                 var (text, tip, dot) = s.Running
-                    ? ToolsLine(rowKey, "accent", s.Tools?.Select(t => (t.Name, t.Description)).ToList())
+                    ? ToolsLine(rowKey, "accent", fallback)
                     : ("未运行" + (s.Error is null ? string.Empty : "：" + OneLine(s.Error)), s.Error ?? string.Empty, "error");
                 if (text.Length == 0) text = "工具未读取";
+                // shell 是特殊项：不显示工具数
+                if (s.Kind == "shell" && s.Running) text = s.Admin == true ? "shell · 管理员权限" : "shell";
                 list.Add(new Dictionary<string, object?>
                 {
                     ["id"] = rowKey,
@@ -554,6 +651,7 @@ internal sealed partial class McpShareApp
                     ["subtitle"] = $"{d.Name} · {text}",
                     ["tip"] = tip.Length > 0 ? tip : null,
                     ["dot"] = dot,
+                    ["detail"] = UseExpand ? (s.Running ? ProbeDetail(rowKey, fallback) : text) : null,
                     ["addr"] = d.Ip.Length > 0 ? $"{d.Ip}:{s.Port}" : string.Empty,
                     ["checks"] = ChecksFor(inApps).Checks,
                     ["checks_disabled"] = ChecksFor(inApps).Disabled,
@@ -735,6 +833,13 @@ internal sealed partial class McpShareApp
                               && ev.Value is { ValueKind: JsonValueKind.Object } cv && cv.TryGetProperty("column", out var colEl) && colEl.GetString() is { } col:
                 await SetAppCheckedAsync(checkRow, col, cv.TryGetProperty("checked", out var ch) && ch.ValueKind == JsonValueKind.True);
                 return;
+            case KeyRows when ev.Action == "toggle" && ev.RowId is { } toggled:
+                // 每次展开都重新读取这一行的工具（代替原来的“刷新工具”）
+                if (ev.Value is { ValueKind: JsonValueKind.Object } tv && tv.TryGetProperty("expanded", out var ex) && ex.ValueKind == JsonValueKind.True)
+                {
+                    RefreshRowTools(toggled);
+                }
+                return;
             case KeyRows when ev.RowId is { } rowId:
                 await HandleRowAsync(ev.Action, rowId, Str(ev.Value));
                 return;
@@ -813,11 +918,29 @@ internal sealed partial class McpShareApp
         {
             await HandleRemoteRowAsync(action, rowId, menuItem);
         }
+        else if (rowId.StartsWith("s:", StringComparison.Ordinal))
+        {
+            await HandleShellRowAsync(action, menuItem);
+        }
         else if (rowId.StartsWith("c:", StringComparison.Ordinal))
         {
             CliInfo? cli;
             lock (_lock) cli = _clis.FirstOrDefault(c => c.Name == rowId[2..]);
             if (cli is not null) await HandleCliRowAsync(action, cli, menuItem);
+        }
+        MarkDirty();
+    }
+
+    /// <summary>展开一行时重新读取它的工具：本机 MCP 重新连接读取，组网服务经组网直接读取；命令行工具与 shell 的工具是固定的。</summary>
+    private void RefreshRowTools(string rowId)
+    {
+        if (rowId.StartsWith("l:", StringComparison.Ordinal))
+        {
+            if (LocalRows().FirstOrDefault(r => r.Name == rowId[2..]) is { } row) ProbeRow(row);
+        }
+        else if (rowId.StartsWith("r:", StringComparison.Ordinal) && rowId[2..].Split('/', 2) is [var deviceId, var serviceId])
+        {
+            ProbeRemoteServices(deviceId, serviceId);
         }
         MarkDirty();
     }

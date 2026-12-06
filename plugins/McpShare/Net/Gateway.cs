@@ -31,6 +31,9 @@ public interface IGatewayHost
 
     void OnCliCall(CliCallRecord record);
 
+    /// <summary>Windows 上管理员 shell 的助手（没有开启管理员权限时为 null）。</summary>
+    ElevatedShell? ElevatedShell => null;
+
     /// <summary>转发 HTTP 服务时附加的 Authorization（本机已登录该 MCP 时为 <c>Bearer …</c>，否则 null）。</summary>
     string? UpstreamAuthorization(LocalService service) => null;
 }
@@ -265,7 +268,7 @@ public sealed class Gateway : IAsyncDisposable
                     _listener = new TcpListenerSet(service.Port, _server.HandleAsync);
                     break;
                 default:
-                    _server = new StreamableHttpServer(new CliBackend(() => host.CliTargetFor(_service), host.OnCliCall), "/mcp", AuthorizeMcpAsync, maxSessions: 16);
+                    _server = new StreamableHttpServer(new CliBackend(() => host.CliTargetFor(_service), host.OnCliCall, () => host.ElevatedShell), "/mcp", AuthorizeMcpAsync, maxSessions: 16);
                     _listener = new TcpListenerSet(service.Port, _server.HandleAsync);
                     break;
             }

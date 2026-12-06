@@ -63,6 +63,8 @@ public sealed class CatalogService
     public string? Error { get; set; }
     public string? ServerName { get; set; }
     public int? ToolCount { get; set; }
+    /// <summary>Full Shell Access For CLI（kind 为 shell）是否以管理员权限运行（1.5.1 起）。</summary>
+    public bool? Admin { get; set; }
     public List<CatalogTool>? Tools { get; set; }
     /// <summary>当前使用中的会话数。</summary>
     public int Sessions { get; set; }

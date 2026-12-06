@@ -24,6 +24,12 @@ internal static class Program
             return await StdioBridge.RunAsync(args[1], stdin, stdout, stderr, CancellationToken.None, headers);
         }
 
+        // Windows 管理员 shell 助手（经 UAC 提升，由插件启动）：执行插件经命名管道发来的命令
+        if (args.Length >= 4 && args[0] == McpShare.Cli.ElevatedShell.HelperArg && int.TryParse(args[3], out var parentPid))
+        {
+            return await McpShare.Cli.ElevatedShell.RunHelperAsync(args[1], args[2], parentPid);
+        }
+
         var launch = PluginLaunchArgs.Parse(args, "mcp-share");
         var app = new McpShareApp(launch);
         try

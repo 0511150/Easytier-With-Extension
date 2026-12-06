@@ -115,6 +115,10 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>行地址（<c>addr</c>）的 Tag（测试用）。</summary>
     internal const string ItemListAddressTag = "item-list-addr";
 
+    /// <summary>可展开行的箭头与详情区的 Tag（测试用）。</summary>
+    internal const string ItemListChevronTag = "item-list-chevron";
+    internal const string ItemListDetailTag = "item-list-detail";
+
     private static double _addressWidth;
 
     /// <summary>地址列宽度：按 <c>255.255.255.255:65535</c> 在 12.5 号字下的宽度预留。</summary>
@@ -153,6 +157,8 @@ public sealed partial class DeclarativePluginRenderer
         double actionSlot = slotActions.Count == 0 ? 0 : slotActions.Sum(a =>
             string.Equals(a.Style, UiItemStyles.Icon, StringComparison.OrdinalIgnoreCase) && UiIcons.IsKnown(a.Icon) ? 32.0 : 72.0) + (slotActions.Count - 1) * ActionSpacing;
         var countTexts = new Dictionary<string, TextBlock>(StringComparer.Ordinal);
+        // 可展开的行（item_list_expand）：展开状态按行 id 保存，行数据更新、重建后保持
+        var expandedIds = new HashSet<string>(StringComparer.Ordinal);
         var addrSpacer = new Border { Width = AddressWidth() + 10, IsVisible = false };
         if (checkColumns.Count > 0)
         {
@@ -401,7 +407,7 @@ public sealed partial class DeclarativePluginRenderer
             // 没有链接时不占位（标题与说明之间不多出空白）
             titleLinks.IsVisible = titleLinks.Children.Count > 0;
 
-            return new Border
+            var rowBorder = new Border
             {
                 Background = Brush(PaneBackground),
                 BorderBrush = Brush(PaneBorder),
@@ -410,6 +416,96 @@ public sealed partial class DeclarativePluginRenderer
                 Padding = inline ? new Thickness(14, 6, 12, 6) : new Thickness(14, 10, 12, 10),
                 Tag = id,
                 Child = new LabeledRow(content, right) { LabelMinWidth = 140, MinRowHeight = inline ? 30 : 36, Spacing = 12, StackSpacing = 8 }
+            };
+            if (item.Expandable && Get("detail") is { ValueKind: JsonValueKind.Array or JsonValueKind.String } detail)
+            {
+                MakeExpandable(rowBorder, content, detail, id);
+            }
+            return rowBorder;
+        }
+
+        // 行左侧加箭头，详情放在行内下方；点击行（不含按钮、复选框、输入框）展开 / 收起并回传 toggle
+        void MakeExpandable(Border rowBorder, Control content, JsonElement detail, string id)
+        {
+            var chevron = new Avalonia.Controls.Shapes.Path
+            {
+                Data = Geometry.Parse("M 4.5,2.5 L 8,6 L 4.5,9.5"),
+                Stroke = Brush(TextSecondary),
+                StrokeThickness = 1.5,
+                StrokeLineCap = PenLineCap.Round,
+                StrokeJoin = PenLineJoin.Round,
+                Width = 12, Height = 12, Stretch = Stretch.None,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0),
+                Tag = ItemListChevronTag
+            };
+            if (content is Grid line && line.ColumnDefinitions.Count > 0)
+            {
+                // 单行：箭头放在圆点前面
+                line.ColumnDefinitions.Insert(0, new ColumnDefinition(GridLength.Auto));
+                foreach (var child in line.Children) Grid.SetColumn(child, Grid.GetColumn(child) + 1);
+                line.Children.Add(chevron);
+            }
+            else if (content is StackPanel stack && stack.Children.Count > 0 && stack.Children[0] is StackPanel titleLine)
+            {
+                titleLine.Children.Insert(0, chevron);
+            }
+
+            var lines = new StackPanel { Spacing = 6 };
+            if (detail.ValueKind == JsonValueKind.String)
+            {
+                lines.Children.Add(WrapText(detail.GetString() ?? string.Empty, 12.5, TextSecondary));
+            }
+            else
+            {
+                foreach (var entry in detail.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.Object))
+                {
+                    var one = new StackPanel { Spacing = 1 };
+                    one.Children.Add(new TextBlock
+                    {
+                        Text = GetJsonString(entry, "title") ?? string.Empty, FontSize = 12.5, FontWeight = FontWeight.SemiBold,
+                        Foreground = Brush(TextTitle), TextWrapping = TextWrapping.Wrap
+                    });
+                    if (GetJsonString(entry, "text") is { Length: > 0 } t) one.Children.Add(WrapText(t, 12, TextSecondary));
+                    lines.Children.Add(one);
+                }
+            }
+            var detailBox = new Border
+            {
+                BorderBrush = Brush(PaneBorder),
+                BorderThickness = new Thickness(0, 1, 0, 0),
+                Margin = new Thickness(0, 8, 0, 0),
+                Padding = new Thickness(18, 8, 4, 2),
+                Child = lines,
+                Tag = ItemListDetailTag
+            };
+            var header = rowBorder.Child!;
+            rowBorder.Child = null;
+            var body = new StackPanel();
+            body.Children.Add(header);
+            body.Children.Add(detailBox);
+            rowBorder.Child = body;
+
+            void Show(bool expanded)
+            {
+                detailBox.IsVisible = expanded;
+                chevron.RenderTransform = expanded ? new RotateTransform(90) : null;
+            }
+            Show(expandedIds.Contains(id));
+            rowBorder.Cursor = new Cursor(StandardCursorType.Hand);
+            // 整行（不含详情区）都可以点：标题、说明与行内空白处
+            // 在这一行上按下并松开左键才算点击（从别处拖过来松开不算）
+            bool pressed = false;
+            rowBorder.PointerPressed += (_, e) => pressed = e.GetCurrentPoint(rowBorder).Properties.IsLeftButtonPressed;
+            rowBorder.PointerReleased += (_, e) =>
+            {
+                if (!pressed || e.InitialPressMouseButton != MouseButton.Left) return;
+                pressed = false;
+                if (e.Source is Visual v && (v.FindAncestorOfType<Button>(true) is not null || v.FindAncestorOfType<ToggleButton>(true) is not null
+                                              || v.FindAncestorOfType<TextBox>(true) is not null || v.GetSelfAndVisualAncestors().Contains(detailBox))) return;
+                bool expanded = expandedIds.Add(id) || !expandedIds.Remove(id);
+                Show(expanded);
+                RaiseRow(pluginId, menuId, item.Key, "toggle", id, JsonSerializer.SerializeToElement(new { expanded }));
             };
         }
 
@@ -938,7 +1034,7 @@ public sealed partial class DeclarativePluginRenderer
                 _rowBorder.Cursor = new Cursor(StandardCursorType.Hand);
                 _rowBorder.PointerReleased += (_, e) =>
                 {
-                    if (e.InitialPressMouseButton != MouseButton.Left) return;
+                    if (e.InitialPressMouseButton is MouseButton.Right or MouseButton.Middle) return;
                     // 点击行内按钮时不切换展开
                     if (e.Source is Visual src && src.FindAncestorOfType<Button>(includeSelf: true) is not null) return;
                     _raise("toggle", null);

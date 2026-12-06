@@ -91,7 +91,9 @@ public enum ServiceKind
     /// <summary>stdio 命令，插件转换为 Streamable HTTP。</summary>
     Stdio,
     /// <summary>命令行工具，插件包装成 MCP（run / help 两个工具）。</summary>
-    Cli
+    Cli,
+    /// <summary>特殊项 Full Shell Access For CLI：本机 shell，一个工具 shell（默认不开启）。</summary>
+    Shell
 }
 
 /// <summary>
@@ -167,6 +169,10 @@ public sealed class Settings
     public List<string> CustomClis { get; set; } = [];
     /// <summary>不想看到的 CLI 名称（检测到也不列出）。</summary>
     public List<string> HiddenClis { get; set; } = [];
+    /// <summary>共享 Full Shell Access For CLI（默认关闭：等于把本机的执行权限交给共享的设备）。</summary>
+    public bool ShellEnabled { get; set; }
+    /// <summary>shell 以管理员权限运行（Linux / macOS 经 sudo -n，Windows 经 UAC 确认的助手进程）。</summary>
+    public bool ShellAdmin { get; set; }
     /// <summary>列表里显示勾选列的应用 id（设置中选择）；为 null 时显示已安装或已有 MCP 的应用。</summary>
     public List<string>? VisibleApps { get; set; }
     /// <summary>发布端口段（含两端）：所有发布的服务都在这一段里分配端口；HTTP 服务的原端口在段内时沿用原端口。</summary>
