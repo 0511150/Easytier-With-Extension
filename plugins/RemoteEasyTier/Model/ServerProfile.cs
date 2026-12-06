@@ -38,6 +38,34 @@ public sealed class ServerProfile
 
     public ServerProfile Clone() => (ServerProfile)MemberwiseClone();
 
+    /// <summary>表单里“主机”一栏的写法：端口是 22 时只写主机，否则 主机:端口（IPv6 写成 [地址]:端口）。</summary>
+    public static string FormatHostPort(string host, int port) =>
+        port == 22 ? host : host.Contains(':') ? $"[{host}]:{port}" : $"{host}:{port}";
+
+    /// <summary>
+    /// 解析“主机”一栏：<c>主机</c>、<c>主机:端口</c>、<c>[IPv6]:端口</c> 或不带括号的 IPv6；不写端口时为 22，端口写错时为 0（校验时提示）。
+    /// </summary>
+    public static (string Host, int Port) ParseHostPort(string? text)
+    {
+        var s = (text ?? string.Empty).Trim();
+        if (s.StartsWith('['))
+        {
+            int close = s.IndexOf(']');
+            if (close > 0)
+            {
+                var host = s[1..close];
+                var rest = s[(close + 1)..];
+                if (rest.Length == 0) return (host, 22);
+                return rest.StartsWith(':') && int.TryParse(rest[1..], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var p6) ? (host, p6) : (host, 0);
+            }
+        }
+        int colon = s.LastIndexOf(':');
+        if (colon < 0 || s.IndexOf(':') != colon) return (s, 22); // 没有端口，或不带括号的 IPv6
+        var portText = s[(colon + 1)..];
+        if (portText.Length == 0) return (s[..colon], 22);
+        return (s[..colon], int.TryParse(portText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var port) ? port : 0);
+    }
+
     /// <summary>表单校验：返回第一个问题，没有问题时为 null。</summary>
     public string? Validate()
     {

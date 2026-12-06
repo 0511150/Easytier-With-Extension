@@ -13,6 +13,16 @@ public sealed class ServerForm
     public string? NewPassword { get; set; }
     public string? NewPassphrase { get; set; }
     public string? NewSudoPassword { get; set; }
+    /// <summary>私钥文件设了口令（选择文件、打开设置或连接时发现需要口令时设置）：此时才显示“私钥口令”。</summary>
+    public bool KeyEncrypted { get; set; }
+    /// <summary>非 root 且 sudo 需要密码（连接或测试连接时得知）：此时才显示“sudo 密码”。</summary>
+    public bool SudoNeedsPassword { get; set; }
+
+    /// <summary>显示“私钥口令”：私钥有口令，或已保存过口令。</summary>
+    public bool ShowPassphrase => KeyEncrypted || !string.IsNullOrEmpty(Draft.KeyPassphrase) || !string.IsNullOrEmpty(NewPassphrase);
+
+    /// <summary>显示“sudo 密码”：sudo 需要密码，或已保存过 sudo 密码。</summary>
+    public bool ShowSudoPassword => SudoNeedsPassword || !string.IsNullOrEmpty(Draft.SudoPassword) || !string.IsNullOrEmpty(NewSudoPassword);
 }
 
 /// <summary>页面状态快照（<see cref="RemoteUi"/> 据此生成界面，纯函数便于测试与截图）。</summary>
@@ -216,8 +226,12 @@ public static class RemoteUi
         var items = new List<UiItem>
         {
             new() { Key = "f_name", Type = "input", Label = "名称", Placeholder = "可选，如 香港 VPS", Value = J(d.Name) },
-            new() { Key = "f_host", Type = "input", Label = "主机", Placeholder = "IP 或域名", Value = J(d.Host) },
-            new() { Key = "f_port", Type = "input", Label = "端口", Value = J(d.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)) },
+            // 主机与端口合成一栏：不写端口时连接 22
+            new()
+            {
+                Key = "f_host", Type = "input", Label = "主机", Placeholder = "IP 或域名，默认端口 22（其他端口写 主机:端口）",
+                Value = J(ServerProfile.FormatHostPort(d.Host, d.Port))
+            },
             new() { Key = "f_user", Type = "input", Label = "用户名", Value = J(d.User) },
             new()
             {
@@ -240,12 +254,19 @@ public static class RemoteUi
             {
                 items.Add(new UiItem { Key = "f_key", Type = "input", Label = "私钥文件", Placeholder = "如 ~/.ssh/id_ed25519", Value = J(d.KeyPath ?? string.Empty) });
             }
-            items.Add(new UiItem { Key = "f_passphrase", Type = "password", Label = "私钥口令", Placeholder = Saved(d.KeyPassphrase, "没有口令可不填") });
-            items.Add(new UiItem
+            // 私钥口令与 sudo 密码只在需要时显示（私钥有口令 / sudo 需要密码，或已保存过）
+            if (f.ShowPassphrase)
             {
-                Key = "f_sudo", Type = "password", Label = "sudo 密码", Subtitle = "非 root 且 sudo 需要密码时填写",
-                Placeholder = Saved(d.SudoPassword, "可不填")
-            });
+                items.Add(new UiItem { Key = "f_passphrase", Type = "password", Label = "私钥口令", Placeholder = Saved(d.KeyPassphrase, "私钥设了口令") });
+            }
+            if (f.ShowSudoPassword)
+            {
+                items.Add(new UiItem
+                {
+                    Key = "f_sudo", Type = "password", Label = "sudo 密码", Subtitle = "该用户执行 sudo 需要密码",
+                    Placeholder = Saved(d.SudoPassword, "sudo 密码")
+                });
+            }
         }
         else
         {

@@ -39,6 +39,8 @@ public sealed class RemoteApp : IAsyncDisposable
 
     // 远程操作
     private string? _busy;
+    /// <summary>连接时得知 sudo 需要密码的服务器（服务器设置里显示“sudo 密码”）。</summary>
+    private readonly HashSet<string> _sudoNeedsPassword = new(StringComparer.Ordinal);
     private bool _readingLogs;
     private double? _progress;
     private string? _latestTag;
@@ -185,6 +187,7 @@ public sealed class RemoteApp : IAsyncDisposable
                 lock (_lock)
                 {
                     _form = new ServerForm { IsNew = true, Draft = new ServerProfile() };
+
                     _overlay = _overlay == RemoteUi.OverlayForm ? null : RemoteUi.OverlayForm;
                 }
                 await RebuildAsync().ConfigureAwait(false);
@@ -192,7 +195,12 @@ public sealed class RemoteApp : IAsyncDisposable
             case "btn_settings" when View.Selected is { } sel:
                 lock (_lock)
                 {
-                    _form = new ServerForm { Draft = sel.Clone() };
+                    _form = new ServerForm
+                    {
+                        Draft = sel.Clone(),
+                        KeyEncrypted = sel.Auth == ServerProfile.AuthKey && KeyFiles.IsEncrypted(sel.KeyPath),
+                        SudoNeedsPassword = _sudoNeedsPassword.Contains(sel.Id)
+                    };
                     _overlay = _overlay == RemoteUi.OverlayForm ? null : RemoteUi.OverlayForm;
                 }
                 await RebuildAsync().ConfigureAwait(false);
@@ -327,9 +335,8 @@ public sealed class RemoteApp : IAsyncDisposable
         switch (ev.Key)
         {
             case "f_name": d.Name = (text ?? string.Empty).Trim(); return;
-            case "f_host": d.Host = (text ?? string.Empty).Trim(); return;
-            case "f_port":
-                d.Port = int.TryParse(text?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var port) ? port : 0;
+            case "f_host":
+                (d.Host, d.Port) = ServerProfile.ParseHostPort(text);
                 return;
             case "f_user": d.User = (text ?? string.Empty).Trim(); return;
             case "f_key": d.KeyPath = (text ?? string.Empty).Trim(); return;
@@ -344,6 +351,7 @@ public sealed class RemoteApp : IAsyncDisposable
                 if (await _host.PickFileAsync("选择私钥文件").ConfigureAwait(false) is { } path)
                 {
                     d.KeyPath = path;
+                    f.KeyEncrypted = KeyFiles.IsEncrypted(path);
                     await RebuildAsync().ConfigureAwait(false);
                 }
                 return;
@@ -403,6 +411,12 @@ public sealed class RemoteApp : IAsyncDisposable
                 string core = probe.CoreVersion is { } ver ? $"EasyTier {ver}" : "未安装 EasyTier";
                 string sudo = probe.IsRoot ? "root" : probe.Sudo switch { "nopasswd" => "免密 sudo", "password" => "sudo 需要密码", _ => "没有 sudo" };
                 await NotifyAsync($"连接成功 · {probe.Os} · {core} · {sudo}", UiNotifySeverities.Success).ConfigureAwait(false);
+                if (!probe.IsRoot && probe.Sudo == "password" && p.Auth == ServerProfile.AuthKey && !f.SudoNeedsPassword)
+                {
+                    // 私钥登录且 sudo 需要密码：显示“sudo 密码”
+                    f.SudoNeedsPassword = true;
+                    await RebuildAsync().ConfigureAwait(false);
+                }
             }
         }
         catch (HostKeyMismatchException ex)
@@ -538,6 +552,7 @@ public sealed class RemoteApp : IAsyncDisposable
             string? sudoPassword = server.Auth == ServerProfile.AuthPassword
                 ? SecretProtector.Unprotect(server.Password)
                 : SecretProtector.Unprotect(server.SudoPassword);
+            if (mode == PrivilegeMode.SudoPassword) lock (_lock) _sudoNeedsPassword.Add(server.Id);
             if (mode == PrivilegeMode.SudoPassword && string.IsNullOrEmpty(sudoPassword))
                 throw new RemoteOperationException("sudo 需要密码：请在服务器设置中填写 sudo 密码");
             var client = new RemoteEasyTierClient(shell, server.ConfigName, mode, sudoPassword);

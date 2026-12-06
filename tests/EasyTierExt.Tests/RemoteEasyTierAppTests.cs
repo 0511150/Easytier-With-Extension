@@ -408,8 +408,7 @@ public sealed class RemoteEasyTierAppTests
 
         await app.HandleUiActionAsync(Action("btn_add", "click"));
         Assert.Equal(RemoteUi.OverlayForm, app.View.Overlay);
-        await app.HandleUiActionAsync(Action("f_host", "change", "198.51.100.7"));
-        await app.HandleUiActionAsync(Action("f_port", "change", "2222"));
+        await app.HandleUiActionAsync(Action("f_host", "change", "198.51.100.7:2222"));
         await app.HandleUiActionAsync(Action("f_user", "change", "root"));
         await app.HandleUiActionAsync(Action("f_password", "change", "hunter2"));
         await app.HandleUiActionAsync(Action("f_save", "click"));
@@ -417,6 +416,7 @@ public sealed class RemoteEasyTierAppTests
 
         var saved = Assert.Single(app.View.Servers);
         Assert.Equal(2222, saved.Port);
+        Assert.Equal("198.51.100.7", saved.Host);
         Assert.DoesNotContain("hunter2", saved.Password);
         Assert.Equal("hunter2", SecretProtector.Unprotect(saved.Password));
         Assert.Null(app.View.Overlay);
