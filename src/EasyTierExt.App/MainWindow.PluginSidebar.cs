@@ -300,7 +300,6 @@ public sealed partial class MainWindow
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var chevron = new ShapePath
         {
@@ -367,62 +366,18 @@ public sealed partial class MainWindow
             Tag = "count"
         };
 
-        var dots = new Border
-        {
-            Width = 20,
-            Height = 18,
-            CornerRadius = new CornerRadius(4),
-            Background = Brushes.Transparent,
-            Opacity = 0,
-            Cursor = new Cursor(StandardCursorType.Hand),
-            Tag = "more",
-            Child = new ShapePath
-            {
-                Data = new GeometryGroup
-                {
-                    Children = new GeometryCollection
-                    {
-                        new EllipseGeometry(new Rect(1.5, 4.8, 2.4, 2.4)),
-                        new EllipseGeometry(new Rect(5.8, 4.8, 2.4, 2.4)),
-                        new EllipseGeometry(new Rect(10.1, 4.8, 2.4, 2.4))
-                    }
-                },
-                Fill = SidebarIconBrush,
-                Width = 14,
-                Height = 12,
-                Stretch = Stretch.None,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            }
-        };
-        ToolTip.SetTip(dots, Tr("更多操作", "More actions"));
-
         Grid.SetColumn(chevron, 0);
         Grid.SetColumn(icon, 1);
         Grid.SetColumn(name, 2);
         Grid.SetColumn(count, 3);
-        Grid.SetColumn(dots, 4);
         row.Children.Add(chevron);
         row.Children.Add(icon);
         row.Children.Add(name);
         row.Children.Add(count);
-        row.Children.Add(dots);
         border.Child = row;
 
         var menu = BuildSidebarFolderMenu(folderId);
         border.ContextMenu = menu;
-        border.PointerEntered += (_, _) => dots.Opacity = 1;
-        border.PointerExited += (_, _) => { if (!menu.IsOpen) dots.Opacity = 0; };
-        menu.Closed += (_, _) => { if (!border.IsPointerOver) dots.Opacity = 0; };
-        dots.PointerEntered += (_, _) => dots.Background = SidebarHoverBrush;
-        dots.PointerExited += (_, _) => dots.Background = Brushes.Transparent;
-        dots.PointerPressed += (_, e) =>
-        {
-            if (!e.GetCurrentPoint(dots).Properties.IsLeftButtonPressed) return;
-            e.Handled = true;
-            dots.Opacity = 1;
-            menu.Open(dots);
-        };
 
         if (!renaming)
         {

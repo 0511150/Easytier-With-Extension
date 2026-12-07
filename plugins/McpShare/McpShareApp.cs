@@ -914,7 +914,8 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                     int rev = MetaInt(p, "rev");
                     var ip = HostNetworks.StripPrefix(p.Ipv4) ?? string.Empty;
                     bool changed = d.Rev != rev || d.Ip != ip || d.Catalog is null;
-                    d.Name = p.Hostname.Length > 0 ? p.Hostname : ip;
+                    // 读到过目录时沿用对方插件报告的名称，刷新期间不闪回组网主机名
+                    if (d.Catalog is not { Name.Length: > 0 }) d.Name = p.Hostname.Length > 0 ? p.Hostname : ip;
                     d.Ip = ip;
                     d.NetworkId = p.NetworkId;
                     d.NetworkName = p.NetworkName;
