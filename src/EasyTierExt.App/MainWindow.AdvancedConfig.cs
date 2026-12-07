@@ -15,6 +15,16 @@ public sealed partial class MainWindow
     /// <summary>当前在网络配置页编辑的网络（测试用）。</summary>
     internal NetworkProfile SelectedProfileForTest => GetSelectedProfile();
 
+    /// <summary>客户端配置（测试用）。</summary>
+    internal ClientConfig ConfigForTest => _config;
+
+    /// <summary>切换正在编辑的网络并重新显示当前页面（与页面上的网络下拉相同，测试用）。</summary>
+    internal void SelectNetworkForTest(string networkId)
+    {
+        _selectedNetworkId = networkId;
+        RenderActiveRoute();
+    }
+
     /// <summary>“高级设置”标签的内容。<paramref name="get"/> / <paramref name="set"/> 读写页面当前的 TOML。</summary>
     private Control BuildAdvancedTab(Func<string> get, Action<string> set) =>
         NetworkConfigForms.BuildAdvancedTab(get, set, () => this,
@@ -61,7 +71,7 @@ public sealed partial class MainWindow
     {
         if (profile.TrustNetwork == trusted) return;
         profile.TrustNetwork = trusted;
-        _configStore.Save(_config);
+        SaveConfig();
         _etManager.NotifyNetworksChanged(_config.Networks);
     }
 

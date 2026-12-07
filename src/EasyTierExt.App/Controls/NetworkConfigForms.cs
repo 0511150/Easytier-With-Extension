@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.LogicalTree;
 using Avalonia.Media.Immutable;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Configuration;
@@ -227,6 +228,7 @@ internal static partial class NetworkConfigForms
             {
                 entries.Remove(item);
                 rows.Children.Remove(row);
+                ForgetInvalid(row);
                 Write();
             };
         }
@@ -586,10 +588,33 @@ internal static partial class NetworkConfigForms
 
     private static readonly IBrush InvalidBorder = RgbBrush(248, 113, 113);
 
-    internal static void MarkInvalid(TextBox box, bool invalid)
+    /// <summary>当前网络配置页里格式不对、没写进配置的设置项（红框）。保存时有它们就不保存。只在界面线程使用。</summary>
+    private static readonly HashSet<TextBox> InvalidFields = [];
+
+    /// <summary>红框设置项的个数（3.0.7 起保存前检查）。</summary>
+    internal static int InvalidFieldCount => InvalidFields.Count;
+
+    /// <summary>重新生成配置页时清空（旧页面的输入框不再算数）。</summary>
+    internal static void ResetInvalidFields() => InvalidFields.Clear();
+
+    /// <summary>
+    /// 红框提示。<paramref name="track"/> 为 true（设置项）时同时计入 <see cref="InvalidFieldCount"/>；
+    /// 列表的“待添加”输入框不是设置，传 false。
+    /// </summary>
+    internal static void MarkInvalid(TextBox box, bool invalid, bool track = true)
     {
         if (invalid) box.BorderBrush = InvalidBorder;
         else box.ClearValue(TextBox.BorderBrushProperty);
+        if (!track) return;
+        if (invalid) InvalidFields.Add(box);
+        else InvalidFields.Remove(box);
+    }
+
+    /// <summary>不再算作设置的输入框（所在的选项关闭、所在的行删除）：不再计入 <see cref="InvalidFieldCount"/>。</summary>
+    private static void ForgetInvalid(Control root)
+    {
+        if (root is TextBox box) InvalidFields.Remove(box);
+        foreach (var child in root.GetLogicalDescendants().OfType<TextBox>()) InvalidFields.Remove(child);
     }
 
     /// <summary>单值输入框：输入有效时写入（<paramref name="apply"/> 返回 null 表示无效，红框提示且不写入）。</summary>
@@ -618,6 +643,8 @@ internal static partial class NetworkConfigForms
         {
             fields.IsVisible = sw.IsChecked == true;
             toggled(sw.IsChecked == true);
+            // 关闭的选项已从配置删除，里面的红框不再阻止保存
+            if (sw.IsChecked != true) ForgetInvalid(fields);
         };
         return sw;
     }
@@ -695,11 +722,11 @@ internal static partial class NetworkConfigForms
             if (v.Length == 0) return;
             if (validate is not null && !validate(v))
             {
-                MarkInvalid(input, true);
+                MarkInvalid(input, true, track: false);
                 ToolTip.SetTip(input, Tr("格式不对", "Invalid format"));
                 return;
             }
-            MarkInvalid(input, false);
+            MarkInvalid(input, false, track: false);
             ToolTip.SetTip(input, null);
             input.Text = string.Empty;
             if (values.Contains(v)) return;
@@ -717,7 +744,7 @@ internal static partial class NetworkConfigForms
                 Add();
             }
         };
-        input.TextChanged += (_, _) => MarkInvalid(input, false);
+        input.TextChanged += (_, _) => MarkInvalid(input, false, track: false);
         RebuildChips();
         // 输入框在上、与左侧标题同一行，已添加的条目排在它下面
         root.Children.Add(inputRow);

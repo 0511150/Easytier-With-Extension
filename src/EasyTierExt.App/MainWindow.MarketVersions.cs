@@ -24,7 +24,10 @@ public sealed partial class MainWindow
     internal Popup? PluginVersionsPopup => _pluginVersionsPopup;
 
     /// <summary>插件源里的全部插件（测试用）。</summary>
-    internal IEnumerable<SourcedRegistryPlugin> MarketItemsForTest => _cachedOfficialItems.Concat(_cachedThirdPartyItems);
+    internal IEnumerable<SourcedRegistryPlugin> MarketItemsForTest => _cachedOfficialItems.Concat(CurrentThirdPartyItems());
+
+    /// <summary>直接设置第三方插件源的加载结果（测试用）。</summary>
+    internal void SetThirdPartyItemsForTest(List<SourcedRegistryPlugin> items) => _cachedThirdPartyItems = items;
 
     /// <summary>已安装的插件（测试用）。</summary>
     internal InstalledPluginInfo? InstalledForTest(string id) =>

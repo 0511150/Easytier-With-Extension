@@ -425,16 +425,16 @@ public class ScreenShareLossResilienceTests
         clock.Us += 1_000_000;
         adapter.Report("a", 1000, 300, 0, 0);
         Assert.True(adapter.Evaluate());
-        Assert.Equal(8, adapter.Effective);
+        Assert.Equal(10, adapter.Effective); // 阶梯 16 → 12 → 10
 
-        // 积压过大同样算拥塞；最低到 2
-        for (int i = 0; i < 40; i++)
+        // 积压过大同样算拥塞；最低到 1
+        for (int i = 0; i < 90; i++)
         {
             clock.Us += 1_000_000;
             adapter.Report("a", 1000, 0, 0, 900);
             adapter.Evaluate();
         }
-        Assert.Equal(2, adapter.Effective);
+        Assert.Equal(1, adapter.Effective);
     }
 
     [Fact]
@@ -461,7 +461,7 @@ public class ScreenShareLossResilienceTests
         adapter.Report("a", 1000, 500, 0, 0);
         adapter.Report("a", 1000, 500, 0, 0);
         Assert.True(adapter.Evaluate());
-        Assert.Equal(4, adapter.Effective);
+        Assert.Equal(6, adapter.Effective);
 
         // 丢包率平滑下降到 1% 以下之后再干净 30 秒才升一档
         int ups = 0;
@@ -473,8 +473,11 @@ public class ScreenShareLossResilienceTests
         }
         Assert.Equal(1, ups);
         Assert.Equal(8, adapter.Effective); // 不超过上限
-        Assert.Equal(VideoBitrates.Options[0], BitrateAdapter.StepDown(2));
-        Assert.Equal(20, BitrateAdapter.StepUp(20));
+        Assert.Equal(1, BitrateAdapter.StepDown(1));
+        Assert.Equal(1, BitrateAdapter.StepDown(2));
+        Assert.Equal(6, BitrateAdapter.StepDown(7)); // 自定义的值不在阶梯上：降到阶梯上低于它的一档
+        Assert.Equal(25, BitrateAdapter.StepUp(20));
+        Assert.Equal(100, BitrateAdapter.StepUp(100));
     }
 
     [Fact]
@@ -495,7 +498,7 @@ public class ScreenShareLossResilienceTests
         adapter.Report("a", 1000, 400, 0, 0);
         adapter.Report("a", 1000, 400, 0, 0);
         Assert.True(adapter.Evaluate());
-        Assert.Equal(8, adapter.Effective);
+        Assert.Equal(10, adapter.Effective);
         Assert.True(adapter.Remove("a"));
         Assert.Equal(12, adapter.Effective);
 

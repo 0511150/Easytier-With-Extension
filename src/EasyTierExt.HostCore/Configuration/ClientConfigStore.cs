@@ -5,6 +5,9 @@ using EasyTierExt.HostCore.Platform;
 
 namespace EasyTierExt.HostCore.Configuration;
 
+/// <summary>启动时配置损坏的处理结果：<paramref name="BrokenPath"/> 为保留下来的损坏文件，<paramref name="FromBackup"/> 为是否从备份恢复（否则为默认配置）。</summary>
+public sealed record ConfigRecovery(string BrokenPath, bool FromBackup);
+
 public sealed class MarketplaceSourceConfig
 {
     [JsonPropertyName("id")]
@@ -355,17 +358,56 @@ public sealed class ClientConfigStore
         }
     }
 
+    /// <summary>
+    /// 原子写入（三平台一致，3.0.7 起 Windows 也是）：先写临时文件再改名替换，写到一半断电 / 崩溃时原文件不受影响。
+    /// Windows 上目标文件被杀毒软件等短暂占用时重试几次。
+    /// </summary>
     private static void WriteConfigFile(string path, string contents)
     {
-        if (OperatingSystem.IsWindows())
+        for (int attempt = 1; ; attempt++)
         {
-            File.WriteAllText(path, contents);
-        }
-        else
-        {
-            AtomicFile.WriteAllText(path, contents, PrivateFileMode);
+            try
+            {
+                AtomicFile.WriteAllText(path, contents, PrivateFileMode);
+                return;
+            }
+            catch (Exception ex) when (OperatingSystem.IsWindows() && attempt < 4 && ex is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(50 * attempt);
+            }
         }
     }
+
+    /// <summary>上次正常读取的配置（损坏时据此恢复）。</summary>
+    private string BackupPath => _configPath + ".bak";
+
+    /// <summary>
+    /// 本次启动时 client.json 无法解析（写到一半、被截断或改坏）：原文件已改名保留，配置从备份恢复或重置为默认。
+    /// 没有发生时为 null。界面据此提示一次。
+    /// </summary>
+    public ConfigRecovery? Recovery { get; private set; }
+
+    /// <summary>读取并解析配置；文件为空或不是合法 JSON 时返回 null（读文件本身的错误照常抛出）。</summary>
+    private static ClientConfig? TryParse(string path, out string json)
+    {
+        json = File.ReadAllText(path);
+        if (string.IsNullOrWhiteSpace(json) || json.TrimStart()[0] != '{') return null;
+        try
+        {
+            return JsonSerializer.Deserialize<ClientConfig>(json, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static ClientConfig CreateDefaultConfig() => new()
+    {
+        ConfigVersion = ClientConfig.CurrentConfigVersion,
+        Language = EasyTierExt.Contracts.Localization.Lang.Auto,
+        Networks = [NetworkProfile.CreateNew()]
+    };
 
     public ClientConfig Load()
     {
@@ -373,18 +415,35 @@ public sealed class ClientConfigStore
 
         if (!File.Exists(_configPath))
         {
-            var defaultConfig = new ClientConfig
-            {
-                ConfigVersion = ClientConfig.CurrentConfigVersion,
-                Language = EasyTierExt.Contracts.Localization.Lang.Auto,
-                Networks = [NetworkProfile.CreateNew()]
-            };
+            var defaultConfig = CreateDefaultConfig();
             Save(defaultConfig);
             return defaultConfig;
         }
 
-        var json = File.ReadAllText(_configPath);
-        var cfg = JsonSerializer.Deserialize<ClientConfig>(json, JsonOptions) ?? new ClientConfig();
+        var cfg = TryParse(_configPath, out var json);
+        if (cfg is null)
+        {
+            // 损坏的配置不能让程序每次启动都退出：原文件改名保留，先用上次正常读取时的备份，没有备份时用默认配置
+            string broken = $"{_configPath}.broken-{DateTime.Now:yyyyMMdd-HHmmss}";
+            try { File.Move(_configPath, broken, overwrite: true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { broken = _configPath; }
+            ClientConfig? backup = null;
+            try
+            {
+                if (File.Exists(BackupPath)) backup = TryParse(BackupPath, out _);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+            Recovery = new ConfigRecovery(broken, backup is not null);
+            cfg = backup ?? CreateDefaultConfig();
+            if (cfg.Networks.Count == 0) cfg.Networks.Add(NetworkProfile.CreateNew());
+            cfg.EnsureSourcesNormalized();
+            Save(cfg);
+            return cfg;
+        }
+
+        // 记下这份能正常读取的配置，下次损坏时从它恢复
+        try { WriteConfigFile(BackupPath, json); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         if (cfg.Networks.Count == 0)
         {
             cfg.Networks.Add(NetworkProfile.CreateNew());

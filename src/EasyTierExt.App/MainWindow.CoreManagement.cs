@@ -248,7 +248,7 @@ public sealed partial class MainWindow
                     ? installer(release, progress)
                     : Task.Run(() => _coreUpdateService.InstallAsync(release, CoreDirectory, _dataRootDir, _config.GithubMirrorPrefix, progress)));
                 _config.CoreVersion = release.Tag;
-                _configStore.Save(_config);
+                SaveConfig();
                 if (OperatingSystem.IsLinux() && CoreVersionReader is null)
                 {
                     // 新文件没有之前设置的 cap_net_admin：按“免重复授权”重新设置
@@ -352,7 +352,7 @@ public sealed partial class MainWindow
         betaToggle.IsCheckedChanged += (_, _) =>
         {
             _config.CoreIncludeBeta = betaToggle.IsChecked == true;
-            _configStore.Save(_config);
+            SaveConfig();
             SyncBetaContent();
             Fill();
             statusChanged();

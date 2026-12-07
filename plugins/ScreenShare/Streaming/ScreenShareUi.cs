@@ -336,6 +336,58 @@ public static class ScreenShareUi
     /// <param name="chipsOnViewport">
     /// 宿主支持画面上的小标签（<see cref="UiFeatures.ViewportOverlay"/>，主程序 2.2.5 起）：两组小标签叠在画面左上角（约 2/3 不透明），顶栏只留控件。
     /// </param>
+    /// <summary>码率下拉里“自定义…”的取值（不是码率）：选它时弹出输入框。</summary>
+    public const int CustomBitrateValue = 0;
+
+    /// <summary>自定义码率浮层的分组 id、输入框与确定按钮的 key。</summary>
+    public const string BitrateEditorId = "bitrate_editor";
+    public const string BitrateCustomKey = "bitrate_custom";
+    public const string BitrateApplyKey = "bitrate_apply";
+
+    /// <summary>码率下拉的选项：常用档位与当前值（自定义的值也列出），最后是“自定义…”。</summary>
+    public static List<UiSelectOption> BitrateOptions(int currentMbps)
+    {
+        var options = VideoBitrates.OptionsWith(currentMbps).Select(mbps => new UiSelectOption
+        {
+            Label = VideoBitrates.Label(mbps),
+            Value = JsonSerializer.SerializeToElement(mbps)
+        }).ToList();
+        options.Add(new UiSelectOption { Label = Tr("自定义…", "Custom…"), Value = JsonSerializer.SerializeToElement(CustomBitrateValue) });
+        return options;
+    }
+
+    /// <summary>
+    /// 自定义码率浮层：锚在码率下拉下方，输入 1~100 的整数（Mbps，作为上限；网络拥塞时自动在它以下降低），点“确定”生效，点外面取消。
+    /// </summary>
+    public static UiSection BitrateEditorSection(int currentMbps) => new()
+    {
+        Id = BitrateEditorId,
+        Title = Tr("自定义码率上限", "Custom bitrate limit"),
+        Overlay = "bitrate",
+        Items =
+        [
+            new UiItem
+            {
+                Key = BitrateCustomKey,
+                Type = "number",
+                Label = Tr("上限（Mbps）", "Limit (Mbps)"),
+                Unit = "Mbps",
+                Min = VideoBitrates.Min,
+                Max = VideoBitrates.Max,
+                Step = 1,
+                Value = JsonSerializer.SerializeToElement(VideoBitrates.IsValid(currentMbps) ? currentMbps : VideoBitrates.Default)
+            },
+            new UiItem
+            {
+                Key = "bitrate_custom_hint",
+                Type = "text",
+                Value = JsonSerializer.SerializeToElement(Tr($"{VideoBitrates.Min}~{VideoBitrates.Max} 的整数；网络拥塞时会在它以下自动降低",
+                    $"A whole number from {VideoBitrates.Min} to {VideoBitrates.Max}; lowered automatically when the network is congested"))
+            },
+            new UiItem { Key = BitrateApplyKey, Type = "button", Label = Tr("确定", "OK"), Primary = true, Icon = UiIconNames.Check }
+        ]
+    };
+
     public static UiPageSchema BuildViewerTitleBarSchema(int bitrateMbps, int bufferSeconds = PlayoutBufferSeconds.Default, bool chipsOnViewport = false)
     {
         var schema = BuildViewerSchema(supportsPopout: false, bitrateMbps, viewportMessage: true, bufferSeconds);
@@ -386,11 +438,7 @@ public static class ScreenShareUi
                 Label = viewportMessage ? string.Empty : Tr("码率", "Bitrate"),
                 Placeholder = viewportMessage ? Tr("码率", "Bitrate") : null,
                 Value = JsonSerializer.SerializeToElement(VideoBitrates.IsValid(bitrateMbps) ? bitrateMbps : VideoBitrates.Default),
-                Options = VideoBitrates.Options.Select(mbps => new UiSelectOption
-                {
-                    Label = VideoBitrates.Label(mbps),
-                    Value = JsonSerializer.SerializeToElement(mbps)
-                }).ToList()
+                Options = BitrateOptions(bitrateMbps)
             },
             new()
             {

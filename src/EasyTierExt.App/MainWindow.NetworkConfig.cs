@@ -21,7 +21,14 @@ public sealed partial class MainWindow
 
     /// <summary>客户端设置里“启动与授权”一节（3.0.4 起排在 EasyTier 核心下面）。</summary>
     private Border? _startupSettingsHost;
-    private TomlEditorWindow? _tomlEditorWindow;
+    /// <summary>各网络打开着的“文件编辑”窗口（按网络 ID；每个窗口只保存到自己的网络）。</summary>
+    private readonly Dictionary<string, TomlEditorWindow> _tomlEditorWindows = new(StringComparer.Ordinal);
+
+    /// <summary>网络被删除时关掉它的“文件编辑”窗口（否则保存会写进已删除的网络）。</summary>
+    private void CloseTomlEditor(string networkId)
+    {
+        if (_tomlEditorWindows.Remove(networkId, out var window)) window.Close();
+    }
 
     /// <summary>“文件编辑”按钮的 Tag（测试用）。</summary>
     internal const string FileEditButtonTag = "file-edit";
@@ -29,6 +36,8 @@ public sealed partial class MainWindow
     private void RenderNetworkConfigPage()
     {
         var profile = GetSelectedProfile();
+        // 新页面：上一个页面的红框输入不再算数
+        NetworkConfigForms.ResetInvalidFields();
         NetworkConfigToml.EnsureGenerated(profile);
         // 普通设置页的内容（配置名称 + 网络表单）
         var cardStack = new StackPanel { Spacing = 12 };
@@ -64,7 +73,10 @@ public sealed partial class MainWindow
 
             profile.DisplayName = (displayBox.Text ?? string.Empty).Trim();
             profile.AutoStart = autoCheck.IsChecked == true;
-            _configStore.Save(_config);
+            if (TrySaveConfig() is { } saveError)
+            {
+                return Tr($"配置没能写入磁盘：{saveError}", $"Couldn't write the config to disk: {saveError}");
+            }
             // 保存时可能补全了网卡名称等默认项
             currentToml = profile.ConfigToml;
             return null;
@@ -72,6 +84,14 @@ public sealed partial class MainWindow
 
         async Task<bool> SaveAsync()
         {
+            // 表单里还有红框（格式不对、没写进配置）的输入时不保存，否则会提示“已保存”却丢了这些修改
+            if (NetworkConfigForms.InvalidFieldCount > 0)
+            {
+                await ShowMessageAsync(Tr("配置有误，未保存", "Config has errors and wasn't saved"),
+                    Tr($"有 {NetworkConfigForms.InvalidFieldCount} 项输入格式不对（红框），请改正后再保存。",
+                        $"{NetworkConfigForms.InvalidFieldCount} input(s) are invalid (red border). Fix them, then save."));
+                return false;
+            }
             if (await SaveTomlAsync(GetToml()) is { } error)
             {
                 await ShowMessageAsync(Tr("配置有误，未保存", "Config has errors and wasn't saved"), error);
@@ -105,7 +125,8 @@ public sealed partial class MainWindow
         // 文件编辑：独立窗口编辑整份配置文件，保存后页面按新文件重新显示
         void OpenFileEditor()
         {
-            if (_tomlEditorWindow is { } open)
+            // 每个网络各自一个窗口：切换到别的网络后点“文件编辑”打开的是那个网络的文件，而不是把上一个网络的窗口调到前面
+            if (_tomlEditorWindows.TryGetValue(profile.NetworkId, out var open))
             {
                 open.Activate();
                 return;
@@ -116,12 +137,17 @@ public sealed partial class MainWindow
                 if (error is null)
                 {
                     ShowNotification(Tr("配置文件已保存", "Config file saved"), UiNotifySeverities.Success);
-                    if (_activeRoute == "core:quick") RenderActiveRoute();
+                    // 只在页面显示的正是这个网络时刷新（否则会丢掉另一个网络页面上还没保存的修改）
+                    if (_activeRoute == "core:quick" && _selectedNetworkId == profile.NetworkId) RenderActiveRoute();
                 }
                 return error;
             });
-            _tomlEditorWindow = window;
-            window.Closed += (_, _) => _tomlEditorWindow = null;
+            string networkId = profile.NetworkId;
+            _tomlEditorWindows[networkId] = window;
+            window.Closed += (_, _) =>
+            {
+                if (_tomlEditorWindows.TryGetValue(networkId, out var current) && current == window) _tomlEditorWindows.Remove(networkId);
+            };
             window.Show(this);
         }
 

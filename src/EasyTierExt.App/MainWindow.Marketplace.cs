@@ -31,6 +31,15 @@ public sealed partial class MainWindow
 
     private List<SourcedRegistryPlugin> _cachedOfficialItems = [];
     private List<SourcedRegistryPlugin> _cachedThirdPartyItems = [];
+
+    /// <summary>
+    /// 第三方插件里来源仍在、仍启用的那些：刷新期间移除或停用的来源，它的插件不再显示（刷新结果回来时也不会把它带回列表）。
+    /// </summary>
+    private List<SourcedRegistryPlugin> CurrentThirdPartyItems()
+    {
+        var live = _config.MarketplaceSources.Where(s => !s.IsOfficial && s.Enabled).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        return _cachedThirdPartyItems.Where(p => live.Contains(p.SourceId)).ToList();
+    }
     private bool _registryLoaded;
     private bool _registryLoading;
     private string _activeMarketTab = MarketTabOfficial;
@@ -119,7 +128,7 @@ public sealed partial class MainWindow
             MarketRefreshCardsList();
         };
 
-        var activeItems = _activeMarketTab == MarketTabOfficial ? _cachedOfficialItems : _cachedThirdPartyItems;
+        var activeItems = _activeMarketTab == MarketTabOfficial ? _cachedOfficialItems : CurrentThirdPartyItems();
         var categories = activeItems
             .Select(x => MarketCategoryOf(x.Entry.Category))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -246,7 +255,7 @@ public sealed partial class MainWindow
         }
 
         var installed = _pluginManager.GetInstalledPlugins();
-        var activeItems = _activeMarketTab == MarketTabOfficial ? _cachedOfficialItems : _cachedThirdPartyItems;
+        var activeItems = _activeMarketTab == MarketTabOfficial ? _cachedOfficialItems : CurrentThirdPartyItems();
         var query = _marketSearchQuery.Trim();
 
         var filtered = activeItems
@@ -949,7 +958,7 @@ public sealed partial class MainWindow
                 enableSwitch.IsCheckedChanged += (_, _) =>
                 {
                     src.Enabled = enableSwitch.IsChecked == true;
-                    _configStore.Save(_config);
+                    SaveConfig();
                 };
 
                 Grid.SetColumn(titleStack, 0);
@@ -985,7 +994,7 @@ public sealed partial class MainWindow
                     {
                         var idx = await _marketplace.FetchRegistryAsync(src.Url, _config.GithubMirrorPrefix);
                         src.CachedPluginCount = idx.Plugins.Count;
-                        _configStore.Save(_config);
+                        SaveConfig();
                         RebuildThirdPartyCards();
                     }
                     catch
@@ -1008,7 +1017,7 @@ public sealed partial class MainWindow
                 delBtn.Click += (_, _) =>
                 {
                     _config.MarketplaceSources.Remove(src);
-                    _configStore.Save(_config);
+                    SaveConfig();
                     if (editingSourceId == src.Id)
                     {
                         editingSourceId = null;
@@ -1037,6 +1046,8 @@ public sealed partial class MainWindow
                 return;
             }
 
+            // 校验期间可能点了别的来源的“编辑”：保存到开始校验时编辑的那个来源，而不是改写后来点开的来源
+            var savingId = editingSourceId;
             editorSaveBtn.IsEnabled = false;
             editorSaveBtn.Content = Tr("校验中...", "Checking...");
             editorStatusText.IsVisible = false;
@@ -1053,7 +1064,7 @@ public sealed partial class MainWindow
             }
 
             MarketplaceSourceConfig? target;
-            if (editingSourceId is null)
+            if (savingId is null)
             {
                 target = new MarketplaceSourceConfig
                 {
@@ -1067,7 +1078,7 @@ public sealed partial class MainWindow
             }
             else
             {
-                target = _config.MarketplaceSources.FirstOrDefault(s => s.Id == editingSourceId);
+                target = _config.MarketplaceSources.FirstOrDefault(s => s.Id == savingId);
                 if (target is not null)
                 {
                     target.Name = name;
@@ -1076,10 +1087,18 @@ public sealed partial class MainWindow
                 }
             }
 
-            _configStore.Save(_config);
+            SaveConfig();
             editorSaveBtn.Content = Tr("保存并校验", "Save and check");
             editorSaveBtn.IsEnabled = true;
-            if (validationError is null)
+            if (editingSourceId != savingId)
+            {
+                // 编辑器已换成别的来源：不动它的内容，只提示这次保存的结果
+                ShowNotification(validationError is null
+                        ? Tr($"插件源已保存：{name}", $"Plugin source saved: {name}")
+                        : Tr($"插件源已保存，但{validationError}", $"Plugin source saved, but: {validationError}"),
+                    validationError is null ? UiNotifySeverities.Success : UiNotifySeverities.Warning);
+            }
+            else if (validationError is null)
             {
                 HideEditor();
             }
@@ -1242,7 +1261,7 @@ public sealed partial class MainWindow
             {
                 ShowNotification(Tr("加速前缀格式不正确，未保存", "The mirror prefix is not valid and was not saved"), UiNotifySeverities.Error);
             }
-            _configStore.Save(_config);
+            SaveConfig();
             _ = LoadMarketplaceRegistryAsync();
         };
         // 挂在主窗口根部：插件中心页面重绘时浮层不随之销毁
@@ -1293,7 +1312,8 @@ public sealed partial class MainWindow
             await Task.WhenAll(officialTask, thirdTask);
             _cachedOfficialItems = await officialTask;
             _cachedThirdPartyItems = await thirdTask;
-            _configStore.Save(_config);
+            _cachedThirdPartyItems = CurrentThirdPartyItems();
+            SaveConfig();
         }
         catch
         {

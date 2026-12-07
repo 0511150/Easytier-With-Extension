@@ -219,6 +219,9 @@ public sealed class ScreenShareClient : IAsyncDisposable
     /// <summary>共享端也支持、本次启用的抗丢包功能（welcome 的 features）。</summary>
     private volatile bool _sendRxStats;
 
+    /// <summary>共享端是 2.0.25 及更新的版本（welcome 带 features）：接受任意 1~100 的码率；旧版只接受 2/4/8/12/16/20。</summary>
+    private volatile bool _sharerModern;
+
     public string RemoteLabel { get; private set; } = NotConnectedLabel;
 
     private static string NotConnectedLabel => Tr("未连接任何共享节点", "Not connected to any sharing peer");
@@ -416,6 +419,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
         EffectiveBitrateMbps = welcome.EffectiveMbps is { } eff && VideoBitrates.IsValid(eff) ? eff : BitrateMbps;
         var features = ScreenShareProtocol.Features.Supported(welcome.Features);
         _sendRxStats = features.Contains(ScreenShareProtocol.Features.RxStats);
+        _sharerModern = features.Count > 0;
         ShareLog.Write($"抗丢包：共享端启用 [{string.Join(",", features)}]");
         IsMuted = StartMuted;
         _audioPlayer.Muted = IsMuted;
@@ -522,11 +526,12 @@ public sealed class ScreenShareClient : IAsyncDisposable
         StateChanged?.Invoke();
     }
 
-    /// <summary>请共享端改码率（2/4/8/12/16/20 Mbps，其他值忽略）。不乐观改值：等共享端广播 bitrate_state 后才更新 <see cref="BitrateMbps"/>。</summary>
+    /// <summary>请共享端改码率（1~100 Mbps，其他值忽略；旧版共享端改发不超过它的旧档位）。不乐观改值：等共享端广播 bitrate_state 后才更新 <see cref="BitrateMbps"/>。</summary>
     public async Task SetBitrateAsync(int mbps)
     {
         if (!VideoBitrates.IsValid(mbps)) return;
-        await SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.SetBitrate, BitrateMbps = mbps });
+        // 旧版共享端只接受 2/4/8/12/16/20：发不超过所选的最大一档
+        await SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.SetBitrate, BitrateMbps = _sharerModern ? mbps : VideoBitrates.ToLegacy(mbps) });
     }
 
     public async Task ToggleControlAsync(bool? forceState = null)

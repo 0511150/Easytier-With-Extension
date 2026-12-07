@@ -172,7 +172,11 @@ public sealed class EasyTierManager : IAsyncDisposable
         NetworkConfigToml.EnsureGenerated(profile);
         ThrowIfConflicts(profile);
 
-        await StopNetworkAsync(profile.NetworkId, allProfilesProvider);
+        if (!await StopNetworkAsync(profile.NetworkId, allProfilesProvider))
+        {
+            // 旧核心还在运行：再启动一个会抢同一张网卡 / 端口
+            throw new InvalidOperationException(Tr("该网络之前的核心进程没能结束，请先断开后再连接。", "The previous core process of this network couldn't be ended. Disconnect it first, then connect again."));
+        }
 
         // 状态查询始终由主程序直接执行 easytier-cli
         LocalCoreProcessHost.TryEnsureExecutable(_cliExePath);
@@ -276,13 +280,16 @@ public sealed class EasyTierManager : IAsyncDisposable
     /// <summary><see cref="UnexpectedCoreExit.RecentLogs"/> 的行数。</summary>
     public const int UnexpectedExitLogLines = 8;
 
-    public async Task StopNetworkAsync(string networkId, Func<IReadOnlyList<NetworkProfile>> allProfilesProvider)
+    /// <summary>
+    /// 停止网络。返回 false 表示核心进程没能结束（例如拒绝了管理员授权）：此时重新接管它，界面仍显示为运行中，可以再次停止。
+    /// </summary>
+    public async Task<bool> StopNetworkAsync(string networkId, Func<IReadOnlyList<NetworkProfile>> allProfilesProvider)
     {
         // 核心只在启动时读取该文件，停止后不把密钥留在磁盘上
         DeleteRuntimeConfig(networkId);
         if (!_instances.TryRemove(networkId, out var inst))
         {
-            return;
+            return true;
         }
 
         inst.CancelPolling();
@@ -306,9 +313,18 @@ public sealed class EasyTierManager : IAsyncDisposable
 
         if (stillRunning)
         {
-            // 没能结束（例如拒绝了管理员授权）：保留运行记录，下次启动时接管，可以再次停止
+            // 没能结束（例如拒绝了管理员授权）：保留运行记录并立即重新接管，界面如实显示仍在运行、可以再次停止
             inst.Core?.Detach();
-            AppendLog(networkId, Tr("[Host] 未能结束核心进程，它仍在运行；重新启动本程序后可以再次停止", "[Host] Couldn't end the core process. It's still running; restart this app to try stopping it again"));
+            if (ReadoptAfterFailedStop(networkId, allProfilesProvider))
+            {
+                AppendLog(networkId, Tr("[Host] 未能结束核心进程，它仍在运行，可以再次断开", "[Host] Couldn't end the core process. It's still running; you can disconnect again"));
+            }
+            else
+            {
+                AppendLog(networkId, Tr("[Host] 未能结束核心进程，它仍在运行；重新启动本程序后可以再次停止", "[Host] Couldn't end the core process. It's still running; restart this app to try stopping it again"));
+            }
+            NetworksChanged?.Invoke(GetNetworkStatuses(allProfilesProvider()));
+            return false;
         }
         else
         {
@@ -317,6 +333,26 @@ public sealed class EasyTierManager : IAsyncDisposable
         AppendLog(networkId, Tr("[Host] 实例已停止", "[Host] Instance stopped"));
         NetworksChanged?.Invoke(GetNetworkStatuses(allProfilesProvider()));
         PeersUpdated?.Invoke(networkId, []);
+        return true;
+    }
+
+    /// <summary>停止失败、核心仍在运行：按它的运行记录重新接管（与启动时接管相同）。没有记录或身份对不上时返回 false。</summary>
+    private bool ReadoptAfterFailedStop(string networkId, Func<IReadOnlyList<NetworkProfile>> allProfilesProvider)
+    {
+        try
+        {
+            var record = CoreRunFiles.TryRead(CoreRunFiles.GetRecordPath(_coresDir, networkId));
+            var profile = allProfilesProvider().FirstOrDefault(p => p.NetworkId == networkId);
+            if (record is null || profile is null || _instances.ContainsKey(networkId)) return false;
+            var decision = CoreAdoption.Decide(record, CoreProcessInspector.Matches(record.Identity), profile, alreadyRunning: false, CurrentCoreVersion);
+            if (decision.Action != CoreAdoptAction.Adopt) return false;
+            AdoptOne(record, profile, decision, allProfilesProvider);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private async Task PollLoopAsync(RunningInstance inst, Func<IReadOnlyList<NetworkProfile>> allProfilesProvider)

@@ -555,7 +555,7 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
         await using var c = await TestViewer.ConnectAsync(server, name: "c");
         using (var welcome = JsonDocument.Parse(await c.ReadAsync("welcome")))
         {
-            Assert.Equal(VideoBitrates.Default, welcome.RootElement.GetProperty("bitrate_mbps").GetInt32());
+            Assert.Equal(VideoBitrates.ToLegacy(VideoBitrates.Default), welcome.RootElement.GetProperty("bitrate_mbps").GetInt32());
         }
         Assert.Equal(0, Volatile.Read(ref armed));
         // welcome 之后补发当前码率，C 的工具栏不会一直停在旧值
@@ -585,7 +585,8 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
             Assert.Equal(20, requested.RootElement.GetProperty("bitrate_mbps").GetInt32());
             // 编码器没换成：改回实际生效的默认码率
             using var effective = JsonDocument.Parse(await viewer.ReadAsync("bitrate_state"));
-            Assert.Equal(VideoBitrates.Default, effective.RootElement.GetProperty("bitrate_mbps").GetInt32());
+            Assert.Equal(VideoBitrates.ToLegacy(VideoBitrates.Default), effective.RootElement.GetProperty("bitrate_mbps").GetInt32());
+            Assert.Equal(VideoBitrates.Default, effective.RootElement.GetProperty("effective_mbps").GetInt32());
         }
         Assert.True(await TestWait.UntilAsync(() => server.BitrateMbps == VideoBitrates.Default, TimeSpan.FromSeconds(5)));
         Assert.Equal([VideoBitrates.Default], platform.Streamer!.Bitrates);

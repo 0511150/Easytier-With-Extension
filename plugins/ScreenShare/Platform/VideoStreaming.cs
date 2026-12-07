@@ -21,14 +21,50 @@ public sealed record VideoCaptureTarget(string Source, long WindowId, long Monit
 /// <param name="Codec">本次编码使用的格式（服务端按观众协商；H.265 首选，H.264 备用）。</param>
 public sealed record VideoStreamOptions(VideoCaptureTarget Target, string Resolution, int Fps, VideoCodec Codec = VideoCodec.Hevc);
 
-/// <summary>码率选项（Mbps）。每次开始共享从 <see cref="Default"/> 起步，观看端用 set_bitrate 实时调整。</summary>
+/// <summary>
+/// 码率（Mbps）。每次开始共享从 <see cref="Default"/> 起步，观看端用 set_bitrate 实时调整：下拉里的常用档位，或“自定义”输入 <see cref="Min"/>~<see cref="Max"/> 的整数（2.0.26 起）。
+/// 观众选的是上限，网络拥塞时共享端在它以下按 <see cref="Ladder"/> 逐档自动降低（见 <c>BitrateAdapter</c>）。
+/// </summary>
 public static class VideoBitrates
 {
-    public const int Default = 2;
+    public const int Default = 5;
 
-    public static IReadOnlyList<int> Options { get; } = [2, 4, 8, 12, 16, 20];
+    public const int Min = 1;
 
-    public static bool IsValid(int mbps) => mbps is 2 or 4 or 8 or 12 or 16 or 20;
+    public const int Max = 100;
+
+    /// <summary>下拉里的常用档位。</summary>
+    public static IReadOnlyList<int> Options { get; } = [2, 5, 8, 12, 16, 20];
+
+    /// <summary>自动码率逐档调整用的阶梯（不超过观众选的上限）。</summary>
+    public static IReadOnlyList<int> Ladder { get; } = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 25, 30, 40, 50, 60, 80, 100];
+
+    public static bool IsValid(int mbps) => mbps is >= Min and <= Max;
+
+    /// <summary>2.0.24 及更早版本只接受的码率。</summary>
+    public static IReadOnlyList<int> LegacyOptions { get; } = [2, 4, 8, 12, 16, 20];
+
+    /// <summary>
+    /// 换成旧版本接受的码率：不超过 <paramref name="mbps"/> 的最大一档（最低 2）。发给旧版观众（显示用）与旧版共享端（set_bitrate）。
+    /// </summary>
+    public static int ToLegacy(int mbps)
+    {
+        int result = LegacyOptions[0];
+        foreach (int o in LegacyOptions)
+        {
+            if (o <= mbps) result = o;
+        }
+        return result;
+    }
+
+    /// <summary>下拉的选项：常用档位，加上当前值（自定义的值不在档位里时），从小到大。</summary>
+    public static List<int> OptionsWith(int current)
+    {
+        var list = Options.ToList();
+        if (IsValid(current) && !list.Contains(current)) list.Add(current);
+        list.Sort();
+        return list;
+    }
 
     /// <summary>界面与状态行里的写法，如“8 Mbps”。</summary>
     public static string Label(int mbps) => $"{mbps} Mbps";

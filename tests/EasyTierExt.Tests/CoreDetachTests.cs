@@ -338,6 +338,44 @@ public class CoreDetachTests
     // ---------------- 端到端：分离启动 → 丢弃 manager → 新 manager 接管 ----------------
 
     [Fact]
+    public async Task StopRefused_KeepsShowingRunning_RefusesASecondCore_AndCanStopAgain()
+    {
+        using var env = new CoreEnv();
+        var profile = new NetworkProfile { NetworkId = "refuse", DisplayName = "拒绝停止" };
+        List<NetworkProfile> profiles = [profile];
+        var host = new RefusingStopHost(env.LocalHost());
+        using var guard = ChildProcessGuard.CreateForCurrentPlatform();
+        await using var mgr = env.CreateManager(host, guard);
+        await mgr.StartNetworkAsync(profile, () => profiles);
+        await WaitUntilAsync(() => mgr.GetLogs("refuse").Any(l => l.EndsWith("] ready", StringComparison.Ordinal)));
+        var record = CoreRunFiles.TryRead(env.RecordPath("refuse"));
+        Assert.NotNull(record);
+        using var watch = Process.GetProcessById(record!.Pid);
+
+        // 停止被拒绝（如拒绝了管理员授权）：如实返回失败，仍显示为运行中，而不是“已断开”
+        host.RefuseStop = true;
+        var statuses = new List<List<EasyTierExt.Contracts.Models.HostNetworkStatus>>();
+        mgr.NetworksChanged += statuses.Add;
+        Assert.False(await mgr.StopNetworkAsync("refuse", () => profiles));
+        Assert.True(mgr.IsNetworkRunning("refuse"));
+        Assert.True(mgr.GetNetworkStatuses(profiles)[0].Running);
+        Assert.True(statuses[^1][0].Running);
+        Assert.Contains(mgr.GetLogs("refuse"), l => l.Contains("可以再次断开"));
+        Assert.False(watch.HasExited);
+
+        // 旧核心还在：重新连接不会再起一个
+        await Assert.ThrowsAsync<InvalidOperationException>(() => mgr.StartNetworkAsync(profile, () => profiles));
+        Assert.True(mgr.IsNetworkRunning("refuse"));
+
+        // 再次断开（这次允许）：真正结束
+        host.RefuseStop = false;
+        Assert.True(await mgr.StopNetworkAsync("refuse", () => profiles));
+        Assert.True(watch.WaitForExit(10000));
+        Assert.False(mgr.IsNetworkRunning("refuse"));
+        Assert.False(File.Exists(env.RecordPath("refuse")));
+    }
+
+    [Fact]
     public async Task EndToEnd_DetachedCoreSurvivesManagerAndJob_IsAdopted_ShowsLogs_AndStops()
     {
         using var env = new CoreEnv();
@@ -693,6 +731,39 @@ public class CoreDetachTests
             }
             _dir.Dispose();
         }
+    }
+
+    /// <summary>真实启动假核心，但 <see cref="RefuseStop"/> 时停止请求无效（模拟拒绝管理员授权等）。</summary>
+    private sealed class RefusingStopHost(LocalCoreProcessHost inner) : ICoreProcessHost
+    {
+        public bool RefuseStop { get; set; }
+        public string CoreExePath => inner.CoreExePath;
+        public string CliExePath => inner.CliExePath;
+        public bool IsCoreAvailable => inner.IsCoreAvailable;
+        public string Description => inner.Description;
+
+        public async Task<ICoreProcess> StartAsync(CoreLaunchRequest request, CancellationToken ct = default) =>
+            new RefusingProcess(await inner.StartAsync(request, ct), this);
+
+        public Task PrepareAsync(CancellationToken ct = default) => ((ICoreProcessHost)inner).PrepareAsync(ct);
+
+        public Task KillDetachedAsync(CoreProcessIdentity identity, TimeSpan timeout) =>
+            RefuseStop ? Task.CompletedTask : ((ICoreProcessHost)inner).KillDetachedAsync(identity, timeout);
+
+        public void KeepCoresOnDispose() => ((ICoreProcessHost)inner).KeepCoresOnDispose();
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+
+    private sealed class RefusingProcess(ICoreProcess inner, RefusingStopHost host) : ICoreProcess
+    {
+        public int Id => inner.Id;
+        public bool HasExited => inner.HasExited;
+        public long StartTime => inner.StartTime;
+        public string ProcessName => inner.ProcessName;
+        public string? LogPath => inner.LogPath;
+        public Task StopAsync(TimeSpan timeout) => host.RefuseStop ? Task.CompletedTask : inner.StopAsync(timeout);
+        public void Detach() => inner.Detach();
     }
 
     /// <summary>记录停止与断开的测试主机：进程有身份（写运行记录），但不是真实进程。</summary>

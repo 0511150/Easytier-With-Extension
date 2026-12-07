@@ -54,7 +54,7 @@ public sealed partial class MainWindow
             var np = NetworkProfile.CreateNew(Tr($"网络 {_config.Networks.Count + 1}", $"Network {_config.Networks.Count + 1}"));
             _config.Networks.Add(np);
             _selectedNetworkId = np.NetworkId;
-            _configStore.Save(_config);
+            SaveConfig();
             RenderActiveRoute();
         };
 
@@ -99,8 +99,8 @@ public sealed partial class MainWindow
                 {
                     if (toggle.IsChecked == true)
                         await _etManager.StartNetworkAsync(net, () => _config.Networks);
-                    else
-                        await _etManager.StopNetworkAsync(net.NetworkId, () => _config.Networks);
+                    else if (!await _etManager.StopNetworkAsync(net.NetworkId, () => _config.Networks))
+                        ShowNotification(Tr($"未能断开“{net.DisplayName}”：核心进程仍在运行，可以再试一次", $"Couldn't disconnect \"{net.DisplayName}\": the core process is still running. Try again"), EasyTierExt.Contracts.Ipc.UiNotifySeverities.Error);
                 }
                 catch (Exception ex)
                 {
@@ -130,11 +130,18 @@ public sealed partial class MainWindow
                     return;
                 }
                 if (!_config.Networks.Contains(net)) return;
-                await _etManager.StopNetworkAsync(net.NetworkId, () => _config.Networks);
+                if (!await _etManager.StopNetworkAsync(net.NetworkId, () => _config.Networks))
+                {
+                    // 核心还在运行时不删除：删了就再也无法从界面停止它
+                    ShowNotification(Tr($"未能删除“{net.DisplayName}”：核心进程仍在运行，请先断开", $"Couldn't delete \"{net.DisplayName}\": the core process is still running. Disconnect it first"), EasyTierExt.Contracts.Ipc.UiNotifySeverities.Error);
+                    RenderActiveRoute();
+                    return;
+                }
                 _config.Networks.Remove(net);
+                CloseTomlEditor(net.NetworkId);
                 if (_selectedNetworkId == net.NetworkId)
                     _selectedNetworkId = _config.Networks[0].NetworkId;
-                _configStore.Save(_config);
+                SaveConfig();
                 RenderActiveRoute();
             };
 
@@ -324,7 +331,7 @@ public sealed partial class MainWindow
         if (reordered.SequenceEqual(_config.Networks)) return;
         _config.Networks.Clear();
         _config.Networks.AddRange(reordered);
-        _configStore.Save(_config);
+        SaveConfig();
         RenderActiveRoute();
     }
 

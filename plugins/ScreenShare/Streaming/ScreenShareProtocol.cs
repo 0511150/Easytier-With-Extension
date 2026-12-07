@@ -15,7 +15,8 @@ namespace ScreenShare.Streaming;
 ///   观众进出或编码器无法启动时重新选择，变化时重建编码器并向全部观众广播带 codec / codec_note 的 video_config。
 ///   新观众与在场观众没有共同格式时，共享端回 error 拒绝这位新观众。</item>
 ///   <item>共→观 <c>error { message }</c>：拒绝连接或致命错误，随后断开。</item>
-///   <item>观→共 <c>set_bitrate { bitrate_mbps }</c>（2/4/8/12/16/20）；共→观 <c>bitrate_state { bitrate_mbps }</c> 广播给全部观众。</item>
+///   <item>观→共 <c>set_bitrate { bitrate_mbps }</c>（2.0.25 及更早为 2/4/8/12/16/20；2.0.26 起两端都新时为 1~100 的整数，旧版一端按不超过它的旧档位收发）；
+///   共→观 <c>bitrate_state { bitrate_mbps }</c> 广播给全部观众。</item>
 ///   <item>共→观 <c>cursor_shape { shape_id, width, height, hotspot_x, hotspot_y, png }</c>（每个形状对每位观众只发一次；
 ///   位图为编码画面像素：共享端已按“采集源 → 编码画面”的比例缩放，观看端再按“显示宽度 / 编码宽度”缩放）与
 ///   <c>cursor { x, y, visible, shape_id }</c>（相对编码画面含黑边，仅在变化时发送，最多 60 次/秒）。</item>

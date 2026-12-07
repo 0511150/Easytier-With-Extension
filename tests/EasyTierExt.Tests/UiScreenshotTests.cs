@@ -316,6 +316,12 @@ public class UiScreenshotTests
                 new UiSection { Id = "view", Title = "观看端顶栏", Compact = true, Items = [new UiItem { Key = "viewer_status", Type = "chips", Value = J(viewer) }] }
             ]
         }, 900, 260);
+
+        // 码率下拉选“自定义…”：下拉下方弹出输入框
+        var toolbar = ScreenShare.Streaming.ScreenShareUi.BuildViewerSchema(supportsPopout: false, 30, viewportMessage: true);
+        toolbar.Sections.RemoveAll(s => s.Items.Any(i => i.Type == "viewport"));
+        toolbar.Sections.Add(ScreenShare.Streaming.ScreenShareUi.BitrateEditorSection(30));
+        Shot("screen-share-custom-bitrate", toolbar, 900, 320);
     }
 
     [AvaloniaFact]

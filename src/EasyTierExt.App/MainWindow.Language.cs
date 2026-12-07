@@ -48,7 +48,7 @@ public partial class MainWindow
     private async Task ApplyLanguageAsync(string value)
     {
         _config.Language = value;
-        _configStore.Save(_config);
+        SaveConfig();
         if (Resolve(value) == Current) return;
         bool restart = await ConfirmInWindowAsync(
             Tr("切换语言", "Switch language"),

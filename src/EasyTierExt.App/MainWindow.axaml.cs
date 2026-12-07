@@ -103,6 +103,14 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         _updateFailureFile = Path.Combine(appDataDir, "config", ClientUpdateService.UpdateFailureFileName);
         _firewall = new WindowsFirewall(appDataDir);
         _config = _configStore.Load();
+        if (_configStore.Recovery is { } recovery)
+        {
+            ClientLog.Write($"配置文件损坏，已{(recovery.FromBackup ? "从备份恢复" : "重置为默认")}；原文件保留为 {recovery.BrokenPath}");
+            Opened += (_, _) => Dispatcher.UIThread.Post(() => ShowNotification(recovery.FromBackup
+                ? Tr("配置文件已损坏，已从上次的备份恢复", "The settings file was damaged and has been restored from the last backup")
+                : Tr("配置文件已损坏，已重置为默认设置（原文件保留在配置目录）", "The settings file was damaged and was reset to defaults (the original is kept in the config folder)"),
+                UiNotifySeverities.Warning, 10_000));
+        }
         _pluginStates = _configStore.LoadPluginStates();
         _selectedNetworkId = _config.Networks[0].NetworkId;
 
@@ -387,7 +395,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         {
             AutoStartService.SetEnabled(enabled);
             _config.RunOnStartup = enabled;
-            _configStore.Save(_config);
+            SaveConfig();
         }
         catch (Exception ex)
         {
@@ -737,6 +745,31 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     /// </summary>
     public void ShowNotification(string text, string severity = UiNotifySeverities.Info, int? durationMs = null) =>
         TopNotification.Show(null, null, text, severity, TimeSpan.FromMilliseconds(UiNotifyParams.ResolveDurationMs(severity, durationMs)));
+
+    /// <summary>保存客户端配置；磁盘错误（已满、只读、被占用）时返回原因并写日志，不抛出。</summary>
+    internal string? TrySaveConfig()
+    {
+        try
+        {
+            _configStore.Save(_config);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ClientLog.Write("保存配置失败：" + ex);
+            return ex.Message;
+        }
+    }
+
+    /// <summary>保存客户端配置；失败时在顶栏提示（不抛出）。返回是否保存成功。</summary>
+    internal bool SaveConfig()
+    {
+        if (TrySaveConfig() is not { } error) return true;
+        void Notify() => ShowNotification(Tr($"设置没能保存：{error}", $"Couldn't save settings: {error}"), UiNotifySeverities.Error);
+        if (Dispatcher.UIThread.CheckAccess()) Notify();
+        else Dispatcher.UIThread.Post(Notify);
+        return false;
+    }
 
     /// <summary>ui.notify：插件通知前缀插件名称，不论当前在哪个页面都显示（参数已由 PluginManager 校验）。</summary>
     public void ShowPluginNotification(string pluginId, string pluginName, string text, string severity, int durationMs) =>

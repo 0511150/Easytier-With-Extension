@@ -857,6 +857,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             var session = new ViewerSession(sessionId, generation, tcp, writer, new IPEndPoint(mediaIp, viewerUdpPort), viewerName, decoders,
                 _udpSender, viewerChannel is null ? null : channel, viewerChannel)
             {
+                Modern = features.Count > 0,
                 RxStats = features.Contains(ScreenShareProtocol.Features.RxStats),
                 AudioRed = features.Contains(ScreenShareProtocol.Features.AudioRed)
             };
@@ -918,7 +919,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 AllowControl = _settings.AllowRemoteControl,
                 ControllerBusy = _controllerSessionId is not null,
                 Proto = ScreenShareProtocol.Version,
-                BitrateMbps = welcomeSelected,
+                BitrateMbps = session.Modern ? welcomeSelected : VideoBitrates.ToLegacy(welcomeSelected),
                 EffectiveMbps = welcomeBitrate,
                 Features = features.Count > 0 ? features : null
             });
@@ -936,7 +937,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             {
                 if (_bitrateMbps != welcomeBitrate || _selectedMbps != welcomeSelected)
                 {
-                    _ = SendQuietlyAsync(session, BitrateStateMessage(_selectedMbps, _bitrateMbps));
+                    _ = SendQuietlyAsync(session, BitrateStateMessage(session, _selectedMbps, _bitrateMbps));
                 }
             }
             // 光标线程立即给新观众补发当前光标
@@ -1091,7 +1092,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             }
             else
             {
-                _ = SendQuietlyAsync(requester, BitrateStateMessage(mbps, mbps));
+                _ = SendQuietlyAsync(requester, BitrateStateMessage(requester, mbps, mbps));
             }
         }
         if (changed) StateChanged?.Invoke();
@@ -1128,17 +1129,24 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     /// <summary>向全部已握手的观众广播当前码率（持有 <see cref="_bitrateLock"/> 时调用，发送不等待）。</summary>
     private void BroadcastBitrateStateLocked()
     {
-        var state = BitrateStateMessage(_selectedMbps, _bitrateMbps);
         foreach (var session in _viewers.Values)
         {
             if (!session.Welcomed) continue;
-            _ = SendQuietlyAsync(session, state);
+            _ = SendQuietlyAsync(session, BitrateStateMessage(session, _selectedMbps, _bitrateMbps));
         }
     }
 
-    /// <summary>bitrate_state：bitrate_mbps 为观众选的码率（旧版观众只认它），effective_mbps 为实际编码码率。</summary>
-    private static ControlMsg BitrateStateMessage(int selectedMbps, int effectiveMbps) =>
-        new() { Type = ScreenShareProtocol.Types.BitrateState, BitrateMbps = selectedMbps, EffectiveMbps = effectiveMbps };
+    /// <summary>
+    /// bitrate_state：bitrate_mbps 为观众选的码率，effective_mbps 为实际编码码率。
+    /// 旧版观众（不声明 features）只认 2/4/8/12/16/20，发给它最接近的旧档位（只影响它的显示）。
+    /// </summary>
+    private static ControlMsg BitrateStateMessage(ViewerSession session, int selectedMbps, int effectiveMbps) =>
+        new()
+        {
+            Type = ScreenShareProtocol.Types.BitrateState,
+            BitrateMbps = session.Modern ? selectedMbps : VideoBitrates.ToLegacy(selectedMbps),
+            EffectiveMbps = effectiveMbps
+        };
 
     // ---------------- 整场格式 ----------------
 
@@ -1703,6 +1711,9 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
 
         /// <summary>观众名（hello 的 viewer_name），用于格式切换的提示。</summary>
         public string Name { get; } = name;
+
+        /// <summary>观众是 2.0.25 及更新的版本（hello 带 features）：接受任意 1~100 的码率。</summary>
+        public bool Modern { get; init; }
 
         /// <summary>观众会回报接收统计（rx_stats）。</summary>
         public bool RxStats { get; init; }

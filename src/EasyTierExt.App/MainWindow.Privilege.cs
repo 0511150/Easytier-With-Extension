@@ -98,7 +98,7 @@ public sealed partial class MainWindow
         if (error is null)
         {
             _config.PersistentPrivilege = enabled;
-            _configStore.Save(_config);
+            SaveConfig();
             return;
         }
 

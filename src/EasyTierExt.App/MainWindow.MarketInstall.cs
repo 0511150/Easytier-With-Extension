@@ -55,7 +55,7 @@ public sealed partial class MainWindow
         var installed = _pluginManager.GetInstalledPlugins();
         var result = new List<SourcedRegistryPlugin>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in _cachedOfficialItems.Concat(_cachedThirdPartyItems))
+        foreach (var item in _cachedOfficialItems.Concat(CurrentThirdPartyItems()))
         {
             var inst = installed.FirstOrDefault(i => string.Equals(i.Manifest.Id, item.Entry.Id, StringComparison.OrdinalIgnoreCase));
             if (inst is null || item.Entry.ResolvePackageWithRid(_marketplace.Rid) is null) continue;

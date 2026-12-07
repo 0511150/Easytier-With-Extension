@@ -5,7 +5,7 @@ namespace ScreenShare.Streaming;
 
 /// <summary>
 /// 自动码率（插件 2.0.25 起，共享端）：观众选的码率（<see cref="Cap"/>）是上限，按观众每秒回报的接收统计（<c>rx_stats</c>）
-/// 与发送积压在 2/4/8/12/16/20 Mbps 之间逐档调整实际编码码率（<see cref="Effective"/>）：
+/// 与发送积压沿 <see cref="VideoBitrates.Ladder"/> 逐档调整实际编码码率（<see cref="Effective"/>）：
 /// <list type="bullet">
 ///   <item>降：某位观众连续 2 次回报拥塞（丢包率 ≥ 15%，或积压 ≥ 400ms，或丢帧且丢包率 ≥ 3%；随机丢包靠纠错与重传补，不降码率），且距上次调整 ≥ 8 秒，降一档。</item>
 ///   <item>升：全部观众连续 30 秒干净（丢包率 &lt; 2%、积压 &lt; 50ms、没有丢帧），且距上次调整 ≥ 30 秒，升一档，不超过上限。</item>
@@ -123,7 +123,7 @@ public sealed class BitrateAdapter
         {
             _cleanSinceUs = -1;
             int current = Effective;
-            if (now - _lastChangeUs < DecreaseHoldUs || current <= VideoBitrates.Options[0]) return false;
+            if (now - _lastChangeUs < DecreaseHoldUs || current <= VideoBitrates.Ladder[0]) return false;
             Limit = StepDown(current);
             _lastChangeUs = now;
             foreach (var v in _viewers.Values) v.BadReports = 0;
@@ -142,25 +142,25 @@ public sealed class BitrateAdapter
         return true;
     }
 
-    /// <summary>低一档（最低一档时不变）。</summary>
+    /// <summary>阶梯（<see cref="VideoBitrates.Ladder"/>）上低一档（最低一档时不变）。</summary>
     public static int StepDown(int mbps)
     {
-        int result = VideoBitrates.Options[0];
-        foreach (int o in VideoBitrates.Options)
+        int result = VideoBitrates.Ladder[0];
+        foreach (int o in VideoBitrates.Ladder)
         {
             if (o < mbps) result = o;
         }
         return result;
     }
 
-    /// <summary>高一档（最高一档时不变）。</summary>
+    /// <summary>阶梯上高一档（最高一档时不变；调用方再按上限截断）。</summary>
     public static int StepUp(int mbps)
     {
-        foreach (int o in VideoBitrates.Options)
+        foreach (int o in VideoBitrates.Ladder)
         {
             if (o > mbps) return o;
         }
-        return VideoBitrates.Options[^1];
+        return VideoBitrates.Ladder[^1];
     }
 
     private sealed class Viewer

@@ -482,14 +482,30 @@ internal static partial class Program
                     await RefreshViewerToolbarAsync();
                     break;
                 case "bitrate" when _client is not null:
-                    // 不乐观改值：等共享端广播 bitrate_state 后工具栏才更新
-                    if (TryGetInt(ev.Value, out int mbps) && VideoBitrates.IsValid(mbps))
+                    if (TryGetInt(ev.Value, out int mbps) && mbps == ScreenShareUi.CustomBitrateValue)
                     {
-                        // 观看端的选择保存下来，下次连上后沿用
-                        Settings.ViewerBitrateMbps = mbps;
-                        SaveSettings();
-                        await _client.SetBitrateAsync(mbps);
+                        // “自定义…”：在下拉下方弹出输入框
+                        _bitrateEditorOpen = true;
+                        _bitrateDraft = _client.BitrateMbps;
+                        await RebuildViewerSchemaAsync();
+                        break;
                     }
+                    // 不乐观改值：等共享端广播 bitrate_state 后工具栏才更新
+                    if (VideoBitrates.IsValid(mbps)) await ApplyViewerBitrateAsync(mbps);
+                    break;
+                case ScreenShareUi.BitrateCustomKey when ev.Value is { ValueKind: JsonValueKind.Number } custom && custom.TryGetDouble(out double typed):
+                    _bitrateDraft = (int)Math.Clamp(Math.Round(typed), VideoBitrates.Min, VideoBitrates.Max);
+                    break;
+                case ScreenShareUi.BitrateApplyKey when _client is not null:
+                    if (!_bitrateEditorOpen) break;
+                    _bitrateEditorOpen = false;
+                    if (VideoBitrates.IsValid(_bitrateDraft)) await ApplyViewerBitrateAsync(_bitrateDraft);
+                    await RebuildViewerSchemaAsync();
+                    break;
+                case ScreenShareUi.BitrateEditorId when ev.Action == UiOverlay.DismissAction:
+                    if (!_bitrateEditorOpen) break;
+                    _bitrateEditorOpen = false;
+                    await RebuildViewerSchemaAsync();
                     break;
                 case "buffer":
                     // 观看端本地设置，不发给共享端；下次观看沿用
@@ -506,6 +522,30 @@ internal static partial class Program
                     break;
             }
         }
+    }
+
+    /// <summary>观看端选的码率：保存下来（下次连上后沿用）并请共享端改用。</summary>
+    private static async Task ApplyViewerBitrateAsync(int mbps)
+    {
+        if (_client is null || !VideoBitrates.IsValid(mbps)) return;
+        Settings.ViewerBitrateMbps = mbps;
+        SaveSettings();
+        await _client.SetBitrateAsync(mbps);
+    }
+
+    /// <summary>自定义码率浮层是否打开，以及输入框里的值（回车或失去焦点时更新）。</summary>
+    private static bool _bitrateEditorOpen;
+    private static int _bitrateDraft = VideoBitrates.Default;
+
+    /// <summary>观看页下拉的选项按这个码率生成（自定义的值要列在选项里才能显示）。</summary>
+    private static int _viewerSchemaBitrate = VideoBitrates.Default;
+
+    /// <summary>重新生成观看页（下拉选项变了、打开 / 关闭自定义码率浮层）。画面槽位由主程序复用，不会中断画面。</summary>
+    private static async Task RebuildViewerSchemaAsync()
+    {
+        if (_ipc is null || !_inViewerMode) return;
+        await _host!.SetSchemaAsync(MainMenuId, BuildViewerSchema());
+        await RefreshViewerToolbarAsync();
     }
 
     private static bool TryGetInt(JsonElement? value, out int result)
@@ -558,6 +598,7 @@ internal static partial class Program
         // 上次观看留下的独立窗口（如收回请求失败）先收回，弹出状态以宿主为准而不是直接假定为未弹出
         await Popout.RetractAsync();
         _inViewerMode = true;
+        _bitrateEditorOpen = false;
         _viewerTargetName = string.IsNullOrWhiteSpace(target.Hostname) ? target.Ipv4 : target.Hostname;
         await _host!.SetSchemaAsync(MainMenuId, BuildViewerSchema());
 
@@ -1577,6 +1618,12 @@ internal static partial class Program
     private static async Task RefreshViewerToolbarAsync()
     {
         if (_ipc is null || _client is null || !_inViewerMode) return;
+        if (VideoBitrates.IsValid(_client.BitrateMbps) && !VideoBitrates.OptionsWith(_viewerSchemaBitrate).Contains(_client.BitrateMbps))
+        {
+            // 码率换成了下拉里没有的自定义值（本机或其他观众选的）：重新生成下拉选项
+            await RebuildViewerSchemaAsync();
+            return;
+        }
         if (!_client.CodecNoticeInLabel && _client.CodecNoticeSerial != _notifiedCodecSerial)
         {
             _notifiedCodecSerial = _client.CodecNoticeSerial;
@@ -1943,11 +1990,17 @@ internal static partial class Program
         return _caps.CanShareWindow ? [windowTab] : [screenTab];
     }
 
-    private static UiPageSchema BuildViewerSchema() =>
-        UseViewerTitleBar
-            ? ScreenShareUi.BuildViewerTitleBarSchema(_client?.BitrateMbps ?? VideoBitrates.Default, Settings.PlayoutBufferSeconds,
+    private static UiPageSchema BuildViewerSchema()
+    {
+        int bitrate = _client?.BitrateMbps ?? VideoBitrates.Default;
+        _viewerSchemaBitrate = bitrate;
+        var schema = UseViewerTitleBar
+            ? ScreenShareUi.BuildViewerTitleBarSchema(bitrate, Settings.PlayoutBufferSeconds,
                 chipsOnViewport: _host?.HasUiFeature(UiFeatures.ViewportOverlay) == true)
-            : ScreenShareUi.BuildViewerSchema(supportsPopout: false, _client?.BitrateMbps ?? VideoBitrates.Default, UseViewportMessage, Settings.PlayoutBufferSeconds);
+            : ScreenShareUi.BuildViewerSchema(supportsPopout: false, bitrate, UseViewportMessage, Settings.PlayoutBufferSeconds);
+        if (_bitrateEditorOpen) schema.Sections.Add(ScreenShareUi.BitrateEditorSection(_bitrateDraft));
+        return schema;
+    }
 
     /// <summary>宿主支持画面区域居中提示（主程序 2.0.12 起）：提示放到画面中间，工具栏精简为一行。</summary>
     private static bool UseViewportMessage => _host?.HasUiFeature(UiFeatures.ViewportMessage) == true;

@@ -63,7 +63,7 @@ public class ScreenShareControlPolicyTests
             Assert.Equal("welcome", doc.RootElement.GetProperty("type").GetString());
             Assert.Equal("hevc", doc.RootElement.GetProperty("codec").GetString());
             Assert.Equal(ScreenShareProtocol.Version, doc.RootElement.GetProperty("proto").GetInt32());
-            Assert.Equal(VideoBitrates.Default, doc.RootElement.GetProperty("bitrate_mbps").GetInt32());
+            Assert.Equal(VideoBitrates.ToLegacy(VideoBitrates.Default), doc.RootElement.GetProperty("bitrate_mbps").GetInt32());
             welcomeHasEncoder = doc.RootElement.GetProperty("height").GetInt32() == 1200;
         }
 
