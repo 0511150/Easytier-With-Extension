@@ -12,7 +12,8 @@ public readonly record struct AssembledFrame(uint FrameId, byte[]? Data, long Pt
 /// <summary>
 /// 观看端视频分片重组（插件 2.0.16 起）：同时重组多帧，容忍乱序（中继 / 代理链路上常见），按帧号顺序交出；
 /// 缺分片时生成 <c>nack</c>（<see cref="CollectNacks"/>，共享端插队重发），重试用完或超过 <see cref="GiveUpUs"/> 仍不完整才判为丢帧。
-/// 中间整帧没收到（帧号跳过）时同样请求重传整帧。不是线程安全的，调用方加锁。
+/// 中间整帧没收到（帧号跳过）时同样请求重传整帧。收到校验包（<see cref="AddParity"/>，2.0.25 起）时，一组缺的分片不多于校验包数就直接还原，
+/// 重传只请求校验包补不回来的那部分。不是线程安全的，调用方加锁。
 /// </summary>
 public sealed class FrameAssembler
 {
@@ -67,17 +68,92 @@ public sealed class FrameAssembler
     /// <summary>请求过重传的分片累计数（诊断用；整帧请求按 1 计）。</summary>
     public long NackedSlices { get; private set; }
 
+    /// <summary>已交出（或判丢）的帧应有的分片累计数（丢包统计的分母；没见过分片数的丢帧按 1 计）。</summary>
+    public long ExpectedSlices { get; private set; }
+
+    /// <summary>
+    /// 第一次传输就没收到的分片累计数（丢包统计的分子）：靠校验包还原的，加上第一次请求重传时还缺的。迟到超过请求延迟的分片也算在内。
+    /// </summary>
+    public long LostSlices { get; private set; }
+
+    /// <summary>靠校验包还原的分片累计数。</summary>
+    public long FecRecoveredSlices { get; private set; }
+
     /// <summary>收到一个分片（<paramref name="payload"/> 归本对象所有）。</summary>
     public void Add(uint frameId, ushort sliceIndex, ushort sliceCount, long ptsUs, VideoCodec codec, byte[] payload)
     {
         if (sliceCount == 0 || sliceIndex >= sliceCount) return;
         long now = _nowUs();
+        if (FrameFor(frameId, sliceCount, ptsUs, codec, now) is not { } frame) return;
+        frame.LastUs = now;
+        if (frame.Slices![sliceIndex] is not null) return;
+        frame.Slices[sliceIndex] = payload;
+        frame.Received++;
+        if (frame.Nacks == 1 && !frame.RttSampled)
+        {
+            // 只请求过一次：补到的分片一定是对这次请求的回应，往返时间可信
+            frame.RttSampled = true;
+            long sample = now - frame.LastNackUs;
+            if (sample > 0) SmoothedRttUs = SmoothedRttUs == 0 ? sample : (SmoothedRttUs * 7 + sample) / 8;
+        }
+        if (frame.Parity is { } groups)
+        {
+            foreach (var (start, group) in groups)
+            {
+                if (sliceIndex >= start && sliceIndex < start + group.Size)
+                {
+                    TryRecoverGroup(frame, start, group);
+                    break;
+                }
+            }
+        }
+        CheckBacklog();
+    }
+
+    /// <summary>
+    /// 收到一个校验包（<paramref name="symbol"/> 为包头之后的部分，归本对象所有）。<paramref name="codec"/> 为该帧数据包的格式。
+    /// 一组收齐“数据片 + 校验包 ≥ 组大小”时立即还原缺的数据片。
+    /// </summary>
+    public void AddParity(VideoFec.Header header, byte[] symbol, VideoCodec codec)
+    {
+        if (symbol.Length != header.SymbolLength || header.GroupSize > VideoFec.MaxGroupSize || header.ParityIndex >= VideoFec.MaxParityPerGroup) return;
+        long now = _nowUs();
+        if (FrameFor(header.FrameId, header.SliceCount, header.PtsUs, codec, now) is not { } frame) return;
+        frame.LastUs = now;
+        frame.Parity ??= [];
+        if (!frame.Parity.TryGetValue(header.GroupStart, out var group))
+        {
+            // 分组不能重叠（不是同一次编码的校验包忽略）
+            foreach (var (start, g) in frame.Parity)
+            {
+                if (header.GroupStart < start + g.Size && start < header.GroupStart + header.GroupSize) return;
+            }
+            group = new ParityGroup(header.GroupSize, header.SymbolLength);
+            frame.Parity[header.GroupStart] = group;
+        }
+        else if (group.Size != header.GroupSize || group.SymbolLength != header.SymbolLength)
+        {
+            return;
+        }
+        if (group.Symbols[header.ParityIndex] is not null) return;
+        group.Symbols[header.ParityIndex] = symbol;
+        group.Count++;
+        TryRecoverGroup(frame, header.GroupStart, group);
+        CheckBacklog();
+    }
+
+    /// <summary>
+    /// 找到（或建立）帧 <paramref name="frameId"/> 的重组状态；已交出 / 判丢的帧、分片数与之前不一致时返回 null。
+    /// 帧号跳得太远时放弃之前的帧；中间没见过的帧号先占位，好请求整帧重传并按时判丢。
+    /// </summary>
+    private Pending? FrameFor(uint frameId, int sliceCount, long ptsUs, VideoCodec codec, long now)
+    {
         if (!_started)
         {
             _started = true;
             _next = frameId;
         }
-        if (frameId < _next) return; // 已交出或已判丢的帧迟到的分片（含重复的重传）
+        if (frameId < _next) return null; // 已交出或已判丢的帧迟到的分片（含重复的重传）
 
         if (frameId - _next > MaxAheadFrames)
         {
@@ -87,7 +163,6 @@ public sealed class FrameAssembler
             _resyncLost = true;
         }
 
-        // 中间没见过的帧号先占位，好请求整帧重传并按时判丢
         for (uint id = _next; id < frameId; id++)
         {
             if (!_frames.ContainsKey(id)) _frames[id] = new Pending(now);
@@ -106,25 +181,29 @@ public sealed class FrameAssembler
         }
         else if (frame.Slices.Length != sliceCount)
         {
-            return;
+            return null;
         }
-        frame.LastUs = now;
-        if (frame.Slices[sliceIndex] is not null) return;
-        frame.Slices[sliceIndex] = payload;
-        frame.Received++;
-        if (frame.Nacks == 1 && !frame.RttSampled)
-        {
-            // 只请求过一次：补到的分片一定是对这次请求的回应，往返时间可信
-            frame.RttSampled = true;
-            long sample = now - frame.LastNackUs;
-            if (sample > 0) SmoothedRttUs = SmoothedRttUs == 0 ? sample : (SmoothedRttUs * 7 + sample) / 8;
-        }
+        return frame;
+    }
 
+    private void CheckBacklog()
+    {
         if (_frames.Count > MaxPendingFrames)
         {
             // 积压太多：最早的一帧（即下一帧）判丢，TryTake 会交出丢帧标记
             _frames.First().Value.ForceLost = true;
         }
+    }
+
+    private void TryRecoverGroup(Pending frame, int start, ParityGroup group)
+    {
+        if (frame.Complete || group.Count == 0) return;
+        int n = VideoFec.TryRecover(frame.Slices!, start, group.Size, group.Symbols, group.SymbolLength);
+        if (n <= 0) return;
+        frame.Received += n;
+        frame.FecRecoveredTotal += n;
+        FecRecoveredSlices += n;
+        if (frame.Nacks == 0) frame.FecBeforeNack += n;
     }
 
     /// <summary>按帧号顺序取出下一帧（完整的帧，或判丢的标记）；下一帧还在等待时返回 false。</summary>
@@ -135,6 +214,8 @@ public sealed class FrameAssembler
         {
             _resyncLost = false;
             LostFrames++;
+            ExpectedSlices++;
+            LostSlices++;
             frame = new AssembledFrame(_next == 0 ? 0 : _next - 1, null, 0, VideoCodec.Hevc);
             return true;
         }
@@ -157,6 +238,10 @@ public sealed class FrameAssembler
                 pos += s.Length;
             }
             frame = new AssembledFrame(_next, data, pending.PtsUs, pending.Codec);
+            ExpectedSlices += slices.Length;
+            LostSlices += pending.Nacks == 0 ? pending.FecBeforeNack
+                : pending.FirstNackWhole ? slices.Length
+                : pending.FirstNackMissing + pending.FecBeforeNack;
             _next++;
             return true;
         }
@@ -170,6 +255,16 @@ public sealed class FrameAssembler
 
         _frames.Remove(_next);
         LostFrames++;
+        if (pending.Slices is { } known)
+        {
+            ExpectedSlices += known.Length;
+            LostSlices += known.Length - (pending.Received - pending.FecRecoveredTotal);
+        }
+        else
+        {
+            ExpectedSlices++;
+            LostSlices++;
+        }
         frame = new AssembledFrame(_next, null, pending.PtsUs, pending.Codec);
         _next++;
         return true;
@@ -190,11 +285,37 @@ public sealed class FrameAssembler
             if (frame.Slices is { } slices)
             {
                 var list = new List<int>();
+                int missingTotal = 0;
                 for (int i = 0; i < slices.Length; i++)
                 {
-                    if (slices[i] is null) list.Add(i);
+                    if (slices[i] is not null) continue;
+                    missingTotal++;
+                    // 有校验包的组：只请求校验包补不回来的那几片（补到后其余的由校验包还原）
+                    if (ParityGroupOf(frame, i) is { } g && g.Spare > 0)
+                    {
+                        g.Spare--;
+                        continue;
+                    }
+                    list.Add(i);
+                }
+                if (frame.Nacks == 0) frame.FirstNackMissing = missingTotal;
+                if (frame.Parity is { } groups)
+                {
+                    foreach (var g in groups.Values) g.Spare = -1;
+                }
+                if (list.Count == 0)
+                {
+                    // 理论上不会发生（缺片不多于校验包时已还原）；保险起见整组照常请求
+                    for (int i = 0; i < slices.Length; i++)
+                    {
+                        if (slices[i] is null) list.Add(i);
+                    }
                 }
                 missing = [.. list];
+            }
+            else if (frame.Nacks == 0)
+            {
+                frame.FirstNackWhole = true;
             }
             frame.Nacks++;
             frame.LastNackUs = now;
@@ -204,9 +325,47 @@ public sealed class FrameAssembler
         return result;
     }
 
+    /// <summary>分片 <paramref name="index"/> 所在的校验组（准备好本轮可省下的请求数 <see cref="ParityGroup.Spare"/>）；没有时为 null。</summary>
+    private static ParityGroup? ParityGroupOf(Pending frame, int index)
+    {
+        if (frame.Parity is not { } groups) return null;
+        foreach (var (start, g) in groups)
+        {
+            if (index < start || index >= start + g.Size) continue;
+            if (g.Spare < 0)
+            {
+                // 每轮第一次用到时：缺的比校验包多，收到几个校验包就能少请求几片；
+                // 不多于校验包却没还原（数据不一致）时照常全部请求
+                int missing = 0;
+                for (int i = start; i < start + g.Size; i++)
+                {
+                    if (frame.Slices![i] is null) missing++;
+                }
+                g.Spare = missing > g.Count ? g.Count : 0;
+            }
+            return g;
+        }
+        return null;
+    }
+
+    private sealed class ParityGroup(int size, int symbolLength)
+    {
+        public readonly int Size = size;
+        public readonly int SymbolLength = symbolLength;
+        public readonly byte[]?[] Symbols = new byte[]?[VideoFec.MaxParityPerGroup];
+        public int Count;
+        /// <summary>本轮请求重传时还能少请求的片数（-1 = 本轮还没算）。</summary>
+        public int Spare = -1;
+    }
+
     private sealed class Pending(long nowUs)
     {
         public byte[]?[]? Slices;
+        public Dictionary<int, ParityGroup>? Parity;
+        public int FecBeforeNack;
+        public int FecRecoveredTotal;
+        public int FirstNackMissing;
+        public bool FirstNackWhole;
         public int Received;
         public long FirstUs = nowUs;
         public long LastUs = nowUs;

@@ -34,6 +34,9 @@ public static class VideoCodecs
     /// <summary>UDP 音频包类型（Opus）。</summary>
     public const byte AudioPacketType = 0x02;
 
+    /// <summary>UDP 音频冗余包类型（2.0.25 起，只发给 hello 声明 audio_red 的观众）：15 字节头同 0x02，之后 u16 上一包长度、上一包 Opus、本包 Opus。</summary>
+    public const byte AudioRedPacketType = 0x06;
+
     /// <summary>优先顺序：先 H.265，再 H.264。</summary>
     public static IReadOnlyList<VideoCodec> Preference { get; } = [VideoCodec.Hevc, VideoCodec.H264];
 

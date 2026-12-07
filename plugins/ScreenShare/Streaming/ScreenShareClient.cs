@@ -210,8 +210,14 @@ public sealed class ScreenShareClient : IAsyncDisposable
     private readonly record struct BufferedFrame(byte[] AnnexB, long PtsHns, int Session, VideoCodec Codec);
     public bool RemoteAllowsControl { get; private set; }
 
-    /// <summary>共享端当前码率（welcome / bitrate_state），工具栏据此显示。</summary>
+    /// <summary>观众选的码率（welcome / bitrate_state 的 bitrate_mbps），工具栏据此显示。</summary>
     public int BitrateMbps { get; private set; } = VideoBitrates.Default;
+
+    /// <summary>共享端实际编码码率（effective_mbps；旧共享端不带时等于 <see cref="BitrateMbps"/>）。低于所选时表示网络拥塞、已自动降低。</summary>
+    public int EffectiveBitrateMbps { get; private set; } = VideoBitrates.Default;
+
+    /// <summary>共享端也支持、本次启用的抗丢包功能（welcome 的 features）。</summary>
+    private volatile bool _sendRxStats;
 
     public string RemoteLabel { get; private set; } = NotConnectedLabel;
 
@@ -373,7 +379,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
                 UdpChannel = channelName,
                 UdpHost = udpHost,
                 Proto = ScreenShareProtocol.Version,
-                Decoders = VideoCodecs.ToWireList(decodable)
+                Decoders = VideoCodecs.ToWireList(decodable),
+                Features = [.. ScreenShareProtocol.Features.All]
             });
 
             var welcomeLine = await reader.ReadLineAsync(handshake.Token)
@@ -406,6 +413,10 @@ public sealed class ScreenShareClient : IAsyncDisposable
                 $"The other device uses {VideoCodecs.DisplayName(welcomeCodec)} (slightly lower quality at the same bitrate).");
         ApplyStreamConfig(welcome.Width, welcome.Height, welcome.Fps);
         BitrateMbps = welcome.BitrateMbps is { } mbps && VideoBitrates.IsValid(mbps) ? mbps : VideoBitrates.Default;
+        EffectiveBitrateMbps = welcome.EffectiveMbps is { } eff && VideoBitrates.IsValid(eff) ? eff : BitrateMbps;
+        var features = ScreenShareProtocol.Features.Supported(welcome.Features);
+        _sendRxStats = features.Contains(ScreenShareProtocol.Features.RxStats);
+        ShareLog.Write($"抗丢包：共享端启用 [{string.Join(",", features)}]");
         IsMuted = StartMuted;
         _audioPlayer.Muted = IsMuted;
         RemoteAllowsControl = welcome.AllowControl;
@@ -610,6 +621,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
                         break;
                     case ScreenShareProtocol.Types.BitrateState when msg.BitrateMbps is { } mbps && VideoBitrates.IsValid(mbps):
                         BitrateMbps = mbps;
+                        EffectiveBitrateMbps = msg.EffectiveMbps is { } eff && VideoBitrates.IsValid(eff) ? eff : mbps;
                         StateChanged?.Invoke();
                         break;
                     case ScreenShareProtocol.Types.CursorShape:
@@ -710,6 +722,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
     private async Task RecoveryLoopAsync(int session, FrameAssembler assembler, CancellationToken ct)
     {
         long lastLog = Stopwatch.GetTimestamp();
+        long lastStats = Stopwatch.GetTimestamp();
+        long sentExpected = 0, sentLost = 0, sentFec = 0, sentLostFrames = 0;
         while (!ct.IsCancellationRequested)
         {
             try
@@ -731,19 +745,46 @@ public sealed class ScreenShareClient : IAsyncDisposable
             {
                 _ = SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.Nack, FrameId = frameId, Slices = slices });
             }
+            if (_sendRxStats && Stopwatch.GetElapsedTime(lastStats) >= ScreenShareProtocol.RxStatsInterval)
+            {
+                // 每秒回报上一秒的接收统计（增量），共享端据此调校验比例与码率
+                lastStats = Stopwatch.GetTimestamp();
+                ControlMsg stats;
+                lock (assembler)
+                {
+                    stats = new ControlMsg
+                    {
+                        Type = ScreenShareProtocol.Types.RxStats,
+                        Expected = assembler.ExpectedSlices - sentExpected,
+                        Lost = assembler.LostSlices - sentLost,
+                        FecRecovered = assembler.FecRecoveredSlices - sentFec,
+                        LostFrames = assembler.LostFrames - sentLostFrames,
+                        RttMs = assembler.SmoothedRttUs / 1000
+                    };
+                    sentExpected = assembler.ExpectedSlices;
+                    sentLost = assembler.LostSlices;
+                    sentFec = assembler.FecRecoveredSlices;
+                    sentLostFrames = assembler.LostFrames;
+                }
+                _ = SendControlMsgAsync(stats);
+            }
             if (Stopwatch.GetElapsedTime(lastLog) > TimeSpan.FromSeconds(10))
             {
                 lastLog = Stopwatch.GetTimestamp();
-                long nacked, lost, rttMs;
+                long nacked, lost, rttMs, fec, expected, lostSlices;
                 lock (assembler)
                 {
                     nacked = assembler.NackedSlices;
                     lost = assembler.LostFrames;
                     rttMs = assembler.SmoothedRttUs / 1000;
+                    fec = assembler.FecRecoveredSlices;
+                    expected = assembler.ExpectedSlices;
+                    lostSlices = assembler.LostSlices;
                 }
-                if (nacked > 0 || lost > 0)
+                if (nacked > 0 || lost > 0 || fec > 0)
                 {
-                    ShareLog.Write($"观看端恢复：累计请求重传 {nacked} 个分片，丢帧 {lost}，丢帧后跳过 {Interlocked.Read(ref _skippedAfterLoss)} 帧，重传往返约 {rttMs}ms");
+                    ShareLog.Write($"观看端恢复：首次丢失 {lostSlices}/{expected} 个分片，校验包还原 {fec}，累计请求重传 {nacked} 个分片，丢帧 {lost}，" +
+                                   $"丢帧后跳过 {Interlocked.Read(ref _skippedAfterLoss)} 帧，重传往返约 {rttMs}ms");
                 }
             }
         }
@@ -805,6 +846,9 @@ public sealed class ScreenShareClient : IAsyncDisposable
         if (udp is null && channel is null) return;
 
         bool loggedForeign = false;
+        // 音频冗余包（0x06）的上一个序号：只差一包时用本包里的副本补上
+        uint lastAudioSeq = 0;
+        bool hasAudioSeq = false;
 
         while (!ct.IsCancellationRequested)
         {
@@ -836,6 +880,34 @@ public sealed class ScreenShareClient : IAsyncDisposable
                     var opus = new byte[buf.Length - 15];
                     Buffer.BlockCopy(buf, 15, opus, 0, opus.Length);
                     _audioBuffer.Enqueue(opus, BinaryPrimitives.ReadInt64LittleEndian(buf.AsSpan(7, 8)));
+                    continue;
+                }
+
+                if (buf[2] == VideoCodecs.AudioRedPacketType)
+                {
+                    if (ParseRedAudio(buf) is not { } red) continue;
+                    if (hasAudioSeq)
+                    {
+                        int delta = unchecked((int)(red.Seq - lastAudioSeq));
+                        if (delta <= 0) continue; // 重复或迟到（已越过）
+                        if (delta == 2 && red.Previous is { } prev) _audioBuffer.Enqueue(prev, red.TimestampUs - OpusFrameUs);
+                    }
+                    hasAudioSeq = true;
+                    lastAudioSeq = red.Seq;
+                    _audioBuffer.Enqueue(red.Current, red.TimestampUs);
+                    continue;
+                }
+
+                if (buf[2] == VideoFec.PacketType)
+                {
+                    // 校验包：缺的分片不多于校验包数时直接还原
+                    if (!VideoFec.TryParse(buf, out var fec) || !VideoCodecs.TryFromPacketType(fec.DataType, out var fecCodec) || !_decodable.Contains(fecCodec)) continue;
+                    var symbol = buf.AsSpan(VideoFec.HeaderSize).ToArray();
+                    lock (assembler)
+                    {
+                        assembler.AddParity(fec, symbol, fecCodec);
+                        DrainAssembledLocked(assembler, session);
+                    }
                     continue;
                 }
 
@@ -873,6 +945,22 @@ public sealed class ScreenShareClient : IAsyncDisposable
         }
     }
 
+    /// <summary>一个 Opus 包的时长（20ms）。</summary>
+    private const long OpusFrameUs = 20_000;
+
+    /// <summary>音频冗余包（0x06）：序号、时间戳、上一包（没有时为 null）、本包；格式不对时返回 null。</summary>
+    internal static (uint Seq, long TimestampUs, byte[]? Previous, byte[] Current)? ParseRedAudio(byte[] buf)
+    {
+        if (buf.Length < 15 + 2 + 1 || buf[0] != 0x45 || buf[1] != 0x54 || buf[2] != VideoCodecs.AudioRedPacketType) return null;
+        uint seq = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(3, 4));
+        long ts = BinaryPrimitives.ReadInt64LittleEndian(buf.AsSpan(7, 8));
+        int prevLen = BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(15, 2));
+        int curStart = 17 + prevLen;
+        if (curStart >= buf.Length) return null;
+        byte[]? prev = prevLen > 0 ? buf.AsSpan(17, prevLen).ToArray() : null;
+        return (seq, ts, prev, buf.AsSpan(curStart).ToArray());
+    }
+
     private void ApplyStreamConfig(int width, int height, int fps)
     {
         lock (_decoderLock)
@@ -905,6 +993,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
             {
                 chips.Add(new ScreenShareUi.Chip(Tr("丢包", "Packet loss"), ScreenShareProtocol.WaitingForKeyFrameHint, EasyTierExt.Contracts.Models.UiIconNames.Warning, "warning"));
             }
+            if (ScreenShareUi.AutoBitrateChip(BitrateMbps, EffectiveBitrateMbps) is { } auto) chips.Add(auto);
             return chips;
         }
     }

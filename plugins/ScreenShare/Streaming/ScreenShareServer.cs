@@ -329,8 +329,13 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     private string? _controllerSessionId;
     private uint _frameCounter;
     private uint _audioSeq;
+    // 实际编码码率（编码器与限速用）；_selectedMbps 为观众选的码率（自动码率的上限）。两者与 _adapter 都在 _bitrateLock 内修改
     private int _bitrateMbps = VideoBitrates.Default;
+    private int _selectedMbps = VideoBitrates.Default;
+    private BitrateAdapter _adapter = new(VideoBitrates.Default);
     private int _bitrateChanged;
+    // 音频冗余：上一包 Opus（只在音频回调线程上读写）
+    private byte[]? _prevOpus;
     // 每次 Start 加一：光标线程只给同一次共享的观众发送（shape_id 只在一次共享内唯一）
     private int _generation;
 
@@ -408,10 +413,16 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     /// <summary>当前编码器（尺寸）；还没开始编码时为 null。</summary>
     public VideoEncoderInfo? CurrentEncoder => _streamer?.CurrentEncoder;
 
-    /// <summary>当前码率（Mbps）：每次开始共享为 8，观看端用 set_bitrate 调整。</summary>
+    /// <summary>实际编码码率（Mbps）：观众选的码率，网络拥塞时自动降低（见 <see cref="BitrateAdapter"/>）。</summary>
     public int BitrateMbps => Volatile.Read(ref _bitrateMbps);
 
+    /// <summary>观众选的码率（Mbps，自动码率的上限）：每次开始共享为默认值，观看端用 set_bitrate 调整。</summary>
+    public int SelectedBitrateMbps => Volatile.Read(ref _selectedMbps);
+
     public bool IsRunning => _cts is not null && !_cts.IsCancellationRequested;
+
+    /// <summary>自动码率用的单调时钟（微秒），测试用；默认 Stopwatch。下次 <see cref="Start"/> 起生效。</summary>
+    internal Func<long>? AdapterClock { get; init; }
 
     /// <summary>等待观众 hello 的时间（默认 <see cref="ScreenShareProtocol.HelloTimeout"/>；测试可调短）。</summary>
     public TimeSpan HelloTimeout { get; init; } = ScreenShareProtocol.HelloTimeout;
@@ -517,6 +528,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         lock (_bitrateLock)
         {
             _bitrateMbps = VideoBitrates.Default;
+            _selectedMbps = VideoBitrates.Default;
+            _adapter = new BitrateAdapter(VideoBitrates.Default, AdapterClock);
             Interlocked.Exchange(ref _bitrateChanged, 0);
         }
         _geometry = null;
@@ -840,8 +853,13 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             int viewerUdpPort = viewerChannel is not null
                 ? (channel!.GatewayPort > 0 ? channel.GatewayPort : PortGatewayProtocol.Port)
                 : hello.UdpPort > 0 ? hello.UdpPort : MediaUdpPort;
+            var features = ScreenShareProtocol.Features.Supported(hello.Features);
             var session = new ViewerSession(sessionId, generation, tcp, writer, new IPEndPoint(mediaIp, viewerUdpPort), viewerName, decoders,
-                _udpSender, viewerChannel is null ? null : channel, viewerChannel);
+                _udpSender, viewerChannel is null ? null : channel, viewerChannel)
+            {
+                RxStats = features.Contains(ScreenShareProtocol.Features.RxStats),
+                AudioRed = features.Contains(ScreenShareProtocol.Features.AudioRed)
+            };
 
             // 选择整场格式：新观众与在场观众、共享端没有共同格式时拒绝新观众；格式变了就重建编码器并通知在场观众
             string? reject = null;
@@ -859,6 +877,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 {
                     _viewers[sessionId] = session;
                     _pacer.AddViewer(sessionId, session.UdpEndPoint);
+                    _pacer.SetViewerFec(sessionId, features.Contains(ScreenShareProtocol.Features.Fec));
                     registered = true;
                     if (chosen != _sessionCodec) SwitchCodecLocked(chosen, encodable, encoderFailed: false);
                 }
@@ -870,7 +889,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 : hello.UdpChannel is not null ? $"旧 UDP {mediaIp}:{viewerUdpPort}（对方要求频道 {hello.UdpChannel}，但{(channel is null ? "本机没有网关 UDP" : "频道名无效")}）"
                 : $"旧 UDP {mediaIp}:{viewerUdpPort}";
             ShareLog.Write($"观众接入：{viewerName} TCP 经{viaText} 来源 {remoteIp} 报告地址 {hello.UdpHost ?? "-"} → 画面发往 {mediaText}，" +
-                           $"解码 [{string.Join(",", decoders.Select(VideoCodecs.WireName))}] → {(reject is null ? VideoCodecs.WireName(welcomeCodec) : "拒绝：" + reject)}");
+                           $"解码 [{string.Join(",", decoders.Select(VideoCodecs.WireName))}] → {(reject is null ? VideoCodecs.WireName(welcomeCodec) : "拒绝：" + reject)}，" +
+                           $"抗丢包 [{string.Join(",", features)}]");
             if (reject is not null)
             {
                 await writer.WriteLineAsync(JsonSerializer.Serialize(new ControlMsg { Type = ScreenShareProtocol.Types.Error, Message = reject }));
@@ -878,7 +898,12 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             }
             StateChanged?.Invoke();
 
-            int welcomeBitrate = BitrateMbps;
+            int welcomeBitrate, welcomeSelected;
+            lock (_bitrateLock)
+            {
+                welcomeBitrate = _bitrateMbps;
+                welcomeSelected = _selectedMbps;
+            }
             var streamer = _streamer;
             var enc = streamer?.CurrentEncoder;
             await session.SendAsync(new ControlMsg
@@ -893,7 +918,9 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 AllowControl = _settings.AllowRemoteControl,
                 ControllerBusy = _controllerSessionId is not null,
                 Proto = ScreenShareProtocol.Version,
-                BitrateMbps = welcomeBitrate
+                BitrateMbps = welcomeSelected,
+                EffectiveMbps = welcomeBitrate,
+                Features = features.Count > 0 ? features : null
             });
 
             // welcome 之前编码器若已换了尺寸（广播时跳过了未握手的观众），补发一次 video_config
@@ -907,9 +934,9 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             // 与 bitrate_state 广播的先后一致（之后的广播都会包含这位观众）
             lock (_bitrateLock)
             {
-                if (_bitrateMbps != welcomeBitrate)
+                if (_bitrateMbps != welcomeBitrate || _selectedMbps != welcomeSelected)
                 {
-                    _ = SendQuietlyAsync(session, BitrateStateMessage(_bitrateMbps));
+                    _ = SendQuietlyAsync(session, BitrateStateMessage(_selectedMbps, _bitrateMbps));
                 }
             }
             // 光标线程立即给新观众补发当前光标
@@ -944,6 +971,9 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                         break;
                     case ScreenShareProtocol.Types.SetBitrate:
                         HandleSetBitrate(session, msg.BitrateMbps);
+                        break;
+                    case ScreenShareProtocol.Types.RxStats when session.RxStats:
+                        HandleRxStats(sessionId, msg);
                         break;
                     case ScreenShareProtocol.Types.AcquireControl:
                     {
@@ -990,6 +1020,12 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             {
                 _viewers.TryRemove(sessionId, out _);
                 _pacer.RemoveViewer(sessionId);
+                bool restored;
+                lock (_bitrateLock)
+                {
+                    restored = _adapter.Remove(sessionId) && ApplyAdaptedBitrateLocked("最后一位回报统计的观众离开");
+                }
+                if (restored) StateChanged?.Invoke();
                 // 不能解首选格式的观众离开后，若剩下的观众都能解，恢复首选格式
                 lock (_codecLock)
                 {
@@ -1039,25 +1075,60 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         bool changed;
         lock (_bitrateLock)
         {
-            changed = _bitrateMbps != mbps;
-            if (changed)
+            // 观众选码率：上限与实际都改为所选（自动降低过的也恢复，之后按网络重新调整）
+            bool effectiveChanged = _bitrateMbps != mbps;
+            changed = effectiveChanged || _selectedMbps != mbps;
+            _adapter.SetCap(mbps);
+            Volatile.Write(ref _selectedMbps, mbps);
+            if (effectiveChanged)
             {
                 Volatile.Write(ref _bitrateMbps, mbps);
                 Interlocked.Exchange(ref _bitrateChanged, 1);
+            }
+            if (changed)
+            {
                 BroadcastBitrateStateLocked();
             }
             else
             {
-                _ = SendQuietlyAsync(requester, BitrateStateMessage(mbps));
+                _ = SendQuietlyAsync(requester, BitrateStateMessage(mbps, mbps));
             }
         }
         if (changed) StateChanged?.Invoke();
     }
 
+    /// <summary>观众的接收统计：更新它的校验比例，并按全部观众的情况自动调码率。</summary>
+    private void HandleRxStats(string sessionId, ControlMsg msg)
+    {
+        long expected = msg.Expected ?? 0, lost = msg.Lost ?? 0, lostFrames = msg.LostFrames ?? 0;
+        if (expected < 0 || lost < 0 || lostFrames < 0) return;
+        bool changed;
+        lock (_bitrateLock)
+        {
+            _adapter.Report(sessionId, expected, lost, lostFrames, _pacer.QueuedMs(sessionId));
+            _pacer.SetViewerLoss(sessionId, _adapter.LossOf(sessionId));
+            changed = _adapter.Evaluate() &&
+                      ApplyAdaptedBitrateLocked($"观众 {sessionId} 丢包 {_adapter.LossOf(sessionId):P1}、积压 {_pacer.QueuedMs(sessionId):F0}ms");
+        }
+        if (changed) StateChanged?.Invoke();
+    }
+
+    /// <summary>把自动码率的结果用到编码器并广播（持有 <see cref="_bitrateLock"/> 时调用）；实际码率没变时返回 false。</summary>
+    private bool ApplyAdaptedBitrateLocked(string reason)
+    {
+        int target = _adapter.Effective;
+        if (target == _bitrateMbps || !VideoBitrates.IsValid(target)) return false;
+        ShareLog.Write($"自动码率：{_bitrateMbps} → {target} Mbps（上限 {_selectedMbps}；{reason}）");
+        Volatile.Write(ref _bitrateMbps, target);
+        Interlocked.Exchange(ref _bitrateChanged, 1);
+        BroadcastBitrateStateLocked();
+        return true;
+    }
+
     /// <summary>向全部已握手的观众广播当前码率（持有 <see cref="_bitrateLock"/> 时调用，发送不等待）。</summary>
     private void BroadcastBitrateStateLocked()
     {
-        var state = BitrateStateMessage(_bitrateMbps);
+        var state = BitrateStateMessage(_selectedMbps, _bitrateMbps);
         foreach (var session in _viewers.Values)
         {
             if (!session.Welcomed) continue;
@@ -1065,7 +1136,9 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         }
     }
 
-    private static ControlMsg BitrateStateMessage(int mbps) => new() { Type = ScreenShareProtocol.Types.BitrateState, BitrateMbps = mbps };
+    /// <summary>bitrate_state：bitrate_mbps 为观众选的码率（旧版观众只认它），effective_mbps 为实际编码码率。</summary>
+    private static ControlMsg BitrateStateMessage(int selectedMbps, int effectiveMbps) =>
+        new() { Type = ScreenShareProtocol.Types.BitrateState, BitrateMbps = selectedMbps, EffectiveMbps = effectiveMbps };
 
     // ---------------- 整场格式 ----------------
 
@@ -1352,6 +1425,12 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             if (_bitrateMbps == requestedMbps && Volatile.Read(ref _bitrateChanged) == 0)
             {
                 Volatile.Write(ref _bitrateMbps, effectiveMbps);
+                if (_selectedMbps == requestedMbps)
+                {
+                    // 观众选的码率没能生效：所选也改回实际值（与 2.0.24 一致，显示与实际相符）
+                    Volatile.Write(ref _selectedMbps, effectiveMbps);
+                    _adapter.SetCap(effectiveMbps);
+                }
                 BroadcastBitrateStateLocked();
                 reverted = true;
             }
@@ -1421,7 +1500,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         long total = Interlocked.Exchange(ref _statBytes, 0);
         long errors = Interlocked.Exchange(ref _statSendErrors, 0);
         string targets = string.Join(", ", _viewers.Values.Select(v => v.UdpEndPoint.ToString()));
-        ShareLog.Write($"已发送 {frames} 帧 {total / 1024} KB（{VideoCodecs.WireName(codec)}，{(now - since) / 1000} 秒）→ {targets}；发送失败 {errors} 次；限速 {_pacer.PacingMbps:F0} Mbps，累计重传 {_pacer.Retransmitted}、积压丢弃 {_pacer.Dropped}");
+        ShareLog.Write($"已发送 {frames} 帧 {total / 1024} KB（{VideoCodecs.WireName(codec)}，{(now - since) / 1000} 秒）→ {targets}；发送失败 {errors} 次；" +
+                       $"码率 {BitrateMbps}/{SelectedBitrateMbps} Mbps，限速 {_pacer.PacingMbps:F0} Mbps，累计重传 {_pacer.Retransmitted}、校验包 {_pacer.ParitySent}、积压丢弃 {_pacer.Dropped}");
     }
 
     private void FanoutVideoFrame(byte[] annexB, long ptsUs, VideoCodec codec)
@@ -1430,9 +1510,9 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         uint frameId = Interlocked.Increment(ref _frameCounter);
         var packets = BuildVideoPackets(annexB, ptsUs, codec, frameId);
         if (packets.Length == 0) return;
-        // 经限速队列发出（平滑关键帧突发），并留存供 nack 重传
+        // 经限速队列发出（平滑关键帧突发），并留存供 nack 重传；支持纠错的观众另收校验包（关键帧总有）
         _pacer.BitrateMbps = BitrateMbps;
-        _pacer.SendFrame(frameId, packets);
+        _pacer.SendFrame(frameId, packets, VideoCodecs.ContainsKeyFrame(codec, annexB));
     }
 
     /// <summary>一帧切成 UDP 分片：头 19 字节（'E' 'T'、包类型、帧号、分片序号、分片数、时间戳）+ 最多 <see cref="MaxSlicePayload"/> 字节数据。</summary>
@@ -1474,21 +1554,50 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
 
     private void OnOpusAudioPacket(byte[] opus)
     {
-        if (!_settings.ShareAudio || _viewers.IsEmpty) return;
+        if (!_settings.ShareAudio || _viewers.IsEmpty || opus.Length == 0 || opus.Length > ushort.MaxValue)
+        {
+            _prevOpus = null;
+            return;
+        }
         uint seq = Interlocked.Increment(ref _audioSeq);
-        var packet = new byte[15 + opus.Length];
-        packet[0] = 0x45;
-        packet[1] = 0x54;
-        packet[2] = VideoCodecs.AudioPacketType;
-        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(3, 4), seq);
-        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(7, 8), Environment.TickCount64 * 1000);
-        Buffer.BlockCopy(opus, 0, packet, 15, opus.Length);
+        long timestampUs = Environment.TickCount64 * 1000;
+        var prev = _prevOpus;
+        _prevOpus = opus;
+        byte[]? plain = null, red = null;
 
         foreach (var v in _viewers.Values)
         {
             if (v.AudioMuted) continue;
+            var packet = v.AudioRed
+                ? red ??= BuildAudioPacket(VideoCodecs.AudioRedPacketType, seq, timestampUs, opus, prev)
+                : plain ??= BuildAudioPacket(VideoCodecs.AudioPacketType, seq, timestampUs, opus, null);
             try { v.SendMedia(packet); } catch { }
         }
+    }
+
+    /// <summary>
+    /// 音频包：15 字节头（'E' 'T'、类型、序号、时间戳）+ Opus。冗余包（0x06）在 Opus 前加 u16 上一包长度与上一包 Opus（没有时长度为 0）。
+    /// </summary>
+    internal static byte[] BuildAudioPacket(byte type, uint seq, long timestampUs, byte[] opus, byte[]? prev)
+    {
+        bool red = type == VideoCodecs.AudioRedPacketType;
+        int prevLen = red && prev is { Length: > 0 and <= ushort.MaxValue } ? prev.Length : 0;
+        var packet = new byte[15 + (red ? 2 + prevLen : 0) + opus.Length];
+        packet[0] = 0x45;
+        packet[1] = 0x54;
+        packet[2] = type;
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(3, 4), seq);
+        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(7, 8), timestampUs);
+        int pos = 15;
+        if (red)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(pos, 2), (ushort)prevLen);
+            pos += 2;
+            if (prevLen > 0) Buffer.BlockCopy(prev!, 0, packet, pos, prevLen);
+            pos += prevLen;
+        }
+        Buffer.BlockCopy(opus, 0, packet, pos, opus.Length);
+        return packet;
     }
 
     /// <summary>
@@ -1594,6 +1703,12 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
 
         /// <summary>观众名（hello 的 viewer_name），用于格式切换的提示。</summary>
         public string Name { get; } = name;
+
+        /// <summary>观众会回报接收统计（rx_stats）。</summary>
+        public bool RxStats { get; init; }
+
+        /// <summary>观众接收音频冗余包（0x06）。</summary>
+        public bool AudioRed { get; init; }
 
         /// <summary>观众能解码的格式（hello 的 decoders，硬件或软件）。</summary>
         public IReadOnlyList<VideoCodec> Decoders { get; } = decoders;

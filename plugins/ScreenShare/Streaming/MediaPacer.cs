@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 
@@ -9,6 +10,8 @@ namespace ScreenShare.Streaming;
 ///   <item>限速：每位观众一条发送队列，按令牌桶以 <see cref="PacingMbps"/> 匀速发出。关键帧（可达数百 KB）不再一次性涌出，
 ///   避免在组网的中继 / 代理链路上撑爆队列、成片丢包。</item>
 ///   <item>重传：最近 <see cref="HistoryFrames"/> 帧的分片留存，观看端 <c>nack</c> 时插队重发（只发给提出请求的观众）。</item>
+///   <item>纠错（2.0.25 起）：支持的观众每组数据片后跟若干校验包（<see cref="VideoFec"/>），比例按该观众回报的丢包率定，关键帧总有。
+///   校验包按全部观众里最高的比例生成一次，每位观众各取前若干个；不进重传留存。</item>
 /// </list>
 /// 队列积压超过 <see cref="MaxQueueBytes"/>（链路长期跟不上）时丢弃最早的待发分片，观看端按丢包处理（重传或请求关键帧）。
 /// 线程安全；<paramref name="send"/> 在发送线程上调用，异常由调用方处理。
@@ -90,6 +93,46 @@ public sealed class MediaPacer : IDisposable
     public long Dropped => Interlocked.Read(ref _dropped);
     private long _dropped;
 
+    /// <summary>累计排入的校验包数（诊断用）。</summary>
+    public long ParitySent => Interlocked.Read(ref _paritySent);
+    private long _paritySent;
+
+    /// <summary>该观众是否接收校验包（观众 hello 声明支持时打开）。</summary>
+    public void SetViewerFec(string id, bool enabled)
+    {
+        lock (_lock)
+        {
+            if (_lanes.TryGetValue(id, out var lane)) lane.Fec = enabled;
+        }
+    }
+
+    /// <summary>该观众最近的丢包率（0~1，重传、纠错之前），决定发给它的校验包比例。</summary>
+    public void SetViewerLoss(string id, double loss)
+    {
+        lock (_lock)
+        {
+            if (_lanes.TryGetValue(id, out var lane)) lane.Loss = double.IsFinite(loss) ? Math.Clamp(loss, 0, 1) : 0;
+        }
+    }
+
+    /// <summary>该观众当前普通帧 / 关键帧的冗余比例（测试 / 诊断用；不接收校验包时为 0）。</summary>
+    public (double Delta, double Key) FecRatios(string id)
+    {
+        lock (_lock)
+        {
+            return _lanes.TryGetValue(id, out var lane) && lane.Fec
+                ? (VideoFec.RatioFor(lane.Loss, keyFrame: false), VideoFec.RatioFor(lane.Loss, keyFrame: true))
+                : (0, 0);
+        }
+    }
+
+    /// <summary>该观众的积压按限速折算的时长（毫秒），用于判断链路是否跟不上。</summary>
+    public double QueuedMs(string id)
+    {
+        double bytesPerMs = PacingMbps * 1000 / 8;
+        return QueuedBytes(id) / Math.Max(1, bytesPerMs);
+    }
+
     public void AddViewer(string id, IPEndPoint endPoint)
     {
         lock (_lock)
@@ -115,10 +158,33 @@ public sealed class MediaPacer : IDisposable
         }
     }
 
-    /// <summary>一帧的全部分片：留存供重传，并排进每位观众的队列。</summary>
-    public void SendFrame(uint frameId, byte[][] packets)
+    /// <summary>一帧的全部分片：留存供重传，并排进每位观众的队列（支持纠错的观众每组数据片后跟校验包）。</summary>
+    public void SendFrame(uint frameId, byte[][] packets, bool keyFrame = false)
     {
         if (packets.Length == 0) return;
+        double maxRatio = 0;
+        lock (_lock)
+        {
+            foreach (var lane in _lanes.Values)
+            {
+                if (lane.Fec) maxRatio = Math.Max(maxRatio, VideoFec.RatioFor(lane.Loss, keyFrame));
+            }
+        }
+        // 校验包在锁外生成（编码线程上，关键帧约 1~2ms）
+        List<(int Start, int Count)>? groups = null;
+        byte[][][]? parity = null;
+        if (maxRatio > 0 && packets[0].Length > VideoFec.DataHeaderSize)
+        {
+            groups = VideoFec.Groups(packets.Length);
+            parity = new byte[groups.Count][][];
+            byte dataType = packets[0][2];
+            long ptsUs = BinaryPrimitives.ReadInt64LittleEndian(packets[0].AsSpan(11, 8));
+            for (int g = 0; g < groups.Count; g++)
+            {
+                var (start, count) = groups[g];
+                parity[g] = VideoFec.BuildParity(packets, start, count, VideoFec.ParityCount(count, maxRatio), frameId, dataType, ptsUs);
+            }
+        }
         lock (_lock)
         {
             if (!_history.ContainsKey(frameId))
@@ -137,7 +203,23 @@ public sealed class MediaPacer : IDisposable
             }
             foreach (var lane in _lanes.Values)
             {
-                foreach (var p in packets) lane.Enqueue(p, priority: false);
+                double ratio = lane.Fec && parity is not null ? VideoFec.RatioFor(lane.Loss, keyFrame) : 0;
+                if (ratio <= 0)
+                {
+                    foreach (var p in packets) lane.Enqueue(p, priority: false);
+                }
+                else
+                {
+                    // 一组数据片后紧跟该组的校验包：组内丢的片在这组的校验包到达时就能还原
+                    for (int g = 0; g < groups!.Count; g++)
+                    {
+                        var (start, count) = groups[g];
+                        for (int i = start; i < start + count; i++) lane.Enqueue(packets[i], priority: false);
+                        int m = Math.Min(VideoFec.ParityCount(count, ratio), parity![g].Length);
+                        for (int j = 0; j < m; j++) lane.Enqueue(parity[g][j], priority: false);
+                        Interlocked.Add(ref _paritySent, m);
+                    }
+                }
                 TrimLocked(lane);
             }
         }
@@ -285,6 +367,8 @@ public sealed class MediaPacer : IDisposable
 
         public string Id { get; } = id;
         public IPEndPoint EndPoint { get; } = endPoint;
+        public bool Fec { get; set; }
+        public double Loss { get; set; }
         public long LastRefillUs { get; set; } = nowUs;
         public double Tokens { get; set; }
         public long Bytes { get; private set; }

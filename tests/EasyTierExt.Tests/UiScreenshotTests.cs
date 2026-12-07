@@ -297,6 +297,28 @@ public class UiScreenshotTests
     }
 
     [AvaloniaFact]
+    public void ScreenShareAutoBitrateChips()
+    {
+        // 共享端：所选 16、自动降到 8；观看端顶栏：观看对象、分辨率与“自动 8 Mbps”
+        var status = ScreenShare.Streaming.ScreenShareUi.StatusChips(null, true, true, null, 1, null, 30, 16, 1, null, effectiveMbps: 8);
+        var (top, _) = ScreenShare.Streaming.ScreenShareUi.SplitForPanel(status);
+        var viewer = new List<ScreenShare.Streaming.ScreenShareUi.Chip>
+        {
+            new("GAMING", "正在观看", UiIconNames.Monitor),
+            new("1920x1080@60", "分辨率与帧率"),
+            ScreenShare.Streaming.ScreenShareUi.AutoBitrateChip(16, 8)!
+        };
+        Shot("screen-share-auto-bitrate", new UiPageSchema
+        {
+            Sections =
+            [
+                new UiSection { Id = "share", Title = "共享端", Compact = true, Items = [new UiItem { Key = "share_status", Type = "chips", Value = J(top) }] },
+                new UiSection { Id = "view", Title = "观看端顶栏", Compact = true, Items = [new UiItem { Key = "viewer_status", Type = "chips", Value = J(viewer) }] }
+            ]
+        }, 900, 260);
+    }
+
+    [AvaloniaFact]
     public void ScreenSharePeersWithSelf()
     {
         if (AvaloniaTestApp.ShotDirectory is null) return;

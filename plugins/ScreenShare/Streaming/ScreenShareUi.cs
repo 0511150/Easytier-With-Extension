@@ -44,18 +44,33 @@ public static class ScreenShareUi
     /// 共享中的状态行：编码中为“共享中 · 1920x1080@30fps · 8 Mbps · 观众 2 人 · H.265 硬件编码”，
     /// 还没有观众（未编码）时为“共享中 · 2 个虚拟网络在线 · 8 Mbps · 观众 0 人”。
     /// </summary>
-    public static string SharingStatus(int runningNetworks, VideoEncoderInfo? encoder, int fps, int bitrateMbps, int viewers)
+    public static string SharingStatus(int runningNetworks, VideoEncoderInfo? encoder, int fps, int bitrateMbps, int viewers, int? effectiveMbps = null)
     {
         var parts = new List<string>
         {
             SharingLabel,
             encoder is { } e ? $"{e.Width}x{e.Height}@{(e.Fps > 0 ? e.Fps : fps)}fps" : NetworksOnline(runningNetworks),
-            VideoBitrates.Label(bitrateMbps),
+            BitrateText(bitrateMbps, effectiveMbps),
             Tr($"观众 {viewers} 人", $"Viewers {viewers}")
         };
         if (encoder is { } info) parts.Add(info.Description);
         return string.Join(" · ", parts);
     }
+
+    /// <summary>码率的写法：自动降低时为“4 Mbps（自动，所选 8）”，否则如“8 Mbps”。</summary>
+    public static string BitrateText(int selectedMbps, int? effectiveMbps) =>
+        effectiveMbps is { } eff && eff > 0 && eff < selectedMbps
+            ? Tr($"{VideoBitrates.Label(eff)}（自动，所选 {selectedMbps}）", $"{VideoBitrates.Label(eff)} (auto, selected {selectedMbps})")
+            : VideoBitrates.Label(selectedMbps);
+
+    /// <summary>观看端顶栏：共享端因网络拥塞自动降低了码率时的警告标签；没有降低时为 null。</summary>
+    public static Chip? AutoBitrateChip(int selectedMbps, int effectiveMbps) =>
+        effectiveMbps > 0 && effectiveMbps < selectedMbps
+            ? new Chip(Tr($"自动 {effectiveMbps} Mbps", $"Auto {effectiveMbps} Mbps"),
+                Tr($"网络拥塞，对方已把码率从 {selectedMbps} Mbps 自动降到 {effectiveMbps} Mbps，网络好转后逐步回升",
+                    $"The network is congested, so the other device lowered the bitrate from {selectedMbps} Mbps to {effectiveMbps} Mbps. It goes back up as the network recovers."),
+                UiIconNames.Warning, "warning")
+            : null;
 
     private static string NetworksOnline(int n) =>
         Tr($"{n} 个虚拟网络在线", n == 1 ? "1 virtual network online" : $"{n} virtual networks online");
@@ -72,7 +87,7 @@ public static class ScreenShareUi
     /// <paramref name="overrideText"/>（如“已停止共享：原因”）显示为冒号前的短文字，全文在提示里。
     /// </summary>
     public static List<Chip> StatusChips(string? overrideText, bool sharing, bool available, string? unavailableHint,
-        int runningNetworks, VideoEncoderInfo? encoder, int fps, int bitrateMbps, int viewers, string? codecNote)
+        int runningNetworks, VideoEncoderInfo? encoder, int fps, int bitrateMbps, int viewers, string? codecNote, int? effectiveMbps = null)
     {
         var chips = new List<Chip>();
         if (!string.IsNullOrWhiteSpace(overrideText))
@@ -94,7 +109,12 @@ public static class ScreenShareUi
             {
                 chips.Add(new Chip(Tr($"{runningNetworks} 网络", runningNetworks == 1 ? "1 network" : $"{runningNetworks} networks"), NetworksOnline(runningNetworks)));
             }
-            chips.Add(new Chip(VideoBitrates.Label(bitrateMbps), Tr("码率", "Bitrate")));
+            chips.Add(effectiveMbps is { } eff && eff > 0 && eff < bitrateMbps
+                ? new Chip(VideoBitrates.Label(eff),
+                    Tr($"码率：网络拥塞，已从所选的 {bitrateMbps} Mbps 自动降到 {eff} Mbps，网络好转后逐步回升",
+                        $"Bitrate: the network is congested, so it was lowered from the selected {bitrateMbps} Mbps to {eff} Mbps. It goes back up as the network recovers."),
+                    UiIconNames.Warning, "warning")
+                : new Chip(VideoBitrates.Label(bitrateMbps), Tr("码率", "Bitrate")));
             chips.Add(new Chip(ViewersPrefix + viewers, Tr($"{viewers} 人正在观看", viewers == 1 ? "1 person watching" : $"{viewers} people watching")));
             if (encoder is { } info)
             {

@@ -23,6 +23,14 @@ namespace ScreenShare.Streaming;
 ///   <c>control_policy</c>、<c>control_result</c> 与 1.x 相同（video_config 另带 codec / codec_note）。</item>
 /// </list>
 /// UDP 视频包类型 0x03（H.265）或 0x04（H.264），头 19 字节：魔数 'E''T'、类型、frameId(u32)、sliceIdx(u16)、sliceCnt(u16)、ptsUs(i64)，均为小端。
+/// <para>
+/// 抗丢包（2.0.25 起，按 hello / welcome 的 <c>features</c> 协商，旧版本两端各自忽略不认识的字段与包类型）：
+/// 观众 hello 带 <c>features</c>（见 <see cref="Features"/>），共享端 welcome 回它支持的那部分。
+/// <c>fec</c>：共享端在数据片后发校验包 0x05（见 <see cref="VideoFec"/>）；
+/// <c>rx_stats</c>：观众每秒发 <c>rx_stats { expected, lost, fec, lost_frames, rtt_ms }</c>（上一秒的增量），共享端据此定每位观众的校验比例并自动调码率（见 <see cref="BitrateAdapter"/>），
+/// welcome / bitrate_state 另带 <c>effective_mbps</c>（实际编码码率，低于观众选的 bitrate_mbps 表示已自动降低）；
+/// <c>audio_red</c>：音频改发 0x06 包，头与 0x02 相同（15 字节），之后是 u16 上一包长度、上一包 Opus、本包 Opus，单个音频包丢失时用下一包里的副本补上。
+/// </para>
 /// </summary>
 public static class ScreenShareProtocol
 {
@@ -145,6 +153,29 @@ public static class ScreenShareProtocol
     /// <summary>同一来源 IP 尚未发 hello 的连接上限，超出的新连接直接关闭。</summary>
     public const int MaxPendingConnectionsPerIp = 4;
 
+    /// <summary>hello / welcome 的 <c>features</c> 取值（2.0.25 起）。</summary>
+    public static class Features
+    {
+        /// <summary>视频前向纠错（校验包 0x05）。</summary>
+        public const string Fec = "fec";
+
+        /// <summary>观众每秒回报接收统计（rx_stats），共享端据此调校验比例与码率。</summary>
+        public const string RxStats = "rx_stats";
+
+        /// <summary>音频冗余（0x06：每包带上一包的副本）。</summary>
+        public const string AudioRed = "audio_red";
+
+        /// <summary>本版本支持的全部。</summary>
+        public static IReadOnlyList<string> All { get; } = [Fec, RxStats, AudioRed];
+
+        /// <summary>对方列表里本版本也支持的那部分（去重，忽略不认识的）。</summary>
+        public static List<string> Supported(IEnumerable<string>? remote) =>
+            remote is null ? [] : [.. All.Where(f => remote.Contains(f, StringComparer.Ordinal))];
+    }
+
+    /// <summary>rx_stats 的发送间隔。</summary>
+    public static readonly TimeSpan RxStatsInterval = TimeSpan.FromSeconds(1);
+
     public static class Types
     {
         public const string Hello = "hello";
@@ -169,6 +200,9 @@ public static class ScreenShareProtocol
 
         /// <summary>观看端列表的缩略图（2.0.5 起）：连上后第一行发 <c>{ type: "thumbnail" }</c>，共享端回一行 <c>{ type: "thumbnail", image? }</c> 后断开。</summary>
         public const string Thumbnail = "thumbnail";
+
+        /// <summary>观众每秒的接收统计（2.0.25 起，双方都支持 <see cref="Features.RxStats"/> 时才发）。</summary>
+        public const string RxStats = "rx_stats";
     }
 
     /// <summary>缩略图回复的最大长度（base64 JPEG）。</summary>
@@ -261,4 +295,32 @@ internal sealed class ControlMsg
     /// <summary>thumbnail：共享画面的缩略图（JPEG / PNG base64），拿不到时为 null。</summary>
     [JsonPropertyName("image"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Image { get; set; }
+
+    /// <summary>hello：观众支持的抗丢包功能；welcome：共享端也支持、本次启用的那部分（2.0.25 起，见 <see cref="ScreenShareProtocol.Features"/>）。</summary>
+    [JsonPropertyName("features"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Features { get; set; }
+
+    /// <summary>welcome / bitrate_state：实际编码码率（Mbps，自动码率可能低于 <see cref="BitrateMbps"/>）。</summary>
+    [JsonPropertyName("effective_mbps"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? EffectiveMbps { get; set; }
+
+    /// <summary>rx_stats：区间内交出的帧应有的分片数。</summary>
+    [JsonPropertyName("expected"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? Expected { get; set; }
+
+    /// <summary>rx_stats：区间内第一次传输没收到的分片数（含靠校验包还原的）。</summary>
+    [JsonPropertyName("lost"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? Lost { get; set; }
+
+    /// <summary>rx_stats：区间内靠校验包还原的分片数。</summary>
+    [JsonPropertyName("fec"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? FecRecovered { get; set; }
+
+    /// <summary>rx_stats：区间内丢的帧数（重传、纠错后仍不完整）。</summary>
+    [JsonPropertyName("lost_frames"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? LostFrames { get; set; }
+
+    /// <summary>rx_stats：平滑后的重传往返时间（毫秒，0 = 还没测到）。</summary>
+    [JsonPropertyName("rtt_ms"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? RttMs { get; set; }
 }

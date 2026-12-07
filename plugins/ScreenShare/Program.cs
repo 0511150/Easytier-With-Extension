@@ -1430,9 +1430,10 @@ internal static partial class Program
             _networks.Count(n => n.Running),
             viewers > 0 ? _server?.CurrentEncoder : null,
             Settings.Fps,
-            _server?.BitrateMbps ?? VideoBitrates.Default,
+            _server?.SelectedBitrateMbps ?? VideoBitrates.Default,
             viewers,
-            _sharingEnabled ? _server?.CodecNote : null);
+            _sharingEnabled ? _server?.CodecNote : null,
+            _server?.BitrateMbps);
         return (chips, ScreenShareUi.CapabilityChips(_caps));
     }
 
@@ -1448,7 +1449,7 @@ internal static partial class Program
         {
             int viewers = _server?.ActiveViewerCount ?? 0;
             var encoder = viewers > 0 ? _server?.CurrentEncoder : null;
-            string status = ScreenShareUi.SharingStatus(runningNets, encoder, Settings.Fps, _server?.BitrateMbps ?? VideoBitrates.Default, viewers);
+            string status = ScreenShareUi.SharingStatus(runningNets, encoder, Settings.Fps, _server?.SelectedBitrateMbps ?? VideoBitrates.Default, viewers, _server?.BitrateMbps);
             // 整场没有用 H.265 时说明原因（如有观看者不支持 H.265 硬件解码）
             return _server?.CodecNote is { Length: > 0 } note ? $"{status} · {ScreenShareUi.OneLine(note)}" : status;
         }
