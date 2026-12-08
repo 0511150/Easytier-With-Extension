@@ -22,24 +22,46 @@ public sealed record VideoCaptureTarget(string Source, long WindowId, long Monit
 public sealed record VideoStreamOptions(VideoCaptureTarget Target, string Resolution, int Fps, VideoCodec Codec = VideoCodec.Hevc);
 
 /// <summary>
-/// 码率（Mbps）。每次开始共享从 <see cref="Default"/> 起步，观看端用 set_bitrate 实时调整：下拉里的常用档位，或“自定义”输入 <see cref="Min"/>~<see cref="Max"/> 的整数（2.0.26 起）。
-/// 观众选的是上限，网络拥塞时共享端在它以下按 <see cref="Ladder"/> 逐档自动降低（见 <c>BitrateAdapter</c>）。
+/// 码率（Mbps）。每次开始共享从 <see cref="Default"/> 起步，观看端在顶栏输入框里实时调整（2.0.27 起）：
+/// 输入 <see cref="Auto"/>~<see cref="InputMax"/> 的整数，0 为自动（不设上限，按网络在 1~<see cref="InputMax"/> 之间调整），其他为上限。
+/// 网络拥塞时共享端在上限以下按 <see cref="Ladder"/> 逐档自动降低（见 <c>BitrateAdapter</c>）。
 /// </summary>
 public static class VideoBitrates
 {
     public const int Default = 5;
 
+    /// <summary>观众选“自动”（输入 0）：不设上限，共享端按网络在 1~<see cref="InputMax"/> 之间调整。</summary>
+    public const int Auto = 0;
+
+    /// <summary>选“自动”时从这个码率起步，网络干净时逐档升高。</summary>
+    public const int AutoStart = 20;
+
     public const int Min = 1;
 
+    /// <summary>输入框允许的最大值。</summary>
+    public const int InputMax = 99;
+
+    /// <summary>协议里合法的最大值（2.0.26 的观众可能发 100，按 <see cref="InputMax"/> 处理）。</summary>
     public const int Max = 100;
 
-    /// <summary>下拉里的常用档位。</summary>
-    public static IReadOnlyList<int> Options { get; } = [2, 5, 8, 12, 16, 20];
+    /// <summary>宿主顶栏不支持输入框时（主程序 3.0.7 及更早）下拉里的档位，0 为自动。</summary>
+    public static IReadOnlyList<int> Options { get; } = [Auto, 2, 5, 8, 12, 16, 20];
 
     /// <summary>自动码率逐档调整用的阶梯（不超过观众选的上限）。</summary>
-    public static IReadOnlyList<int> Ladder { get; } = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 25, 30, 40, 50, 60, 80, 100];
+    public static IReadOnlyList<int> Ladder { get; } = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 25, 30, 40, 50, 60, 80, InputMax];
 
+    /// <summary>实际编码码率是否合法（1~100）。</summary>
     public static bool IsValid(int mbps) => mbps is >= Min and <= Max;
+
+    /// <summary>观众的选择是否合法：0（自动）或 1~100。</summary>
+    public static bool IsValidSelection(int mbps) => mbps == Auto || IsValid(mbps);
+
+    /// <summary>输入框里的数（可能带小数或超出范围）换成选择：四舍五入，截到 0~<see cref="InputMax"/>。</summary>
+    public static int NormalizeSelection(double mbps) =>
+        double.IsFinite(mbps) ? (int)Math.Clamp(Math.Round(mbps), Auto, InputMax) : Default;
+
+    /// <summary>选择对应的上限：自动为 <see cref="InputMax"/>，超过 <see cref="InputMax"/> 的按 <see cref="InputMax"/>。</summary>
+    public static int CapOf(int selection) => selection == Auto ? InputMax : Math.Clamp(selection, Min, InputMax);
 
     /// <summary>2.0.24 及更早版本只接受的码率。</summary>
     public static IReadOnlyList<int> LegacyOptions { get; } = [2, 4, 8, 12, 16, 20];
@@ -57,7 +79,7 @@ public static class VideoBitrates
         return result;
     }
 
-    /// <summary>下拉的选项：常用档位，加上当前值（自定义的值不在档位里时），从小到大。</summary>
+    /// <summary>下拉的选项：常用档位，加上当前值（其他观众输入的值不在档位里时），从小到大（自动在最前）。</summary>
     public static List<int> OptionsWith(int current)
     {
         var list = Options.ToList();
@@ -66,8 +88,8 @@ public static class VideoBitrates
         return list;
     }
 
-    /// <summary>界面与状态行里的写法，如“8 Mbps”。</summary>
-    public static string Label(int mbps) => $"{mbps} Mbps";
+    /// <summary>界面与状态行里的写法，如“8 Mbps”；0 为“自动”。</summary>
+    public static string Label(int mbps) => mbps == Auto ? Tr("自动", "Auto") : $"{mbps} Mbps";
 }
 
 /// <summary>当前在用的编码器。<see cref="Width"/> × <see cref="Height"/> 为实际编码尺寸（即发给观众的 video_config）。</summary>

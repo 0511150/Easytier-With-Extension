@@ -81,8 +81,8 @@ public class ScreenShareProtocolV2Tests
         Assert.True(await TestWait.UntilAsync(() => platform.Streamer?.Bitrates.Count > 0, TimeSpan.FromSeconds(5)));
         Assert.Equal(VideoBitrates.Default, platform.Streamer!.Bitrates[0]);
 
-        // 只接受 1~100：其他值忽略
-        await a.SendAsync(new { type = "set_bitrate", bitrate_mbps = 0 });
+        // 只接受 0（自动）与 1~100：其他值忽略
+        await a.SendAsync(new { type = "set_bitrate", bitrate_mbps = -1 });
         await a.SendAsync(new { type = "set_bitrate", bitrate_mbps = 101 });
         await a.SendAsync(new { type = "set_bitrate", bitrate_mbps = 16 });
         foreach (var viewer in new[] { a, b })
@@ -284,7 +284,7 @@ public class ScreenShareProtocolV2Tests
         // 码率：请求后不乐观改值，等 bitrate_state
         int changes = 0;
         client.StateChanged += () => Interlocked.Increment(ref changes);
-        await client.SetBitrateAsync(7); // 不合法，不发送
+        await client.SetBitrateAsync(-1); // 不合法，不发送
         await client.SetBitrateAsync(20);
         // 客户端先赋值 BitrateMbps 再触发 StateChanged：两者都要等，否则负载高时会在两步之间检查
         Assert.True(await TestWait.UntilAsync(() => client.BitrateMbps == 20 && Volatile.Read(ref changes) > 0, TimeSpan.FromSeconds(5)),
@@ -349,19 +349,17 @@ public class ScreenShareProtocolV2Tests
     // ---------------- 界面 ----------------
 
     [Fact]
-    public void Ui_ViewerToolbar_HasBitrateSelect_ControlHint_AndPopoutOnlyWhenSupported()
+    public void Ui_ViewerToolbar_HasBitrateInput_ControlHint_AndPopoutOnlyWhenSupported()
     {
         var schema = ScreenShareUi.BuildViewerSchema(supportsPopout: true, bitrateMbps: 12);
         var toolbar = Assert.Single(schema.Sections, s => s.Id == "toolbar");
         Assert.True(toolbar.Compact);
         var bitrate = Assert.Single(toolbar.Items, i => i.Key == "bitrate");
-        Assert.Equal(("select", "码率"), (bitrate.Type, bitrate.Label));
+        Assert.Equal(("number", "码率（Mbps，0 为自动）"), (bitrate.Type, bitrate.Label));
+        Assert.Equal((0.0, 99.0, 1.0, "Mbps"), (bitrate.Min!.Value, bitrate.Max!.Value, bitrate.Step!.Value, bitrate.Unit));
         Assert.Equal(12, bitrate.Value!.Value.GetInt32());
-        Assert.Equal(["2 Mbps", "5 Mbps", "8 Mbps", "12 Mbps", "16 Mbps", "20 Mbps", "自定义…"], bitrate.Options!.Select(o => o.Label));
-        Assert.Equal([2, 5, 8, 12, 16, 20, ScreenShareUi.CustomBitrateValue], bitrate.Options!.Select(o => o.Value.GetInt32()));
-        // 自定义的码率也列在下拉里，才能显示为当前值
-        var custom = Assert.Single(ScreenShareUi.BuildViewerSchema(supportsPopout: false, bitrateMbps: 30).Sections.SelectMany(s => s.Items), i => i.Key == "bitrate");
-        Assert.Contains(custom.Options!, o => o.Value.GetInt32() == 30 && o.Label == "30 Mbps");
+        Assert.Null(bitrate.Options);
+        Assert.Equal(0, ScreenShareUi.BuildViewerSchema(supportsPopout: false, bitrateMbps: 0).Sections[0].Items.Single(i => i.Key == "bitrate").Value!.Value.GetInt32());
         // 直播缓存：紧跟码率，默认 1 秒
         var buffer = Assert.Single(toolbar.Items, i => i.Key == "buffer");
         Assert.Equal(("select", "缓存"), (buffer.Type, buffer.Label));

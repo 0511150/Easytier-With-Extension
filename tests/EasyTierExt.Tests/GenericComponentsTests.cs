@@ -22,7 +22,7 @@ namespace EasyTierExt.Tests;
 /// <summary>主程序 2.1.0 的通用组件：分组页签、可选中缩略图网格、图片资源、图表类型、树形列表、自绘画布、带按钮的通知。</summary>
 public class GenericComponentsTests
 {
-    private sealed class Harness : IDisposable
+    internal sealed class Harness : IDisposable
     {
         public readonly Window Window;
         public readonly ViewportHostController Viewport;

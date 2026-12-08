@@ -182,12 +182,16 @@ public sealed class PlayoutBufferTests
     {
         // 旧设置没有这两项：沿用共享端码率、声音开启
         var old = System.Text.Json.JsonSerializer.Deserialize<ShareSettings>("""{"playout_buffer_seconds":2}""")!;
-        Assert.Equal(0, old.ViewerBitrateMbps);
+        Assert.Equal(-1, old.PreferredViewerBitrate);
         Assert.False(old.ViewerMuted);
-        old.ViewerBitrateMbps = 8;
+        old.ViewerBitrate = 0;
         old.ViewerMuted = true;
         var reloaded = System.Text.Json.JsonSerializer.Deserialize<ShareSettings>(System.Text.Json.JsonSerializer.Serialize(old))!;
-        Assert.Equal(8, reloaded.ViewerBitrateMbps);
+        Assert.Equal(0, reloaded.PreferredViewerBitrate);
         Assert.True(reloaded.ViewerMuted);
+        // 2.0.26 及更早只有 viewer_bitrate_mbps（0 表示没选过）
+        Assert.Equal(8, System.Text.Json.JsonSerializer.Deserialize<ShareSettings>("""{"viewer_bitrate_mbps":8}""")!.PreferredViewerBitrate);
+        Assert.Equal(-1, System.Text.Json.JsonSerializer.Deserialize<ShareSettings>("""{"viewer_bitrate_mbps":0}""")!.PreferredViewerBitrate);
+        Assert.Equal(30, System.Text.Json.JsonSerializer.Deserialize<ShareSettings>("""{"viewer_bitrate_mbps":8,"viewer_bitrate":30}""")!.PreferredViewerBitrate);
     }
 }

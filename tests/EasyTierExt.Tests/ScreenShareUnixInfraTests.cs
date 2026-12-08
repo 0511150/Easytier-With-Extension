@@ -131,7 +131,7 @@ public class ScreenShareUnixInfraTests(Xunit.Abstractions.ITestOutputHelper outp
         Assert.True(args.IndexOf("-vf") > inputIndex);
 
         // 每档码率都写进命令行（运行中改码率靠重启子进程）
-        foreach (int mbps in VideoBitrates.Options)
+        foreach (int mbps in VideoBitrates.Ladder)
         {
             var withRate = FfmpegArgs.BuildEncode(new FfmpegEncodeRequest(
                 FfmpegEncoderProfiles.Nvenc, input, 1920, 1080, 1920, 1080, 30, mbps, 1.0, null));

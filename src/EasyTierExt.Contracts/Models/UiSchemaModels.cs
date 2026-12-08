@@ -578,6 +578,12 @@ public static class UiFeatures
     public const string TitleControls = "title_controls";
 
     /// <summary>
+    /// 顶栏数字框（主程序 3.0.8 起）：<c>layout: "title"</c> 分组里的 <c>number</c> 显示为紧凑输入框（高 30，<c>label</c> 作悬停提示，<c>unit</c> 显示在右侧），
+    /// 回车、失去焦点或滚轮 / 上下键调节时回传。旧主程序忽略顶栏里的 <c>number</c>：插件应按能力退回 <c>select</c>。
+    /// </summary>
+    public const string TitleNumber = "title_number";
+
+    /// <summary>
     /// 画面上的小标签（主程序 2.2.5 起）：<c>viewport</c> 所在分组里 <c>style: "overlay"</c> 的 <c>chips</c> 显示在画面左上角，约 2/3 不透明、不挡键鼠输入，
     /// 用于观看对象、分辨率、解码方式等，顶栏不再拥挤。原生子窗口嵌入（hwnd）时画面会盖住叠加层，这些小标签改为排在画面上方。
     /// 旧主程序不显示 viewport 分组里的其他控件：插件应按能力退回顶栏小标签。
@@ -628,7 +634,7 @@ public static class UiFeatures
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
         Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage,
-        SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle, TitleControls, ViewportOverlay, ItemListChecks, ItemListCheckLinks,
+        SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle, TitleControls, TitleNumber, ViewportOverlay, ItemListChecks, ItemListCheckLinks,
         NetworkConfig, ItemListCheckAddr, ItemListExpand, ItemListGrid];
 }
 

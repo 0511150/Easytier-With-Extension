@@ -8,15 +8,13 @@ using EasyTierExt.App.Controls;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Plugins;
-using ScreenShare.Platform;
-using ScreenShare.Streaming;
 using Xunit;
 
 namespace EasyTierExt.Tests;
 
 /// <summary>
 /// 3.0.7 修复：配置文件写到一半 / 损坏时不再每次启动都退出；网络配置页有红框输入时不提示“已保存”；
-/// “文件编辑”窗口按网络各开一个；刷新期间移除的插件源不再回到列表；屏幕共享自定义码率浮层。
+/// “文件编辑”窗口按网络各开一个；刷新期间移除的插件源不再回到列表。
 /// </summary>
 public sealed class RobustnessFixes307Tests : IDisposable
 {
@@ -189,23 +187,5 @@ public sealed class RobustnessFixes307Tests : IDisposable
         {
             main.Close();
         }
-    }
-
-    // ---------------- 屏幕共享自定义码率 ----------------
-
-    [Fact]
-    public void CustomBitrateEditor_IsAnchoredToTheBitrateSelect_WithRange()
-    {
-        var section = ScreenShareUi.BitrateEditorSection(7);
-        Assert.Equal(("bitrate_editor", "bitrate"), (section.Id, section.Overlay));
-        var number = Assert.Single(section.Items, i => i.Key == ScreenShareUi.BitrateCustomKey);
-        Assert.Equal(("number", 1.0, 100.0, "Mbps"), (number.Type, number.Min!.Value, number.Max!.Value, number.Unit));
-        Assert.Equal(7, number.Value!.Value.GetInt32());
-        Assert.Contains(section.Items, i => i.Key == ScreenShareUi.BitrateApplyKey && i.Type == "button");
-        Assert.Equal(VideoBitrates.Default, ScreenShareUi.BitrateEditorSection(0).Items[0].Value!.Value.GetInt32());
-
-        var options = ScreenShareUi.BitrateOptions(VideoBitrates.Default);
-        Assert.Equal(ScreenShareUi.CustomBitrateValue, options[^1].Value.GetInt32());
-        Assert.Contains(options, o => o.Value.GetInt32() == 5);
     }
 }

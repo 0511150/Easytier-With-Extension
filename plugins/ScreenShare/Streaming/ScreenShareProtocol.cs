@@ -166,8 +166,11 @@ public static class ScreenShareProtocol
         /// <summary>音频冗余（0x06：每包带上一包的副本）。</summary>
         public const string AudioRed = "audio_red";
 
+        /// <summary>码率可选“自动”（2.0.27 起）：bitrate_mbps 为 0 表示自动。对方不支持时观众发 99（2.0.25/2.0.26）或旧档位，共享端发上限 99。</summary>
+        public const string BitrateAuto = "bitrate_auto";
+
         /// <summary>本版本支持的全部。</summary>
-        public static IReadOnlyList<string> All { get; } = [Fec, RxStats, AudioRed];
+        public static IReadOnlyList<string> All { get; } = [Fec, RxStats, AudioRed, BitrateAuto];
 
         /// <summary>对方列表里本版本也支持的那部分（去重，忽略不认识的）。</summary>
         public static List<string> Supported(IEnumerable<string>? remote) =>

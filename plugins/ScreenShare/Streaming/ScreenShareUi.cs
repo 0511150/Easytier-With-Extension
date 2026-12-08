@@ -57,15 +57,26 @@ public static class ScreenShareUi
         return string.Join(" · ", parts);
     }
 
-    /// <summary>码率的写法：自动降低时为“4 Mbps（自动，所选 8）”，否则如“8 Mbps”。</summary>
+    /// <summary>码率的写法：自动降低时为“4 Mbps（自动，所选 8）”，选了自动时为“20 Mbps（自动）”，否则如“8 Mbps”。</summary>
     public static string BitrateText(int selectedMbps, int? effectiveMbps) =>
-        effectiveMbps is { } eff && eff > 0 && eff < selectedMbps
-            ? Tr($"{VideoBitrates.Label(eff)}（自动，所选 {selectedMbps}）", $"{VideoBitrates.Label(eff)} (auto, selected {selectedMbps})")
-            : VideoBitrates.Label(selectedMbps);
+        selectedMbps == VideoBitrates.Auto
+            ? effectiveMbps is { } auto && auto > 0 ? Tr($"{VideoBitrates.Label(auto)}（自动）", $"{VideoBitrates.Label(auto)} (auto)") : VideoBitrates.Label(selectedMbps)
+            : effectiveMbps is { } eff && eff > 0 && eff < selectedMbps
+                ? Tr($"{VideoBitrates.Label(eff)}（自动，所选 {selectedMbps}）", $"{VideoBitrates.Label(eff)} (auto, selected {selectedMbps})")
+                : VideoBitrates.Label(selectedMbps);
 
-    /// <summary>观看端顶栏：共享端因网络拥塞自动降低了码率时的警告标签；没有降低时为 null。</summary>
+    /// <summary>码率选了自动时的标签：当前实际码率。</summary>
+    private static Chip AutoModeChip(int effectiveMbps) => new(
+        effectiveMbps > 0 ? Tr($"自动 {effectiveMbps} Mbps", $"Auto {effectiveMbps} Mbps") : VideoBitrates.Label(VideoBitrates.Auto),
+        Tr($"码率自动：按网络情况在 {VideoBitrates.Min}~{VideoBitrates.InputMax} Mbps 之间调整",
+            $"Automatic bitrate: adjusted between {VideoBitrates.Min} and {VideoBitrates.InputMax} Mbps to suit the network"));
+
+    /// <summary>
+    /// 观看端顶栏：选了自动时显示当前实际码率；共享端因网络拥塞自动降低了所选码率时显示警告标签；都不是时为 null。
+    /// </summary>
     public static Chip? AutoBitrateChip(int selectedMbps, int effectiveMbps) =>
-        effectiveMbps > 0 && effectiveMbps < selectedMbps
+        selectedMbps == VideoBitrates.Auto ? AutoModeChip(effectiveMbps)
+        : effectiveMbps > 0 && effectiveMbps < selectedMbps
             ? new Chip(Tr($"自动 {effectiveMbps} Mbps", $"Auto {effectiveMbps} Mbps"),
                 Tr($"网络拥塞，对方已把码率从 {selectedMbps} Mbps 自动降到 {effectiveMbps} Mbps，网络好转后逐步回升",
                     $"The network is congested, so the other device lowered the bitrate from {selectedMbps} Mbps to {effectiveMbps} Mbps. It goes back up as the network recovers."),
@@ -109,7 +120,8 @@ public static class ScreenShareUi
             {
                 chips.Add(new Chip(Tr($"{runningNetworks} 网络", runningNetworks == 1 ? "1 network" : $"{runningNetworks} networks"), NetworksOnline(runningNetworks)));
             }
-            chips.Add(effectiveMbps is { } eff && eff > 0 && eff < bitrateMbps
+            chips.Add(bitrateMbps == VideoBitrates.Auto ? AutoModeChip(effectiveMbps ?? 0)
+                : effectiveMbps is { } eff && eff > 0 && eff < bitrateMbps
                 ? new Chip(VideoBitrates.Label(eff),
                     Tr($"码率：网络拥塞，已从所选的 {bitrateMbps} Mbps 自动降到 {eff} Mbps，网络好转后逐步回升",
                         $"Bitrate: the network is congested, so it was lowered from the selected {bitrateMbps} Mbps to {eff} Mbps. It goes back up as the network recovers."),
@@ -336,65 +348,64 @@ public static class ScreenShareUi
     /// <param name="chipsOnViewport">
     /// 宿主支持画面上的小标签（<see cref="UiFeatures.ViewportOverlay"/>，主程序 2.2.5 起）：两组小标签叠在画面左上角（约 2/3 不透明），顶栏只留控件。
     /// </param>
-    /// <summary>码率下拉里“自定义…”的取值（不是码率）：选它时弹出输入框。</summary>
-    public const int CustomBitrateValue = 0;
+    /// <summary>码率输入框的悬停提示。</summary>
+    public static string BitrateInputTip => Tr($"码率上限（Mbps）：0~{VideoBitrates.InputMax}，0 为自动；网络拥塞时会在上限以下自动降低",
+        $"Bitrate limit (Mbps): 0 to {VideoBitrates.InputMax}, 0 for automatic; lowered automatically when the network is congested");
 
-    /// <summary>自定义码率浮层的分组 id、输入框与确定按钮的 key。</summary>
-    public const string BitrateEditorId = "bitrate_editor";
-    public const string BitrateCustomKey = "bitrate_custom";
-    public const string BitrateApplyKey = "bitrate_apply";
-
-    /// <summary>码率下拉的选项：常用档位与当前值（自定义的值也列出），最后是“自定义…”。</summary>
-    public static List<UiSelectOption> BitrateOptions(int currentMbps)
+    /// <summary>码率输入框（2.0.27 起）：0~99 的整数，0 为自动；回车或失去焦点时生效。</summary>
+    public static UiItem BitrateInput(int currentMbps) => new()
     {
-        var options = VideoBitrates.OptionsWith(currentMbps).Select(mbps => new UiSelectOption
+        Key = "bitrate",
+        Type = "number",
+        Label = BitrateInputTip,
+        Unit = "Mbps",
+        Min = VideoBitrates.Auto,
+        Max = VideoBitrates.InputMax,
+        Step = 1,
+        Value = JsonSerializer.SerializeToElement(BitrateInputValue(currentMbps))
+    };
+
+    /// <summary>输入框显示的值：合法的选择截到 0~99，不合法时为默认值。</summary>
+    public static int BitrateInputValue(int currentMbps) =>
+        VideoBitrates.IsValidSelection(currentMbps) ? Math.Min(currentMbps, VideoBitrates.InputMax) : VideoBitrates.Default;
+
+    /// <summary>宿主顶栏不支持输入框时（主程序 3.0.7 及更早）的码率下拉：自动与常用档位，加上当前值。</summary>
+    public static List<UiSelectOption> BitrateOptions(int currentMbps) =>
+        VideoBitrates.OptionsWith(currentMbps).Select(mbps => new UiSelectOption
         {
             Label = VideoBitrates.Label(mbps),
             Value = JsonSerializer.SerializeToElement(mbps)
         }).ToList();
-        options.Add(new UiSelectOption { Label = Tr("自定义…", "Custom…"), Value = JsonSerializer.SerializeToElement(CustomBitrateValue) });
-        return options;
-    }
 
-    /// <summary>
-    /// 自定义码率浮层：锚在码率下拉下方，输入 1~100 的整数（Mbps，作为上限；网络拥塞时自动在它以下降低），点“确定”生效，点外面取消。
-    /// </summary>
-    public static UiSection BitrateEditorSection(int currentMbps) => new()
+    /// <summary>旧宿主顶栏用的码率下拉。</summary>
+    public static UiItem BitrateSelect(int currentMbps) => new()
     {
-        Id = BitrateEditorId,
-        Title = Tr("自定义码率上限", "Custom bitrate limit"),
-        Overlay = "bitrate",
-        Items =
-        [
-            new UiItem
-            {
-                Key = BitrateCustomKey,
-                Type = "number",
-                Label = Tr("上限（Mbps）", "Limit (Mbps)"),
-                Unit = "Mbps",
-                Min = VideoBitrates.Min,
-                Max = VideoBitrates.Max,
-                Step = 1,
-                Value = JsonSerializer.SerializeToElement(VideoBitrates.IsValid(currentMbps) ? currentMbps : VideoBitrates.Default)
-            },
-            new UiItem
-            {
-                Key = "bitrate_custom_hint",
-                Type = "text",
-                Value = JsonSerializer.SerializeToElement(Tr($"{VideoBitrates.Min}~{VideoBitrates.Max} 的整数；网络拥塞时会在它以下自动降低",
-                    $"A whole number from {VideoBitrates.Min} to {VideoBitrates.Max}; lowered automatically when the network is congested"))
-            },
-            new UiItem { Key = BitrateApplyKey, Type = "button", Label = Tr("确定", "OK"), Primary = true, Icon = UiIconNames.Check }
-        ]
+        Key = "bitrate",
+        Type = "select",
+        Value = JsonSerializer.SerializeToElement(VideoBitrates.IsValidSelection(currentMbps) ? currentMbps : VideoBitrates.Default),
+        Options = BitrateOptions(currentMbps)
     };
 
-    public static UiPageSchema BuildViewerTitleBarSchema(int bitrateMbps, int bufferSeconds = PlayoutBufferSeconds.Default, bool chipsOnViewport = false)
+    private static UiItem WithLabel(UiItem item, string label)
+    {
+        item.Label = label;
+        return item;
+    }
+
+    private static UiItem WithPlaceholder(UiItem item, string? placeholder)
+    {
+        item.Placeholder = placeholder;
+        return item;
+    }
+
+    /// <param name="numberInTitle">宿主顶栏支持输入框（<see cref="UiFeatures.TitleNumber"/>，主程序 3.0.8 起）；否则码率用下拉。</param>
+    public static UiPageSchema BuildViewerTitleBarSchema(int bitrateMbps, int bufferSeconds = PlayoutBufferSeconds.Default, bool chipsOnViewport = false, bool numberInTitle = true)
     {
         var schema = BuildViewerSchema(supportsPopout: false, bitrateMbps, viewportMessage: true, bufferSeconds);
         var toolbar = schema.Sections[0].Items;
         UiItem Take(string key) => toolbar.First(i => i.Key == key);
-        var bitrate = Take("bitrate");
-        bitrate.Label = Tr("码率", "Bitrate");
+        var bitrate = numberInTitle ? Take("bitrate") : BitrateSelect(bitrateMbps);
+        bitrate.Label = numberInTitle ? BitrateInputTip : Tr("码率", "Bitrate");
         bitrate.Placeholder = null;
         var buffer = Take("buffer");
         buffer.Label = Tr("缓存（抹平网络抖动，远控时自动切换为 0s）", "Buffer (smooths out network jitter; switches to 0s during remote control)");
@@ -426,20 +437,16 @@ public static class ScreenShareUi
         return schema;
     }
 
-    public static UiPageSchema BuildViewerSchema(bool supportsPopout, int bitrateMbps, bool viewportMessage = false, int bufferSeconds = PlayoutBufferSeconds.Default)
+    /// <param name="numberInput">宿主支持码率输入框（主程序 3.0.8 起）；旧宿主页面内工具栏里输入框排不进控件一行，改用下拉。</param>
+    public static UiPageSchema BuildViewerSchema(bool supportsPopout, int bitrateMbps, bool viewportMessage = false, int bufferSeconds = PlayoutBufferSeconds.Default,
+        bool numberInput = true)
     {
         var toolbar = new List<UiItem>
         {
             new() { Key = "viewer_status", Type = "status", Label = Tr("状态", "Status"), Value = JsonSerializer.SerializeToElement(Tr("正在连接...", "Connecting...")) },
-            new()
-            {
-                Key = "bitrate",
-                Type = "select",
-                Label = viewportMessage ? string.Empty : Tr("码率", "Bitrate"),
-                Placeholder = viewportMessage ? Tr("码率", "Bitrate") : null,
-                Value = JsonSerializer.SerializeToElement(VideoBitrates.IsValid(bitrateMbps) ? bitrateMbps : VideoBitrates.Default),
-                Options = BitrateOptions(bitrateMbps)
-            },
+            numberInput
+                ? WithLabel(BitrateInput(bitrateMbps), viewportMessage ? string.Empty : Tr("码率（Mbps，0 为自动）", "Bitrate (Mbps, 0 = auto)"))
+                : WithPlaceholder(WithLabel(BitrateSelect(bitrateMbps), viewportMessage ? string.Empty : Tr("码率", "Bitrate")), viewportMessage ? Tr("码率", "Bitrate") : null),
             new()
             {
                 Key = "buffer",

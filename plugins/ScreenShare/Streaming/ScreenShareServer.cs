@@ -191,9 +191,19 @@ public sealed class ShareSettings
     }
     private int _playoutBufferSeconds = global::ScreenShare.Streaming.PlayoutBufferSeconds.Default;
 
-    /// <summary>观看端选择的码率（Mbps）：连上后请共享端改为该码率；0 表示沿用共享端当前码率。</summary>
+    /// <summary>观看端选择的码率（Mbps，0 为自动，2.0.27 起）：连上后请共享端改为该码率；没有时沿用共享端当前码率。</summary>
+    [JsonPropertyName("viewer_bitrate")]
+    public int? ViewerBitrate { get; set; }
+
+    /// <summary>2.0.26 及更早保存的码率（0 表示没有选过）。新版本同时写入上限，退回旧版本时仍能沿用。</summary>
     [JsonPropertyName("viewer_bitrate_mbps")]
     public int ViewerBitrateMbps { get; set; }
+
+    /// <summary>连上后要请共享端改用的码率；没有选过时为 -1。</summary>
+    [JsonIgnore]
+    public int PreferredViewerBitrate =>
+        ViewerBitrate is { } v && global::ScreenShare.Platform.VideoBitrates.IsValidSelection(v) ? v
+        : global::ScreenShare.Platform.VideoBitrates.IsValid(ViewerBitrateMbps) ? ViewerBitrateMbps : -1;
 
     /// <summary>观看端关闭了声音：下次观看沿用。</summary>
     [JsonPropertyName("viewer_muted")]
@@ -859,7 +869,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             {
                 Modern = features.Count > 0,
                 RxStats = features.Contains(ScreenShareProtocol.Features.RxStats),
-                AudioRed = features.Contains(ScreenShareProtocol.Features.AudioRed)
+                AudioRed = features.Contains(ScreenShareProtocol.Features.AudioRed),
+                BitrateAuto = features.Contains(ScreenShareProtocol.Features.BitrateAuto)
             };
 
             // 选择整场格式：新观众与在场观众、共享端没有共同格式时拒绝新观众；格式变了就重建编码器并通知在场观众
@@ -919,7 +930,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 AllowControl = _settings.AllowRemoteControl,
                 ControllerBusy = _controllerSessionId is not null,
                 Proto = ScreenShareProtocol.Version,
-                BitrateMbps = session.Modern ? welcomeSelected : VideoBitrates.ToLegacy(welcomeSelected),
+                BitrateMbps = SelectionFor(session, welcomeSelected),
                 EffectiveMbps = welcomeBitrate,
                 Features = features.Count > 0 ? features : null
             });
@@ -1067,23 +1078,25 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     }
 
     /// <summary>
-    /// set_bitrate：只接受 2/4/8/12/16/20，其他值忽略；变化后广播 bitrate_state（含发起者），同值时只回给发起者。
+    /// set_bitrate：接受 0（自动）与 1~100（超过 99 的按 99），其他值忽略；变化后广播 bitrate_state（含发起者），同值时只回给发起者。
     /// 发送都不等待（卡住的观众不能阻塞发起者的读循环和它之后的远控输入）；在码率锁内排队，各观众收到的顺序与码率变化的顺序一致。
     /// </summary>
     private void HandleSetBitrate(ViewerSession requester, int? requested)
     {
-        if (requested is not { } mbps || !VideoBitrates.IsValid(mbps)) return;
+        if (requested is not { } raw || !VideoBitrates.IsValidSelection(raw)) return;
+        int mbps = raw == VideoBitrates.Auto ? raw : VideoBitrates.CapOf(raw);
         bool changed;
         lock (_bitrateLock)
         {
-            // 观众选码率：上限与实际都改为所选（自动降低过的也恢复，之后按网络重新调整）
-            bool effectiveChanged = _bitrateMbps != mbps;
-            changed = effectiveChanged || _selectedMbps != mbps;
+            // 观众选码率：上限与实际都改为所选（自动降低过的也恢复，之后按网络重新调整）；选自动时实际从起步值开始
             _adapter.SetCap(mbps);
+            int effective = _adapter.Effective;
+            bool effectiveChanged = _bitrateMbps != effective;
+            changed = effectiveChanged || _selectedMbps != mbps;
             Volatile.Write(ref _selectedMbps, mbps);
             if (effectiveChanged)
             {
-                Volatile.Write(ref _bitrateMbps, mbps);
+                Volatile.Write(ref _bitrateMbps, effective);
                 Interlocked.Exchange(ref _bitrateChanged, 1);
             }
             if (changed)
@@ -1092,7 +1105,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             }
             else
             {
-                _ = SendQuietlyAsync(requester, BitrateStateMessage(requester, mbps, mbps));
+                _ = SendQuietlyAsync(requester, BitrateStateMessage(requester, mbps, effective));
             }
         }
         if (changed) StateChanged?.Invoke();
@@ -1144,9 +1157,15 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         new()
         {
             Type = ScreenShareProtocol.Types.BitrateState,
-            BitrateMbps = session.Modern ? selectedMbps : VideoBitrates.ToLegacy(selectedMbps),
+            BitrateMbps = SelectionFor(session, selectedMbps),
             EffectiveMbps = effectiveMbps
         };
+
+    /// <summary>发给这位观众的“所选码率”：不认识自动的观众收到上限 99（2.0.25/2.0.26）或旧档位（更早）。</summary>
+    private static int SelectionFor(ViewerSession session, int selectedMbps) =>
+        session.BitrateAuto ? selectedMbps
+        : session.Modern ? VideoBitrates.CapOf(selectedMbps)
+        : VideoBitrates.ToLegacy(VideoBitrates.CapOf(selectedMbps));
 
     // ---------------- 整场格式 ----------------
 
@@ -1433,7 +1452,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             if (_bitrateMbps == requestedMbps && Volatile.Read(ref _bitrateChanged) == 0)
             {
                 Volatile.Write(ref _bitrateMbps, effectiveMbps);
-                if (_selectedMbps == requestedMbps)
+                if (_selectedMbps == requestedMbps && _selectedMbps != VideoBitrates.Auto)
                 {
                     // 观众选的码率没能生效：所选也改回实际值（与 2.0.24 一致，显示与实际相符）
                     Volatile.Write(ref _selectedMbps, effectiveMbps);
@@ -1720,6 +1739,9 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
 
         /// <summary>观众接收音频冗余包（0x06）。</summary>
         public bool AudioRed { get; init; }
+
+        /// <summary>观众认识“自动”码率（bitrate_mbps 为 0，2.0.27 起）。</summary>
+        public bool BitrateAuto { get; init; }
 
         /// <summary>观众能解码的格式（hello 的 decoders，硬件或软件）。</summary>
         public IReadOnlyList<VideoCodec> Decoders { get; } = decoders;

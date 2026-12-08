@@ -172,8 +172,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
     /// <summary>连上时是否关闭声音（观看端保存的选择）。</summary>
     public bool StartMuted { get; set; }
 
-    /// <summary>连上后请共享端改用的码率（观看端保存的选择）；0 或无效值表示沿用共享端当前码率。</summary>
-    public int PreferredBitrateMbps { get; set; }
+    /// <summary>连上后请共享端改用的码率（观看端保存的选择，0 为自动）；-1 或其他无效值表示沿用共享端当前码率。</summary>
+    public int PreferredBitrateMbps { get; set; } = -1;
     public bool IsControlling
     {
         get => _isControlling;
@@ -221,6 +221,9 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
     /// <summary>共享端是 2.0.25 及更新的版本（welcome 带 features）：接受任意 1~100 的码率；旧版只接受 2/4/8/12/16/20。</summary>
     private volatile bool _sharerModern;
+
+    /// <summary>共享端认识“自动”码率（2.0.27 起）。</summary>
+    private volatile bool _sharerAuto;
 
     public string RemoteLabel { get; private set; } = NotConnectedLabel;
 
@@ -415,11 +418,12 @@ public sealed class ScreenShareClient : IAsyncDisposable
             : welcome.CodecNote ?? Tr($"对方使用 {VideoCodecs.DisplayName(welcomeCodec)}（同码率下画质略低）。",
                 $"The other device uses {VideoCodecs.DisplayName(welcomeCodec)} (slightly lower quality at the same bitrate).");
         ApplyStreamConfig(welcome.Width, welcome.Height, welcome.Fps);
-        BitrateMbps = welcome.BitrateMbps is { } mbps && VideoBitrates.IsValid(mbps) ? mbps : VideoBitrates.Default;
-        EffectiveBitrateMbps = welcome.EffectiveMbps is { } eff && VideoBitrates.IsValid(eff) ? eff : BitrateMbps;
+        BitrateMbps = welcome.BitrateMbps is { } mbps && VideoBitrates.IsValidSelection(mbps) ? mbps : VideoBitrates.Default;
+        EffectiveBitrateMbps = welcome.EffectiveMbps is { } eff && VideoBitrates.IsValid(eff) ? eff : VideoBitrates.CapOf(BitrateMbps);
         var features = ScreenShareProtocol.Features.Supported(welcome.Features);
         _sendRxStats = features.Contains(ScreenShareProtocol.Features.RxStats);
         _sharerModern = features.Count > 0;
+        _sharerAuto = features.Contains(ScreenShareProtocol.Features.BitrateAuto);
         ShareLog.Write($"抗丢包：共享端启用 [{string.Join(",", features)}]");
         IsMuted = StartMuted;
         _audioPlayer.Muted = IsMuted;
@@ -445,7 +449,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
         // 沿用观看端上次的选择：关闭声音、码率
         if (IsMuted) await SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.Mute, Muted = true });
-        if (VideoBitrates.IsValid(PreferredBitrateMbps) && PreferredBitrateMbps != BitrateMbps) await SetBitrateAsync(PreferredBitrateMbps);
+        if (VideoBitrates.IsValidSelection(PreferredBitrateMbps) && PreferredBitrateMbps != BitrateMbps) await SetBitrateAsync(PreferredBitrateMbps);
 
         if (autoRequestControl && RemoteAllowsControl)
         {
@@ -526,13 +530,21 @@ public sealed class ScreenShareClient : IAsyncDisposable
         StateChanged?.Invoke();
     }
 
-    /// <summary>请共享端改码率（1~100 Mbps，其他值忽略；旧版共享端改发不超过它的旧档位）。不乐观改值：等共享端广播 bitrate_state 后才更新 <see cref="BitrateMbps"/>。</summary>
+    /// <summary>
+    /// 请共享端改码率（0 为自动，1~99 为上限，其他值忽略）。不认识自动的共享端改发上限 99，旧版共享端改发不超过所选的旧档位。
+    /// 不乐观改值：等共享端广播 bitrate_state 后才更新 <see cref="BitrateMbps"/>。
+    /// </summary>
     public async Task SetBitrateAsync(int mbps)
     {
-        if (!VideoBitrates.IsValid(mbps)) return;
-        // 旧版共享端只接受 2/4/8/12/16/20：发不超过所选的最大一档
-        await SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.SetBitrate, BitrateMbps = _sharerModern ? mbps : VideoBitrates.ToLegacy(mbps) });
+        if (!VideoBitrates.IsValidSelection(mbps)) return;
+        await SendControlMsgAsync(new ControlMsg { Type = ScreenShareProtocol.Types.SetBitrate, BitrateMbps = WireBitrate(mbps, _sharerModern, _sharerAuto) });
     }
+
+    /// <summary>set_bitrate 里发给共享端的值（见 <see cref="SetBitrateAsync"/>）。</summary>
+    public static int WireBitrate(int selection, bool sharerModern, bool sharerAuto) =>
+        sharerAuto ? selection
+        : sharerModern ? VideoBitrates.CapOf(selection)
+        : VideoBitrates.ToLegacy(VideoBitrates.CapOf(selection));
 
     public async Task ToggleControlAsync(bool? forceState = null)
     {
@@ -624,9 +636,9 @@ public sealed class ScreenShareClient : IAsyncDisposable
                         ApplyStreamConfig(msg.Width, msg.Height, msg.Fps);
                         StateChanged?.Invoke();
                         break;
-                    case ScreenShareProtocol.Types.BitrateState when msg.BitrateMbps is { } mbps && VideoBitrates.IsValid(mbps):
+                    case ScreenShareProtocol.Types.BitrateState when msg.BitrateMbps is { } mbps && VideoBitrates.IsValidSelection(mbps):
                         BitrateMbps = mbps;
-                        EffectiveBitrateMbps = msg.EffectiveMbps is { } eff && VideoBitrates.IsValid(eff) ? eff : mbps;
+                        EffectiveBitrateMbps = msg.EffectiveMbps is { } eff && VideoBitrates.IsValid(eff) ? eff : VideoBitrates.CapOf(mbps);
                         StateChanged?.Invoke();
                         break;
                     case ScreenShareProtocol.Types.CursorShape:

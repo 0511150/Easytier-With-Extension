@@ -477,7 +477,7 @@ public class ScreenShareLossResilienceTests
         Assert.Equal(1, BitrateAdapter.StepDown(2));
         Assert.Equal(6, BitrateAdapter.StepDown(7)); // 自定义的值不在阶梯上：降到阶梯上低于它的一档
         Assert.Equal(25, BitrateAdapter.StepUp(20));
-        Assert.Equal(100, BitrateAdapter.StepUp(100));
+        Assert.Equal(99, BitrateAdapter.StepUp(99));
     }
 
     [Fact]

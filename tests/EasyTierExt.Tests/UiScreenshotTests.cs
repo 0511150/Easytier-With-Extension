@@ -317,11 +317,6 @@ public class UiScreenshotTests
             ]
         }, 900, 260);
 
-        // 码率下拉选“自定义…”：下拉下方弹出输入框
-        var toolbar = ScreenShare.Streaming.ScreenShareUi.BuildViewerSchema(supportsPopout: false, 30, viewportMessage: true);
-        toolbar.Sections.RemoveAll(s => s.Items.Any(i => i.Type == "viewport"));
-        toolbar.Sections.Add(ScreenShare.Streaming.ScreenShareUi.BitrateEditorSection(30));
-        Shot("screen-share-custom-bitrate", toolbar, 900, 320);
     }
 
     [AvaloniaFact]
@@ -735,7 +730,7 @@ public class UiScreenshotTests
             ? new ViewportHostController(window, (_, _) => Task.CompletedTask, null, ViewportHostMode.SharedTexture)
             : new ViewportHostController(window, (_, _) => Task.CompletedTask);
         var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, viewport) { TitleBarSupported = true };
-        var page = renderer.Render("shot-ssv", "main", ScreenShare.Streaming.ScreenShareUi.BuildViewerTitleBarSchema(2, 5, chipsOnViewport: onPicture), new Dictionary<string, JsonElement>
+        var page = renderer.Render("shot-ssv", "main", ScreenShare.Streaming.ScreenShareUi.BuildViewerTitleBarSchema(onPicture ? 0 : 5, 5, chipsOnViewport: onPicture), new Dictionary<string, JsonElement>
         {
             ["viewer_status"] = J(new object[] { new { text = "test (10.10.10.254)", tip = "正在观看", icon = UiIconNames.Monitor }, new { text = "2560x1600@30", tip = "分辨率与帧率" } }),
             ["viewer_codec"] = J(new object[] { new { text = "H.265 硬解", tip = "H.265 硬解" } }),

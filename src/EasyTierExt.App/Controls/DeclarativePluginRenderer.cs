@@ -933,7 +933,8 @@ public sealed partial class DeclarativePluginRenderer
         nb.ValueChanged += (_, args) =>
         {
             if (_suppressEvents || args.NewValue is not { } newValue) return;
-            pending = (double)newValue;
+            // 回传的值总在 min~max 之内（输入框本身只在提交文字时截断）
+            pending = Math.Clamp((double)newValue, min, max);
             if (!nb.IsKeyboardFocusWithin) Flush();
         };
         nb.AddHandler(Spinner.SpinEvent, (_, _) => Dispatcher.UIThread.Post(Flush), RoutingStrategies.Bubble, handledEventsToo: true);

@@ -13,7 +13,7 @@ namespace EasyTierExt.App.Controls;
 /// 顶栏小标签（<see cref="UiFeatures.TitleChips"/>）与图标开关（<see cref="UiFeatures.IconToggle"/>）。
 /// <list type="bullet">
 /// <item><c>layout: "title"</c> 的分组：主窗口（<see cref="TitleBarSupported"/>）把其中的 <c>chips</c> 与小控件（<see cref="UiFeatures.TitleControls"/>：
-/// 图标开关、<c>icon_button</c>、<c>button</c>、<c>select</c>）按顺序放到顶栏页面标题右侧（<see cref="TitleBarContent"/>），
+/// 图标开关、<c>icon_button</c>、<c>button</c>、<c>select</c>，3.0.8 起还有 <c>number</c>）按顺序放到顶栏页面标题右侧（<see cref="TitleBarContent"/>），
 /// 每组 <c>chips</c>、每段相邻的控件之间用细竖线分隔；其他宿主窗口按同样的一行显示在页面顶部。</item>
 /// <item>带 <c>icon</c> 的 <c>switch</c> / <c>checkbox</c> 显示为图标按钮，关闭时右下角带叉号；相邻的图标开关与紧挨在前面的 <c>segmented</c> 排成一行。</item>
 /// </list>
@@ -42,7 +42,10 @@ public sealed partial class DeclarativePluginRenderer
     internal const double TitleControlHeight = 30;
 
     /// <summary>可以放进顶栏的控件（<see cref="UiFeatures.TitleControls"/>）。</summary>
-    private static bool IsTitleControl(UiItem item) => IsIconToggle(item) || item.Type is "icon_button" or "button" or "select";
+    private static bool IsTitleControl(UiItem item) => IsIconToggle(item) || item.Type is "icon_button" or "button" or "select" or "number";
+
+    /// <summary>顶栏数字框的宽度（两位数加上光标的余量）。</summary>
+    internal const double TitleNumberWidth = 52;
 
     /// <summary>
     /// 所有 <c>title</c> 分组里的 <c>chips</c> 与小控件按顺序排成一行：每组 <c>chips</c>、每段相邻的控件为一组，组之间（以及与宿主状态胶囊之间）用细竖线分隔；
@@ -132,7 +135,7 @@ public sealed partial class DeclarativePluginRenderer
         return row;
     }
 
-    /// <summary>顶栏里的小控件：高 30，<c>select</c> 不显示标签（<c>label</c> 作悬停提示），按钮文字紧凑。</summary>
+    /// <summary>顶栏里的小控件：高 30，<c>select</c> / <c>number</c> 不显示标签（<c>label</c> 作悬停提示），按钮文字紧凑。</summary>
     private Control CreateTitleControl(string pluginId, string menuId, UiItem item, JsonElement? initial)
     {
         Control control;
@@ -153,6 +156,37 @@ public sealed partial class DeclarativePluginRenderer
                     Avalonia.Automation.AutomationProperties.SetName(combo, tip);
                 }
                 control = combo;
+                break;
+            case "number":
+                var number = CreateNumber(pluginId, menuId, item, initial);
+                number.MinWidth = 0;
+                number.MinHeight = 0;
+                number.Width = TitleNumberWidth;
+                number.Height = TitleControlHeight;
+                number.FontSize = 12.5;
+                number.Padding = new Thickness(8, 0);
+                number.VerticalContentAlignment = VerticalAlignment.Center;
+                number.HorizontalContentAlignment = HorizontalAlignment.Center;
+                if (item.Step is null or >= 1 && (item.Min ?? 0) % 1 == 0) number.FormatString = "0";
+                if (!string.IsNullOrWhiteSpace(item.Label))
+                {
+                    ToolTip.SetTip(number, item.Label);
+                    Avalonia.Automation.AutomationProperties.SetName(number, item.Label);
+                }
+                if (string.IsNullOrWhiteSpace(item.Unit))
+                {
+                    control = number;
+                    break;
+                }
+                var unit = new TextBlock
+                {
+                    Text = item.Unit,
+                    FontSize = 12,
+                    Foreground = Brush(TextSecondary),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                if (!string.IsNullOrWhiteSpace(item.Label)) ToolTip.SetTip(unit, item.Label);
+                control = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { number, unit } };
                 break;
             case "icon_button":
                 var iconButton = CreateIconButton(pluginId, menuId, item, initial);

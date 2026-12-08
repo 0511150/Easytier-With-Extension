@@ -10,6 +10,8 @@ namespace ScreenShare.Streaming;
 ///   <item>降：某位观众连续 2 次回报拥塞（丢包率 ≥ 15%，或积压 ≥ 400ms，或丢帧且丢包率 ≥ 3%；随机丢包靠纠错与重传补，不降码率），且距上次调整 ≥ 8 秒，降一档。</item>
 ///   <item>升：全部观众连续 30 秒干净（丢包率 &lt; 2%、积压 &lt; 50ms、没有丢帧），且距上次调整 ≥ 30 秒，升一档，不超过上限。</item>
 ///   <item>观众改码率时上限与实际都改为新值；最后一位回报统计的观众离开时恢复到上限。</item>
+///   <item>观众选“自动”（<see cref="VideoBitrates.Auto"/>，2.0.27 起）：上限为 <see cref="VideoBitrates.InputMax"/>，从 <see cref="VideoBitrates.AutoStart"/> 起步，
+///   观众离开时也回到起步值（不会因为没有统计就直接用最高码率）。</item>
 /// </list>
 /// 每次改码率编码器都会出一个关键帧，所以调整很克制。只统计回报 <c>rx_stats</c> 的观众（旧版观众不影响码率）。不是线程安全的，调用方加锁。
 /// </summary>
@@ -37,12 +39,19 @@ public sealed class BitrateAdapter
     public BitrateAdapter(int capMbps, Func<long>? nowUs = null)
     {
         _nowUs = nowUs ?? (() => Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency);
-        Cap = Limit = VideoBitrates.IsValid(capMbps) ? capMbps : VideoBitrates.Default;
         _lastChangeUs = _nowUs();
+        Cap = Limit = VideoBitrates.Default;
+        SetCap(capMbps);
     }
 
-    /// <summary>观众选的码率（上限）。</summary>
+    /// <summary>观众选的是自动（不设上限）。</summary>
+    public bool Auto { get; private set; }
+
+    /// <summary>上限：观众选的码率，自动时为 <see cref="VideoBitrates.InputMax"/>。</summary>
     public int Cap { get; private set; }
+
+    /// <summary>没有统计可依据时的码率：观众选的码率，自动时为 <see cref="VideoBitrates.AutoStart"/>。</summary>
+    private int Baseline => Auto ? VideoBitrates.AutoStart : Cap;
 
     /// <summary>自动调整的限制。</summary>
     public int Limit { get; private set; }
@@ -50,11 +59,13 @@ public sealed class BitrateAdapter
     /// <summary>实际编码码率。</summary>
     public int Effective => Math.Min(Cap, Limit);
 
-    /// <summary>观众改了码率：上限与实际都改为新值，并从现在起重新计时。</summary>
+    /// <summary>观众改了码率（0 为自动）：上限与实际都改为新值（自动时实际从起步值开始），并从现在起重新计时。</summary>
     public void SetCap(int mbps)
     {
-        if (!VideoBitrates.IsValid(mbps)) return;
-        Cap = Limit = mbps;
+        if (!VideoBitrates.IsValidSelection(mbps)) return;
+        Auto = mbps == VideoBitrates.Auto;
+        Cap = VideoBitrates.CapOf(mbps);
+        Limit = Baseline;
         _lastChangeUs = _nowUs();
         _cleanSinceUs = -1;
         foreach (var v in _viewers.Values) v.BadReports = 0;
@@ -92,11 +103,11 @@ public sealed class BitrateAdapter
         v.BadReports = congested ? v.BadReports + 1 : 0;
     }
 
-    /// <summary>观众离开。返回是否因此改变了 <see cref="Effective"/>（最后一位回报统计的观众离开时恢复到上限）。</summary>
+    /// <summary>观众离开。返回是否因此改变了 <see cref="Effective"/>（最后一位回报统计的观众离开时恢复到上限，自动时恢复到起步值）。</summary>
     public bool Remove(string id)
     {
-        if (!_viewers.Remove(id) || _viewers.Count > 0 || Limit >= Cap) return false;
-        Limit = Cap;
+        if (!_viewers.Remove(id) || _viewers.Count > 0 || Limit == Baseline) return false;
+        Limit = Baseline;
         _lastChangeUs = _nowUs();
         _cleanSinceUs = -1;
         return true;

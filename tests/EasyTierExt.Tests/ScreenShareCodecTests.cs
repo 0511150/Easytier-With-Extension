@@ -65,8 +65,8 @@ public class ScreenShareCodecPolicyTests
     public void Bitrates_DefaultFive_PresetsAndCustomRange()
     {
         Assert.Equal(5, VideoBitrates.Default);
-        Assert.Equal([2, 5, 8, 12, 16, 20], VideoBitrates.Options);
-        Assert.All(VideoBitrates.Options, mbps => Assert.True(VideoBitrates.IsValid(mbps)));
+        Assert.Equal([0, 2, 5, 8, 12, 16, 20], VideoBitrates.Options);
+        Assert.All(VideoBitrates.Options, mbps => Assert.True(VideoBitrates.IsValidSelection(mbps)));
         Assert.All(VideoBitrates.Ladder, mbps => Assert.True(VideoBitrates.IsValid(mbps)));
         Assert.True(VideoBitrates.IsValid(1));
         Assert.True(VideoBitrates.IsValid(7));
@@ -74,10 +74,11 @@ public class ScreenShareCodecPolicyTests
         Assert.False(VideoBitrates.IsValid(0));
         Assert.False(VideoBitrates.IsValid(101));
         Assert.Equal("12 Mbps", VideoBitrates.Label(12));
-        // 自定义的值列进下拉
-        Assert.Equal([2, 5, 7, 8, 12, 16, 20], VideoBitrates.OptionsWith(7));
-        Assert.Equal([2, 5, 8, 12, 16, 20], VideoBitrates.OptionsWith(8));
-        Assert.Equal([2, 5, 8, 12, 16, 20], VideoBitrates.OptionsWith(0));
+        Assert.Equal("自动", VideoBitrates.Label(0));
+        // 旧宿主的下拉：其他观众输入的值列进下拉
+        Assert.Equal([0, 2, 5, 7, 8, 12, 16, 20], VideoBitrates.OptionsWith(7));
+        Assert.Equal([0, 2, 5, 8, 12, 16, 20], VideoBitrates.OptionsWith(8));
+        Assert.Equal([0, 2, 5, 8, 12, 16, 20], VideoBitrates.OptionsWith(0));
         // 旧版本只认 2/4/8/12/16/20：取不超过它的最大一档
         Assert.Equal(2, VideoBitrates.ToLegacy(1));
         Assert.Equal(4, VideoBitrates.ToLegacy(5));

@@ -18,7 +18,7 @@ public class ViewportMessageTests
         var window = new Window { Width = 1100, Height = 700 };
         var viewport = new ViewportHostController(window, (_, _) => Task.CompletedTask);
         var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, viewport);
-        var root = renderer.Render("screen-share", "main", ScreenShareUi.BuildViewerSchema(false, 8, viewportMessage: true), null);
+        var root = renderer.Render("screen-share", "main", ScreenShareUi.BuildViewerSchema(false, 8, viewportMessage: true, numberInput: false), null);
         window.Content = root;
         window.Show();
         for (int i = 0; i < 4; i++) { Dispatcher.UIThread.RunJobs(); window.UpdateLayout(); }
@@ -68,9 +68,10 @@ public class ViewportMessageTests
             Assert.DoesNotContain("缓存", texts);
             Assert.DoesNotContain(ScreenShareUi.ControlModeHint, texts);
 
-            // 码率、直播缓存下拉与按钮在同一行
+            // 旧宿主（没有顶栏数字框）：码率、直播缓存下拉与按钮在同一行
             var combos = root.GetVisualDescendants().OfType<ComboBox>().ToList();
             Assert.Equal(2, combos.Count);
+            Assert.Empty(root.GetVisualDescendants().OfType<NumericUpDown>());
             var disconnect = root.GetVisualDescendants().OfType<Button>().Single(b => b.Content is string s && s == "离开"
                 || b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "离开"));
             Assert.All(combos, c => Assert.Same(c.Parent, disconnect.Parent));
