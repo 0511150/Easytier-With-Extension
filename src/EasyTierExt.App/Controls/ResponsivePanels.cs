@@ -392,7 +392,7 @@ internal sealed class AspectBox : Decorator
 
 /// <summary>
 /// 单行排列：子项保持自然宽度从左到右排，放不下的子项（及其后的子项）不显示，从不换行。
-/// 第一个子项（如名称）始终显示，超宽时截断到整行宽度。
+/// 第一个子项（如名称）始终显示，超宽时截断到整行宽度。隐藏的子项仍参与行高测量，调整宽度时行高保持稳定。
 /// </summary>
 internal sealed class SingleLineOverflowPanel : Panel
 {
@@ -413,6 +413,7 @@ internal sealed class SingleLineOverflowPanel : Panel
             if (!child.IsVisible) continue;
             bool first = ShownCount == 0 && x == 0;
             child.Measure(new Size(first ? maxW : double.PositiveInfinity, availableSize.Height));
+            h = Math.Max(h, child.DesiredSize.Height);
             if (full) continue;
             double cw = first ? Math.Min(child.DesiredSize.Width, maxW) : child.DesiredSize.Width;
             double next = first ? cw : x + Spacing + cw;
@@ -422,7 +423,6 @@ internal sealed class SingleLineOverflowPanel : Panel
                 continue;
             }
             x = next;
-            h = Math.Max(h, child.DesiredSize.Height);
             ShownCount++;
         }
         return new Size(x, h);
