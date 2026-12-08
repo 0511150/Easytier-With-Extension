@@ -5,7 +5,7 @@ namespace EasyTierExt.Contracts.Models;
 
 public sealed class UiPageSchema
 {
-    /// <summary>在线网络按钮使用此控件的 key 回传 click，value.tooltip 可随配对状态更新。</summary>
+    /// <summary>配对设备按钮使用此控件的 key 回传 click，value.tooltip 可随配对状态更新。</summary>
     [JsonPropertyName("network_action")]
     public UiItem? NetworkAction { get; set; }
 
@@ -448,7 +448,7 @@ public static class UiTones
 /// </summary>
 public static class UiFeatures
 {
-    /// <summary>在线网络按钮支持页面操作、设备状态提示和浮层锚点，标题栏支持搜索输入框。</summary>
+    /// <summary>配对设备按钮支持页面操作、设备状态提示和浮层锚点，标题栏支持搜索输入框。</summary>
     public const string TitleBar = "title_bar";
 
     /// <summary>button 支持 <c>style</c> 配色。</summary>

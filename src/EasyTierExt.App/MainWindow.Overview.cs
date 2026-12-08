@@ -28,7 +28,7 @@ public sealed partial class MainWindow
         // 上面的网络卡片按内容高度排列，Peer 节点卡片占满剩余高度、行在卡片内滚动（表头与上面的内容不随之滚走）
         var stack = new FillStackPanel { Spacing = 14 };
         var statuses = _etManager.GetNetworkStatuses(_config.Networks);
-        UpdateStatusPill(statuses);
+        UpdateNetworkIndicators(statuses);
 
         // 核心就绪时不占一行（3.0.4 起），只在核心缺失时显示警告
         var infoText = new TextBlock
@@ -346,7 +346,7 @@ public sealed partial class MainWindow
         }
 
         statuses ??= _etManager.GetNetworkStatuses(_config.Networks);
-        UpdateStatusPill(statuses);
+        UpdateNetworkIndicators(statuses);
         UpdateCoreInfoText();
 
         foreach (var net in _config.Networks)

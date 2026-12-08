@@ -125,12 +125,24 @@ public sealed partial class MainWindow
 
     private int _onlineNetworkCount;
 
-    private void UpdateStatusPill(List<HostNetworkStatus> networks)
+    private void UpdateNetworkIndicators(List<HostNetworkStatus> networks) =>
+        UpdateNetworkIndicators(networks.Count(network => network.Running));
+
+    internal void UpdateNetworkIndicators(int online)
     {
-        int online = networks.Count(n => n.Running);
         _onlineNetworkCount = online;
-        StatusPill.SetOnlineCount(online);
-        foreach (var window in _pluginWindows.Values) window.NetworkButton.SetOnlineCount(online);
+        int visible = Math.Min(online, 4);
+        while (SidebarNetworkDots.Children.Count > visible)
+            SidebarNetworkDots.Children.RemoveAt(SidebarNetworkDots.Children.Count - 1);
+        while (SidebarNetworkDots.Children.Count < visible)
+            SidebarNetworkDots.Children.Add(new Avalonia.Controls.Shapes.Ellipse
+            {
+                Width = 8, Height = 8, Fill = RgbBrush(34, 197, 94)
+            });
+
+        string status = Tr($"在线网络: {online}", $"Online networks: {online}");
+        ToolTip.SetTip(BrandNetworkRow, status);
+        Avalonia.Automation.AutomationProperties.SetName(BrandNetworkRow, $"EasyTier · {status}");
     }
 
     #endregion

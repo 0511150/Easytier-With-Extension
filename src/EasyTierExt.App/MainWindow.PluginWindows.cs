@@ -69,7 +69,6 @@ public sealed partial class MainWindow
 
         var window = new PluginPageWindow(pluginId, menuId, PluginPageTitle(pluginId, menuId),
             (pid, action) => _pluginManager.SendUiActionAsync(pid, action), _viewportController);
-        window.NetworkButton.SetOnlineCount(_onlineNetworkCount);
         _pluginWindows[route] = window;
         window.Closed += (_, _) =>
         {

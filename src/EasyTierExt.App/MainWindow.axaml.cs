@@ -173,7 +173,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
         _etManager.NetworksChanged += networks => Dispatcher.UIThread.Post(() =>
         {
-            UpdateStatusPill(networks);
+            UpdateNetworkIndicators(networks);
             _ = _pluginManager.BroadcastNetworksChangedAsync(networks);
             if (_activeRoute == "core:overview")
             {
@@ -232,7 +232,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         ToolTip.SetTip(NewFolderButton, Tr("新建文件夹", "New folder"));
         ToolTip.SetTip(AppVersionLink, Tr("点击检查更新", "Click to check for updates"));
         PageTitleText.Text = Tr("网络概览", "Overview");
-        StatusPill.SetOnlineCount(_onlineNetworkCount);
+        UpdateNetworkIndicators(_onlineNetworkCount);
     }
 
     /// <summary>

@@ -62,8 +62,8 @@ public sealed class MainWindowHeadlessTests : IDisposable
             Assert.Equal(300, sidebar.ActualWidth);
             var contentWidthAtMaximum = window.ContentHost.Bounds.Width;
             Assert.True(contentWidthAtMaximum > 0);
-            Assert.True(window.PageTitleText.Bounds.Right <= window.StatusPill.Bounds.Left);
-            Assert.True(window.StatusPill.Bounds.Right <= window.TopBarGrid.Bounds.Width);
+            Assert.False(window.StatusPill.IsVisible);
+            Assert.True(window.PageTitleText.Bounds.Right <= window.TopBarGrid.Bounds.Width);
 
             DragSplitterBy(-250);
             Assert.Equal(140, sidebar.ActualWidth);
@@ -77,6 +77,31 @@ public sealed class MainWindowHeadlessTests : IDisposable
                 window.MouseMove(end, RawInputModifiers.LeftMouseButton);
                 window.MouseUp(end, MouseButton.Left);
                 Dispatcher.UIThread.RunJobs();
+            }
+        }
+        finally
+        {
+            await window.ShutdownAndExitAsync();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task SidebarNetworkDots_CapAtFourAndKeepTheActualCountInTheTooltip()
+    {
+        var window = CreateWindow();
+        window.Show();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            foreach (int online in new[] { 0, 1, 4, 5, 0 })
+            {
+                window.UpdateNetworkIndicators(online);
+                Dispatcher.UIThread.RunJobs();
+
+                Assert.Equal(Math.Min(online, 4), window.SidebarNetworkDots.Children.Count);
+                Assert.All(window.SidebarNetworkDots.Children, dot => Assert.True(dot.IsEffectivelyVisible));
+                Assert.Contains(online.ToString(), Assert.IsType<string>(ToolTip.GetTip(window.BrandNetworkRow)));
+                Assert.False(window.StatusPill.IsVisible);
             }
         }
         finally

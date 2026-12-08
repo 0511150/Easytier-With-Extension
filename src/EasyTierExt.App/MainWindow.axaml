@@ -21,7 +21,10 @@
 
         <!-- Branding Header -->
         <StackPanel x:Name="SidebarHeader" Grid.Row="0" MinHeight="56" Background="Transparent">
-          <TextBlock Text="EasyTier" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6" Margin="14,12,10,0" />
+          <StackPanel x:Name="BrandNetworkRow" Orientation="Horizontal" Spacing="6" Margin="14,12,4,0" Background="Transparent">
+            <TextBlock Text="EasyTier" FontSize="16" FontWeight="SemiBold" Foreground="#F3F4F6" />
+            <StackPanel x:Name="SidebarNetworkDots" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" />
+          </StackPanel>
           <!-- 点版本号检查更新，有新版本时点“Update”更新（MainWindow.Update.cs） -->
           <WrapPanel x:Name="AppVersionRow" Margin="14,-2,10,8">
             <TextBlock x:Name="AppVersionSubText" Text="with Extension · " FontSize="11" Foreground="#8E929F" />

@@ -44,6 +44,8 @@ public sealed class NetworkActionHeadlessTests
             window.Show();
             Settle(window);
             Assert.Equal("已配对：Alpha", ToolTip.GetTip(networkButton));
+            Assert.True(networkButton.IsVisible);
+            Assert.Equal("配对设备", networkButton.Content);
             Assert.True(networkButton.IsHitTestVisible);
 
             renderer.ApplyValues(new Dictionary<string, JsonElement>
@@ -69,6 +71,7 @@ public sealed class NetworkActionHeadlessTests
             overlayHost.Children.Clear();
             overlayHost.Children.Add(nextPage);
             Settle(window);
+            Assert.False(networkButton.IsVisible);
             Assert.False(networkButton.IsHitTestVisible);
             Assert.Null(ToolTip.GetTip(networkButton));
             networkButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
