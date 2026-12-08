@@ -1,0 +1,31 @@
+name: Trigger Plugin Registry
+
+# 主仓库 main 分支上的插件源码或共享依赖变更时，通过 secrets.DISPATCH_PAT 自动触发官方插件源仓库重新构建并发布。
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'plugins/**'
+      - 'src/EasyTierExt.Contracts/**'
+      - 'src/EasyTierExt.PluginKit/**'
+      - 'NuGet.Config'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Easytier_Extension_v2_Registry
+        env:
+          DISPATCH_PAT: ${{ secrets.DISPATCH_PAT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${DISPATCH_PAT:-}" ]; then
+            echo "::warning::未配置 secrets.DISPATCH_PAT，跳过自动触发插件源仓库（0511150/Easytier_Extension_v2_Registry）。"
+            exit 0
+          fi
+          GH_TOKEN="$DISPATCH_PAT" gh workflow run publish-pages.yml --repo 0511150/Easytier_Extension_v2_Registry
+          echo "已触发 0511150/Easytier_Extension_v2_Registry 构建并发布官方插件源。"

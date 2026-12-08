@@ -123,3 +123,16 @@ jobs:
             artifacts/EasyTier-with-Extension-osx-x64-v*.zip
             artifacts/EasyTier-with-Extension-osx-arm64-v*.zip
           generate_release_notes: true
+
+      - name: Trigger Incremental Updates
+        env:
+          DISPATCH_PAT: ${{ secrets.DISPATCH_PAT }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:DISPATCH_PAT)) {
+            Write-Host "::warning::未配置 secrets.DISPATCH_PAT，跳过自动触发增量更新仓库（0511150/Easytier-With-Extension-Updates）。"
+            exit 0
+          }
+          $env:GH_TOKEN = $env:DISPATCH_PAT
+          gh workflow run publish-updates.yml --repo 0511150/Easytier-With-Extension-Updates -f tag="$($env:RELEASE_TAG)"
+          Write-Host "已触发 0511150/Easytier-With-Extension-Updates 拆分 $($env:RELEASE_TAG) 增量更新包。"
