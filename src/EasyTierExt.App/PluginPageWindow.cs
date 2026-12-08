@@ -27,7 +27,10 @@ public sealed class PluginPageWindow : Window
     private readonly Func<string, EventUiActionParams, Task> _sendAction;
     private readonly ViewportHostController _viewport;
     private readonly Grid _contentHost;
+    private readonly Border _titleBar;
     private readonly TextBlock _titleText;
+    internal NetworkStatusButton NetworkButton { get; } = new();
+    private readonly Border _titleSlot = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 4, 6, 4) };
     private DeclarativePluginRenderer? _renderer;
 
     internal PluginPageWindow(string pluginId, string menuId, string title,
@@ -67,17 +70,24 @@ public sealed class PluginPageWindow : Window
             Margin = new Thickness(20, 0, 12, 0)
         };
         Notification = new TopBarNotification { Margin = new Thickness(12, 0, 16, 0) };
-        var barGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-        Grid.SetColumn(Notification, 1);
+        var barGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto") };
+        Grid.SetColumn(NetworkButton, 1);
+        Grid.SetColumn(_titleSlot, 2);
+        var notificationLayer = new Panel { Children = { Notification } };
+        Grid.SetColumn(notificationLayer, 2);
+        barGrid.Children.Add(NetworkButton);
+        barGrid.Children.Add(_titleSlot);
         barGrid.Children.Add(_titleText);
-        barGrid.Children.Add(Notification);
+        barGrid.Children.Add(notificationLayer);
         // Windows：顶栏兼作标题栏，窗口按钮在最右侧（与主窗口一致）
         var caption = WindowChrome.CreateCaptionButtons(this);
-        Grid.SetColumn(caption, 2);
+        Grid.SetColumn(caption, 3);
         barGrid.Children.Add(caption);
-        var bar = new Border
+        WindowChrome.ArrangeTitleTools(barGrid, _titleSlot, notificationLayer);
+        _titleBar = new Border
         {
-            Height = 46,
+            MinHeight = 46,
+            ZIndex = 1,
             Background = new SolidColorBrush(Color.FromRgb(22, 22, 25)),
             BorderBrush = new SolidColorBrush(Color.FromRgb(40, 40, 46)),
             BorderThickness = new Thickness(0, 0, 0, 1),
@@ -87,11 +97,11 @@ public sealed class PluginPageWindow : Window
         _contentHost = new Grid { Margin = new Thickness(20) };
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         Grid.SetRow(_contentHost, 1);
-        root.Children.Add(bar);
+        root.Children.Add(_titleBar);
         root.Children.Add(_contentHost);
         Content = root;
         WindowChrome.Apply(this, root);
-        WindowChrome.MakeDragRegion(this, bar);
+        WindowChrome.MakeDragRegion(this, _titleBar);
 
         // 换到缩放比例不同的屏幕：画面槽位按新的物理像素重新定位
         ScalingChanged += (_, _) => _viewport.RefreshSlot(PluginId, MenuId);
@@ -123,8 +133,11 @@ public sealed class PluginPageWindow : Window
     {
         if (schema is null)
         {
+            SetViewerLayout(false);
             _renderer?.CloseOverlaysSilently();
             _renderer = null;
+            _titleSlot.Child = null;
+            NetworkButton.SetAction(null, null);
             _contentHost.Children.Clear();
             _contentHost.Children.Add(new TextBlock
             {
@@ -143,12 +156,24 @@ public sealed class PluginPageWindow : Window
 
         _renderer?.CloseOverlaysSilently();
         _contentHost.Children.Clear();
+        SetViewerLayout(DeclarativePluginRenderer.IsViewerPage(schema));
         var renderer = new DeclarativePluginRenderer((pid, _, action) => _sendAction(pid, action), _viewport)
         {
-            OverlayHost = _contentHost
+            NetworkButton = NetworkButton,
+            TitleBarSupported = true,
+            OverlayHost = _contentHost,
+            ViewerWindowInsets = () => new Size(0, _titleBar.Bounds.Height)
         };
         _renderer = renderer;
         _contentHost.Children.Insert(0, renderer.Render(PluginId, MenuId, schema, values));
+        _titleSlot.Child = renderer.TitleBarContent;
+    }
+
+    private void SetViewerLayout(bool viewer)
+    {
+        _contentHost.Margin = viewer ? default : new Thickness(20);
+        MinWidth = viewer ? 360 : MinimumSize.Width;
+        MinHeight = viewer ? 260 : MinimumSize.Height;
     }
 
     internal void ApplyValues(Dictionary<string, JsonElement> values) => _renderer?.ApplyValues(values);

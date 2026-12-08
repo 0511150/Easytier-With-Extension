@@ -1079,7 +1079,7 @@ public sealed partial class DeclarativePluginRenderer
         public void Update(JsonElement row, bool stripe)
         {
             _rowBorder.Background = Brush(stripe ? StripeBackground : Colors.Transparent);
-            string cellsSignature = string.Join("\u0001", _columns.Select(c => row.TryGetProperty(c.Key, out var v) ? v.GetRawText() : string.Empty)) +
+            string cellsSignature = string.Join("\u0001", _columns.SelectMany(c => new[] { c.Key, c.TooltipKey }).Select(k => k is not null && row.TryGetProperty(k, out var v) ? v.GetRawText() : string.Empty)) +
                                     "\u0002" + string.Join("\u0001", _actions.Select(a => RowActionVisible(a, k => row.TryGetProperty(k, out var v) ? v : null)
                                         ? a.Id + (RowMenu(a, k => row.TryGetProperty(k, out var v) ? v : null)?.GetRawText() ?? string.Empty) : string.Empty));
             if (cellsSignature != _cellsSignature)
@@ -1089,7 +1089,9 @@ public sealed partial class DeclarativePluginRenderer
                 for (int c = 0; c < _columns.Count; c++)
                 {
                     var tb = _cell(row.TryGetProperty(_columns[c].Key, out var cv) ? FormatJsonValue(cv) : "-", false);
-                    if ((tb.Text?.Length ?? 0) > 8) ToolTip.SetTip(tb, tb.Text);
+                    if (_columns[c].TooltipKey is { } key && row.TryGetProperty(key, out var tooltip))
+                        ToolTip.SetTip(tb, FormatJsonValue(tooltip));
+                    else if ((tb.Text?.Length ?? 0) > 8) ToolTip.SetTip(tb, tb.Text);
                     tb.Margin = new Thickness(0, 8, 8, 8);
                     Grid.SetColumn(tb, c);
                     grid.Children.Add(tb);

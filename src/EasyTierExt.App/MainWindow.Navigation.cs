@@ -123,11 +123,14 @@ public sealed partial class MainWindow
         }
     }
 
+    private int _onlineNetworkCount;
+
     private void UpdateStatusPill(List<HostNetworkStatus> networks)
     {
         int online = networks.Count(n => n.Running);
-        StatusPillText.Text = Tr($"在线网络: {online}", $"Online networks: {online}");
-        StatusDot.Fill = online > 0 ? RgbBrush(34, 197, 94) : RgbBrush(107, 114, 128);
+        _onlineNetworkCount = online;
+        StatusPill.SetOnlineCount(online);
+        foreach (var window in _pluginWindows.Values) window.NetworkButton.SetOnlineCount(online);
     }
 
     #endregion
@@ -139,6 +142,7 @@ public sealed partial class MainWindow
         _logTextBox = null;
         _activePluginRenderer?.CloseOverlaysSilently();
         _activePluginRenderer = null;
+        SetViewerLayout(false);
 
         if (_activeRoute != "core:overview")
         {
@@ -161,6 +165,7 @@ public sealed partial class MainWindow
 
         // 顶栏小标签只属于当前插件页面；插件页面渲染时再放上
         PluginTitleSlot.Child = null;
+        StatusPill.SetAction(null, null);
         try
         {
             if (_activeRoute == "core:overview")
@@ -193,6 +198,9 @@ public sealed partial class MainWindow
         }
         catch (Exception ex)
         {
+            StatusPill.SetAction(null, null);
+            PluginTitleSlot.Child = null;
+            SetViewerLayout(false);
             _viewportController.HideAll();
             ContentHost.Children.Clear();
             ContentHost.Children.Add(new TextBlock
@@ -215,6 +223,8 @@ public sealed partial class MainWindow
             _activePluginRenderer = null;
             _viewportController.HideAll();
             PluginTitleSlot.Child = null;
+            StatusPill.SetAction(null, null);
+            SetViewerLayout(false);
             ContentHost.Children.Clear();
             ContentHost.Children.Add(CreatePluginPendingView(pluginId, menuId));
             return;
@@ -231,11 +241,14 @@ public sealed partial class MainWindow
         // 旧页面的浮层静默关闭（不回传 dismiss，插件仍认为面板开着时新页面会再次弹出）
         _activePluginRenderer?.CloseOverlaysSilently();
         ContentHost.Children.Clear();
+        SetViewerLayout(DeclarativePluginRenderer.IsViewerPage(schema));
         var renderer = new DeclarativePluginRenderer(
             (pid, _, action) => _pluginManager.SendUiActionAsync(pid, action),
             _viewportController)
         {
             OverlayHost = ContentHost,
+            ViewerWindowInsets = () => new Size(RootGrid.ColumnDefinitions[0].ActualWidth, TopBar.Bounds.Height),
+            NetworkButton = StatusPill,
             TitleBarSupported = true
         };
         _activePluginRenderer = renderer;
@@ -244,6 +257,25 @@ public sealed partial class MainWindow
         ContentHost.Children.Insert(0, element);
         PluginTitleSlot.Child = renderer.TitleBarContent;
     }
+
+    private void SetViewerLayout(bool viewer)
+    {
+        var sidebar = RootGrid.ColumnDefinitions[0];
+        sidebar.PropertyChanged -= OnViewerSidebarWidthChanged;
+        ContentHost.Margin = viewer ? default : new Thickness(20);
+        MinWidth = viewer ? ViewerMinimumWidth(sidebar.Width.Value) : 720;
+        MinHeight = viewer ? 360 : 520;
+        if (viewer)
+            sidebar.PropertyChanged += OnViewerSidebarWidthChanged;
+    }
+
+    private void OnViewerSidebarWidthChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == ColumnDefinition.WidthProperty && sender is ColumnDefinition sidebar)
+            MinWidth = ViewerMinimumWidth(sidebar.Width.Value);
+    }
+
+    internal static double ViewerMinimumWidth(double sidebarWidth) => Math.Max(520, sidebarWidth + 360);
 
     /// <summary>插件运行后这么久还没发来界面，视为没有响应（页面给出“重新启动”）。</summary>
     internal static readonly TimeSpan PluginUiTimeout = TimeSpan.FromSeconds(15);

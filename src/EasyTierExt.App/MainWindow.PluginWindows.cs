@@ -22,12 +22,13 @@ public sealed partial class MainWindow
     /// </summary>
     private void InitializeWindowChrome()
     {
+        Controls.WindowChrome.ArrangeTitleTools(TopBarGrid, PluginTitleSlot, NotificationLayer);
         if (!Controls.WindowChrome.Enabled) return;
         Controls.WindowChrome.Apply(this, RootGrid);
         Controls.WindowChrome.MakeDragRegion(this, TopBar, maximize: false);
         Controls.WindowChrome.MakeDragRegion(this, SidebarHeader, maximize: false);
         var caption = Controls.WindowChrome.CreateCaptionButtons(this, minimizeOnly: true);
-        Grid.SetColumn(caption, 4);
+        Grid.SetColumn(caption, 3);
         TopBarGrid.Children.Add(caption);
         // 通知不盖住窗口按钮
         TopNotification.Margin = new Avalonia.Thickness(12, 0, 8, 0);
@@ -68,6 +69,7 @@ public sealed partial class MainWindow
 
         var window = new PluginPageWindow(pluginId, menuId, PluginPageTitle(pluginId, menuId),
             (pid, action) => _pluginManager.SendUiActionAsync(pid, action), _viewportController);
+        window.NetworkButton.SetOnlineCount(_onlineNetworkCount);
         _pluginWindows[route] = window;
         window.Closed += (_, _) =>
         {

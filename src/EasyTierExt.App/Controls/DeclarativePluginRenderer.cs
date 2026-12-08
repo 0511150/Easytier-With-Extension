@@ -48,6 +48,14 @@ public sealed partial class DeclarativePluginRenderer
     private readonly Dictionary<string, Action<JsonElement>> _updaters = new(StringComparer.Ordinal);
     private bool _suppressEvents;
 
+    internal Func<Size>? ViewerWindowInsets { get; init; }
+
+    internal static bool IsViewerPage(UiPageSchema schema) => schema.Sections.Any(IsViewerSection);
+
+    private static bool IsViewerSection(UiSection section) =>
+        string.Equals(section.Layout, "viewer", StringComparison.OrdinalIgnoreCase)
+        && section.Items.Any(item => item.Type == "viewport");
+
     public DeclarativePluginRenderer(
         Func<string, string, EventUiActionParams, Task> onUiAction,
         ViewportHostController viewportController)
@@ -68,7 +76,7 @@ public sealed partial class DeclarativePluginRenderer
         BeginRender(cachedValues);
         BeginOverlays();
 
-        var rootGrid = new Grid { RowSpacing = 12 };
+        var rootGrid = new Grid { RowSpacing = IsViewerPage(schema) ? 0 : 12 };
         // 有 fill 分组时为 FillStackPanel（DeclarativePluginRenderer.Motion.cs）
         var normalStack = CreatePageStack(schema);
         bool hasViewport = false;
@@ -76,6 +84,7 @@ public sealed partial class DeclarativePluginRenderer
         var overlaySections = new List<(UiSection Section, Border Card)>();
 
         // 顶栏小标签与小控件（title_chips / title_controls）：主窗口放进顶栏，其他窗口显示在页面顶部
+        BindNetworkAction(pluginId, menuId, schema.NetworkAction, cachedValues);
         var titleSections = schema.Sections.Where(IsTitleSection).ToList();
         if (titleSections.Count > 0)
         {
@@ -169,6 +178,11 @@ public sealed partial class DeclarativePluginRenderer
         if (!containsViewport && string.Equals(section.Layout, "header", StringComparison.OrdinalIgnoreCase))
         {
             return CreatePageHeader(pluginId, menuId, section, cachedValues);
+        }
+
+        if (containsViewport && IsViewerSection(section))
+        {
+            return new Border { Child = CreateViewportSection(pluginId, menuId, section, cachedValues) };
         }
 
         if (IsBareNetworkConfig(section))
@@ -309,6 +323,7 @@ public sealed partial class DeclarativePluginRenderer
 
     private Control CreateViewportSection(string pluginId, string menuId, UiSection section, Dictionary<string, JsonElement>? cachedValues)
     {
+        bool viewer = IsViewerSection(section);
         var vpGrid = new Grid { RowSpacing = 10 };
         bool hasTitle = !string.IsNullOrWhiteSpace(section.Title);
         if (hasTitle)
@@ -404,8 +419,33 @@ public sealed partial class DeclarativePluginRenderer
         var viewportItem = section.Items.FirstOrDefault(i => i.Type == "viewport");
         if (viewportItem is not null)
         {
+            string? session = viewer ? ReadViewerSession(viewportItem.Value ?? default) : null;
+            PixelSize? frameSize = null;
+            void ApplyWindowSize()
+            {
+                if (session is not null && ViewerWindowInsets is { } getInsets && TopLevel.GetTopLevel(layers) is Window window)
+                    ViewerWindowSizing.Apply(window, session, frameSize, layers, getInsets);
+            }
+
+            if (session is not null)
+                layers.AttachedToVisualTree += (_, _) => ApplyWindowSize();
+
             void ApplyMessage(JsonElement v)
             {
+                if (session is not null)
+                {
+                    if (ReadViewerSession(v) != session)
+                        return;
+
+                    if (v.TryGetProperty("width", out var width) && width.ValueKind == JsonValueKind.Number
+                        && width.TryGetInt32(out int w) && w > 0
+                        && v.TryGetProperty("height", out var height) && height.ValueKind == JsonValueKind.Number
+                        && height.TryGetInt32(out int h) && h > 0)
+                    {
+                        frameSize = new PixelSize(w, h);
+                    }
+                    ApplyWindowSize();
+                }
                 string? message = v.ValueKind switch
                 {
                     JsonValueKind.String => v.GetString(),
@@ -417,15 +457,16 @@ public sealed partial class DeclarativePluginRenderer
                 messageLayer.IsVisible = show;
                 _viewportController.SetNativeSuppressed(pluginId, menuId, show);
             }
-            ApplyMessage(ResolveValue(viewportItem, cachedValues) ?? default);
+            var initial = ResolveValue(viewportItem, cachedValues) ?? default;
+            ApplyMessage(session is not null && ReadViewerSession(initial) != session ? viewportItem.Value!.Value : initial);
             if (!string.IsNullOrEmpty(viewportItem.Key)) _updaters[viewportItem.Key] = ApplyMessage;
         }
 
         var vpBorder = new Border
         {
             Background = Brush(vpBackground),
-            CornerRadius = new CornerRadius(6),
-            MinHeight = 360,
+            CornerRadius = new CornerRadius(viewer ? 0 : 6),
+            MinHeight = viewer ? 0 : 360,
             ClipToBounds = true,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
@@ -445,6 +486,10 @@ public sealed partial class DeclarativePluginRenderer
         vpGrid.Children.Add(body);
         return vpGrid;
     }
+
+    private static string? ReadViewerSession(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty("session", out var session)
+            && session.ValueKind == JsonValueKind.String ? session.GetString() : null;
 
     /// <summary>槽位包装控件可能被上一次渲染的页面持有（控制器复用同一个控件），放进新布局前先从旧父元素取下。</summary>
     private static void DetachFromParent(Control control)
@@ -2210,6 +2255,8 @@ public sealed partial class DeclarativePluginRenderer
                 {
                     rowGrid.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(1, GridUnitType.Star)));
                     var cell = Cell(row.TryGetValue(columns[c].Key, out var cellVal) ? FormatJsonValue(cellVal) : "-", false);
+                    if (columns[c].TooltipKey is { } key && row.TryGetValue(key, out var detail))
+                        ToolTip.SetTip(cell, FormatJsonValue(detail));
                     Grid.SetColumn(cell, c);
                     rowGrid.Children.Add(cell);
                 }

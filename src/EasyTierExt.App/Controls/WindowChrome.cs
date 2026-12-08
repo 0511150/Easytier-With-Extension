@@ -71,6 +71,30 @@ internal static class WindowChrome
         return false;
     }
 
+    // Use the full title-bar width for tools on narrow windows. This also keeps the
+    // network button and window controls reachable when the sidebar is widened.
+    public static void ArrangeTitleTools(Grid grid, Border slot, Panel notificationLayer)
+    {
+        grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        void Arrange()
+        {
+            bool hasTools = slot.Child is not null;
+            bool narrow = hasTools && grid.Bounds.Width < 650;
+            Grid.SetRow(slot, narrow ? 1 : 0);
+            Grid.SetColumn(slot, narrow ? 0 : 2);
+            Grid.SetColumnSpan(slot, narrow ? grid.ColumnDefinitions.Count : 1);
+            slot.IsVisible = hasTools;
+            // A transient notice sits just below a busy title bar so actions stay clickable.
+            notificationLayer.RenderTransform = hasTools && !narrow
+                ? new TranslateTransform(0, grid.Bounds.Height / 2 + 19)
+                : null;
+        }
+        grid.SizeChanged += (_, _) => Arrange();
+        slot.PropertyChanged += (_, e) => { if (e.Property == Border.ChildProperty) Arrange(); };
+        Arrange();
+    }
+
     public static void ToggleMaximize(Window window) =>
         window.WindowState = window.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
 

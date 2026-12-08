@@ -774,7 +774,7 @@ internal static partial class Program
     {
         bool panel = MonitorPanel.Open && TrySelected(out _, out _);
         bool sizeMode = panel && TrySelected(out var e, out var m) && e.SettingFor(m.Id).Mode == MonitorSetting.ModeSize;
-        return $"{panel}|{sizeMode}|{DevicesPanel.Expanded}|{_peers.Count > 0}|{HostSupportsContext}";
+        return $"{panel}|{sizeMode}|{DevicesPanel.Expanded}|{!UseTitleBar && _peers.Count > 0}|{HostSupportsContext}";
     }
 
     private static async Task AfterSelectionChangedAsync()
@@ -828,13 +828,14 @@ internal static partial class Program
         {
             if ((flags & DirtyStatus) != 0)
             {
-                values["status"] = BuildStatusText();
+                if (!UseTitleBar) values["status"] = BuildStatusText();
                 values["btn_toggle"] = UseIcons
                     ? new { label = ToggleTip, icon = ToggleIcon, severity = ToggleSeverity, disabled = false }
                     : new { label = _settings.Enabled ? Tr("暂停共享", "Pause sharing") : Tr("恢复共享", "Resume sharing"), disabled = false, danger = false };
             }
             if ((flags & DirtyLayout) != 0) values["layout"] = BuildLayoutValue();
             if ((flags & DirtyDevices) != 0) values["devices"] = BuildDeviceRows();
+            if (UseTitleBar && (flags & (DirtyStatus | DirtyDevices)) != 0) values[DevicesPanel.ToggleKey] = DeviceButtonValue();
             if ((flags & DirtyMonitor) != 0)
             {
                 foreach (var (k, v) in BuildMonitorValues()) values[k] = v;
@@ -974,7 +975,8 @@ internal static partial class Program
                 ["row_id"] = id,
                 ["name"] = peer is not null ? DeviceName(id) : sp?.Hostname ?? _settings.Blocked.FirstOrDefault(b => b.Id == id)?.Name ?? id,
                 ["network"] = sp?.NetworkName ?? "-",
-                ["state"] = state,
+                ["state"] = UseTitleBar ? OnlineText(connected || sp is not null) : state,
+                ["state_detail"] = state,
                 ["accepted"] = !blocked
             };
         })
@@ -1034,22 +1036,23 @@ internal static partial class Program
         sections.Add(new UiSection
         {
             Id = "overview",
+            Layout = UseTitleBar ? "title" : null,
             Compact = true,
             Items =
             [
-                new UiItem { Key = "status", Type = "status", Value = J(BuildStatusText()) },
-                .. icons ? Array.Empty<UiItem>() : [new UiItem { Key = "btn_identify", Type = "button", Label = Tr("识别", "Identify") }],
+                .. UseTitleBar ? Array.Empty<UiItem>() : [new UiItem { Key = "status", Type = "status", Value = J(BuildStatusText()) }],
+                .. UseTitleBar || !icons ? [new UiItem { Key = "btn_identify", Type = "button", Label = Tr("识别", "Identify") }] : Array.Empty<UiItem>(),
                 icons
                     ? new UiItem { Key = "btn_toggle", Type = "icon_button", Label = ToggleTip, Icon = ToggleIcon, Severity = ToggleSeverity }
                     : new UiItem { Key = "btn_toggle", Type = "button", Label = _settings.Enabled ? Tr("暂停共享", "Pause sharing") : Tr("恢复共享", "Resume sharing") },
                 // 还没有配对设备时设备表是主要内容、常驻页面，不显示“管理设备”
-                .. _peers.Count > 0
+                .. !UseTitleBar && _peers.Count > 0
                     ? [icons ? DevicesPanel.ToggleIconButton(UiIconNames.Monitor, keepLabel: true) : DevicesPanel.ToggleButton(_host?.HasUiFeature(UiFeatures.Overlay) == true)]
                     : Array.Empty<UiItem>()
             ]
         });
 
-        if (DevicesPanel.Expanded || _peers.Count == 0)
+        if (DevicesPanel.Expanded || (!UseTitleBar && _peers.Count == 0))
         {
             sections.Add(new UiSection
             {
@@ -1057,7 +1060,7 @@ internal static partial class Program
                 Title = Tr("设备", "Devices"),
                 // 主程序 2.0.6 起：已有配对设备时弹出为浮层（锚在“管理设备”下方），不推动显示器布局；
                 // 还没有配对时设备表是主要内容，留在页面中。旧主程序忽略，照常显示在页面中
-                Overlay = _peers.Count > 0 ? DevicesPanel.ToggleKey : null,
+                Overlay = UseTitleBar || _peers.Count > 0 ? DevicesPanel.ToggleKey : null,
                 Items =
                 [
                     new UiItem
@@ -1069,7 +1072,7 @@ internal static partial class Program
                         [
                             new() { Key = "name", Label = Tr("设备", "Device") },
                             new() { Key = "network", Label = Tr("所属网络", "Network") },
-                            new() { Key = "state", Label = Tr("状态", "Status") }
+                            new() { Key = "state", Label = Tr("状态", "Status"), TooltipKey = UseTitleBar ? "state_detail" : null }
                         ],
                         RowActions =
                         [
@@ -1096,7 +1099,7 @@ internal static partial class Program
             Title = Tr("屏幕排列", "Screen layout"),
             // 排列画布占满剩余高度（主程序 2.0.9 起），页面不出现滚动条
             Fill = true,
-            HeaderItems = icons ? [new UiItem { Key = "btn_identify", Type = "button", Label = Tr("识别", "Identify") }] : null,
+            HeaderItems = icons && !UseTitleBar ? [new UiItem { Key = "btn_identify", Type = "button", Label = Tr("识别", "Identify") }] : null,
             Items = arrangeItems
         });
 
@@ -1124,10 +1127,30 @@ internal static partial class Program
             sections.Add(new UiSection { Id = "monitor", Title = Tr("显示器设置", "Display settings"), Items = monitorItems, Overlay = string.Empty });
         }
 
-        return new UiPageSchema { Sections = sections };
+        return new UiPageSchema
+        {
+            Sections = sections,
+            NetworkAction = UseTitleBar
+                ? new UiItem { Key = DevicesPanel.ToggleKey, Type = "icon_button", Label = Tr("管理设备", "Manage devices"), Icon = UiIconNames.Monitor, Value = J(DeviceButtonValue()) }
+                : null
+        };
     }
 
     /// <summary>主程序支持图标按钮（section_header）。</summary>
+    private static bool UseTitleBar => _host?.HasUiFeature(UiFeatures.TitleBar) == true;
+
+    private static string OnlineText(bool online) => online ? Tr("在线", "Online") : Tr("离线", "Offline");
+
+    private static object DeviceButtonValue()
+    {
+        var names = _peers.Where(p => !IsBlocked(p.Id)).Select(p => DeviceName(p.Id))
+            .OrderBy(n => n, StringComparer.CurrentCulture).ToArray();
+        string tooltip = names.Length == 0
+            ? Tr("尚未配对设备", "No paired devices")
+            : Tr("已配对：", "Paired: ") + string.Join(Tr("、", ", "), names);
+        return new { tooltip = $"{BuildStatusText()}\n{tooltip}" };
+    }
+
     private static bool UseIcons => _host?.HasUiFeature(UiFeatures.SectionHeader) == true;
 
     /// <summary>共享开关图标：开启为绿色无线图标，暂停为红色带 X 的无线图标；悬停提示说明点击后的动作。</summary>

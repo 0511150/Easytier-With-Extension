@@ -572,7 +572,9 @@ public sealed class MarketplaceUiTests : IDisposable
 
             // 窄窗口：放不下的标签不显示，不换行（行高不变），名称始终显示
             double height = rowMany.Bounds.Height;
-            window.Width = 760;
+            window.Width = window.MinWidth;
+            var sidebar = window.RootGrid.ColumnDefinitions[0];
+            sidebar.Width = new GridLength(sidebar.MaxWidth);
             Dispatcher.UIThread.RunJobs();
             window.UpdateLayout();
             Assert.InRange(rowMany.ShownCount, 1, rowMany.Children.Count - 1);

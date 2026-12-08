@@ -463,8 +463,8 @@ public class ViewportPopoutTests
     [InlineData(1600, 1200, 960, 720)]
     [InlineData(1080, 1920, 405, 720)]
     [InlineData(0, 0, 1280, 720)]
-    [InlineData(10000, 10, 1280, 320)]
-    [InlineData(1, 10000, 320, 720)]
+    [InlineData(10000, 10, 1280, 640)]
+    [InlineData(1, 10000, 360, 720)]
     public void ComputePopoutSize_FollowsAspectRatio_AroundHd(int width, int height, double expectedWidth, double expectedHeight)
     {
         var size = ViewportGeometry.ComputePopoutSize(width, height);

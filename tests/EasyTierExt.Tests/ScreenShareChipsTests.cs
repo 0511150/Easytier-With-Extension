@@ -206,6 +206,54 @@ public class ScreenShareChipsTests
     }
 
     [AvaloniaFact]
+    public void SharingToolbar_RendersLiveSettingsAndLeavesTheAudioListForThePicker()
+    {
+        var settings = new UiItem[]
+        {
+            new() { Key = "fps", Type = "segmented", Label = "FPS", Value = JsonSerializer.SerializeToElement(30),
+                Options = [new() { Label = "30 FPS", Value = JsonSerializer.SerializeToElement(30) }] },
+            new() { Key = "share_audio", Type = "switch", Label = "Share audio" },
+            new() { Key = "audio_apps", Type = "item_list" },
+            new() { Key = "allow_control", Type = "switch", Label = "Allow remote control", Disabled = true }
+        };
+        var status = JsonSerializer.SerializeToElement(new[] { new ScreenShareUi.Chip("Sharing") });
+        var toolbar = ScreenShareUi.BuildSharingToolbar(status, settings, titleBar: true, sharing: true);
+        Assert.Equal("title", toolbar.Layout);
+        Assert.Equal(["share_status", "btn_share_panel", "fps", "share_audio", "allow_control"], toolbar.Items.Select(i => i.Key));
+        Assert.Equal(["audio_apps"], settings.Where(i => !ScreenShareUi.IsSharingTitleSetting(i)).Select(i => i.Key));
+
+        var window = new Window();
+        using var viewport = new ViewportHostController(window, (_, _) => Task.CompletedTask);
+        var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, viewport) { TitleBarSupported = true };
+        var page = renderer.Render("screen-share", "main", new UiPageSchema { Sections = [toolbar] }, null);
+        var title = Assert.IsAssignableFrom<Panel>(renderer.TitleBarContent);
+        var host = new StackPanel { Children = { title, page } };
+        window.Content = host;
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            Assert.Single(title.GetVisualDescendants().OfType<ComboBox>());
+            var toggles = title.GetVisualDescendants().OfType<Button>()
+                .Where(button => Equals(button.Tag, DeclarativePluginRenderer.IconToggleTag)).ToList();
+            Assert.Equal(2, toggles.Count);
+            Assert.Single(toggles, button => !button.IsEnabled);
+            Assert.Empty(page.GetVisualDescendants().OfType<ComboBox>());
+        }
+        finally
+        {
+            window.Close();
+        }
+
+        var legacy = ScreenShareUi.BuildSharingToolbar(status, settings, titleBar: false, sharing: true);
+        Assert.Null(legacy.Layout);
+        Assert.True(legacy.Compact);
+        Assert.Equal(["share_status", "btn_share_panel"], legacy.Items.Select(i => i.Key));
+        Assert.DoesNotContain(ScreenShareUi.BuildSharingToolbar(status, settings, titleBar: true, sharing: false).Items,
+            ScreenShareUi.IsSharingTitleSetting);
+    }
+
+    [AvaloniaFact]
     public void Renderer_ChipsSizeToTextShowTipAndUpdate()
     {
         var window = new Window { Width = 600, Height = 400 };

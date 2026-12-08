@@ -111,6 +111,9 @@ public sealed class EnglishUiTests(ITestOutputHelper output) : IDisposable
         var leftovers = new Dictionary<string, List<string>>();
         try
         {
+            Assert.Equal("Resize sidebar", Avalonia.Automation.AutomationProperties.GetName(window.SidebarSplitter));
+            Assert.Equal("Drag or use the left and right arrow keys to resize the sidebar", ToolTip.GetTip(window.SidebarSplitter));
+
             void Check(string page)
             {
                 Pump(window);
