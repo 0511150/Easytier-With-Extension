@@ -24,6 +24,8 @@ public sealed partial class MainWindow
     private readonly string _dataRootDir;
     private readonly CoreUpdateService _coreUpdateService = new();
     private IReadOnlyList<CoreRelease>? _coreReleases;
+    private string? _cachedCoreVersion;
+    private bool _coreVersionLoaded;
     private bool _installingCore;
 
     /// <summary>核心版本列表（测试用替换）。</summary>
@@ -31,6 +33,9 @@ public sealed partial class MainWindow
 
     /// <summary>安装核心（测试用替换）。</summary>
     internal Func<CoreRelease, IProgress<double>, Task>? CoreInstaller { get; set; }
+
+    /// <summary>恢复随包核心（测试用替换）。</summary>
+    internal Func<bool>? BundledCoreRestorer { get; set; }
 
     /// <summary>读取当前核心版本（测试用替换）。</summary>
     internal Func<string?>? CoreVersionReader { get; set; }
@@ -40,6 +45,7 @@ public sealed partial class MainWindow
     internal const string CoreVersionsPopupTag = "core-versions";
     internal const string CoreVersionRowTagPrefix = "core-version-row:";
     internal const string CoreBetaToggleTag = "core-beta";
+    internal const string CoreRestoreBundledButtonTag = "core-restore-bundled";
 
     /// <summary>一键更新按钮、版本号与状态文字的 Tag（测试用）。</summary>
     internal const string CoreUpdateButtonTag = "core-update";
@@ -48,16 +54,34 @@ public sealed partial class MainWindow
 
     private string CoreExePath => Path.Combine(CoreDirectory, PlatformInfo.CoreExeName);
 
-    private Task<string?> ReadCoreVersionAsync() =>
-        CoreVersionReader is { } reader ? Task.FromResult(reader()) : Task.Run(() => CoreUpdateService.GetInstalledVersion(CoreExePath));
+    private async Task<string?> ReadCoreVersionAsync(bool force = false)
+    {
+        if (CoreVersionReader is { } reader) return reader();
+        if (!force && _coreVersionLoaded) return _cachedCoreVersion;
+        var ver = await Task.Run(() => CoreUpdateService.GetInstalledVersion(CoreExePath));
+        _cachedCoreVersion = ver;
+        _coreVersionLoaded = true;
+        return ver;
+    }
 
     private async Task RestoreCoreVersionAtStartupAsync()
     {
         if (string.IsNullOrWhiteSpace(_config.CoreVersion)) return;
         try
         {
-            if (await Task.Run(() => CoreUpdateService.RestoreFromCache(_config.CoreVersion, CoreDirectory, _dataRootDir)))
+            var outcome = await Task.Run(() => CoreUpdateService.RestoreFromCache(
+                _config.CoreVersion, CoreDirectory, _dataRootDir, _config.CoreVersionPinned));
+            if (outcome.SupersededByBundled)
             {
+                _config.CoreVersion = null;
+                _config.CoreVersionPinned = false;
+                _coreVersionLoaded = false;
+                SaveConfig();
+                return;
+            }
+            if (outcome.Restored)
+            {
+                _coreVersionLoaded = false;
                 ShowNotification(Tr($"已恢复 EasyTier 核心 {_config.CoreVersion}", $"Restored EasyTier core {_config.CoreVersion}"), UiNotifySeverities.Info);
             }
         }
@@ -68,23 +92,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>比较核心版本号（如 2.6.4、2.7.0-rc1）：数字部分逐段比较，相同时正式版比预发布版新。</summary>
-    internal static int CompareCoreVersions(string a, string b)
-    {
-        static (Version Num, string Pre) Parse(string v)
-        {
-            v = v.Trim().TrimStart('v', 'V');
-            int dash = v.IndexOf('-');
-            string num = dash < 0 ? v : v[..dash], pre = dash < 0 ? string.Empty : v[(dash + 1)..];
-            var parts = num.Split('.').Select(p => int.TryParse(p, out var n) ? n : 0).Concat([0, 0, 0]).Take(4).ToArray();
-            return (new Version(parts[0], parts[1], parts[2], parts[3]), pre);
-        }
-        var (an, ap) = Parse(a);
-        var (bn, bp) = Parse(b);
-        int c = an.CompareTo(bn);
-        if (c != 0) return c;
-        if (ap.Length == 0 || bp.Length == 0) return Math.Sign(bp.Length.CompareTo(ap.Length));
-        return string.Compare(ap, bp, StringComparison.OrdinalIgnoreCase);
-    }
+    internal static int CompareCoreVersions(string a, string b) => CoreUpdateService.CompareVersions(a, b);
 
     /// <summary>
     /// 一行状态（与其他设置项同样式）：版本号（点击弹出版本列表，列表顶部可切换是否显示 Beta，点一个版本直接下载安装）、是否最新，
@@ -227,8 +235,17 @@ public sealed partial class MainWindow
             _coreVersionsRefill?.Invoke();
         }
 
+        void EnsureCoreDirectoryWritableIfUnix()
+        {
+            if (OperatingSystem.IsWindows()) return;
+            var checkDir = Directory.Exists(CoreDirectory)
+                ? CoreDirectory
+                : (Path.GetDirectoryName(CoreDirectory) ?? CoreDirectory);
+            ClientUpdateService.EnsureUpdateTargetWritable(checkDir);
+        }
+
         // 安装一个版本：进度显示在“更新到”按钮上（从版本列表安装时显示在状态文字里）
-        async Task InstallAsync(CoreRelease release, Button? progressButton)
+        async Task InstallAsync(CoreRelease release, Button? progressButton, bool pinVersion)
         {
             if (_installingCore) return;
             _installingCore = true;
@@ -244,15 +261,24 @@ public sealed partial class MainWindow
             }));
             try
             {
+                if (CoreInstaller is null && !OperatingSystem.IsWindows())
+                {
+                    EnsureCoreDirectoryWritableIfUnix();
+                }
+                bool snapshotBundled = string.IsNullOrWhiteSpace(_config.CoreVersion);
                 await (CoreInstaller is { } installer
                     ? installer(release, progress)
-                    : Task.Run(() => _coreUpdateService.InstallAsync(release, CoreDirectory, _dataRootDir, _config.GithubMirrorPrefix, progress)));
+                    : Task.Run(() => _coreUpdateService.InstallAsync(
+                        release, CoreDirectory, _dataRootDir, _config.GithubMirrorPrefix, progress, snapshotCurrentAsBundled: snapshotBundled)));
                 _config.CoreVersion = release.Tag;
+                _config.CoreVersionPinned = pinVersion;
                 SaveConfig();
+                _coreVersionLoaded = false;
                 if (OperatingSystem.IsLinux() && CoreVersionReader is null)
                 {
-                    // 新文件没有之前设置的 cap_net_admin：按“免重复授权”重新设置
+                    // 新文件没有之前设置的 cap_net_admin：按“免重复授权”重新设置，并刷新启动方式
                     try { await EasyTierExt.HostCore.Core.CorePrivilegeSetup.PrepareAtStartupAsync(_config.PersistentPrivilege, CoreDirectory); } catch { }
+                    _etManager.RefreshCoreProcessHost();
                 }
                 ShowNotification(Tr($"已安装 EasyTier 核心 v{release.Version}，重新连接网络后生效", $"Installed EasyTier core v{release.Version}. It takes effect after you reconnect the network"), UiNotifySeverities.Success);
             }
@@ -264,15 +290,72 @@ public sealed partial class MainWindow
             {
                 _installingCore = false;
                 updateBtn.IsEnabled = refreshBtn.IsEnabled = versionButton.IsEnabled = true;
-                installed = await ReadCoreVersionAsync();
+                installed = await ReadCoreVersionAsync(force: true);
                 ShowStatus();
             }
         }
 
+        async Task RestoreBundledAsync()
+        {
+            if (_installingCore) return;
+            _installingCore = true;
+            updateBtn.IsEnabled = refreshBtn.IsEnabled = versionButton.IsEnabled = false;
+            statusText.Text = Tr("正在恢复随包版本…", "Restoring bundled version…");
+            try
+            {
+                if (BundledCoreRestorer is null && CoreInstaller is null && !OperatingSystem.IsWindows())
+                {
+                    EnsureCoreDirectoryWritableIfUnix();
+                }
+                bool restored = BundledCoreRestorer is { } restorer
+                    ? restorer()
+                    : await Task.Run(() => CoreUpdateService.RestoreBundled(CoreDirectory, _dataRootDir));
+                _config.CoreVersion = null;
+                _config.CoreVersionPinned = false;
+                SaveConfig();
+                _coreVersionLoaded = false;
+                if (restored)
+                {
+                    if (OperatingSystem.IsLinux() && CoreVersionReader is null)
+                    {
+                        try { await EasyTierExt.HostCore.Core.CorePrivilegeSetup.PrepareAtStartupAsync(_config.PersistentPrivilege, CoreDirectory); } catch { }
+                        _etManager.RefreshCoreProcessHost();
+                    }
+                    ShowNotification(Tr("已恢复随主程序的核心版本，重新连接网络后生效", "Restored the core version bundled with the app. It takes effect after you reconnect the network"), UiNotifySeverities.Success);
+                }
+                else
+                {
+                    ShowNotification(Tr("已取消手动核心版本锁定，下次更新主程序后将使用随包核心", "Cleared the manual core version lock. The bundled core will be used after the next app update"), UiNotifySeverities.Info);
+                }
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorAsync(Tr("恢复随包核心失败", "Couldn't restore the bundled core"), ex);
+            }
+            finally
+            {
+                _installingCore = false;
+                updateBtn.IsEnabled = refreshBtn.IsEnabled = versionButton.IsEnabled = true;
+                installed = await ReadCoreVersionAsync(force: true);
+                ShowStatus();
+            }
+        }
+
+        bool ShouldPinSelection(CoreRelease selected)
+        {
+            var latestInChannel = CoreUpdateService.ForChannel(_coreReleases ?? [], _config.CoreIncludeBeta).FirstOrDefault();
+            var latestStable = (_coreReleases ?? []).FirstOrDefault(r => !r.Prerelease);
+            if (latestStable is not null && CompareCoreVersions(selected.Version, latestStable.Version) < 0) return true;
+            if (installed is not null && CompareCoreVersions(selected.Version, installed) < 0) return true;
+            if (latestInChannel is not null && !string.Equals(selected.Tag, latestInChannel.Tag, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
         refreshBtn.Click += async (_, _) => await LoadReleasesAsync(force: true);
-        updateBtn.Click += async (_, _) => { if (UpdateTarget() is { } r) await InstallAsync(r, updateBtn); };
+        updateBtn.Click += async (_, _) => { if (UpdateTarget() is { } r) await InstallAsync(r, updateBtn, pinVersion: false); };
         versionButton.Click += (_, _) => ShowCoreVersionsPopup(versionButton, () => installed, () => loadingReleases,
-            r => { _ = InstallAsync(r, UpdateTarget() == r ? updateBtn : null); }, ShowStatus);
+            r => { _ = InstallAsync(r, UpdateTarget() == r ? updateBtn : null, pinVersion: ShouldPinSelection(r)); },
+            () => { _ = RestoreBundledAsync(); }, ShowStatus);
 
         _ = InitAsync();
         async Task InitAsync()
@@ -295,7 +378,7 @@ public sealed partial class MainWindow
     /// <summary>
     /// 版本列表浮层（画在主窗口内，锚在版本号下方）：顶部“显示 Beta”开关，下面每个版本一行，点击即下载安装（当前版本不可点）。
     /// </summary>
-    private void ShowCoreVersionsPopup(Control anchor, Func<string?> installed, Func<bool> loading, Action<CoreRelease> install, Action statusChanged)
+    private void ShowCoreVersionsPopup(Control anchor, Func<string?> installed, Func<bool> loading, Action<CoreRelease> install, Action restoreBundled, Action statusChanged)
     {
         _coreVersionsPopup?.Close();
 
@@ -319,11 +402,30 @@ public sealed partial class MainWindow
         Grid.SetColumn(betaToggle, 1);
         header.Children.Add(betaToggle);
 
+        var restoreBtn = new Button
+        {
+            Tag = CoreRestoreBundledButtonTag,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(4, 0, 4, 8),
+            Padding = new Thickness(10, 7),
+            CornerRadius = new CornerRadius(8),
+            IsVisible = !string.IsNullOrWhiteSpace(_config.CoreVersion)
+        };
+        UiIcons.SetLabeledContent(restoreBtn, UiIconNames.Refresh, Tr("恢复随包版本", "Use bundled version"));
+        ToolTip.SetTip(restoreBtn, Tr("切回随主程序附带的核心版本", "Switch back to the core version bundled with the app"));
+
         var list = new StackPanel { Spacing = 2 };
         Popup? popup = null;
+        restoreBtn.Click += (_, _) =>
+        {
+            popup?.Close();
+            restoreBundled();
+        };
 
         void Fill()
         {
+            restoreBtn.IsVisible = !string.IsNullOrWhiteSpace(_config.CoreVersion);
             list.Children.Clear();
             var releases = CoreUpdateService.ForChannel(_coreReleases ?? [], _config.CoreIncludeBeta);
             if (releases.Count == 0)
@@ -374,11 +476,13 @@ public sealed partial class MainWindow
                 Children =
                 {
                     header,
+                    restoreBtn,
                     new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }
                 }
             }
         };
         DockPanel.SetDock(header, Dock.Top);
+        DockPanel.SetDock(restoreBtn, Dock.Top);
 
         popup = new Popup
         {

@@ -29,6 +29,8 @@ public sealed class JsonRpcPipeConnection : IAsyncDisposable
 
     public event Action? Disconnected;
 
+    public TimeSpan WriteTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
     public JsonRpcPipeConnection(Stream stream)
     {
         _stream = stream;
@@ -102,12 +104,32 @@ public sealed class JsonRpcPipeConnection : IAsyncDisposable
         await WriteLineAsync(JsonSerializer.Serialize(payload, IpcJsonContext.Options), ct).ConfigureAwait(false);
     }
 
+    public Task SendRawLineAsync(string rawJsonLine, CancellationToken ct = default) => WriteLineAsync(rawJsonLine, ct);
+
     private async Task WriteLineAsync(string json, CancellationToken ct)
     {
-        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        writeCts.CancelAfter(WriteTimeout);
+        var writeToken = writeCts.Token;
+
         try
         {
-            await _writer.WriteLineAsync(json.AsMemory(), ct).ConfigureAwait(false);
+            await _writeLock.WaitAsync(writeToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException("IPC pipe write timed out.");
+        }
+
+        try
+        {
+            await _writer.WriteLineAsync(json.AsMemory(), writeToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // 写挂死时底层缓冲区可能只写了半截，关闭流以打断死管道并触发读循环结束
+            try { _stream.Dispose(); } catch { }
+            throw new TimeoutException("IPC pipe write timed out.");
         }
         finally
         {

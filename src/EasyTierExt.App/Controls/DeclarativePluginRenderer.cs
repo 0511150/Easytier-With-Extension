@@ -1242,6 +1242,7 @@ public sealed partial class DeclarativePluginRenderer
                 if (restyle) ApplyButtonTheme();
             }
         };
+        if (initial is { ValueKind: JsonValueKind.Object } initObj) _updaters[item.Key](initObj);
         return btn;
     }
 

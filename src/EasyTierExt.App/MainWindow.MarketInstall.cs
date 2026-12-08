@@ -18,7 +18,7 @@ public sealed partial class MainWindow
     private readonly Dictionary<string, MarketInstallJob> _marketJobs = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>当前插件中心页面上各任务对应的按钮与进度条（页面重建时清空）。</summary>
-    private readonly Dictionary<string, (Button Button, ProgressBar Bar)> _marketJobViews = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<(Button Button, ProgressBar Bar)>> _marketJobViews = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>“全部更新”同时进行的插件数：各插件的下载、校验与替换互不相关（临时文件与安装目录各自独立）。</summary>
     internal const int MarketUpdateConcurrency = 4;
@@ -57,10 +57,12 @@ public sealed partial class MainWindow
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in _cachedOfficialItems.Concat(CurrentThirdPartyItems()))
         {
+            // 官方源优先：同一 ID 只要出现在官方源中就先占位，即使当前无新版也不允许第三方源在“全部更新”中覆盖
+            if (!seen.Add(item.Entry.Id)) continue;
             var inst = installed.FirstOrDefault(i => string.Equals(i.Manifest.Id, item.Entry.Id, StringComparison.OrdinalIgnoreCase));
             if (inst is null || item.Entry.ResolvePackageWithRid(_marketplace.Rid) is null) continue;
             if (!MarketplaceService.IsUpdateAvailable(inst.Manifest.Version, item.Entry.Version)) continue;
-            if (seen.Add(item.Entry.Id)) result.Add(item);
+            result.Add(item);
         }
         return result;
     }
@@ -215,7 +217,39 @@ public sealed partial class MainWindow
             _pluginStates[manifest.Id] = enable;
             _configStore.SavePluginStates(_pluginStates);
             _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
-            if (enable) await _pluginManager.StartPluginAsync(manifest.Id);
+            if (enable)
+            {
+                try
+                {
+                    await _pluginManager.StartPluginAsync(manifest.Id);
+                }
+                catch (Exception startEx)
+                {
+                    if (!isUpdate)
+                    {
+                        _pluginStates[manifest.Id] = false;
+                        _configStore.SavePluginStates(_pluginStates);
+                        _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
+                    }
+                    ReleaseReplaceGate();
+                    _marketJobs.Remove(entry.Id);
+                    RebuildPluginMenus();
+                    MarketRerenderIfActive();
+                    RefreshMarketUpdateAllButton();
+                    var startFailTitle = isUpdate
+                        ? Tr($"已更新 {manifest.Name}，但启动失败", $"Updated {manifest.DisplayName}, but it failed to start")
+                        : Tr($"已安装 {manifest.Name}，但启动失败", $"Installed {manifest.DisplayName}, but it failed to start");
+                    if (showErrorDialog)
+                        await ShowErrorAsync(startFailTitle, startEx);
+                    else
+                        ClientLog.Write($"{startFailTitle}：{startEx}");
+                    if (refreshedEntry is not null)
+                    {
+                        _ = LoadMarketplaceRegistryAsync();
+                    }
+                    return ClientLog.Brief(startEx);
+                }
+            }
             ReleaseReplaceGate();
             _marketJobs.Remove(entry.Id);
             RebuildPluginMenus();
@@ -264,11 +298,14 @@ public sealed partial class MainWindow
     /// <summary>把任务状态写到当前页面上的按钮与进度条（不在插件中心时什么也不做）。</summary>
     private void UpdateMarketJobView(string pluginId)
     {
-        if (!_marketJobs.TryGetValue(pluginId, out var job) || !_marketJobViews.TryGetValue(pluginId, out var view)) return;
-        view.Button.Content = job.Text;
-        view.Button.IsEnabled = false;
-        view.Bar.IsVisible = !job.Waiting;
-        view.Bar.IsIndeterminate = job.Percent <= 0;
-        view.Bar.Value = job.Percent;
+        if (!_marketJobs.TryGetValue(pluginId, out var job) || !_marketJobViews.TryGetValue(pluginId, out var views)) return;
+        foreach (var view in views)
+        {
+            view.Button.Content = job.Text;
+            view.Button.IsEnabled = false;
+            view.Bar.IsVisible = !job.Waiting;
+            view.Bar.IsIndeterminate = job.Percent <= 0;
+            view.Bar.Value = job.Percent;
+        }
     }
 }

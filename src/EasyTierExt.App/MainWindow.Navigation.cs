@@ -137,6 +137,7 @@ public sealed partial class MainWindow
     private void RenderActiveRoute()
     {
         _logTextBox = null;
+        _activePluginRenderer?.CloseOverlaysSilently();
         _activePluginRenderer = null;
 
         if (_activeRoute != "core:overview")

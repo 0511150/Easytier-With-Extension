@@ -82,6 +82,10 @@ public sealed class ClientConfig
     [JsonPropertyName("core_version")]
     public string? CoreVersion { get; set; }
 
+    /// <summary>是否在版本列表手动锁定了指定核心版本（如回退旧版或锁定 Beta）；为 false 时若随主程序更新带来了不低于它的新版核心，启动时不再降级覆盖。</summary>
+    [JsonPropertyName("core_version_pinned")]
+    public bool CoreVersionPinned { get; set; }
+
     /// <summary>核心版本列表包含 Beta（预发布）版本；默认只列稳定版。</summary>
     [JsonPropertyName("core_include_beta")]
     public bool CoreIncludeBeta { get; set; }
@@ -394,7 +398,13 @@ public sealed class ClientConfigStore
         if (string.IsNullOrWhiteSpace(json) || json.TrimStart()[0] != '{') return null;
         try
         {
-            return JsonSerializer.Deserialize<ClientConfig>(json, JsonOptions);
+            var cfg = JsonSerializer.Deserialize<ClientConfig>(json, JsonOptions);
+            if (cfg is not null)
+            {
+                cfg.Networks ??= [];
+                cfg.MarketplaceSources ??= [];
+            }
+            return cfg;
         }
         catch (JsonException)
         {
@@ -478,6 +488,7 @@ public sealed class ClientConfigStore
 
     private static bool EnsureNetworkConfigs(ClientConfig config)
     {
+        config.Networks ??= [];
         bool generated = false;
         foreach (var network in config.Networks)
         {
@@ -503,8 +514,10 @@ public sealed class ClientConfigStore
         try
         {
             var json = File.ReadAllText(_pluginsStatePath);
-            return JsonSerializer.Deserialize<Dictionary<string, bool>>(json, JsonOptions)
-                ?? new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            var loaded = JsonSerializer.Deserialize<Dictionary<string, bool>>(json, JsonOptions);
+            return loaded is null
+                ? new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, bool>(loaded, StringComparer.OrdinalIgnoreCase);
         }
         catch
         {

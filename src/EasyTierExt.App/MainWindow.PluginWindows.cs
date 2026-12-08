@@ -171,6 +171,26 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>插件停止或崩溃退出时关闭其全部独立页面窗口（不通知插件）。</summary>
+    private void ClosePluginWindowsForPlugin(string pluginId)
+    {
+        foreach (var (route, window) in _pluginWindows.ToList())
+        {
+            if (!string.Equals(window.PluginId, pluginId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            _pluginWindows.Remove(route);
+            try
+            {
+                window.Close();
+            }
+            catch
+            {
+            }
+        }
+    }
+
     /// <summary>退出时关闭全部插件窗口（画面槽位先挂回主窗口）。</summary>
     private void CloseAllPluginWindows()
     {

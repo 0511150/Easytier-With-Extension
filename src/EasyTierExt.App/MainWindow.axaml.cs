@@ -328,13 +328,31 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         var autoStartErrors = new List<string>();
         if (pipeError is null)
         {
-            foreach (var plugin in installed.Where(p => p.Enabled))
+            var enabledPlugins = installed.Where(p => p.Enabled).ToList();
+            if (enabledPlugins.Count > 0)
             {
-                try { await _pluginManager.StartPluginAsync(plugin.Manifest.Id); }
-                catch (Exception ex)
+                using var gate = new SemaphoreSlim(4);
+                var startErrors = await Task.WhenAll(enabledPlugins.Select(async plugin =>
                 {
-                    var name = string.IsNullOrWhiteSpace(plugin.Manifest.DisplayName) ? plugin.Manifest.Id : plugin.Manifest.DisplayName;
-                    autoStartErrors.Add(Tr($"插件“{name}”没有启动：{ex.Message}", $"Plugin \"{name}\" didn't start: {ex.Message}"));
+                    await gate.WaitAsync();
+                    try
+                    {
+                        await _pluginManager.StartPluginAsync(plugin.Manifest.Id);
+                        return (string?)null;
+                    }
+                    catch (Exception ex)
+                    {
+                        var name = string.IsNullOrWhiteSpace(plugin.Manifest.DisplayName) ? plugin.Manifest.Id : plugin.Manifest.DisplayName;
+                        return Tr($"插件“{name}”没有启动：{ex.Message}", $"Plugin \"{name}\" didn't start: {ex.Message}");
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }));
+                foreach (var err in startErrors)
+                {
+                    if (err is not null) autoStartErrors.Add(err);
                 }
             }
         }
@@ -716,16 +734,24 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
     public void OnPluginStopped(string pluginId)
     {
+        // 立即同步清理旧实例资产（早于 StopPluginAsync 返回并启动新实例）
+        PluginAssetStore.Shared.Remove(pluginId, null);
         // 插件停止 / 退出：关闭它的独立窗口（不再通知插件）；主程序退出时控制器已释放，调用为空操作
         Dispatcher.UIThread.Post(() =>
         {
+            // 若在 UI 队列排队期间插件已热更新或重启拉起新实例，不清理新实例的视口、全局区、标签与独立窗口
+            bool stillStopped = _pluginManager.GetRunningDuration(pluginId) is null;
+            if (!stillStopped)
+            {
+                return;
+            }
             _viewportController.OnPluginStopped(pluginId);
+            DeclarativePluginRenderer.ClearPluginTabs(_viewportController, pluginId);
             RemoveGlobalSections(pluginId);
             ScreenLabelOverlay.Clear(pluginId);
-            PluginAssetStore.Shared.Remove(pluginId, null);
+            ClosePluginWindowsForPlugin(pluginId);
             // 正在看这个插件的页面且插件已退出：换成“插件已退出 · 重新启动”
             if (_activeRoute.StartsWith($"plugin:{pluginId}:", StringComparison.Ordinal) &&
-                _pluginManager.GetRunningDuration(pluginId) is null &&
                 _activeRoute.Split(':', 3) is [_, _, var menuId])
             {
                 RenderPluginPage(pluginId, menuId);
@@ -815,18 +841,20 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     public IReadOnlyList<string> HostFeatureList => ShellFeatures;
 
     public Task<string[]> PickFilesAsync(string pluginId, string menuId, string? title, bool allowMultiple) =>
-        RunPluginPickerAsync(pluginId, menuId, () => PlatformShell.PickFilesAsync(this, title ?? Tr("选择文件", "Choose files"), allowMultiple));
+        RunPluginPickerAsync(pluginId, menuId, owner => PlatformShell.PickFilesAsync(owner, title ?? Tr("选择文件", "Choose files"), allowMultiple));
 
     public Task<string?> PickFolderAsync(string pluginId, string menuId, string? title) =>
-        RunPluginPickerAsync(pluginId, menuId, () => PlatformShell.PickFolderAsync(this, title ?? Tr("选择文件夹", "Choose a folder")));
+        RunPluginPickerAsync(pluginId, menuId, owner => PlatformShell.PickFolderAsync(owner, title ?? Tr("选择文件夹", "Choose a folder")));
 
     /// <summary>
-    /// 插件请求的文件 / 文件夹选择框：只在该插件页面正在显示时打开（避免后台插件随意弹框），同一时间只开一个。
+    /// 插件请求的文件 / 文件夹选择框：只在该插件页面正在显示（主窗口或独立窗口）时打开（避免后台插件随意弹框），同一时间只开一个。
     /// </summary>
-    private Task<T> RunPluginPickerAsync<T>(string pluginId, string menuId, Func<Task<T>> pick) =>
+    private Task<T> RunPluginPickerAsync<T>(string pluginId, string menuId, Func<TopLevel, Task<T>> pick) =>
         Dispatcher.UIThread.InvokeAsync(async () =>
         {
-            if (_activeRoute != $"plugin:{pluginId}:{menuId}")
+            var route = $"plugin:{pluginId}:{menuId}";
+            _pluginWindows.TryGetValue(route, out var detachedWindow);
+            if (_activeRoute != route && detachedWindow is null)
             {
                 throw new InvalidOperationException(Tr("请在插件页面上操作后再选择文件。", "Open the plugin page before choosing files."));
             }
@@ -837,7 +865,8 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             _pluginPickerOpen = true;
             try
             {
-                return await pick();
+                TopLevel owner = detachedWindow ?? (TopLevel)this;
+                return await pick(owner);
             }
             finally
             {
@@ -846,13 +875,14 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         });
 
     /// <summary>
-    /// ui.openPath：与选择框相同，只在该插件页面正在显示时执行（用户刚在页面上点了“打开”）；
+    /// ui.openPath：与选择框相同，只在该插件页面正在显示（主窗口或独立窗口）时执行（用户刚在页面上点了“打开”）；
     /// 可执行文件、脚本等由 <see cref="PlatformShell.OpenPath"/> 改为在文件管理器中显示。
     /// </summary>
     public Task<bool> OpenPathAsync(string pluginId, string menuId, string path, bool reveal) =>
         Dispatcher.UIThread.InvokeAsync(() =>
         {
-            if (_activeRoute != $"plugin:{pluginId}:{menuId}")
+            var route = $"plugin:{pluginId}:{menuId}";
+            if (_activeRoute != route && !_pluginWindows.ContainsKey(route))
             {
                 throw new InvalidOperationException(Tr("请在插件页面上操作后再打开文件。", "Open the plugin page before opening files."));
             }

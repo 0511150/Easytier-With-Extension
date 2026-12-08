@@ -36,7 +36,7 @@ public sealed class PortGateway : IAsyncDisposable
     private Socket? _relay;
     private Task? _syncLoop;
     private int _connections;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public PortGateway(Func<List<HostNetworkStatus>> networksProvider, int port = PortGatewayProtocol.Port)
     {
@@ -221,6 +221,7 @@ public sealed class PortGateway : IAsyncDisposable
         bool changed = false;
         lock (_syncLock)
         {
+            if (_disposed) return;
             foreach (var ip in _endpoints.Keys.ToList())
             {
                 if (wanted.Contains(ip)) continue;

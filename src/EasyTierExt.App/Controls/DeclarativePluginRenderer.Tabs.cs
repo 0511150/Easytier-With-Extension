@@ -22,8 +22,25 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>页签内容面板的 Tag 前缀（测试用，后接页签 id）。</summary>
     internal const string TabPanelTagPrefix = "section-tab-panel:";
 
-    /// <summary>用户 / 插件最后切换到的页签（键为“插件/菜单/分组”），重新渲染时沿用。</summary>
-    private readonly Dictionary<string, string> _activeTabs = new(StringComparer.Ordinal);
+    /// <summary>用户 / 插件最后切换到的页签（按宿主会话 <see cref="EasyTierExt.App.Native.ViewportHostController"/> 隔离，键为“插件/菜单/分组”），跨渲染器重建与窗口分离/收回时沿用，互不串扰不同窗口实例。</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<EasyTierExt.App.Native.ViewportHostController, System.Collections.Concurrent.ConcurrentDictionary<string, string>> ActiveTabsBySession = new();
+
+    private System.Collections.Concurrent.ConcurrentDictionary<string, string> ActiveTabs =>
+        ActiveTabsBySession.GetValue(_viewportController, static _ => new(StringComparer.Ordinal));
+
+    /// <summary>插件停止时清理其记住的页签状态。</summary>
+    internal static void ClearPluginTabs(EasyTierExt.App.Native.ViewportHostController viewportController, string pluginId)
+    {
+        if (!ActiveTabsBySession.TryGetValue(viewportController, out var tabs)) return;
+        string prefix = pluginId + "/";
+        foreach (var key in tabs.Keys)
+        {
+            if (key.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                tabs.TryRemove(key, out _);
+            }
+        }
+    }
 
     private static bool HasTabs(UiSection section) => section.Tabs is { Count: > 0 } && !string.IsNullOrEmpty(section.Id);
 
@@ -47,7 +64,7 @@ public sealed partial class DeclarativePluginRenderer
         string stateKey = $"{pluginId}/{menuId}/{section.Id}";
         // 插件在 schema 里给出 active_tab 时以它为准（插件自己记录页签）；否则沿用用户最后选的页签
         string? active = section.ActiveTab is { } explicitTab && tabIds.Contains(explicitTab) ? explicitTab : null;
-        if (active is null && _activeTabs.TryGetValue(stateKey, out var remembered)) active = remembered;
+        if (active is null && ActiveTabs.TryGetValue(stateKey, out var remembered)) active = remembered;
         if (active is null && cachedValues is not null && cachedValues.TryGetValue(UiTabsKey.Key(section.Id), out var cached) && cached.ValueKind == JsonValueKind.String)
         {
             active = cached.GetString();
@@ -67,7 +84,7 @@ public sealed partial class DeclarativePluginRenderer
         {
             if (!tabIds.Contains(id)) return;
             active = id;
-            _activeTabs[stateKey] = id;
+            ActiveTabs[stateKey] = id;
             foreach (var (tid, text, indicator, _) in visuals)
             {
                 bool on = tid == id;

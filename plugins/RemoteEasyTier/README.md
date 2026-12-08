@@ -22,7 +22,7 @@
 | 配置 | `/opt/easytier/config/default.conf`（0600） |
 | 服务 | systemd 模板 `easytier@.service`，实例 `easytier@default` |
 
-- 安装 / 更新：本机按服务器架构从 GitHub 下载官方发布包（失败时经 `ghfast.top` 代理，缓存在插件数据目录 `downloads/`），解压后经 SSH 上传；替换核心后重启正在运行的 `easytier@*` 服务。已存在的 `easytier@.service` 不会被覆盖。
+- 安装 / 更新：本机按服务器架构从 GitHub 下载官方发布包并校验 Release SHA256（1.0.8 起；有校验值且直连失败时经 `ghfast.top` 代理，无校验值时仅直连，缓存在插件数据目录 `downloads/`），解压后经 SSH 上传；替换核心后重启正在运行的 `easytier@*` 服务。已存在的 `easytier@.service` 不会被覆盖。
 - 服务器上还没有配置时显示一份初始配置（监听与官方脚本相同：TCP / UDP 11010、WG / WS 11011、WSS 11012；RPC 固定 `127.0.0.1:15888` 供状态查询），保存或首次安装时创建。
 
 ## 安全

@@ -53,6 +53,7 @@ public sealed class PluginAssetStore
     public void Remove(string pluginId, IReadOnlyList<string>? ids)
     {
         List<string> removed;
+        List<Bitmap>? evictedBitmaps;
         lock (_lock)
         {
             removed = ids?.ToList() ?? _assets.Keys.Where(k => k.Plugin == pluginId).Select(k => k.Id).ToList();
@@ -62,9 +63,19 @@ public sealed class PluginAssetStore
                 if (_order.TryGetValue(pluginId, out var order)) order.Remove(id);
             }
             if (ids is null) _order.Remove(pluginId);
-            DropDecodedLocked(pluginId, removed);
+            evictedBitmaps = DropDecodedLocked(pluginId, removed);
         }
         NotifyChanged(pluginId, removed);
+        if (ids is null && evictedBitmaps is { Count: > 0 })
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                foreach (var bmp in evictedBitmaps)
+                {
+                    try { bmp.Dispose(); } catch { }
+                }
+            }, DispatcherPriority.Background);
+        }
     }
 
     /// <summary>资源是否存在（测试用）。</summary>
@@ -118,7 +129,7 @@ public sealed class PluginAssetStore
     {
         lock (_lock)
         {
-            _bindings.RemoveAll(b => !b.Target.TryGetTarget(out _));
+            _bindings.RemoveAll(b => !b.Target.TryGetTarget(out var t) || (ReferenceEquals(t, target) && (b.Plugin != pluginId || b.Id != id)));
             if (!_bindings.Any(b => b.Plugin == pluginId && b.Id == id && b.Target.TryGetTarget(out var t) && ReferenceEquals(t, target)))
             {
                 _bindings.Add((pluginId, id, new WeakReference<Control>(target)));
@@ -129,9 +140,19 @@ public sealed class PluginAssetStore
         }
     }
 
-    private void DropDecodedLocked(string pluginId, List<string> ids)
+    private List<Bitmap>? DropDecodedLocked(string pluginId, List<string> ids)
     {
-        foreach (var key in _decoded.Keys.Where(k => k.Plugin == pluginId && ids.Contains(k.Id)).ToList()) _decoded.Remove(key);
+        if (ids.Count == 0) return null;
+        var idSet = ids.Count > 4 ? new HashSet<string>(ids, StringComparer.Ordinal) : null;
+        List<Bitmap>? evicted = null;
+        foreach (var key in _decoded.Keys.Where(k => k.Plugin == pluginId && (idSet is not null ? idSet.Contains(k.Id) : ids.Contains(k.Id))).ToList())
+        {
+            if (_decoded.Remove(key, out var entry))
+            {
+                (evicted ??= []).Add(entry.Bitmap);
+            }
+        }
+        return evicted;
     }
 
     private void NotifyChanged(string pluginId, List<string> ids)

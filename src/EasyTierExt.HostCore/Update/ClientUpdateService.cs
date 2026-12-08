@@ -81,6 +81,9 @@ public sealed partial class ClientUpdateService
 
     private const string MacExecutableSubdirectory = "Contents/MacOS";
 
+    /// <summary>下载流单次读取停滞超时；超过该时长未收到任何数据时抛出 <see cref="TimeoutException"/>，以便触发重试/回退直连。</summary>
+    public static TimeSpan ReadStallTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
     private static readonly HttpClient Http = CreateHttpClient();
     private readonly HttpClient _http;
 
@@ -288,8 +291,25 @@ public sealed partial class ClientUpdateService
 
         try
         {
-            await DownloadWithOptionalMirrorAsync(_http, check.DownloadUrl, packagePath, EffectiveMirrorPrefix(check, githubMirrorPrefix), progress, ct).ConfigureAwait(false);
-            var staged = StageFromArchive(packagePath, stagingRoot, check.LatestVersion, check.ExpectedSha256, rid);
+            var expectedSha = string.IsNullOrWhiteSpace(check.ExpectedSha256) ? null : check.ExpectedSha256.Trim();
+            if (expectedSha is not null)
+            {
+                await MarketplaceService.WithMirrorAsync(check.DownloadUrl, EffectiveMirrorPrefix(check, githubMirrorPrefix), async url =>
+                {
+                    await DownloadFileAsync(_http, new Uri(url), packagePath, progress, null, ct).ConfigureAwait(false);
+                    var actual = MarketplaceService.ComputeSha256(packagePath);
+                    if (!string.Equals(actual, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidDataException(Tr($"更新包 SHA256 校验失败: 期望 {expectedSha}，实际 {actual}", $"Update package SHA256 check failed: expected {expectedSha}, got {actual}"));
+                    }
+                    return true;
+                }, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await DownloadWithOptionalMirrorAsync(_http, check.DownloadUrl, packagePath, null, progress, ct).ConfigureAwait(false);
+            }
+            var staged = StageFromArchive(packagePath, stagingRoot, check.LatestVersion, expectedSha256: null, rid);
             long size = new FileInfo(packagePath).Length;
             var full = new StagedClientUpdate
             {
@@ -471,7 +491,14 @@ public sealed partial class ClientUpdateService
             return;
         }
         var binDir = IsAppBundlePath(appRoot) ? Path.Combine(appRoot, "Contents", "MacOS") : appRoot;
-        foreach (var name in new[] { PlatformInfo.ClientExecutableBaseName, "easytier-core", "easytier-cli" })
+        foreach (var name in new[]
+        {
+            PlatformInfo.ClientExecutableBaseName,
+            "easytier-core",
+            Path.Combine("core", "easytier-core"),
+            "easytier-cli",
+            Path.Combine("core", "easytier-cli")
+        })
         {
             var path = Path.Combine(binDir, name);
             if (File.Exists(path))
@@ -662,6 +689,15 @@ if ($failed -and $marker) { Set-Content -LiteralPath $marker -Value $failed -Enc
 
 # 3.0.2 起的 Windows 包：程序目录是 app 子目录，从包根目录的启动器 EasyTier.exe 启动（与用户平时双击的一致）
 $launcher = Join-Path (Split-Path -Parent $dst) '{{EasyTierExt.Contracts.Update.UpdatePackages.WindowsLauncherName}}'
+if ((Split-Path -Leaf $dst) -eq '{{EasyTierExt.Contracts.Update.UpdatePackages.WindowsAppSubdirectory}}') {
+    $srcLauncher = Join-Path (Split-Path -Parent $src) '{{EasyTierExt.Contracts.Update.UpdatePackages.WindowsLauncherName}}'
+    if (Test-Path -LiteralPath $srcLauncher -PathType Leaf) {
+        if ((Test-Path -LiteralPath $launcher -PathType Leaf) -and (Test-Locked $launcher)) {
+            Move-Aside $launcher
+        }
+        Copy-Item -LiteralPath $srcLauncher -Destination $launcher -Force -ErrorAction SilentlyContinue
+    }
+}
 if ((Split-Path -Leaf $dst) -eq '{{EasyTierExt.Contracts.Update.UpdatePackages.WindowsAppSubdirectory}}' -and (Test-Path -LiteralPath $launcher) -and (Test-Path -LiteralPath $exe)) {
     Start-Process -FilePath $launcher -WorkingDirectory (Split-Path -Parent $dst)
 }
@@ -725,6 +761,7 @@ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
     public static string BuildUpdaterShellScript(string stagingRoot, UpdateCopyPlan plan, int waitPid, string? failureFilePath = null)
     {
         var exeNames = string.Join(' ', PlatformInfo.ClientExecutableBaseName, "easytier-core", "easytier-cli");
+        var coreSubdirExeNames = string.Join(' ', "core/easytier-core", "core/easytier-cli");
         var binExpr = plan.ExecutableSubdirectory.Length == 0 ? "$dst" : $"$dst/{plan.ExecutableSubdirectory}";
 
         var sb = new StringBuilder();
@@ -775,6 +812,9 @@ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
             L($"  for f in {exeNames}; do");
             L($"    if [ -f \"$new/{plan.ExecutableSubdirectory}/$f\" ]; then chmod +x \"$new/{plan.ExecutableSubdirectory}/$f\"; fi");
             L("  done");
+            L($"  for f in {coreSubdirExeNames}; do");
+            L($"    if [ -f \"$new/{plan.ExecutableSubdirectory}/$f\" ]; then chmod +x \"$new/{plan.ExecutableSubdirectory}/$f\"; fi");
+            L("  done");
             L("  if mv \"$dst\" \"$old\"; then");
             L("    if mv \"$new\" \"$dst\"; then");
             L("      replaced=1");
@@ -796,6 +836,9 @@ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
         L();
         L("# 恢复可执行位（zip 包不保存 Unix 权限）");
         L($"for f in {exeNames}; do");
+        L("  if [ -f \"$bin/$f\" ]; then chmod +x \"$bin/$f\"; fi");
+        L("done");
+        L($"for f in {coreSubdirExeNames}; do");
         L("  if [ -f \"$bin/$f\" ]; then chmod +x \"$bin/$f\"; fi");
         L("done");
         L();
@@ -935,7 +978,7 @@ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     /// <param name="onBytes">每写入一块后回报累计字节数（增量更新按字节汇总多个包的进度）。</param>
-    private static async Task DownloadFileAsync(
+    internal static async Task DownloadFileAsync(
         HttpClient http,
         Uri uri,
         string destinationPath,
@@ -955,7 +998,19 @@ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
         int lastPct = -1;
         while (true)
         {
-            int read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
+            int read;
+            using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                readCts.CancelAfter(ReadStallTimeout);
+                try
+                {
+                    read = await stream.ReadAsync(buffer, readCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException(Tr("下载连接长时间无响应。", "The download stalled with no data received."));
+                }
+            }
             if (read == 0) break;
             await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
             totalRead += read;

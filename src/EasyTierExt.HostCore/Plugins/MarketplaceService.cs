@@ -1,4 +1,5 @@
 using EasyTierExt.HostCore.Diagnostics;
+using System.Globalization;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
@@ -41,6 +42,7 @@ public sealed class MarketplaceService
     private readonly string _baseDirectory;
     private readonly string _pluginsRoot;
     private readonly string _rid;
+    private readonly HttpClient _http;
 
     /// <param name="appBaseDirectory">程序目录（解析相对的本地插件源路径）。</param>
     /// <param name="userDataDirectory">数据目录，插件安装在其下的 plugins；缺省为程序目录。</param>
@@ -50,7 +52,14 @@ public sealed class MarketplaceService
         _baseDirectory = appBaseDirectory;
         _pluginsRoot = Path.Combine(userDataDirectory ?? appBaseDirectory, "plugins");
         _rid = string.IsNullOrWhiteSpace(rid) ? PlatformInfo.Rid : rid.Trim();
+        _http = Http;
         Directory.CreateDirectory(_pluginsRoot);
+    }
+
+    public MarketplaceService(string appBaseDirectory, string? userDataDirectory, string? rid, HttpMessageHandler httpHandler)
+        : this(appBaseDirectory, userDataDirectory, rid)
+    {
+        _http = new HttpClient(httpHandler, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(10) };
     }
 
     public string PluginsRoot => _pluginsRoot;
@@ -76,6 +85,9 @@ public sealed class MarketplaceService
 
     /// <summary>经加速前缀的请求遇到临时错误时，重试前等待的时长（测试可调短）。</summary>
     public static TimeSpan MirrorRetryDelay { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>HTTP 文件流单块读取停滞超时（测试可调短）。</summary>
+    public static TimeSpan DownloadStallTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// 带 GitHub 加速前缀的请求：每次都先经加速前缀，临时错误（超时、网络、5xx）重试一次，仍失败则<b>本次</b>直连；
@@ -170,37 +182,101 @@ public sealed class MarketplaceService
         {
             return false;
         }
-        return remote > installed;
+        return CompareComparableVersions(remote, installed) > 0;
     }
 
-    private static bool TryParseComparableVersion(string? raw, out Version version)
+    private readonly record struct ComparableSemVer(Version Core, string? PreRelease);
+
+    private static bool TryParseComparableVersion(string? raw, out ComparableSemVer version)
     {
-        version = new Version(0, 0, 0);
+        version = default;
         if (string.IsNullOrWhiteSpace(raw))
         {
             return false;
         }
 
         var cleaned = raw.Trim().TrimStart('v', 'V');
-        var dashIdx = cleaned.IndexOfAny(['-', '+']);
+        var plusIdx = cleaned.IndexOf('+');
+        if (plusIdx >= 0)
+        {
+            cleaned = cleaned[..plusIdx];
+        }
+
+        var dashIdx = cleaned.IndexOf('-');
+        string corePart;
+        string? preRelease = null;
         if (dashIdx >= 0)
         {
-            cleaned = cleaned[..dashIdx];
+            corePart = cleaned[..dashIdx];
+            var rawPre = cleaned[(dashIdx + 1)..];
+            if (!string.IsNullOrWhiteSpace(rawPre))
+            {
+                preRelease = rawPre;
+            }
+        }
+        else
+        {
+            corePart = cleaned;
         }
 
-        var parts = cleaned.Split('.', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 1 && int.TryParse(parts[0], out var majorOnly))
+        var parts = corePart.Split('.', StringSplitOptions.None);
+        if (parts.Length is < 1 or > 4)
         {
-            version = new Version(majorOnly, 0, 0);
-            return true;
-        }
-        if (parts.Length == 2 && int.TryParse(parts[0], out var maj) && int.TryParse(parts[1], out var min))
-        {
-            version = new Version(maj, min, 0);
-            return true;
+            return false;
         }
 
-        return Version.TryParse(cleaned, out version!);
+        int[] nums = new int[4];
+        for (int i = 0; i < parts.Length; i++)
+        {
+            if (parts[i].Length == 0 || !int.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out nums[i]))
+            {
+                return false;
+            }
+        }
+
+        version = new ComparableSemVer(new Version(nums[0], nums[1], nums[2], nums[3]), preRelease);
+        return true;
+    }
+
+    private static int CompareComparableVersions(ComparableSemVer a, ComparableSemVer b)
+    {
+        var coreCmp = a.Core.CompareTo(b.Core);
+        if (coreCmp != 0)
+        {
+            return coreCmp;
+        }
+
+        if (a.PreRelease is null && b.PreRelease is null) return 0;
+        if (a.PreRelease is null) return 1;
+        if (b.PreRelease is null) return -1;
+
+        var partsA = a.PreRelease.Split('.');
+        var partsB = b.PreRelease.Split('.');
+        int count = Math.Min(partsA.Length, partsB.Length);
+        for (int i = 0; i < count; i++)
+        {
+            bool numA = long.TryParse(partsA[i], NumberStyles.None, CultureInfo.InvariantCulture, out var valA);
+            bool numB = long.TryParse(partsB[i], NumberStyles.None, CultureInfo.InvariantCulture, out var valB);
+            int cmp;
+            if (numA && numB)
+            {
+                cmp = valA.CompareTo(valB);
+            }
+            else if (numA != numB)
+            {
+                cmp = numA ? -1 : 1;
+            }
+            else
+            {
+                cmp = StringComparer.OrdinalIgnoreCase.Compare(partsA[i], partsB[i]);
+            }
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+        }
+
+        return partsA.Length.CompareTo(partsB.Length);
     }
 
     public List<InstalledPluginInfo> ScanInstalledPlugins(IReadOnlyDictionary<string, bool> savedStates)
@@ -223,6 +299,10 @@ public sealed class MarketplaceService
 
         foreach (var dir in Directory.GetDirectories(root))
         {
+            if (Path.GetFileName(dir).StartsWith('.'))
+            {
+                continue;
+            }
             var manifestPath = Path.Combine(dir, "manifest.json");
             if (!File.Exists(manifestPath))
             {
@@ -265,7 +345,7 @@ public sealed class MarketplaceService
         {
             using var indexCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             indexCts.CancelAfter(TimeSpan.FromSeconds(15));
-            json = await Http.GetStringAsync(uri, indexCts.Token).ConfigureAwait(false);
+            json = await _http.GetStringAsync(uri, indexCts.Token).ConfigureAwait(false);
         }
         else
         {
@@ -297,6 +377,10 @@ public sealed class MarketplaceService
             try
             {
                 index = await FetchRegistryAsync(officialSource.Url, mirrorPrefix, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch
             {
@@ -347,6 +431,10 @@ public sealed class MarketplaceService
                     SourceUrl = src.Url,
                     IsOfficial = false
                 }).ToList();
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch
             {
@@ -420,7 +508,21 @@ public sealed class MarketplaceService
                  (regUri.Scheme == Uri.UriSchemeHttp || regUri.Scheme == Uri.UriSchemeHttps)))
             {
                 var resolved = ResolveDownloadUri(package.DownloadUrl, registrySource);
-                await DownloadWithOptionalMirrorAsync(resolved.ToString(), tempZip, githubMirrorPrefix, progress, ct, package.SizeBytes).ConfigureAwait(false);
+                try
+                {
+                    await DownloadWithOptionalMirrorAsync(
+                        resolved.ToString(),
+                        tempZip,
+                        githubMirrorPrefix,
+                        progress,
+                        ct,
+                        package.SizeBytes,
+                        package.Sha256).ConfigureAwait(false);
+                }
+                catch (InvalidDataException ex) when (!string.IsNullOrWhiteSpace(package.Sha256))
+                {
+                    return (null, ex.Message);
+                }
             }
             else
             {
@@ -435,18 +537,18 @@ public sealed class MarketplaceService
                 }
                 File.Copy(zipSource, tempZip, overwrite: true);
                 progress?.Report(100);
-            }
 
-            if (!string.IsNullOrWhiteSpace(package.Sha256))
-            {
-                var actualHash = ComputeSha256(tempZip);
-                if (!string.Equals(actualHash, package.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrWhiteSpace(package.Sha256))
                 {
-                    return (null, Tr($"SHA256 校验失败: 期望 {package.Sha256}, 实际 {actualHash}", $"SHA256 check failed: expected {package.Sha256}, got {actualHash}"));
+                    var actualHash = ComputeSha256(tempZip);
+                    if (!string.Equals(actualHash, package.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return (null, Tr($"SHA256 校验失败: 期望 {package.Sha256}, 实际 {actualHash}", $"SHA256 check failed: expected {package.Sha256}, got {actualHash}"));
+                    }
                 }
             }
 
-            return (await InstallFromLocalZipAsync(tempZip, beforeReplace, ct).ConfigureAwait(false), null);
+            return (await InstallFromLocalZipAsync(tempZip, beforeReplace, ct, expectedPluginId: entry.Id).ConfigureAwait(false), null);
         }
         finally
         {
@@ -524,16 +626,21 @@ public sealed class MarketplaceService
     /// 校验并安装插件包。<paramref name="beforeReplace"/> 在校验通过、即将替换插件目录前调用（通常是停止正在运行的旧版本），
     /// 这样下载与校验期间插件照常运行。旧目录先整体移走再放入新文件，失败时恢复旧版本，不会留下只删了一半的目录。
     /// </summary>
-    public async Task<PluginManifest> InstallFromLocalZipAsync(string zipPath, Func<PluginManifest, Task>? beforeReplace = null, CancellationToken ct = default)
+    public async Task<PluginManifest> InstallFromLocalZipAsync(
+        string zipPath,
+        Func<PluginManifest, Task>? beforeReplace = null,
+        CancellationToken ct = default,
+        string? expectedPluginId = null)
     {
         if (!File.Exists(zipPath))
         {
             throw new FileNotFoundException(Tr("找不到指定的插件压缩包。", "The selected plugin package can't be found."), zipPath);
         }
 
-        var stagingDir = Path.Combine(Path.GetTempPath(), $"et_stage_{Guid.NewGuid():N}");
+        var stagingDir = Path.Combine(StagingRoot, Guid.NewGuid().ToString("N"));
         try
         {
+            Directory.CreateDirectory(stagingDir);
             ZipFile.ExtractToDirectory(zipPath, stagingDir);
 
             // Support zip with root folder or flat files
@@ -562,6 +669,14 @@ public sealed class MarketplaceService
             }
 
             EnsureSafePluginId(manifest.Id);
+
+            if (!string.IsNullOrWhiteSpace(expectedPluginId) &&
+                !string.Equals(manifest.Id, expectedPluginId, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException(Tr(
+                    $"插件包内的 ID（{manifest.Id}）与插件源条目（{expectedPluginId}）不一致。",
+                    $"Plugin package ID ({manifest.Id}) doesn't match registry entry ({expectedPluginId})."));
+            }
 
             if (!PluginPlatforms.Supports(manifest.Platforms, _rid))
             {
@@ -604,16 +719,12 @@ public sealed class MarketplaceService
     /// <summary>主程序版本是否满足插件声明的 min_host_version；无法解析的版本号视为满足。</summary>
     public static bool IsHostVersionSatisfied(string? minHostVersion, string hostVersion)
     {
-        static Version? Parse(string? v)
+        if (!TryParseComparableVersion(minHostVersion, out var min) ||
+            !TryParseComparableVersion(hostVersion, out var host))
         {
-            if (string.IsNullOrWhiteSpace(v)) return null;
-            var core = v.Trim().TrimStart('v', 'V').Split('-', '+')[0];
-            return Version.TryParse(core.Contains('.') ? core : core + ".0", out var parsed) ? parsed : null;
+            return true;
         }
-
-        var min = Parse(minHostVersion);
-        var host = Parse(hostVersion);
-        return min is null || host is null || host >= min;
+        return host.Core >= min.Core;
     }
 
     private static void EnsureHostVersion(string pluginName, string? minHostVersion)
@@ -656,18 +767,29 @@ public sealed class MarketplaceService
     /// <summary>被替换 / 卸载的插件目录先移到这里（扫描插件时跳过），删不掉时下次启动再清理。</summary>
     private string TrashRoot => Path.Combine(_pluginsRoot, ".trash");
 
+    /// <summary>同卷解压暂存目录（扫描插件时跳过），替换插件时可直接原子移入目标目录。</summary>
+    private string StagingRoot => Path.Combine(_pluginsRoot, ".staging");
+
     /// <summary>文件被占用（进程刚退出、杀毒软件扫描等）时重试的总时长。</summary>
     public static TimeSpan FileBusyRetry { get; set; } = TimeSpan.FromSeconds(5);
 
     private static string FileBusyMessage => Tr("插件文件被占用（插件可能仍在退出，或正被杀毒软件扫描），请稍后重试。", "Plugin files are in use (the plugin may still be exiting, or antivirus is scanning them). Try again in a moment.");
 
-    /// <summary>用 <paramref name="sourceDir"/> 替换插件目录：旧目录整体移走后再复制，复制失败时恢复旧目录。</summary>
+    /// <summary>用 <paramref name="sourceDir"/> 替换插件目录：旧目录整体移走后优先同卷移入，跨卷失败时回退复制，失败时恢复旧目录。</summary>
     private async Task ReplacePluginDirectoryAsync(string sourceDir, string targetDir, CancellationToken ct)
     {
         string? backup = Directory.Exists(targetDir) ? await MoveToTrashAsync(targetDir, ct).ConfigureAwait(false) : null;
         try
         {
-            CopyDirectory(sourceDir, targetDir);
+            try
+            {
+                Directory.Move(sourceDir, targetDir);
+            }
+            catch (IOException)
+            {
+                TryDelete(targetDir);
+                CopyDirectory(sourceDir, targetDir);
+            }
         }
         catch
         {
@@ -714,11 +836,17 @@ public sealed class MarketplaceService
 
     private int _trashCleaned;
 
-    /// <summary>清理上次没删掉的旧插件目录。</summary>
+    /// <summary>清理上次没删掉的旧插件目录及残留暂存目录。</summary>
     private void CleanTrash()
     {
-        if (!Directory.Exists(TrashRoot)) return;
-        foreach (var dir in Directory.GetDirectories(TrashRoot)) TryDelete(dir);
+        if (Directory.Exists(TrashRoot))
+        {
+            foreach (var dir in Directory.GetDirectories(TrashRoot)) TryDelete(dir);
+        }
+        if (Directory.Exists(StagingRoot))
+        {
+            foreach (var dir in Directory.GetDirectories(StagingRoot)) TryDelete(dir);
+        }
     }
 
     public static string ComputeSha256(string filePath)
@@ -728,29 +856,42 @@ public sealed class MarketplaceService
         return Convert.ToHexStringLower(hash);
     }
 
-    private static async Task DownloadWithOptionalMirrorAsync(
+    private async Task DownloadWithOptionalMirrorAsync(
         string rawUrl,
         string destinationPath,
         string? mirrorPrefix,
         IProgress<double>? progress,
         CancellationToken ct,
-        long expectedSizeBytes = 0)
+        long expectedSizeBytes = 0,
+        string? expectedSha256 = null)
     {
-        await WithMirrorAsync(rawUrl, mirrorPrefix, async url =>
+        // 无校验值只直连：不经镜像下载未登记 SHA256 的包；有校验值时连同校验放进 WithMirrorAsync，脏镜像可立即回退直连
+        var effectiveMirror = string.IsNullOrWhiteSpace(expectedSha256) ? null : mirrorPrefix;
+        await WithMirrorAsync(rawUrl, effectiveMirror, async url =>
         {
             await DownloadFileAsync(new Uri(url), destinationPath, progress, ct, expectedSizeBytes).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(expectedSha256))
+            {
+                var actualHash = ComputeSha256(destinationPath);
+                if (!string.Equals(actualHash, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException(Tr(
+                        $"SHA256 校验失败: 期望 {expectedSha256}, 实际 {actualHash}",
+                        $"SHA256 check failed: expected {expectedSha256}, got {actualHash}"));
+                }
+            }
             return true;
         }, ct).ConfigureAwait(false);
     }
 
-    private static async Task DownloadFileAsync(
+    private async Task DownloadFileAsync(
         Uri uri,
         string destinationPath,
         IProgress<double>? progress,
         CancellationToken ct,
         long expectedSizeBytes = 0)
     {
-        using var resp = await Http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var resp = await _http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
 
         // 服务器未返回 Content-Length 时用插件源登记的 size_bytes 估算进度
@@ -763,7 +904,17 @@ public sealed class MarketplaceService
         int lastPct = -1;
         while (true)
         {
-            int read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
+            using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            readCts.CancelAfter(DownloadStallTimeout);
+            int read;
+            try
+            {
+                read = await stream.ReadAsync(buffer, readCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException(Tr("下载超时：数据接收停滞。", "Download timed out: data stream stalled."));
+            }
             if (read == 0) break;
             await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
             totalRead += read;

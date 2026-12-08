@@ -207,11 +207,12 @@ def cmd_upload(args: argparse.Namespace, gh: GitHub) -> int:
     upload, delete = plan_upload(local, remote)
     print(f"{len(local)} packages referenced; {len(local) - len(upload)} unchanged, {len(upload)} to upload.")
 
-    for asset in delete:
-        print(f"{'[dry-run] would delete' if args.dry_run else 'Deleting'} changed asset {asset['name']}")
-        if not args.dry_run:
-            gh.delete_asset(repo, asset["id"])
+    delete_by_name = {a["name"]: a for a in delete}
     for name in upload:
+        if (asset := delete_by_name.pop(name, None)) is not None:
+            print(f"{'[dry-run] would delete' if args.dry_run else 'Deleting'} changed asset {asset['name']}")
+            if not args.dry_run:
+                gh.delete_asset(repo, asset["id"])
         path = pkg_dir / name
         print(f"{'[dry-run] would upload' if args.dry_run else 'Uploading'} {name} ({path.stat().st_size} bytes)")
         if args.dry_run:
@@ -222,6 +223,11 @@ def cmd_upload(args: argparse.Namespace, gh: GitHub) -> int:
         uploaded_sha = asset_sha256(result)
         if uploaded_sha and uploaded_sha != local[name]:
             raise RuntimeError(f"{name}: GitHub digest {uploaded_sha} != local {local[name]}.")
+
+    for asset in delete_by_name.values():
+        print(f"{'[dry-run] would delete' if args.dry_run else 'Deleting'} changed asset {asset['name']}")
+        if not args.dry_run:
+            gh.delete_asset(repo, asset["id"])
 
     if not args.dry_run and not args.keep_local:
         shutil.rmtree(pkg_dir, ignore_errors=True)

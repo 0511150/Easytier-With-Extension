@@ -42,6 +42,7 @@ public sealed partial class MainWindow
     }
     private bool _registryLoaded;
     private bool _registryLoading;
+    private bool _registryReloadRequested;
     private string _activeMarketTab = MarketTabOfficial;
     private string _marketSearchQuery = string.Empty;
     private string _marketSelectedCategory = MarketAllCategories;
@@ -262,6 +263,20 @@ public sealed partial class MainWindow
             .Where(item => MarketMatchesFilter(item.Entry, _marketSelectedCategory, query))
             .ToList();
 
+        if (_activeMarketTab == MarketTabOfficial &&
+            filtered.Count > 0 &&
+            _config.MarketplaceSources.FirstOrDefault(s => s.IsOfficial)?.LastLoadFailed == true)
+        {
+            _marketCardsContainer.Children.Add(new TextBlock
+            {
+                Text = Tr("官方插件商店刷新失败（当前显示上次缓存的列表），请检查网络后点击右上角「刷新」重试。",
+                    "Couldn't refresh the Official Store (showing the previously cached list). Check your network, then click Refresh at the top right."),
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = MarketBrush(251, 191, 36),
+                Margin = new Thickness(4, 4, 4, 8)
+            });
+        }
+
         if (_activeMarketTab == MarketTabThirdParty)
         {
             var failedSources = _config.MarketplaceSources
@@ -347,17 +362,25 @@ public sealed partial class MainWindow
             }
         }
 
-        // 官方商店页同时列出不在官方插件源中的本地导入 / 已安装插件
+        // 官方商店页同时列出不在官方插件源与第三方商店中的本地导入 / 已安装插件
         if (_activeMarketTab == MarketTabOfficial)
         {
-            var officialIds = _cachedOfficialItems.Select(x => x.Entry.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var storeIds = _cachedOfficialItems
+                .Concat(CurrentThirdPartyItems())
+                .Select(x => x.Entry.Id)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var localOnly = installed
-                .Where(i => !officialIds.Contains(i.Manifest.Id))
+                .Where(i => !storeIds.Contains(i.Manifest.Id))
+                .Where(i => string.IsNullOrEmpty(_marketSelectedCategory) ||
+                            _marketSelectedCategory == MarketAllCategories ||
+                            string.Equals(MarketCategoryOf(i.Manifest.Category), _marketSelectedCategory, StringComparison.OrdinalIgnoreCase))
                 .Where(i => string.IsNullOrEmpty(query) ||
                             (i.Manifest.Name ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
                             (i.Manifest.NameEn ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
                             (i.Manifest.Description ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                            (i.Manifest.DescriptionEn ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase))
+                            (i.Manifest.DescriptionEn ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                            (i.Manifest.Author ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                            (i.Manifest.Id ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
             if (localOnly.Count > 0)
@@ -540,6 +563,7 @@ public sealed partial class MainWindow
         };
         info.Children.Add(progressBar);
 
+        Button? installBtn = null;
         if (inst is null && !entrySupported)
         {
             var unsupportedBtn = new Button { Content = Tr("不支持本平台", "Not supported here"), IsEnabled = false };
@@ -551,7 +575,7 @@ public sealed partial class MainWindow
         {
             var idleText = hasUpdate ? Tr($"更新 v{entry.Version}", $"Update v{entry.Version}") : Tr("安装", "Install");
             // 固定最小宽度：文字在“更新”“下载中 45%”“安装中...”之间变化时旁边的按钮不左右移动
-            var installBtn = new Button { Content = idleText, MinWidth = 108, HorizontalContentAlignment = HorizontalAlignment.Center };
+            installBtn = new Button { Content = idleText, MinWidth = 108, HorizontalContentAlignment = HorizontalAlignment.Center };
             MarketApplyAccent(installBtn);
             if (PluginPlatforms.IsEmulatedFallback(usedRid, _marketplace.Rid))
             {
@@ -560,7 +584,12 @@ public sealed partial class MainWindow
             // 下载 / 安装由主窗口的任务完成（MainWindow.MarketInstall.cs），切到其他页面时继续；按钮与进度条只显示任务状态
             installBtn.Click += (_, _) => _ = MarketInstallAsync(item, showErrorDialog: true);
             actions.Children.Add(installBtn);
-            _marketJobViews[entry.Id] = (installBtn, progressBar);
+            if (!_marketJobViews.TryGetValue(entry.Id, out var views))
+            {
+                views = [];
+                _marketJobViews[entry.Id] = views;
+            }
+            views.Add((installBtn, progressBar));
             UpdateMarketJobView(entry.Id);
         }
         else
@@ -627,6 +656,8 @@ public sealed partial class MainWindow
             uninstBtn.Click += async (_, _) =>
             {
                 uninstBtn.IsEnabled = false;
+                toggle.IsEnabled = false;
+                if (installBtn is not null) installBtn.IsEnabled = false;
                 try
                 {
                     await _pluginManager.StopPluginAsync(pluginId);
@@ -641,6 +672,9 @@ public sealed partial class MainWindow
                 {
                     // 没卸载掉：原来在运行的插件恢复运行
                     if (inst.Enabled) { try { await _pluginManager.StartPluginAsync(pluginId); } catch { } }
+                    uninstBtn.IsEnabled = true;
+                    toggle.IsEnabled = platformSupportedByInstalled && !_marketJobs.ContainsKey(pluginId);
+                    if (installBtn is not null) installBtn.IsEnabled = !_marketJobs.ContainsKey(pluginId);
                     await ShowErrorAsync(Tr("卸载失败", "Uninstall failed"), ex);
                 }
                 _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
@@ -765,20 +799,48 @@ public sealed partial class MainWindow
 
         PluginManifest? manifest = null;
         string? stoppedId = null;
+        bool wasInstalled = false;
         try
         {
             // 覆盖已安装的插件时，校验通过后先停止旧版本（等进程退出）再替换文件，否则文件被占用无法覆盖
             manifest = await _marketplace.InstallFromLocalZipAsync(zipPath, async m =>
             {
-                if (_pluginManager.GetInstalledPlugins().Any(p => string.Equals(p.Manifest.Id, m.Id, StringComparison.OrdinalIgnoreCase) && p.Running)) stoppedId = m.Id;
+                var existing = _pluginManager.GetInstalledPlugins()
+                    .FirstOrDefault(p => string.Equals(p.Manifest.Id, m.Id, StringComparison.OrdinalIgnoreCase));
+                wasInstalled = existing is not null;
+                if (existing?.Running == true) stoppedId = m.Id;
                 await _pluginManager.StopPluginAsync(m.Id);
             });
+            bool wasPreviouslyEnabled = wasInstalled && _pluginStates.TryGetValue(manifest.Id, out var prevEnabled) && prevEnabled;
             // 与插件中心一致：新插件启用，覆盖已安装的插件时保持原来的启用状态
             bool enable = !_pluginStates.TryGetValue(manifest.Id, out var wasEnabled) || wasEnabled;
             _pluginStates[manifest.Id] = enable;
             _configStore.SavePluginStates(_pluginStates);
             _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
-            if (enable) await _pluginManager.StartPluginAsync(manifest.Id);
+            if (enable)
+            {
+                try
+                {
+                    await _pluginManager.StartPluginAsync(manifest.Id);
+                }
+                catch (Exception startEx)
+                {
+                    if (!wasPreviouslyEnabled)
+                    {
+                        _pluginStates[manifest.Id] = false;
+                        _configStore.SavePluginStates(_pluginStates);
+                        _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
+                    }
+                    RebuildPluginMenus();
+                    MarketRerenderIfActive();
+                    RefreshMarketUpdateAllButton();
+                    var startFailTitle = wasInstalled
+                        ? Tr($"已更新 {manifest.Name}，但启动失败", $"Updated {manifest.DisplayName}, but it failed to start")
+                        : Tr($"已导入 {manifest.Name}，但启动失败", $"Imported {manifest.DisplayName}, but it failed to start");
+                    await ShowErrorAsync(startFailTitle, startEx);
+                    return;
+                }
+            }
             RebuildPluginMenus();
             MarketRerenderIfActive();
             ShowNotification(Tr($"已导入 {manifest.Name}", $"Imported {manifest.DisplayName}"), UiNotifySeverities.Success);
@@ -854,6 +916,10 @@ public sealed partial class MainWindow
         rootPanel.Children.Add(thirdHeader);
 
         string? editingSourceId = null;
+        string? validatingSourceId = null;
+        CancellationTokenSource? editorValidateCts = null;
+        int editorSaveSeq = 0;
+        bool sourcesDirty = false;
         var editorNameBox = new TextBox { Watermark = Tr("如：Community Store", "e.g. Community Store") };
         var editorUrlBox = new TextBox { Watermark = "https://vendor.github.io/store/registry.json" };
         var editorStatusText = new TextBlock
@@ -896,6 +962,16 @@ public sealed partial class MainWindow
             Dispatcher.UIThread.Post(() => editorNameBox.Focus(), DispatcherPriority.Loaded);
         }
         void HideEditor() => editorCard.IsVisible = false;
+        void CancelPendingEditorValidation()
+        {
+            editorSaveSeq++;
+            var old = editorValidateCts;
+            editorValidateCts = null;
+            validatingSourceId = null;
+            old?.Cancel();
+            editorSaveBtn.Content = Tr("保存并校验", "Save and check");
+            editorSaveBtn.IsEnabled = true;
+        }
 
         var thirdListPanel = new StackPanel { Spacing = 8 };
         rootPanel.Children.Add(thirdListPanel);
@@ -957,8 +1033,13 @@ public sealed partial class MainWindow
                 };
                 enableSwitch.IsCheckedChanged += (_, _) =>
                 {
-                    src.Enabled = enableSwitch.IsChecked == true;
-                    SaveConfig();
+                    var enabled = enableSwitch.IsChecked == true;
+                    if (src.Enabled != enabled)
+                    {
+                        src.Enabled = enabled;
+                        sourcesDirty = true;
+                        SaveConfig();
+                    }
                 };
 
                 Grid.SetColumn(titleStack, 0);
@@ -994,6 +1075,8 @@ public sealed partial class MainWindow
                     {
                         var idx = await _marketplace.FetchRegistryAsync(src.Url, _config.GithubMirrorPrefix);
                         src.CachedPluginCount = idx.Plugins.Count;
+                        src.LastLoadFailed = false;
+                        sourcesDirty = true;
                         SaveConfig();
                         RebuildThirdPartyCards();
                     }
@@ -1007,6 +1090,7 @@ public sealed partial class MainWindow
                 var editBtn = new Button { Content = Tr("编辑", "Edit") };
                 editBtn.Click += (_, _) =>
                 {
+                    CancelPendingEditorValidation();
                     editingSourceId = src.Id;
                     editorNameBox.Text = src.Name;
                     editorUrlBox.Text = src.Url;
@@ -1017,9 +1101,11 @@ public sealed partial class MainWindow
                 delBtn.Click += (_, _) =>
                 {
                     _config.MarketplaceSources.Remove(src);
+                    sourcesDirty = true;
                     SaveConfig();
-                    if (editingSourceId == src.Id)
+                    if (editingSourceId == src.Id || validatingSourceId == src.Id)
                     {
+                        CancelPendingEditorValidation();
                         editingSourceId = null;
                         HideEditor();
                     }
@@ -1046,8 +1132,13 @@ public sealed partial class MainWindow
                 return;
             }
 
-            // 校验期间可能点了别的来源的“编辑”：保存到开始校验时编辑的那个来源，而不是改写后来点开的来源
+            CancelPendingEditorValidation();
+            var mySeq = ++editorSaveSeq;
+            var cts = new CancellationTokenSource();
+            editorValidateCts = cts;
+            var token = cts.Token;
             var savingId = editingSourceId;
+            validatingSourceId = savingId;
             editorSaveBtn.IsEnabled = false;
             editorSaveBtn.Content = Tr("校验中...", "Checking...");
             editorStatusText.IsVisible = false;
@@ -1055,12 +1146,30 @@ public sealed partial class MainWindow
             string? validationError = null;
             try
             {
-                var idx = await _marketplace.FetchRegistryAsync(url, _config.GithubMirrorPrefix);
+                var idx = await _marketplace.FetchRegistryAsync(url, _config.GithubMirrorPrefix, token);
                 count = idx.Plugins.Count;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested || mySeq != editorSaveSeq)
+            {
+                return;
             }
             catch (Exception ex)
             {
                 validationError = Tr($"校验失败（仍可保存后重试）: {ex.Message}", $"Check failed (saved anyway; you can try again): {ex.Message}");
+            }
+            finally
+            {
+                if (ReferenceEquals(editorValidateCts, cts))
+                {
+                    editorValidateCts = null;
+                    validatingSourceId = null;
+                }
+                cts.Dispose();
+            }
+
+            if (mySeq != editorSaveSeq || (savingId is not null && !_config.MarketplaceSources.Any(s => s.Id == savingId)))
+            {
+                return;
             }
 
             MarketplaceSourceConfig? target;
@@ -1087,6 +1196,7 @@ public sealed partial class MainWindow
                 }
             }
 
+            sourcesDirty = true;
             SaveConfig();
             editorSaveBtn.Content = Tr("保存并校验", "Save and check");
             editorSaveBtn.IsEnabled = true;
@@ -1114,6 +1224,7 @@ public sealed partial class MainWindow
 
         addSourceBtn.Click += (_, _) =>
         {
+            CancelPendingEditorValidation();
             editingSourceId = null;
             editorNameBox.Text = string.Empty;
             editorUrlBox.Text = string.Empty;
@@ -1121,7 +1232,12 @@ public sealed partial class MainWindow
             ShowEditor();
         };
 
-        editorCancelBtn.Click += (_, _) => HideEditor();
+        editorCancelBtn.Click += (_, _) =>
+        {
+            CancelPendingEditorValidation();
+            editingSourceId = null;
+            HideEditor();
+        };
         editorSaveBtn.Click += async (_, _) => await SaveEditorAsync();
 
         // 编辑器内回车保存来源，而不是触发对话框的“完成”
@@ -1248,21 +1364,34 @@ public sealed partial class MainWindow
         };
         popup.Closed += (_, _) =>
         {
+            CancelPendingEditorValidation();
             RootGrid.Children.Remove(popup);
             if (ReferenceEquals(_sourceManagerPopup, popup)) _sourceManagerPopup = null;
 
             // 来源的增删改已即时保存；加速前缀在关闭时保存（格式不正确时保留原值并提示）
             var prefix = (mirrorBox.Text ?? string.Empty).Trim();
+            bool mirrorChanged = false;
             if (MarketIsValidMirrorPrefix(prefix))
             {
-                _config.GithubMirrorPrefix = prefix;
+                if (!string.Equals(_config.GithubMirrorPrefix, prefix, StringComparison.Ordinal))
+                {
+                    _config.GithubMirrorPrefix = prefix;
+                    mirrorChanged = true;
+                    sourcesDirty = true;
+                }
             }
             else
             {
                 ShowNotification(Tr("加速前缀格式不正确，未保存", "The mirror prefix is not valid and was not saved"), UiNotifySeverities.Error);
             }
-            SaveConfig();
-            _ = LoadMarketplaceRegistryAsync();
+            if (mirrorChanged)
+            {
+                SaveConfig();
+            }
+            if (sourcesDirty)
+            {
+                _ = LoadMarketplaceRegistryAsync();
+            }
         };
         // 挂在主窗口根部：插件中心页面重绘时浮层不随之销毁
         Grid.SetColumnSpan(popup, 2);
@@ -1293,7 +1422,11 @@ public sealed partial class MainWindow
 
     private async Task LoadMarketplaceRegistryAsync()
     {
-        if (_registryLoading) return;
+        if (_registryLoading)
+        {
+            _registryReloadRequested = true;
+            return;
+        }
         _registryLoading = true;
         Dispatcher.UIThread.Post(() =>
         {
@@ -1310,14 +1443,21 @@ public sealed partial class MainWindow
             var officialTask = _marketplace.FetchOfficialStoreAsync(official, _config.GithubMirrorPrefix);
             var thirdTask = _marketplace.FetchThirdPartyStoresAsync(_config.MarketplaceSources, _config.GithubMirrorPrefix);
             await Task.WhenAll(officialTask, thirdTask);
-            _cachedOfficialItems = await officialTask;
+            var officialItems = await officialTask;
+            if (!(official.LastLoadFailed && officialItems.Count == 0 && _cachedOfficialItems.Count > 0))
+            {
+                _cachedOfficialItems = officialItems;
+            }
             _cachedThirdPartyItems = await thirdTask;
             _cachedThirdPartyItems = CurrentThirdPartyItems();
             SaveConfig();
         }
         catch
         {
-            _cachedOfficialItems = [];
+            if (_cachedOfficialItems.Count == 0)
+            {
+                _cachedOfficialItems = [];
+            }
             _cachedThirdPartyItems = [];
         }
         finally
@@ -1334,6 +1474,12 @@ public sealed partial class MainWindow
                 RenderMarketplacePage();
             }
         });
+
+        if (_registryReloadRequested)
+        {
+            _registryReloadRequested = false;
+            await LoadMarketplaceRegistryAsync();
+        }
     }
 
     #endregion

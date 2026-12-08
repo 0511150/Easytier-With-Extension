@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 <#
 .SYNOPSIS
   EasyTier with Extension 跨平台打包脚本（PowerShell 7，可在 Windows / Linux / macOS 上运行）。
@@ -382,7 +382,8 @@ try {
         }
         else {
             # Windows（3.0.2 起）：包根目录只放启动器 EasyTier.exe 与程序目录 app，解压后一眼能找到主程序；
-            # 增量更新包仍按程序目录打包（见下），旧版本更新时按“唯一的子目录”找到 app            Write-Host "[客户端 $Rid] 生成 $Base.zip（EasyTier.exe + app）..."
+            # 增量更新包仍按程序目录打包（见下），旧版本更新时按“唯一的子目录”找到 app
+            Write-Host "[客户端 $Rid] 生成 $Base.zip（EasyTier.exe + app）..."
             $WinPkgDir = Join-Path $Stage "winpkg-$Rid"
             Remove-DirectorySafe $WinPkgDir
             New-Item -ItemType Directory -Path $WinPkgDir -Force | Out-Null

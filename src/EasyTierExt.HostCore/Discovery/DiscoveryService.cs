@@ -32,7 +32,9 @@ public sealed class DiscoveryService : IAsyncDisposable
     private readonly ConcurrentDictionary<string, GatewayPeer> _gatewayPeers = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _cts = new();
     private readonly int? _targetPortOverride;
+    private readonly object _listenersLock = new();
     private Task? _loopTask;
+    private volatile bool _disposed;
 
     public event Action<string, List<ServicePeerInfo>>? DiscoveryUpdated;
 
@@ -214,50 +216,57 @@ public sealed class DiscoveryService : IAsyncDisposable
 
     private void SyncListeners()
     {
-        var active = new Dictionary<string, HostNetworkStatus>(StringComparer.Ordinal);
-        if (UseLegacyPort)
+        lock (_listenersLock)
         {
-            foreach (var n in _networksProvider().Where(n => n.Running && IPAddress.TryParse(n.Ipv4, out _))) active.TryAdd(n.NetworkId, n);
-        }
-
-        foreach (var key in _listeners.Keys.ToList())
-        {
-            if (!active.TryGetValue(key, out var net) || _listeners[key].BoundIp != net.Ipv4)
+            if (_disposed)
             {
-                if (_listeners.TryRemove(key, out var old))
+                return;
+            }
+            var active = new Dictionary<string, HostNetworkStatus>(StringComparer.Ordinal);
+            if (UseLegacyPort)
+            {
+                foreach (var n in _networksProvider().Where(n => n.Running && IPAddress.TryParse(n.Ipv4, out _))) active.TryAdd(n.NetworkId, n);
+            }
+
+            foreach (var key in _listeners.Keys.ToList())
+            {
+                if (!active.TryGetValue(key, out var net) || !_listeners.TryGetValue(key, out var existing) || existing.BoundIp != net.Ipv4)
                 {
-                    old.Dispose();
+                    if (_listeners.TryRemove(key, out var old))
+                    {
+                        old.Dispose();
+                    }
                 }
             }
-        }
 
-        foreach (var (netId, net) in active)
-        {
-            if (_listeners.ContainsKey(netId))
+            foreach (var (netId, net) in active)
             {
-                continue;
-            }
-
-            if (!IPAddress.TryParse(net.Ipv4, out var ip))
-            {
-                continue;
-            }
-
-            try
-            {
-                var udp = new UdpClient(new IPEndPoint(ip, _listenPort));
-                var wrapper = new NetworkUdpListener(netId, net.Ipv4, udp);
-                if (_listeners.TryAdd(netId, wrapper))
+                if (_listeners.ContainsKey(netId))
                 {
-                    _ = Task.Run(() => ReceiveLoopAsync(wrapper));
+                    continue;
                 }
-                else
+
+                if (!IPAddress.TryParse(net.Ipv4, out var ip))
                 {
-                    wrapper.Dispose();
+                    continue;
                 }
-            }
-            catch
-            {
+
+                try
+                {
+                    var udp = new UdpClient(new IPEndPoint(ip, _listenPort));
+                    var wrapper = new NetworkUdpListener(netId, net.Ipv4, udp);
+                    if (_listeners.TryAdd(netId, wrapper))
+                    {
+                        _ = Task.Run(() => ReceiveLoopAsync(wrapper));
+                    }
+                    else
+                    {
+                        wrapper.Dispose();
+                    }
+                }
+                catch
+                {
+                }
             }
         }
     }
@@ -442,12 +451,16 @@ public sealed class DiscoveryService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
         _cts.Cancel();
-        foreach (var l in _listeners.Values)
+        lock (_listenersLock)
         {
-            l.Dispose();
+            foreach (var l in _listeners.Values)
+            {
+                l.Dispose();
+            }
+            _listeners.Clear();
         }
-        _listeners.Clear();
         if (_loopTask is not null)
         {
             try { await _loopTask.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }

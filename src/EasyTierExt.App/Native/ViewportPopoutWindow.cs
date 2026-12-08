@@ -69,6 +69,10 @@ public sealed class ViewportPopoutWindow : Window
         {
             surface.Focus();
         }
+        else if (Element is Panel panel && panel.Children.OfType<SharedMemoryViewportControl>().FirstOrDefault() is { } nested)
+        {
+            nested.Focus();
+        }
     }
 
     internal static string NormalizeTitle(string? title) =>

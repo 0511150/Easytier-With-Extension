@@ -25,6 +25,8 @@ public sealed class PluginManager : IAsyncDisposable
     private readonly ConcurrentDictionary<string, InstalledPluginInfo> _installed = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ActivePluginRuntime> _running = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _expectedTokens = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _externalTokens = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _lifecycleGates = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _lastFailure = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _cts = new();
 
@@ -130,7 +132,10 @@ public sealed class PluginManager : IAsyncDisposable
     {
         if (_running.TryGetValue(pluginId, out var rt) && rt.Values.TryGetValue(menuId, out var vals))
         {
-            return vals;
+            lock (vals)
+            {
+                return new Dictionary<string, JsonElement>(vals, vals.Comparer);
+            }
         }
         return null;
     }
@@ -144,16 +149,25 @@ public sealed class PluginManager : IAsyncDisposable
 
     public async Task StartPluginAsync(string pluginId)
     {
-        // 启动前清除上次的原因：插件启动即崩溃时，退出事件可能先于本方法返回记下原因，不能在启动成功后再清除
-        if (!_running.ContainsKey(pluginId)) _lastFailure.TryRemove(pluginId, out _);
+        var gate = _lifecycleGates.GetOrAdd(pluginId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await StartPluginCoreAsync(pluginId).ConfigureAwait(false);
+            // 启动前清除上次的原因：插件启动即崩溃时，退出事件可能先于本方法返回记下原因，不能在启动成功后再清除
+            if (!_running.ContainsKey(pluginId)) _lastFailure.TryRemove(pluginId, out _);
+            try
+            {
+                await StartPluginCoreAsync(pluginId).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _lastFailure[pluginId] = Tr($"启动失败：{ex.Message}", $"Failed to start: {ex.Message}");
+                throw;
+            }
         }
-        catch (Exception ex)
+        finally
         {
-            _lastFailure[pluginId] = Tr($"启动失败：{ex.Message}", $"Failed to start: {ex.Message}");
-            throw;
+            gate.Release();
         }
     }
 
@@ -208,6 +222,7 @@ public sealed class PluginManager : IAsyncDisposable
         }
 
         var token = Guid.NewGuid().ToString("N");
+        _externalTokens.TryRemove(pluginId, out _);
         _expectedTokens[pluginId] = token;
 
         var psi = new ProcessStartInfo
@@ -236,11 +251,9 @@ public sealed class PluginManager : IAsyncDisposable
 
         var runtime = new ActivePluginRuntime(pluginId, proc);
         _running[pluginId] = runtime;
-        info.Enabled = true;
         info.Running = true;
 
-        proc.EnableRaisingEvents = true;
-        proc.Exited += (_, _) =>
+        void HandleProcessExited()
         {
             // 只移除本次启动的运行时：插件已被停止（或停止后又重新启动）时旧进程的退出事件不能影响新实例
             if (!_running.TryRemove(new KeyValuePair<string, ActivePluginRuntime>(pluginId, runtime)))
@@ -249,6 +262,7 @@ public sealed class PluginManager : IAsyncDisposable
             }
             int exitCode = 0;
             try { exitCode = proc.ExitCode; } catch { }
+            try { proc.Dispose(); } catch { }
             _lastFailure[pluginId] = DescribeExit(exitCode);
             _discovery.UnregisterPlugin(pluginId);
             _gateway?.UnregisterPlugin(pluginId);
@@ -257,7 +271,14 @@ public sealed class PluginManager : IAsyncDisposable
                 p.Running = false;
             }
             NotifyPluginStopped(pluginId);
-        };
+        }
+
+        proc.Exited += (_, _) => HandleProcessExited();
+        proc.EnableRaisingEvents = true;
+        if (proc.HasExited)
+        {
+            HandleProcessExited();
+        }
 
         _uiBridge.OnPluginMenusChanged();
         await Task.CompletedTask;
@@ -265,8 +286,23 @@ public sealed class PluginManager : IAsyncDisposable
 
     public async Task StopPluginAsync(string pluginId)
     {
+        var gate = _lifecycleGates.GetOrAdd(pluginId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StopPluginCoreAsync(pluginId).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task StopPluginCoreAsync(string pluginId)
+    {
         _lastFailure.TryRemove(pluginId, out _);
         _expectedTokens.TryRemove(pluginId, out _);
+        _externalTokens.TryRemove(pluginId, out _);
         _discovery.UnregisterPlugin(pluginId);
         _gateway?.UnregisterPlugin(pluginId);
 
@@ -283,23 +319,26 @@ public sealed class PluginManager : IAsyncDisposable
                 }
             }
 
-            if (rt.Process is not null && !rt.Process.HasExited)
+            if (rt.Process is not null)
             {
-                try
-                {
-                    await rt.Process.WaitForExitAsync().WaitAsync(TimeSpan.FromMilliseconds(1500));
-                }
-                catch
-                {
-                }
-
                 if (!rt.Process.HasExited)
                 {
-                    try { rt.Process.Kill(entireProcessTree: true); } catch { }
-                    // 等进程真正退出、释放文件后再返回：随后的更新 / 卸载要替换或删除插件目录（否则报“拒绝访问 clrjit.dll”）
-                    try { await rt.Process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+                    try
+                    {
+                        await rt.Process.WaitForExitAsync().WaitAsync(TimeSpan.FromMilliseconds(1500));
+                    }
+                    catch
+                    {
+                    }
+
+                    if (!rt.Process.HasExited)
+                    {
+                        try { rt.Process.Kill(entireProcessTree: true); } catch { }
+                        // 等进程真正退出、释放文件后再返回：随后的更新 / 卸载要替换或删除插件目录（否则报“拒绝访问 clrjit.dll”）
+                        try { await rt.Process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+                    }
                 }
-                rt.Process.Dispose();
+                try { rt.Process.Dispose(); } catch { }
             }
 
             if (rt.Connection is not null)
@@ -330,16 +369,26 @@ public sealed class PluginManager : IAsyncDisposable
 
     public void RegisterExpectedTokenForExternalClient(string pluginId, string token)
     {
+        _externalTokens[pluginId] = 0;
         _expectedTokens[pluginId] = token;
     }
 
-    public async Task SendUiActionAsync(string pluginId, EventUiActionParams action)
+    private async Task SendPluginNotificationSafeAsync(string pluginId, string method, object @params)
     {
-        if (_running.TryGetValue(pluginId, out var rt) && rt.Connection is not null)
+        if (_running.TryGetValue(pluginId, out var rt) && rt.Connection is { } conn)
         {
-            await rt.Connection.SendNotificationAsync(IpcMethods.EventUiAction, action);
+            try
+            {
+                await conn.SendNotificationAsync(method, @params).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or TimeoutException or OperationCanceledException)
+            {
+            }
         }
     }
+
+    public Task SendUiActionAsync(string pluginId, EventUiActionParams action) =>
+        SendPluginNotificationSafeAsync(pluginId, IpcMethods.EventUiAction, action);
 
     public async Task SendPageOpenedAsync(string pluginId, string menuId)
     {
@@ -355,66 +404,61 @@ public sealed class PluginManager : IAsyncDisposable
         }
     }
 
-    public async Task SendViewportChangedAsync(string pluginId, EventViewportChangedParams vp)
-    {
-        if (_running.TryGetValue(pluginId, out var rt) && rt.Connection is not null)
-        {
-            await rt.Connection.SendNotificationAsync(IpcMethods.EventViewportChanged, vp);
-        }
-    }
+    public Task SendViewportChangedAsync(string pluginId, EventViewportChangedParams vp) =>
+        SendPluginNotificationSafeAsync(pluginId, IpcMethods.EventViewportChanged, vp);
 
     /// <summary>shared_memory 模式：把 viewport 上的键鼠输入转发给插件（event.viewportInput）。</summary>
-    public async Task SendViewportInputAsync(string pluginId, EventViewportInputParams input)
-    {
-        if (_running.TryGetValue(pluginId, out var rt) && rt.Connection is not null)
-        {
-            await rt.Connection.SendNotificationAsync(IpcMethods.EventViewportInput, input);
-        }
-    }
+    public Task SendViewportInputAsync(string pluginId, EventViewportInputParams input) =>
+        SendPluginNotificationSafeAsync(pluginId, IpcMethods.EventViewportInput, input);
 
     /// <summary>viewport 画面弹出 / 收回的状态变化（event.viewportPopoutChanged）。</summary>
-    public async Task SendViewportPopoutChangedAsync(string pluginId, string menuId, bool poppedOut)
+    public Task SendViewportPopoutChangedAsync(string pluginId, string menuId, bool poppedOut) =>
+        SendPluginNotificationSafeAsync(
+            pluginId,
+            IpcMethods.EventViewportPopoutChanged,
+            new EventViewportPopoutChangedParams { MenuId = menuId, PoppedOut = poppedOut });
+
+    private async Task BroadcastNotificationAsync(string method, object payload)
     {
-        if (_running.TryGetValue(pluginId, out var rt) && rt.Connection is not null)
+        var connections = _running.Values
+            .Select(rt => rt.Connection)
+            .Where(c => c is not null)
+            .Cast<JsonRpcPipeConnection>()
+            .ToList();
+        if (connections.Count == 0)
         {
-            await rt.Connection.SendNotificationAsync(
-                IpcMethods.EventViewportPopoutChanged,
-                new EventViewportPopoutChangedParams { MenuId = menuId, PoppedOut = poppedOut });
+            return;
         }
+
+        var rawLine = JsonSerializer.Serialize(
+            new { jsonrpc = "2.0", method, @params = payload },
+            IpcJsonContext.Options);
+
+        await Task.WhenAll(connections.Select(async conn =>
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            try
+            {
+                await conn.SendRawLineAsync(rawLine, cts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        })).ConfigureAwait(false);
     }
 
-    public async Task BroadcastNetworksChangedAsync(List<HostNetworkStatus> networks)
-    {
-        var payload = new EventNetworksChangedParams { Networks = networks };
-        foreach (var rt in _running.Values)
-        {
-            if (rt.Connection is not null)
-            {
-                try { await rt.Connection.SendNotificationAsync(IpcMethods.EventNetworksChanged, payload); } catch { }
-            }
-        }
-    }
+    public Task BroadcastNetworksChangedAsync(List<HostNetworkStatus> networks) =>
+        BroadcastNotificationAsync(IpcMethods.EventNetworksChanged, new EventNetworksChangedParams { Networks = networks });
 
-    public async Task BroadcastPeersUpdatedAsync(string networkId, List<HostPeerInfo> peers)
-    {
-        var payload = new EventPeersUpdatedParams { NetworkId = networkId, Peers = peers };
-        foreach (var rt in _running.Values)
-        {
-            if (rt.Connection is not null)
-            {
-                try { await rt.Connection.SendNotificationAsync(IpcMethods.EventPeersUpdated, payload); } catch { }
-            }
-        }
-    }
+    public Task BroadcastPeersUpdatedAsync(string networkId, List<HostPeerInfo> peers) =>
+        BroadcastNotificationAsync(IpcMethods.EventPeersUpdated, new EventPeersUpdatedParams { NetworkId = networkId, Peers = peers });
 
     private void OnDiscoveryUpdated(string pluginId, List<ServicePeerInfo> peers)
     {
-        if (_running.TryGetValue(pluginId, out var rt) && rt.Connection is not null)
-        {
-            _ = rt.Connection.SendNotificationAsync(
-                IpcMethods.EventDiscoveryUpdated,
-                new EventDiscoveryUpdatedParams { ServicePeers = peers });
-        }
+        _ = SendPluginNotificationSafeAsync(
+            pluginId,
+            IpcMethods.EventDiscoveryUpdated,
+            new EventDiscoveryUpdatedParams { ServicePeers = peers });
     }
 
     private async Task AcceptPipeClientsLoopAsync(NamedPipeServerStream? server)
@@ -457,7 +501,12 @@ public sealed class PluginManager : IAsyncDisposable
                 ReferenceEquals(rt.Connection, conn))
             {
                 rt.Connection = null;
-                // 插件断开后不能再接收转发：注销它在网关登记的服务
+                if (rt.Process is null)
+                {
+                    _running.TryRemove(new KeyValuePair<string, ActivePluginRuntime>(disconnectedId, rt));
+                }
+                // 插件断开后不能再接收转发：注销它在网关与发现服务登记的服务
+                _discovery.UnregisterPlugin(disconnectedId);
                 _gateway?.UnregisterPlugin(disconnectedId);
                 // 管道断开后插件无法再更新画面（插件随后也会自行退出）：关闭它的独立窗口
                 NotifyPluginStopped(disconnectedId);
@@ -478,9 +527,27 @@ public sealed class PluginManager : IAsyncDisposable
                     throw new UnauthorizedAccessException(Tr("插件握手 Token 无效。", "Invalid plugin handshake token."));
                 }
 
+                ActivePluginRuntime rt;
+                if (_running.TryGetValue(hello.PluginId, out var existingRt))
+                {
+                    rt = existingRt;
+                }
+                else if (_externalTokens.ContainsKey(hello.PluginId))
+                {
+                    rt = _running.GetOrAdd(hello.PluginId, id => new ActivePluginRuntime(id, null));
+                }
+                else
+                {
+                    throw new UnauthorizedAccessException(Tr("插件未处于运行状态。", "Plugin is not running."));
+                }
+
                 authenticatedPluginId = hello.PluginId;
-                var rt = _running.GetOrAdd(hello.PluginId, id => new ActivePluginRuntime(id, null));
                 rt.Connection = conn;
+                if (!_running.TryGetValue(hello.PluginId, out var currentRt) || !ReferenceEquals(currentRt, rt))
+                {
+                    rt.Connection = null;
+                    throw new UnauthorizedAccessException(Tr("插件已停止。", "Plugin has stopped."));
+                }
                 return new PluginHelloResult
                 {
                     HostVersion = Update.ClientUpdateService.GetCurrentVersion(),
@@ -534,6 +601,14 @@ public sealed class PluginManager : IAsyncDisposable
                         ?? throw new ArgumentException(Tr("缺少 Schema 参数。", "Missing schema parameters."));
                     if (_running.TryGetValue(authenticatedPluginId, out var rt))
                     {
+                        rt.Schemas.TryGetValue(req.MenuId, out var prevSchema);
+                        if (rt.Values.TryGetValue(req.MenuId, out var dict))
+                        {
+                            lock (dict)
+                            {
+                                PruneSchemaValues(prevSchema, req.Schema, dict);
+                            }
+                        }
                         rt.Schemas[req.MenuId] = req.Schema;
                     }
                     _uiBridge.OnPluginSchemaUpdated(authenticatedPluginId, req.MenuId, req.Schema);
@@ -1060,6 +1135,134 @@ public sealed class PluginManager : IAsyncDisposable
         return fullPath;
     }
 
+    private static void PruneSchemaValues(UiPageSchema? prevSchema, UiPageSchema newSchema, Dictionary<string, JsonElement> dict)
+    {
+        static IEnumerable<UiItem> EnumerateItems(UiPageSchema? schema)
+        {
+            if (schema?.Sections is null) yield break;
+            foreach (var s in schema.Sections)
+            {
+                if (s.HeaderItems is not null)
+                {
+                    foreach (var item in s.HeaderItems) yield return item;
+                }
+                if (s.Items is not null)
+                {
+                    foreach (var item in s.Items) yield return item;
+                }
+            }
+        }
+
+        static string? RawJson(JsonElement? el) =>
+            el is { ValueKind: not JsonValueKind.Undefined } v ? v.GetRawText() : null;
+
+        static bool StaticTemplateEqual(UiItem a, UiItem b) =>
+            string.Equals(RawJson(a.Value), RawJson(b.Value), StringComparison.Ordinal) &&
+            string.Equals(a.Label, b.Label, StringComparison.Ordinal) &&
+            a.Disabled == b.Disabled &&
+            a.Danger == b.Danger &&
+            string.Equals(a.Style, b.Style, StringComparison.Ordinal);
+
+        var validItemKeys = new HashSet<string>(StringComparer.Ordinal);
+        var validSectionIds = new HashSet<string>(StringComparer.Ordinal);
+        var newItems = new List<UiItem>();
+        if (newSchema.Sections is not null)
+        {
+            foreach (var s in newSchema.Sections)
+            {
+                if (!string.IsNullOrEmpty(s.Id)) validSectionIds.Add(s.Id);
+            }
+        }
+        foreach (var item in EnumerateItems(newSchema))
+        {
+            if (!string.IsNullOrEmpty(item.Key))
+            {
+                validItemKeys.Add(item.Key);
+                newItems.Add(item);
+            }
+        }
+
+        Dictionary<string, UiItem>? prevItems = null;
+        Dictionary<string, UiSection>? prevSections = null;
+        if (prevSchema is not null)
+        {
+            prevItems = new Dictionary<string, UiItem>(StringComparer.Ordinal);
+            foreach (var item in EnumerateItems(prevSchema))
+            {
+                if (!string.IsNullOrEmpty(item.Key)) prevItems[item.Key] = item;
+            }
+            if (prevSchema.Sections is not null)
+            {
+                prevSections = new Dictionary<string, UiSection>(StringComparer.Ordinal);
+                foreach (var s in prevSchema.Sections)
+                {
+                    if (!string.IsNullOrEmpty(s.Id)) prevSections[s.Id] = s;
+                }
+            }
+        }
+
+        bool IsValidSectionScopedKey(string key)
+        {
+            foreach (var sid in validSectionIds)
+            {
+                if (key == UiTabsKey.Prefix + sid ||
+                    key == "collapsed:" + sid ||
+                    key.StartsWith("tab_badge:" + sid + ":", StringComparison.Ordinal) ||
+                    key == UiVisibility.Prefix + sid)
+                {
+                    return true;
+                }
+            }
+            foreach (var itemKey in validItemKeys)
+            {
+                if (key == UiVisibility.Prefix + itemKey)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        foreach (var key in dict.Keys.ToList())
+        {
+            if (!validItemKeys.Contains(key) && !IsValidSectionScopedKey(key))
+            {
+                dict.Remove(key);
+            }
+        }
+
+        foreach (var item in newItems)
+        {
+            if (prevItems is null || !prevItems.TryGetValue(item.Key, out var oldItem) || !StaticTemplateEqual(item, oldItem))
+            {
+                dict.Remove(item.Key);
+            }
+            if (prevItems is null || !prevItems.TryGetValue(item.Key, out var oldItemForVis) || item.Hidden != oldItemForVis.Hidden)
+            {
+                dict.Remove(UiVisibility.Key(item.Key));
+            }
+        }
+
+        if (newSchema.Sections is not null)
+        {
+            foreach (var section in newSchema.Sections)
+            {
+                if (string.IsNullOrEmpty(section.Id)) continue;
+                UiSection? prevSection = null;
+                prevSections?.TryGetValue(section.Id, out prevSection);
+                if (!string.IsNullOrEmpty(section.ActiveTab) &&
+                    (prevSection is null || !string.Equals(prevSection.ActiveTab, section.ActiveTab, StringComparison.Ordinal)))
+                {
+                    dict.Remove(UiTabsKey.Key(section.Id));
+                }
+                if (prevSection is null || section.Hidden != prevSection.Hidden)
+                {
+                    dict.Remove(UiVisibility.Key(section.Id));
+                }
+            }
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
@@ -1067,10 +1270,7 @@ public sealed class PluginManager : IAsyncDisposable
         _discovery.DiscoveryUpdated -= OnDiscoveryUpdated;
         _cts.Cancel();
 
-        foreach (var id in _running.Keys.ToList())
-        {
-            await StopPluginAsync(id);
-        }
+        await Task.WhenAll(_running.Keys.ToList().Select(StopPluginAsync)).ConfigureAwait(false);
 
         if (_pipeAcceptLoop is not null)
         {

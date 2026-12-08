@@ -14,12 +14,15 @@ namespace EasyTierExt.HostCore.Core;
 
 public sealed class EasyTierManager : IAsyncDisposable
 {
+    private readonly string _coreDir;
+    private readonly string _dataRoot;
     private readonly string _coreExePath;
     private readonly string _cliExePath;
     private readonly string _runtimeConfigDir;
     private readonly string _coresDir;
     private readonly IChildProcessGuard _jobObject;
-    private readonly ICoreProcessHost _coreHost;
+    private ICoreProcessHost _coreHost;
+    private readonly List<ICoreProcessHost> _retiredCoreHosts = [];
     private readonly bool _ownsCoreHost;
     private readonly ConcurrentDictionary<string, RunningInstance> _instances = new();
     private readonly ConcurrentDictionary<string, Queue<string>> _logs = new();
@@ -50,6 +53,8 @@ public sealed class EasyTierManager : IAsyncDisposable
     {
         var coreDir = coreDirOverride ?? Path.Combine(baseDirectory, "core");
         var dataRoot = dataRootDirectory ?? baseDirectory;
+        _coreDir = coreDir;
+        _dataRoot = dataRoot;
         _runtimeConfigDir = Path.Combine(dataRoot, "config", "networks");
         _coresDir = CoreRunFiles.GetDirectory(dataRoot);
         _jobObject = jobObject;
@@ -63,6 +68,42 @@ public sealed class EasyTierManager : IAsyncDisposable
 
     /// <summary>核心的启动方式，例如“本机直接启动”或“特权助手（pkexec）”。</summary>
     public string CoreLaunchDescription => _coreHost.Description;
+
+    /// <summary>
+    /// 在更换核心或调整文件能力后重新评估平台启动方式（如 Linux 从特权助手切换到带 cap_net_admin 的直接启动，或反向切换）。
+    /// 若当前已有运行中的网络且旧 host 为已连接的特权助手，保留旧 host 至释放时再处理，避免误杀仍在运行的分离核心。
+    /// </summary>
+    public void RefreshCoreProcessHost()
+    {
+        _currentCoreVersion = null;
+        if (!_ownsCoreHost || _disposed) return;
+
+        var oldHost = _coreHost;
+        var newHost = CoreProcessHosts.CreateForCurrentPlatform(_coreDir, _dataRoot);
+        if (newHost.GetType() == oldHost.GetType() &&
+            string.Equals(newHost.Description, oldHost.Description, StringComparison.Ordinal))
+        {
+            _ = DisposeHostQuietlyAsync(newHost);
+            return;
+        }
+
+        _coreHost = newHost;
+        bool hasActiveHelper = oldHost is HelperCoreProcessHost { IsConnected: true } &&
+                               _instances.Values.Any(i => i.IsRunning);
+        if (hasActiveHelper)
+        {
+            _retiredCoreHosts.Add(oldHost);
+        }
+        else
+        {
+            _ = DisposeHostQuietlyAsync(oldHost);
+        }
+    }
+
+    private static async Task DisposeHostQuietlyAsync(ICoreProcessHost host)
+    {
+        try { await host.DisposeAsync().ConfigureAwait(false); } catch { }
+    }
 
     /// <summary>
     /// 启动时调用：提前让核心启动环境就绪。经特权助手启动时此刻就弹出管理员授权（而不是等第一次启动网络）；
@@ -648,6 +689,10 @@ public sealed class EasyTierManager : IAsyncDisposable
     {
         _keepCoresOnDispose = true;
         _coreHost.KeepCoresOnDispose();
+        foreach (var retired in _retiredCoreHosts)
+        {
+            retired.KeepCoresOnDispose();
+        }
     }
 
     /// <summary>该网络的核心是否正在运行（含接管的核心）。</summary>
@@ -676,6 +721,11 @@ public sealed class EasyTierManager : IAsyncDisposable
         if (_ownsCoreHost)
         {
             await _coreHost.DisposeAsync();
+            foreach (var retired in _retiredCoreHosts)
+            {
+                await DisposeHostQuietlyAsync(retired);
+            }
+            _retiredCoreHosts.Clear();
         }
     }
 

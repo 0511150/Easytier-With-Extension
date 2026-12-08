@@ -14,6 +14,9 @@ namespace EasyTierExt.HostCore.Update;
 /// </summary>
 public sealed partial class ClientUpdateService
 {
+    /// <summary>拉取 update.json 单次请求超时。</summary>
+    public static TimeSpan ManifestRequestTimeout { get; set; } = TimeSpan.FromSeconds(15);
+
     public static string UpdatesReleaseApiUrl(string tag) =>
         $"https://api.github.com/repos/{UpdatePackages.UpdatesRepo}/releases/tags/{Uri.EscapeDataString(tag)}";
 
@@ -53,27 +56,41 @@ public sealed partial class ClientUpdateService
             Directory.CreateDirectory(partsDir);
 
             long total = Math.Max(1, selection.TotalBytes);
-            long done = 0;
+            long[] partBytes = new long[selection.Parts.Count];
             int lastPct = -1;
-            void Report(long bytes)
+            object progressLock = new();
+            void Report()
             {
-                int pct = (int)Math.Clamp(bytes * 100L / total, 0, 100);
-                if (pct == lastPct) return;
-                lastPct = pct;
+                long sum = 0;
+                for (int i = 0; i < partBytes.Length; i++)
+                {
+                    sum += Volatile.Read(ref partBytes[i]);
+                }
+                int pct = (int)Math.Clamp(sum * 100L / total, 0, 100);
+                lock (progressLock)
+                {
+                    if (pct <= lastPct) return;
+                    lastPct = pct;
+                }
                 progress?.Report(pct);
             }
 
-            var downloaded = new List<DownloadedUpdatePart>();
-            foreach (var part in selection.Parts)
+            var downloadedArray = new DownloadedUpdatePart[selection.Parts.Count];
+            await Task.WhenAll(selection.Parts.Select(async (part, idx) =>
             {
                 var name = Path.GetFileName(new Uri(part.Package.Url).AbsolutePath);
                 var path = Path.Combine(partsDir, $"{part.Component.ToString().ToLowerInvariant()}-{name}");
-                long before = done;
                 await DownloadVerifiedAsync(part.Package.Url, path, part.Package.Sha256, githubMirrorPrefix,
-                    bytes => Report(before + bytes), ct).ConfigureAwait(false);
-                done += part.Package.Size;
-                downloaded.Add(new DownloadedUpdatePart(part.Component, path, part.Package.Sha256));
-            }
+                    bytes =>
+                    {
+                        Volatile.Write(ref partBytes[idx], Math.Min(bytes, part.Package.Size));
+                        Report();
+                    }, ct).ConfigureAwait(false);
+                Volatile.Write(ref partBytes[idx], part.Package.Size);
+                Report();
+                downloadedArray[idx] = new DownloadedUpdatePart(part.Component, path, part.Package.Sha256);
+            })).ConfigureAwait(false);
+            var downloaded = downloadedArray.ToList();
             progress?.Report(100);
 
             // macOS 整体替换 .app：没下载的组件从当前安装复制进暂存目录，保证新 .app 完整
@@ -109,10 +126,13 @@ public sealed partial class ClientUpdateService
     public async Task<UpdateManifest> FetchUpdateManifestAsync(string tag, string? githubMirrorPrefix, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(tag)) throw new InvalidDataException("没有版本标签。");
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(TimeSpan.FromSeconds(30));
 
-        var json = await _http.GetStringAsync(UpdatesReleaseApiUrl(tag.Trim()), cts.Token).ConfigureAwait(false);
+        string json;
+        using (var apiCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            apiCts.CancelAfter(ManifestRequestTimeout);
+            json = await _http.GetStringAsync(UpdatesReleaseApiUrl(tag.Trim()), apiCts.Token).ConfigureAwait(false);
+        }
         var release = JsonSerializer.Deserialize<GitHubReleaseDto>(json, JsonOptions)
             ?? throw new InvalidDataException("更新仓库的 Release 响应为空。");
         var asset = (release.Assets ?? []).FirstOrDefault(a =>
@@ -129,7 +149,17 @@ public sealed partial class ClientUpdateService
 
         var text = await MarketplaceService.WithMirrorAsync(url, sha is null ? null : githubMirrorPrefix, async u =>
         {
-            var bytes = await _http.GetByteArrayAsync(u, cts.Token).ConfigureAwait(false);
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(ManifestRequestTimeout);
+            byte[] bytes;
+            try
+            {
+                bytes = await _http.GetByteArrayAsync(u, reqCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException($"请求 update.json 超时：{u}");
+            }
             if (sha is not null)
             {
                 var actual = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
@@ -139,7 +169,7 @@ public sealed partial class ClientUpdateService
                 }
             }
             return Encoding.UTF8.GetString(bytes);
-        }, cts.Token).ConfigureAwait(false);
+        }, ct).ConfigureAwait(false);
         return UpdateManifest.Parse(text);
     }
 
@@ -234,11 +264,18 @@ public sealed partial class ClientUpdateService
             foreach (var f in files.Files)
             {
                 var rel = UpdatePackages.NormalizeRelativePath(f.Path);
+                var srcPath = Path.Combine(installBase, rel);
                 var dest = Path.Combine(stagedBase, rel);
                 Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                using var src = new FileStream(Path.Combine(installBase, rel), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var dst = File.Create(dest);
-                src.CopyTo(dst);
+                using (var src = new FileStream(srcPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var dst = File.Create(dest))
+                {
+                    src.CopyTo(dst);
+                }
+                if (!OperatingSystem.IsWindows())
+                {
+                    try { File.SetUnixFileMode(dest, File.GetUnixFileMode(srcPath)); } catch { }
+                }
             }
         }
     }

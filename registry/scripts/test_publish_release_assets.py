@@ -33,6 +33,7 @@ class FakeGitHub:
         self.assets = list(assets or [])
         self.deleted: list[str] = []
         self.uploaded: list[str] = []
+        self.operations: list[tuple[str, str]] = []
         self.created = False
         self._next_id = 100
 
@@ -51,6 +52,7 @@ class FakeGitHub:
         asset = next(a for a in self.assets if a["id"] == asset_id)
         self.assets.remove(asset)
         self.deleted.append(asset["name"])
+        self.operations.append(("delete", asset["name"]))
 
     def upload_asset(self, repo: str, release_id: int, path: pathlib.Path, name: str) -> dict[str, Any]:
         data = path.read_bytes()
@@ -58,6 +60,7 @@ class FakeGitHub:
         asset = {"id": self._next_id, "name": name, "state": "uploaded", "size": len(data), "digest": "sha256:" + sha(data)}
         self.assets.append(asset)
         self.uploaded.append(name)
+        self.operations.append(("upload", name))
         return asset
 
 
@@ -162,6 +165,18 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(0, self.run_cmd(gh, "upload", "--site", str(self.site)))
         self.assertEqual(["changed.zip"], gh.deleted)
         self.assertEqual(["changed.zip"], gh.uploaded)
+
+    def test_upload_replaces_changed_assets_one_by_one_interleaved(self) -> None:
+        self.write_site({"a.zip": b"new-a", "b.zip": b"new-b"})
+        gh = FakeGitHub([
+            {"id": 1, "name": "a.zip", "state": "uploaded", "size": 5, "digest": "sha256:" + sha(b"old-a")},
+            {"id": 2, "name": "b.zip", "state": "uploaded", "size": 5, "digest": "sha256:" + sha(b"old-b")},
+        ])
+        self.assertEqual(0, self.run_cmd(gh, "upload", "--site", str(self.site)))
+        self.assertEqual(
+            [("delete", "a.zip"), ("upload", "a.zip"), ("delete", "b.zip"), ("upload", "b.zip")],
+            gh.operations,
+        )
 
     def test_upload_keeps_history_packages_already_in_release(self) -> None:
         self.write_site({"a-2.zip": b"new"})

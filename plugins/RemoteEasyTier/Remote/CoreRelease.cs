@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
 using static EasyTierExt.Contracts.Localization.Lang;
 
@@ -119,26 +120,99 @@ public static class CoreRelease
     }
 
     /// <summary>
-    /// 下载发布包到 <paramref name="cacheDir"/>（已下载过的直接使用），直连失败时经 <see cref="GhProxy"/> 再试一次。
+    /// 从 GitHub Release API 查询对应 <see cref="AssetName"/> 的 SHA256（来自 <c>digest</c> 字段的 <c>sha256:...</c>）；
+    /// 查询失败或未提供时返回 null。
     /// </summary>
-    public static async Task<string> DownloadAsync(string arch, string tag, string cacheDir, IProgress<double>? progress, CancellationToken ct)
+    public static Task<string?> TryGetExpectedSha256Async(string arch, string tag, CancellationToken ct) =>
+        TryGetExpectedSha256Async(arch, tag, clientFactory: null, ct);
+
+    internal static async Task<string?> TryGetExpectedSha256Async(
+        string arch,
+        string tag,
+        Func<bool, HttpClient>? clientFactory,
+        CancellationToken ct)
+    {
+        var expectedAsset = AssetName(arch, tag);
+        try
+        {
+            using var client = (clientFactory ?? CreateClient)(true);
+            using var doc = JsonDocument.Parse(
+                await client.GetStringAsync($"https://api.github.com/repos/{Repo}/releases/tags/{Uri.EscapeDataString(tag)}", ct).ConfigureAwait(false));
+            if (!doc.RootElement.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+            foreach (var asset in assets.EnumerateArray())
+            {
+                if (!asset.TryGetProperty("name", out var nameEl) ||
+                    !string.Equals(nameEl.GetString(), expectedAsset, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (asset.TryGetProperty("digest", out var digestEl) &&
+                    digestEl.GetString() is { } digest &&
+                    digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var hex = digest["sha256:".Length..].Trim();
+                    return hex.Length > 0 ? hex : null;
+                }
+                return null;
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or IOException && !ct.IsCancellationRequested)
+        {
+        }
+        return null;
+    }
+
+    internal static string ComputeFileSha256(string filePath)
+    {
+        using var fs = File.OpenRead(filePath);
+        return Convert.ToHexStringLower(SHA256.HashData(fs));
+    }
+
+    /// <summary>
+    /// 下载发布包到 <paramref name="cacheDir"/>（已下载过的先核对 SHA256；不符则删除重下）。
+    /// 能从 GitHub API 取得 SHA256 时，先直连并在失败时经 <see cref="GhProxy"/> 回退，下载后严格校验 SHA256；
+    /// 未能取得校验值时遵循“无校验值只直连”原则，绝不经第三方代理下载。
+    /// </summary>
+    public static Task<string> DownloadAsync(string arch, string tag, string cacheDir, IProgress<double>? progress, CancellationToken ct) =>
+        DownloadAsync(arch, tag, cacheDir, progress, clientFactory: null, ct);
+
+    internal static async Task<string> DownloadAsync(
+        string arch,
+        string tag,
+        string cacheDir,
+        IProgress<double>? progress,
+        Func<bool, HttpClient>? clientFactory,
+        CancellationToken ct)
     {
         Directory.CreateDirectory(cacheDir);
         var path = Path.Combine(cacheDir, AssetName(arch, tag));
-        if (File.Exists(path)) return path;
-        var url = DownloadUrl(arch, tag);
-        Exception? last = null;
-        foreach (var candidate in new[] { url, GhProxy + url })
+        var expectedSha256 = await TryGetExpectedSha256Async(arch, tag, clientFactory, ct).ConfigureAwait(false);
+        if (File.Exists(path))
         {
+            if (expectedSha256 is null || string.Equals(ComputeFileSha256(path), expectedSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return path;
+            }
+            try { File.Delete(path); } catch { }
+        }
+
+        var url = DownloadUrl(arch, tag);
+        string[] candidates = expectedSha256 is not null ? [url, GhProxy + url] : [url];
+        Exception? last = null;
+        foreach (var candidate in candidates)
+        {
+            var tmp = path + ".part";
             try
             {
-                using var client = CreateClient();
+                using var client = (clientFactory ?? CreateClient)(true);
                 client.Timeout = TimeSpan.FromMinutes(5);
                 using var resp = await client.GetAsync(candidate, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 if (resp.StatusCode == HttpStatusCode.NotFound) throw new RemoteOperationException(Tr($"{tag} 没有 {arch} 架构的发布包", $"{tag} has no release package for {arch}"));
                 resp.EnsureSuccessStatusCode();
                 long total = resp.Content.Headers.ContentLength ?? 0;
-                var tmp = path + ".part";
                 await using (var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
                 await using (var dst = File.Create(tmp))
                 {
@@ -152,15 +226,28 @@ public static class CoreRelease
                         if (total > 0) progress?.Report(done * 100.0 / total);
                     }
                 }
+                if (expectedSha256 is not null)
+                {
+                    var actual = ComputeFileSha256(tmp);
+                    if (!string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { File.Delete(tmp); } catch { }
+                        throw new InvalidDataException(Tr(
+                            $"下载 EasyTier {tag} SHA256 校验失败（期望 {expectedSha256}，实际 {actual}）",
+                            $"EasyTier {tag} SHA256 check failed (expected {expectedSha256}, got {actual})"));
+                    }
+                }
                 File.Move(tmp, path, overwrite: true);
                 return path;
             }
             catch (RemoteOperationException)
             {
+                try { File.Delete(tmp); } catch { }
                 throw;
             }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException && !ct.IsCancellationRequested)
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or InvalidDataException && !ct.IsCancellationRequested)
             {
+                try { File.Delete(tmp); } catch { }
                 last = ex;
             }
         }

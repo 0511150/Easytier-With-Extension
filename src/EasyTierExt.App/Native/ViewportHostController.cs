@@ -1074,7 +1074,7 @@ public sealed class ViewportHostController : IDisposable
             }
         }
 
-        if (_activeKey == slot.Key && slot.Host?.GetVisualRoot() is not null)
+        if ((_activeKey == slot.Key || _detachedKeys.Contains(slot.Key)) && slot.Host?.GetVisualRoot() is not null)
         {
             // 页面仍显示该槽位：画面回到包装控件后按页面布局重新定位与通知
             UpdateSlot(slot);
