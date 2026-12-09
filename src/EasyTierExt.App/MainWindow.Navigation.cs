@@ -177,6 +177,7 @@ public sealed partial class MainWindow
 
         // 顶栏小标签只属于当前插件页面；插件页面渲染时再放上
         PluginTitleSlot.Child = null;
+        PluginStatusSlot.Child = null;
         StatusPill.SetAction(null, null);
         try
         {
@@ -212,6 +213,7 @@ public sealed partial class MainWindow
         {
             StatusPill.SetAction(null, null);
             PluginTitleSlot.Child = null;
+            PluginStatusSlot.Child = null;
             SetViewerLayout(false);
             _viewportController.HideAll();
             ContentHost.Children.Clear();
@@ -235,6 +237,7 @@ public sealed partial class MainWindow
             _activePluginRenderer = null;
             _viewportController.HideAll();
             PluginTitleSlot.Child = null;
+            PluginStatusSlot.Child = null;
             StatusPill.SetAction(null, null);
             SetViewerLayout(false);
             ContentHost.Children.Clear();
@@ -247,6 +250,7 @@ public sealed partial class MainWindow
             current.TryUpdateOverlaysOnly(pluginId, menuId, schema, _pluginManager.GetMenuValues(pluginId, menuId)))
         {
             PluginTitleSlot.Child = current.TitleBarContent;
+            PluginStatusSlot.Child = current.TitleBarStatus;
             return;
         }
 
@@ -268,6 +272,7 @@ public sealed partial class MainWindow
         var element = renderer.Render(pluginId, menuId, schema, _pluginManager.GetMenuValues(pluginId, menuId));
         ContentHost.Children.Insert(0, element);
         PluginTitleSlot.Child = renderer.TitleBarContent;
+        PluginStatusSlot.Child = renderer.TitleBarStatus;
     }
 
     private void SetViewerLayout(bool viewer)

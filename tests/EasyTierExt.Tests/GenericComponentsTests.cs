@@ -580,7 +580,7 @@ public class GenericComponentsTests
         using var h = new Harness();
         var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, h.Viewport) { TitleBarSupported = true };
         var page = renderer.Render("p", "m", TitleSchema(), null);
-        var title = Assert.IsAssignableFrom<Control>(renderer.TitleBarContent);
+        var title = Assert.IsAssignableFrom<Control>(renderer.TitleBarStatus);
         h.Window.Content = new StackPanel { Children = { title, page } };
         h.Window.Show();
         h.Pump();
@@ -629,12 +629,14 @@ public class GenericComponentsTests
         };
         var page = renderer.Render("p", "m", schema, null);
         var title = Assert.IsAssignableFrom<Control>(renderer.TitleBarContent);
-        h.Window.Content = new StackPanel { Children = { title, page } };
+        var status = Assert.IsAssignableFrom<Control>(renderer.TitleBarStatus);
+        var bar = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Children = { status, title } };
+        h.Window.Content = new StackPanel { Children = { bar, page } };
         h.Window.Show();
         h.Pump();
 
-        // 两组 chips + 一段控件：三条竖线（第一条与宿主状态胶囊之间）
-        Assert.Equal(3, title.GetVisualDescendants().OfType<Border>().Count(b => (b.Tag as string) == DeclarativePluginRenderer.TitleSeparatorTag && b.IsVisible));
+        Assert.Equal(2, status.GetVisualDescendants().OfType<Border>().Count(b => (b.Tag as string) == DeclarativePluginRenderer.TitleSeparatorTag && b.IsVisible));
+        Assert.DoesNotContain(title.GetVisualDescendants().OfType<Border>(), b => (b.Tag as string) == DeclarativePluginRenderer.TitleSeparatorTag && b.IsVisible);
         var combo = Assert.Single(title.GetVisualDescendants().OfType<ComboBox>());
         Assert.Equal("码率", ToolTip.GetTip(combo));
         Assert.Equal(DeclarativePluginRenderer.TitleControlHeight, combo.Bounds.Height, 1);
@@ -643,7 +645,7 @@ public class GenericComponentsTests
         var leave = title.GetVisualDescendants().OfType<Button>().Single(b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "离开"));
         // 顺序：小标签 → 下拉 → 图标开关 → 离开
         double X(Control c) => c.TranslatePoint(default, h.Window)!.Value.X;
-        var codecChip = title.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "H.265 硬解");
+        var codecChip = status.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "H.265 硬解");
         Assert.True(X(codecChip) < X(combo) && X(combo) < X(toggles[0]) && X(toggles[1]) < X(leave));
         Assert.DoesNotContain(page.GetVisualDescendants().OfType<TextBlock>(), t => t.Text is "离开" or "不支持的控件");
         Assert.Empty(page.GetVisualDescendants().OfType<ComboBox>());

@@ -94,24 +94,25 @@
       <!-- Top Bar -->
       <Border x:Name="TopBar" Grid.Row="0" MinHeight="46" ZIndex="1" Background="#161619" BorderBrush="#28282E" BorderThickness="0,0,0,1">
         <!-- Windows 上顶栏兼作标题栏：可拖动、双击最大化，最右侧为最小化 / 最大化 / 关闭（Controls/WindowChrome.cs） -->
-        <Grid x:Name="TopBarGrid" ColumnDefinitions="Auto,Auto,*,Auto">
+        <Grid x:Name="TopBarGrid" ColumnDefinitions="Auto,Auto,0,*,Auto">
           <TextBlock x:Name="PageTitleText" Grid.Column="0" Text="网络概览"
                      FontSize="14.5" FontWeight="SemiBold" Foreground="#F3F4F6"
                      VerticalAlignment="Center" Margin="20,0,12,0" />
 
           <c:NetworkStatusButton x:Name="StatusPill" Grid.Column="1" />
+          <Border x:Name="PluginStatusSlot" Grid.Column="2" VerticalAlignment="Center" Margin="0,4,0,4" />
 
-          <!-- 插件页面的顶栏小标签（layout: "title" 分组的 chips，DeclarativePluginRenderer.TitleBar.cs）：状态胶囊右侧，细竖线分隔 -->
-          <Border x:Name="PluginTitleSlot" Grid.Column="2" VerticalAlignment="Center" Margin="4,4,6,4" />
+          <!-- 插件操作靠右，窄窗口中移到下一行（Controls/WindowChrome.cs）。 -->
+          <Border x:Name="PluginTitleSlot" Grid.Column="3" VerticalAlignment="Center" />
 
-          <Border x:Name="DragTitleRegion" Grid.Column="2" ZIndex="-1" Background="Transparent" />
+          <Border x:Name="DragTitleRegion" Grid.Column="2" Grid.ColumnSpan="2" ZIndex="-1" Background="Transparent" />
 
           <!-- 一行临时通知：浮在状态胶囊右侧的空白区域（* 列）上，宽度由该列决定，出现 / 消失都不改变顶栏与页面布局 -->
-          <Panel x:Name="NotificationLayer" Grid.Column="2">
+          <Panel x:Name="NotificationLayer" Grid.Column="2" Grid.ColumnSpan="2">
             <c:TopBarNotification x:Name="TopNotification" Margin="12,0,16,0" />
           </Panel>
           <!-- 对端请求等全局浮层从通知的位置向下弹出（MainWindow.GlobalOverlay.cs） -->
-          <Border x:Name="NotificationAnchor" Grid.Column="2" Margin="12,7,0,0" Width="1" Height="1"
+          <Border x:Name="NotificationAnchor" Grid.Column="2" Grid.ColumnSpan="2" Margin="12,7,0,0" Width="1" Height="1"
                   HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" />
         </Grid>
       </Border>

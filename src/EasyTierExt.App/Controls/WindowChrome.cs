@@ -73,25 +73,47 @@ internal static class WindowChrome
 
     // Use the full title-bar width for tools on narrow windows. This also keeps the
     // network button and window controls reachable when the sidebar is widened.
-    public static void ArrangeTitleTools(Grid grid, Border slot, Panel notificationLayer)
+    public static void ArrangeTitleTools(Grid grid, Border status, Border slot, Panel notificationLayer)
     {
         grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
         grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+        status.ClipToBounds = true;
+        slot.HorizontalAlignment = HorizontalAlignment.Right;
+        slot.Margin = new Thickness(12, 4, 16, 4);
         void Arrange()
         {
             bool hasTools = slot.Child is not null;
+            bool hasStatus = status.Child is { IsVisible: true };
             bool narrow = hasTools && grid.Bounds.Width < 650;
+            bool shareRow = hasTools && !narrow;
+            grid.ColumnDefinitions[2].Width = shareRow ? GridLength.Auto : new GridLength(0);
+            status.MaxWidth = shareRow ? grid.Bounds.Width * 0.4 : double.PositiveInfinity;
+            Grid.SetColumnSpan(status, shareRow ? 1 : 2);
             Grid.SetRow(slot, narrow ? 1 : 0);
-            Grid.SetColumn(slot, narrow ? 0 : 2);
+            Grid.SetColumn(slot, narrow ? 0 : 3);
             Grid.SetColumnSpan(slot, narrow ? grid.ColumnDefinitions.Count : 1);
             slot.IsVisible = hasTools;
             // A transient notice sits just below a busy title bar so actions stay clickable.
-            notificationLayer.RenderTransform = hasTools && !narrow
-                ? new TranslateTransform(0, grid.Bounds.Height / 2 + 19)
+            notificationLayer.RenderTransform = hasStatus || (hasTools && !narrow)
+                ? new TranslateTransform(0, grid.Bounds.Height - grid.RowDefinitions[0].ActualHeight / 2 + 19)
                 : null;
         }
         grid.SizeChanged += (_, _) => Arrange();
         slot.PropertyChanged += (_, e) => { if (e.Property == Border.ChildProperty) Arrange(); };
+        Control? currentStatus = status.Child;
+        void OnStatusVisibilityChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+        {
+            if (e.Property == Visual.IsVisibleProperty) Arrange();
+        }
+        if (currentStatus is not null) currentStatus.PropertyChanged += OnStatusVisibilityChanged;
+        status.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != Border.ChildProperty) return;
+            if (currentStatus is not null) currentStatus.PropertyChanged -= OnStatusVisibilityChanged;
+            currentStatus = status.Child;
+            if (currentStatus is not null) currentStatus.PropertyChanged += OnStatusVisibilityChanged;
+            Arrange();
+        };
         Arrange();
     }
 

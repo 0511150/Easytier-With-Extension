@@ -149,6 +149,54 @@ public sealed class PluginWindowTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void TitleTools_AlignRightAndMoveBelowCaptionWhenNarrow()
+    {
+        var title = new TextBlock { Text = "Plugin" };
+        var pair = new Button { Content = "Devices" };
+        var status = new Border { Child = new TextBlock { Text = "Connected" } };
+        var tools = new Border { Child = new Button { Content = "Refresh", Width = 90 } };
+        var notifications = new Panel();
+        var caption = new Border { Width = 46, Height = 46 };
+        var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,0,*,Auto") };
+        Grid.SetColumn(pair, 1);
+        Grid.SetColumn(status, 2);
+        Grid.SetColumn(tools, 3);
+        Grid.SetColumn(notifications, 2);
+        Grid.SetColumn(caption, 4);
+        bar.Children.Add(title);
+        bar.Children.Add(pair);
+        bar.Children.Add(status);
+        bar.Children.Add(tools);
+        bar.Children.Add(notifications);
+        bar.Children.Add(caption);
+        EasyTierExt.App.Controls.WindowChrome.ArrangeTitleTools(bar, status, tools, notifications);
+
+        var window = new Window { Width = 900, Height = 300, Content = bar };
+        window.Show();
+        try
+        {
+            Settle();
+            Assert.Equal(0, Grid.GetRow(tools));
+            Assert.Equal(title.Bounds.Right, pair.Bounds.Left, 1);
+            Assert.Equal(pair.Bounds.Right, status.Bounds.Left, 1);
+            Assert.True(tools.Bounds.Left > status.Bounds.Right);
+            Assert.Equal(16, caption.Bounds.Left - tools.Bounds.Right, 1);
+
+            window.Width = 480;
+            Settle();
+            Assert.Equal(1, Grid.GetRow(tools));
+            Assert.Equal(0, Grid.GetRow(status));
+            Assert.True(tools.Bounds.Top >= caption.Bounds.Bottom);
+            Assert.Equal(16, bar.Bounds.Width - tools.Bounds.Right, 1);
+            Assert.Equal(bar.Bounds.Width, caption.Bounds.Right, 1);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void ViewportSlot_MovedToAnotherWindow_LeavesNoStaleLayoutEntry()
     {
         // 观看中右键“在新窗口中打开”：画面槽位控件还在主窗口的布局队列里，就被放进了新窗口。

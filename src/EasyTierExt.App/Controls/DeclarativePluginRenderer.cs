@@ -73,6 +73,7 @@ public sealed partial class DeclarativePluginRenderer
         _updaters.Clear();
         DropZones.Clear();
         TitleBarContent = null;
+        TitleBarStatus = null;
         BeginRender(cachedValues);
         BeginOverlays();
 
@@ -88,9 +89,20 @@ public sealed partial class DeclarativePluginRenderer
         var titleSections = schema.Sections.Where(IsTitleSection).ToList();
         if (titleSections.Count > 0)
         {
-            var chips = CreateTitleChips(pluginId, menuId, titleSections, cachedValues, leadingSeparator: TitleBarSupported);
-            if (TitleBarSupported) TitleBarContent = chips;
-            else normalStack.Children.Add(chips);
+            var items = titleSections.SelectMany(section => section.Items).ToList();
+            if (TitleBarSupported)
+            {
+                var status = items.Where(item => item.Type == "chips").ToList();
+                if (status.Count > 0)
+                    TitleBarStatus = CreateTitleChips(pluginId, menuId, status, cachedValues, leadingSeparator: true);
+                var tools = items.Where(IsTitleControl).ToList();
+                if (tools.Count > 0)
+                    TitleBarContent = CreateTitleChips(pluginId, menuId, tools, cachedValues, leadingSeparator: false);
+            }
+            else
+            {
+                normalStack.Children.Add(CreateTitleChips(pluginId, menuId, items, cachedValues, leadingSeparator: false));
+            }
         }
 
         foreach (var section in schema.Sections)
@@ -373,14 +385,13 @@ public sealed partial class DeclarativePluginRenderer
         layers.Children.Add(vp);
         layers.Children.Add(messageLayer);
 
-        // 画面上的小标签（viewport_overlay）：左上角、约 2/3 不透明、不挡键鼠输入；
-        // 原生子窗口嵌入（hwnd）时画面会盖住叠加层，改排在画面上方
         Border? aboveHost = null;
+        ViewportStatusLayer? statusLayer = null;
         var overlayItems = section.Items.Where(i => i.Type == "chips" && string.Equals(i.Style, UiItemStyles.Overlay, StringComparison.OrdinalIgnoreCase)).ToList();
         if (overlayItems.Count > 0)
         {
             var overlay = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
-            foreach (var oi in overlayItems) overlay.Children.Add(CreateItem(pluginId, menuId, oi, ResolveValue(oi, cachedValues)));
+            foreach (var oi in overlayItems) overlay.Children.Add(CreateChips(oi, ResolveValue(oi, cachedValues), onVideo: viewer));
             var overlayHost = new Border
             {
                 Child = overlay,
@@ -388,30 +399,43 @@ public sealed partial class DeclarativePluginRenderer
                 VerticalAlignment = VerticalAlignment.Top,
                 Tag = ViewportOverlayTag
             };
-            var above = aboveHost = new Border();
-            void Place()
+            Action place;
+            if (viewer)
             {
-                bool native = _viewportController.GetSlotMode(pluginId, menuId) == ViewportHostMode.Hwnd;
-                if (native ? ReferenceEquals(above.Child, overlayHost) : ReferenceEquals(overlayHost.Parent, layers)) return;
-                DetachFromParent(overlayHost);
-                overlayHost.Opacity = native ? 1 : 0.67;
-                overlayHost.IsHitTestVisible = native;
-                overlayHost.Margin = native ? default : new Thickness(10);
-                above.Margin = native ? new Thickness(0, 0, 0, 8) : default;
-                if (native) above.Child = overlayHost;
-                else layers.Children.Add(overlayHost);
+                overlayHost.IsHitTestVisible = false;
+                overlayHost.ClipToBounds = true;
+                var viewerStatus = statusLayer = new ViewportStatusLayer(overlayHost);
+                layers.Children.Add(viewerStatus);
+                place = () => viewerStatus.SetNativePopup(_viewportController.GetSlotMode(pluginId, menuId) == ViewportHostMode.Hwnd);
             }
-            Place();
+            else
+            {
+                // 旧 schema 的小标签在 HWND 模式下排在独立的一行。
+                var above = aboveHost = new Border();
+                place = () =>
+                {
+                    bool native = _viewportController.GetSlotMode(pluginId, menuId) == ViewportHostMode.Hwnd;
+                    if (native ? ReferenceEquals(above.Child, overlayHost) : ReferenceEquals(overlayHost.Parent, layers)) return;
+                    DetachFromParent(overlayHost);
+                    overlayHost.Opacity = native ? 1 : 0.67;
+                    overlayHost.IsHitTestVisible = native;
+                    overlayHost.Margin = native ? default : new Thickness(10);
+                    above.Margin = native ? new Thickness(0, 0, 0, 8) : default;
+                    if (native) above.Child = overlayHost;
+                    else layers.Children.Add(overlayHost);
+                };
+            }
+            place();
             void OnModeChanged(string p, string m)
             {
-                if (p == pluginId && m == menuId) Place();
+                if (p == pluginId && m == menuId) place();
             }
             // 页面在可视树上时才跟随嵌入方式变化（页面重建后旧的布局不再订阅）
             layers.AttachedToVisualTree += (_, _) =>
             {
                 _viewportController.SlotModeChanged -= OnModeChanged;
                 _viewportController.SlotModeChanged += OnModeChanged;
-                Place();
+                place();
             };
             layers.DetachedFromVisualTree += (_, _) => _viewportController.SlotModeChanged -= OnModeChanged;
         }
@@ -442,7 +466,10 @@ public sealed partial class DeclarativePluginRenderer
                         && v.TryGetProperty("height", out var height) && height.ValueKind == JsonValueKind.Number
                         && height.TryGetInt32(out int h) && h > 0)
                     {
+                    {
                         frameSize = new PixelSize(w, h);
+                        statusLayer?.SetFrameSize(frameSize);
+                    }
                     }
                     ApplyWindowSize();
                 }

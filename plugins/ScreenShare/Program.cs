@@ -2005,7 +2005,7 @@ internal static partial class Program
         _viewerSchemaBitrate = bitrate;
         var schema = UseViewerTitleBar
             ? ScreenShareUi.BuildViewerTitleBarSchema(bitrate, Settings.PlayoutBufferSeconds,
-                chipsOnViewport: !UseViewerLayout && _host?.HasUiFeature(UiFeatures.ViewportOverlay) == true, numberInTitle: TitleNumberSupported)
+                chipsOnViewport: _host?.HasUiFeature(UiFeatures.ViewportOverlay) == true, numberInTitle: TitleNumberSupported)
             : ScreenShareUi.BuildViewerSchema(supportsPopout: false, bitrate, UseViewportMessage, Settings.PlayoutBufferSeconds, numberInput: TitleNumberSupported);
         if (UseViewerLayout && _viewerSession is { } session)
             ScreenShareUi.ConfigureViewerLayout(schema, session);

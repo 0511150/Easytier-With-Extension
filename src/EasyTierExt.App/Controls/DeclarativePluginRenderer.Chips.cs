@@ -15,7 +15,7 @@ namespace EasyTierExt.App.Controls;
 /// </summary>
 public sealed partial class DeclarativePluginRenderer
 {
-    private Control CreateChips(UiItem item, JsonElement? initial)
+    private Control CreateChips(UiItem item, JsonElement? initial, bool onVideo = false)
     {
         var panel = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
         void Rebuild(JsonElement v)
@@ -29,7 +29,7 @@ public sealed partial class DeclarativePluginRenderer
                 string? tip = c.TryGetProperty("tip", out var tp) && tp.ValueKind == JsonValueKind.String ? tp.GetString() : null;
                 string? icon = c.TryGetProperty("icon", out var ic) && ic.ValueKind == JsonValueKind.String ? ic.GetString() : null;
                 string? severity = c.TryGetProperty("severity", out var sv) && sv.ValueKind == JsonValueKind.String ? sv.GetString() : null;
-                panel.Children.Add(CreateChip(text, tip, icon, severity));
+                panel.Children.Add(CreateChip(text, tip, icon, severity, onVideo));
             }
         }
         if (initial is { } init) Rebuild(init);
@@ -273,11 +273,12 @@ public sealed partial class DeclarativePluginRenderer
             o.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
     }
 
-    private static Border CreateChip(string text, string? tip, string? icon, string? severity)
+    private static Border CreateChip(string text, string? tip, string? icon, string? severity, bool onVideo = false)
     {
         var color = SeverityColor(severity);
+        var foreground = Brush(severity is null ? onVideo ? Colors.White : TextNormal : color);
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        if (UiIcons.Create(icon, 12, Brush(color)) is { } iconControl) row.Children.Add(iconControl);
+        if (UiIcons.Create(icon, 12, onVideo ? foreground : Brush(color)) is { } iconControl) row.Children.Add(iconControl);
         if (text.Length > 0)
         {
             row.Children.Add(new TextBlock
@@ -285,7 +286,7 @@ public sealed partial class DeclarativePluginRenderer
                 Text = text,
                 FontSize = 11.5,
                 FontWeight = FontWeight.SemiBold,
-                Foreground = Brush(severity is null ? TextNormal : color),
+                Foreground = foreground,
                 VerticalAlignment = VerticalAlignment.Center
             });
         }
@@ -300,6 +301,20 @@ public sealed partial class DeclarativePluginRenderer
             HorizontalAlignment = HorizontalAlignment.Left,
             Child = row
         };
+        if (onVideo)
+        {
+            chip.Background = null;
+            chip.BorderBrush = null;
+            chip.BorderThickness = default;
+            chip.Padding = new Thickness(2, 0);
+            row.Effect = new DropShadowDirectionEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 4,
+                ShadowDepth = 1,
+                Opacity = 1
+            };
+        }
         if (!string.IsNullOrWhiteSpace(tip))
         {
             ToolTip.SetTip(chip, tip);

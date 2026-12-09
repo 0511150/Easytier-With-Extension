@@ -93,6 +93,44 @@ public sealed class ViewportOverlayTests
         viewport.Dispose();
     }
 
+    [AvaloniaFact]
+    public void ScreenShareViewer_StatusFollowsImageEdgeWithoutMeasuringOrInterceptingInput()
+    {
+        var schema = ScreenShare.Streaming.ScreenShareUi.BuildViewerTitleBarSchema(2, chipsOnViewport: true);
+        ScreenShare.Streaming.ScreenShareUi.ConfigureViewerLayout(schema, "session");
+        var canvas = schema.Sections.Single(s => s.Layout == "viewer");
+        canvas.Items.Single(i => i.Type == "viewport").Value = J(new { session = "session", width = 480, height = 720 });
+        var (window, viewport, renderer, page) = Show(ViewportHostMode.SharedMemory, schema);
+        try
+        {
+            var overlay = OverlayOf(page);
+            var layer = Assert.IsType<ViewportStatusLayer>(overlay.Parent);
+            Assert.Equal(default, layer.DesiredSize);
+            Assert.False(layer.IsHitTestVisible);
+            Assert.False(overlay.IsHitTestVisible);
+            Assert.Equal(1, overlay.Opacity);
+            var picture = ViewportGeometry.FitImage(layer.Bounds.Size, 480, 720);
+            Assert.True(picture.X > 0);
+            Assert.Equal(picture.X + 10, overlay.Bounds.X, 1);
+            Assert.Equal(picture.Y + 8, overlay.Bounds.Y, 1);
+
+            renderer.ApplyValues(new Dictionary<string, JsonElement>
+            {
+                ["viewer_status"] = J(new[] { new { text = "1920x1080@60" } })
+            });
+            var text = Assert.Single(overlay.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "1920x1080@60");
+            var chip = Assert.IsType<Border>(Assert.IsType<StackPanel>(text.Parent).Parent);
+            Assert.Null(chip.Background);
+            Assert.Equal(default, chip.BorderThickness);
+            Assert.NotNull(Assert.IsType<StackPanel>(chip.Child).Effect);
+        }
+        finally
+        {
+            window.Close();
+            viewport.Dispose();
+        }
+    }
+
     [Fact]
     public void ScreenShareViewer_ChipsOnViewport_WhenHostSupportsOverlay()
     {
