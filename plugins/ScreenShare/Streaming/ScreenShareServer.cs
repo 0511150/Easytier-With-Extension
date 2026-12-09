@@ -338,6 +338,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     private CaptureHost? _captureHost;
     private VideoStreamOptions? _sessionVideoOptions;
     private string? _controllerSessionId;
+    private ControlLease? _controlLease;
+    private Task _noticeClosed = Task.CompletedTask;
     private uint _frameCounter;
     private uint _audioSeq;
     // 实际编码码率（编码器与限速用）；_selectedMbps 为观众选的码率（自动码率的上限）。两者与 _adapter 都在 _bitrateLock 内修改
@@ -632,43 +634,134 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         }
     }
 
-    public async Task UpdateControlPolicyAsync()
+    public Task UpdateControlPolicyAsync() => BroadcastControlPolicyAsync();
+
+    private async Task BroadcastControlPolicyAsync(string? revokedSessionId = null)
     {
-        string? revokedSessionId = null;
         lock (_controlLock)
         {
             if (!_settings.AllowRemoteControl)
             {
-                revokedSessionId = _controllerSessionId;
-                _controllerSessionId = null;
+                revokedSessionId ??= _controllerSessionId;
+                ClearControlLocked();
             }
         }
 
-        var policyMsg = new ControlMsg
-        {
-            Type = ScreenShareProtocol.Types.ControlPolicy,
-            AllowControl = _settings.AllowRemoteControl
-        };
-
-        foreach (var session in _viewers.Values)
+        await Task.WhenAll(_viewers.Values.Select(async session =>
         {
             try
             {
-                await session.SendAsync(policyMsg);
-                if (revokedSessionId is not null && session.Id == revokedSessionId)
+                Task send;
+                lock (_controlLock)
                 {
-                    await session.SendAsync(new ControlMsg { Type = ScreenShareProtocol.Types.ControlResult, Granted = false });
+                    // Enqueue policy and revocation together before any future grant.
+                    var currentPolicy = new ControlMsg
+                    {
+                        Type = ScreenShareProtocol.Types.ControlPolicy,
+                        AllowControl = _settings.AllowRemoteControl
+                    };
+                    send = session.Id == revokedSessionId && _controllerSessionId != session.Id
+                        ? session.SendManyAsync([currentPolicy, new ControlMsg { Type = ScreenShareProtocol.Types.ControlResult, Granted = false }])
+                        : session.SendAsync(currentPolicy);
                 }
+                await send;
             }
             catch
             {
             }
+        }));
+    }
+
+    private async Task GrantControlAsync(ViewerSession viewer, CancellationToken ct)
+    {
+        ControlLease? lease = null;
+        lock (_controlLock)
+        {
+            if (!ct.IsCancellationRequested && _settings.AllowRemoteControl &&
+                _controlLease is null && Volatile.Read(ref _captureHost) is { IsRunning: true } capture)
+            {
+                lease = new ControlLease(viewer);
+                _controlLease = lease;
+                try
+                {
+                    var current = lease;
+                    lease.Notice = _platform.CreateRemoteControlNotice(capture.Target, () => CancelControlLocally(current));
+                }
+                catch
+                {
+                    ClearControlLocked();
+                    lease = null;
+                }
+            }
+        }
+
+        bool ready = lease is not null;
+        if (lease?.Notice is { } notice)
+        {
+            try { ready = await notice.Ready.WaitAsync(TimeSpan.FromSeconds(3), ct); }
+            catch { ready = false; }
+        }
+
+        Task response;
+        lock (_controlLock)
+        {
+            if (lease is not null && ReferenceEquals(lease, _controlLease))
+            {
+                if (ready && !lease.CancelledLocally && !ct.IsCancellationRequested && _settings.AllowRemoteControl)
+                {
+                    viewer.LastWindowMousePosition = null;
+                    _controllerSessionId = viewer.Id;
+                }
+                else
+                {
+                    ClearControlLocked();
+                }
+            }
+            response = viewer.SendAsync(new ControlMsg
+            {
+                Type = ScreenShareProtocol.Types.ControlResult,
+                Granted = _controllerSessionId == viewer.Id && _controlLease is { CancelledLocally: false }
+            });
+        }
+        await response;
+    }
+
+    // The low-level Windows hook must return promptly. Mark the lease revoked
+    // before scheduling cleanup so no new input can enter the platform injector.
+    private void CancelControlLocally(ControlLease lease)
+    {
+        lease.CancelledLocally = true;
+        _ = Task.Run(async () =>
+        {
+            lock (_controlLock)
+            {
+                if (lease.Viewer.Generation != Volatile.Read(ref _generation)) return;
+                if (ReferenceEquals(lease, _controlLease)) ClearControlLocked();
+                if (_settings.AllowRemoteControl) return;
+            }
+            var notification = BroadcastControlPolicyAsync(lease.Viewer.Id);
+            StateChanged?.Invoke();
+            await notification;
+        });
+    }
+
+    private void ClearControlLocked()
+    {
+        var lease = _controlLease;
+        if (lease is { CancelledLocally: true }) _settings.AllowRemoteControl = false;
+        _controllerSessionId = null;
+        _controlLease = null;
+        if (lease?.Notice is { } notice)
+        {
+            _noticeClosed = notice.Closed;
+            try { notice.Dispose(); } catch { }
         }
     }
 
     public void Stop()
     {
         _cts?.Cancel();
+        lock (_controlLock) ClearControlLocked();
         Volatile.Write(ref _captureHost, null);
         try { _cursorWake?.Set(); } catch { }
         ISystemAudioCapturer? audio;
@@ -693,7 +786,6 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             v.Dispose();
         }
         _viewers.Clear();
-        _controllerSessionId = null;
         _cts?.Dispose();
         _cts = null;
         StateChanged?.Invoke();
@@ -990,36 +1082,30 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                         HandleRxStats(sessionId, msg);
                         break;
                     case ScreenShareProtocol.Types.AcquireControl:
-                    {
-                        bool granted = false;
-                        lock (_controlLock)
-                        {
-                            if (_settings.AllowRemoteControl && (_controllerSessionId is null || _controllerSessionId == sessionId))
-                            {
-                                if (_controllerSessionId is null) session.LastWindowMousePosition = null;
-                                _controllerSessionId = sessionId;
-                                granted = true;
-                            }
-                        }
-                        await session.SendAsync(new ControlMsg { Type = ScreenShareProtocol.Types.ControlResult, Granted = granted });
+                        await GrantControlAsync(session, ct);
                         break;
-                    }
                     case ScreenShareProtocol.Types.ReleaseControl:
                         lock (_controlLock)
                         {
-                            if (_controllerSessionId == sessionId) _controllerSessionId = null;
+                            if (_controlLease?.Viewer.Id == sessionId) ClearControlLocked();
                         }
                         break;
                     case ScreenShareProtocol.Types.Mouse:
-                        if (_settings.AllowRemoteControl && _controllerSessionId == sessionId)
+                        lock (_controlLock)
                         {
-                            InjectMouse(session, msg.X, msg.Y, msg.Flags, msg.MouseData);
+                            if (_settings.AllowRemoteControl && _controllerSessionId == sessionId &&
+                                _controlLease is { CancelledLocally: false })
+                                InjectMouse(session, msg.X, msg.Y, msg.Flags, msg.MouseData);
                         }
                         break;
                     case ScreenShareProtocol.Types.Key:
-                        if (_settings.AllowRemoteControl && _controllerSessionId == sessionId)
+                        lock (_controlLock)
                         {
-                            try { _platform.InputInjector.InjectKey(msg.ScanCode, msg.Extended, msg.KeyUp); } catch { }
+                            if (_settings.AllowRemoteControl && _controllerSessionId == sessionId &&
+                                _controlLease is { CancelledLocally: false })
+                            {
+                                try { _platform.InputInjector.InjectKey(msg.ScanCode, msg.Extended, msg.KeyUp); } catch { }
+                            }
                         }
                         break;
                     // 旧版的 codecs 等未知消息忽略
@@ -1031,6 +1117,10 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         }
         finally
         {
+            lock (_controlLock)
+            {
+                if (_controlLease?.Viewer.Id == sessionId) ClearControlLocked();
+            }
             if (registered)
             {
                 _viewers.TryRemove(sessionId, out _);
@@ -1054,10 +1144,6 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                         }
                     }
                 }
-            }
-            lock (_controlLock)
-            {
-                if (_controllerSessionId == sessionId) _controllerSessionId = null;
             }
             tcp.Dispose();
             if (registered)
@@ -1706,6 +1792,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     {
         var cursorThread = _cursorThread;
         Stop();
+        try { await _noticeClosed.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
         try { _gatewayCts?.Cancel(); } catch { }
         var gatewayTcp = _gatewayTcp;
         _gatewayTcp = null;
@@ -1722,6 +1809,13 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     }
 
     /// <summary>采集源尺寸与编码输出尺寸（远控与光标坐标换算用）。</summary>
+    private sealed class ControlLease(ViewerSession viewer)
+    {
+        public ViewerSession Viewer { get; } = viewer;
+        public IRemoteControlNotice? Notice { get; set; }
+        public volatile bool CancelledLocally;
+    }
+
     private sealed record StreamGeometry(int SourceWidth, int SourceHeight, int OutputWidth, int OutputHeight);
 
     /// <summary>

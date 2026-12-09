@@ -1522,6 +1522,7 @@ internal static partial class Program
         var values = new Dictionary<string, JsonElement>
         {
             ["share_status"] = BuildShareStatusValue(),
+            ["allow_control"] = JsonSerializer.SerializeToElement(Settings.AllowRemoteControl),
             ["btn_toggle_share"] = JsonSerializer.SerializeToElement(button)
         };
         if (ModernLayout && UseChips && _sharePanelOpen) values["share_details"] = BuildShareDetailsValue();

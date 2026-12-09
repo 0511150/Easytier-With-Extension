@@ -199,6 +199,22 @@ public class WindowsCursorBitmapTests(ITestOutputHelper output)
     private static byte[] Pixel(CursorShapeImage image, int x, int y) => image.Bgra.AsSpan((y * image.Width + x) * 4, 4).ToArray();
 }
 
+public class WindowsRemoteControlNoticeTests
+{
+    [Theory]
+    [InlineData(0, 0x0100, 0x1B, 0, true)]
+    [InlineData(0, 0x0104, 0x1B, 0, true)]
+    [InlineData(0, 0x0100, 0x1B, 0x10, false)]
+    [InlineData(0, 0x0100, 0x1B, 0x02, false)]
+    [InlineData(0, 0x0101, 0x1B, 0, false)]
+    [InlineData(0, 0x0100, 0x41, 0, false)]
+    [InlineData(-1, 0x0100, 0x1B, 0, false)]
+    public void EscapeHook_AcceptsOnlyPhysicalEscapeDown(int code, int message, int key, int flags, bool expected)
+    {
+        Assert.Equal(expected, WindowsRemoteControlNotice.IsLocalEscapePress(code, (nuint)message, (uint)key, (uint)flags));
+    }
+}
+
 /// <summary>光标几何：采集源坐标（与远控注入互逆）、观看端 letterbox 画面内的光标位置与尺寸、主控时系统光标的选择。</summary>
 public class WindowsCursorGeometryTests(ITestOutputHelper output)
 {

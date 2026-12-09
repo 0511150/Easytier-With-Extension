@@ -46,6 +46,98 @@ public class ScreenShareControlPolicyTests
         Assert.False(revDoc.RootElement.GetProperty("granted").GetBoolean());
     }
 
+    [Theory]
+    [InlineData("escape")]
+    [InlineData("release")]
+    [InlineData("disconnect")]
+    [InlineData("policy")]
+    [InlineData("stop")]
+    [InlineData("notice_failed")]
+    public async Task LocalNotice_FollowsControlLease(string end)
+    {
+        var created = new TaskCompletionSource<TestNotice>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var platform = new StubScreenSharePlatform
+        {
+            NoticeFactory = (target, cancel) =>
+            {
+                var notice = new TestNotice(target, cancel);
+                created.TrySetResult(notice);
+                return notice;
+            }
+        };
+        var settings = new ShareSettings { CaptureSource = "window", TargetWindowId = 42 };
+        await using var server = new ScreenShareServer(settings, platform, controlPort: 0);
+        server.Start(["127.0.0.1"]);
+
+        await using var viewer = await TestViewer.ConnectAsync(server);
+        await viewer.ReadAsync("welcome");
+        await viewer.SendAsync(new { type = "acquire_control" });
+        Assert.False(await ReadGrantAsync(viewer));
+        Assert.False(created.Task.IsCompleted);
+
+        settings.AllowRemoteControl = true;
+        await server.UpdateControlPolicyAsync();
+        await viewer.ReadAsync("control_policy");
+        await viewer.SendAsync(new { type = "acquire_control" });
+        var active = await created.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(active.Target.IsWindow);
+        Assert.Equal(42, active.Target.WindowId);
+        active.Started.SetResult(end != "notice_failed");
+        Assert.Equal(end != "notice_failed", await ReadGrantAsync(viewer));
+
+        switch (end)
+        {
+            case "escape":
+                active.Cancel();
+                await viewer.SendAsync(new { type = "mouse", x = 0.5, y = 0.5, flags = RemoteMouseFlags.LeftDown });
+                await viewer.SendAsync(new { type = "key", scan_code = 0x1C });
+                using (var policy = JsonDocument.Parse(await viewer.ReadAsync("control_policy")))
+                    Assert.False(policy.RootElement.GetProperty("allow_control").GetBoolean());
+                Assert.False(await ReadGrantAsync(viewer));
+                await viewer.SendAsync(new { type = "acquire_control" });
+                Assert.False(await ReadGrantAsync(viewer));
+                Assert.Empty(platform.Injector.Mice);
+                Assert.Empty(platform.Injector.Keys);
+                // The original viewer is still connected, and the same encoder still accepts messages.
+                var streamer = Assert.IsType<StubScreenSharePlatform.StubStreamer>(platform.Streamer);
+                int before = streamer.KeyFrameRequests;
+                await viewer.SendAsync(new { type = "pli" });
+                Assert.True(await TestWait.UntilAsync(() => streamer.KeyFrameRequests > before, TimeSpan.FromSeconds(5)));
+                break;
+            case "release":
+                await viewer.SendAsync(new { type = "release_control" });
+                break;
+            case "disconnect":
+                await viewer.DisposeAsync();
+                break;
+            case "policy":
+                settings.AllowRemoteControl = false;
+                await server.UpdateControlPolicyAsync();
+                break;
+            case "stop":
+                server.Stop();
+                break;
+        }
+
+        await active.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static async Task<bool> ReadGrantAsync(TestViewer viewer)
+    {
+        using var response = JsonDocument.Parse(await viewer.ReadAsync("control_result"));
+        return response.RootElement.GetProperty("granted").GetBoolean();
+    }
+
+    private sealed class TestNotice(VideoCaptureTarget target, Action cancel) : IRemoteControlNotice
+    {
+        public VideoCaptureTarget Target { get; } = target;
+        public Action Cancel { get; } = cancel;
+        public TaskCompletionSource<bool> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<bool> Ready => Started.Task;
+        public void Dispose() => Disposed.TrySetResult();
+    }
+
     [Fact]
     public async Task Server_SendsVideoConfigAfterWelcome_AndMapsRemoteMouseThroughLetterbox()
     {
@@ -276,6 +368,11 @@ internal sealed class StubScreenSharePlatform : IScreenSharePlatform
     public IScreenSourceProvider Sources => EmptyScreenSourceProvider.Instance;
 
     public IRemoteInputInjector InputInjector => Injector;
+
+    public Func<VideoCaptureTarget, Action, IRemoteControlNotice>? NoticeFactory { get; init; }
+
+    public IRemoteControlNotice? CreateRemoteControlNotice(VideoCaptureTarget target, Action cancel) =>
+        NoticeFactory?.Invoke(target, cancel);
 
     /// <summary>这些格式的编码器“无法启动”（RunAsync 返回 Unavailable），模拟 H.265 编码器坏掉。</summary>
     public HashSet<ScreenShare.Media.VideoCodec> FailingCodecs { get; init; } = [];
