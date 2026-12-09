@@ -114,6 +114,43 @@ public sealed class NotificationTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void VersionRow_WidensForDownloadTextAndRestoresChosenSidebarWidth()
+    {
+        var window = CreateWindow();
+        var sidebar = window.RootGrid.ColumnDefinitions[0];
+        // Headless Avalonia uses wider fake glyphs. Choose a width just
+        // beyond the measured ordinary label on either font backend.
+        double chosenWidth = sidebar.MinWidth + 8;
+        sidebar.Width = new GridLength(chosenWidth);
+        window.Show();
+        try
+        {
+            Settle();
+            Assert.Equal(chosenWidth, sidebar.ActualWidth, 1);
+
+            const string progress = "Downloading 100%";
+            window.SetUpdateLinkProgress(progress);
+            Settle();
+            Assert.Equal(progress, window.AppUpdateLink.Text);
+            Assert.True(sidebar.ActualWidth > chosenWidth);
+
+            var version = BoundsIn(window.AppVersionLink, window.RootGrid);
+            var update = BoundsIn(window.AppUpdateLink, window.RootGrid);
+            Assert.Equal(version.Y, update.Y, 1);
+            Assert.InRange(update.Right, version.Right, sidebar.ActualWidth - 1);
+            Assert.True(update.Width >= window.AppUpdateLink.DesiredSize.Width - window.AppUpdateLink.Margin.Left - 1);
+
+            window.SetUpdateLinkProgress(null);
+            Settle();
+            Assert.Equal(chosenWidth, sidebar.ActualWidth, 1);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void GlobalOverlay_ShowsOnAnyPage_ExceptThePluginsOwnPage()
     {
         var window = CreateWindow();

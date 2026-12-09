@@ -26,14 +26,14 @@
             <StackPanel x:Name="SidebarNetworkDots" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center" />
           </StackPanel>
           <!-- 点版本号检查更新，有新版本时点“Update”更新（MainWindow.Update.cs） -->
-          <WrapPanel x:Name="AppVersionRow" Margin="14,-2,10,8">
+          <StackPanel x:Name="AppVersionRow" Orientation="Horizontal" Margin="14,-2,10,8">
             <TextBlock x:Name="AppVersionSubText" Text="with Extension · " FontSize="11" Foreground="#8E929F" />
             <TextBlock x:Name="AppVersionLink" Text="v0.0.0" FontSize="11" Foreground="#A78BFA"
                        TextDecorations="Underline" Cursor="Hand" Background="Transparent"
                        ToolTip.Tip="点击检查更新" />
             <TextBlock x:Name="AppUpdateLink" Text="Update" FontSize="11" FontWeight="SemiBold" Foreground="#C4B5FD"
                        Margin="6,0,0,0" Cursor="Hand" Background="Transparent" IsVisible="False" />
-          </WrapPanel>
+          </StackPanel>
         </StackPanel>
 
         <Border Grid.Row="1" Height="1" Background="#28282E" Margin="12,0" />

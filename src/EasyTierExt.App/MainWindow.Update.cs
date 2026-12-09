@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using EasyTierExt.App.Native;
@@ -14,9 +15,14 @@ namespace EasyTierExt.App;
 public sealed partial class MainWindow
 {
     private string? _updateLinkProgress;
+    private double _baseSidebarMinimumWidth;
+    private double _baseSidebarMaximumWidth;
+    private ColumnDefinition SidebarColumn => RootGrid.ColumnDefinitions[0];
 
     private void InitializeUpdateLink()
     {
+        _baseSidebarMinimumWidth = SidebarColumn.MinWidth;
+        _baseSidebarMaximumWidth = SidebarColumn.MaxWidth;
         AppVersionLink.PointerPressed += async (_, e) =>
         {
             if (!e.GetCurrentPoint(AppVersionLink).Properties.IsLeftButtonPressed) return;
@@ -52,7 +58,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>下载更新时“Update”处显示进度（null 恢复）。</summary>
-    private void SetUpdateLinkProgress(string? text)
+    internal void SetUpdateLinkProgress(string? text)
     {
         _updateLinkProgress = text;
         RefreshUpdateUi();
@@ -69,6 +75,14 @@ public sealed partial class MainWindow
         AppUpdateLink.IsVisible = hasUpdate || _updateLinkProgress is not null;
         AppUpdateLink.Text = _updateLinkProgress ?? "Update";
         AppUpdateLink.Cursor = _applyingUpdate ? Cursor.Default : new Cursor(StandardCursorType.Hand);
+
+        // Measure the unwrapped label, controls and margins. Preserve the user's
+        // chosen sidebar width so it can return when the status text gets shorter.
+        AppVersionRow.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        const double sidebarBorderWidth = 1;
+        double minimumWidth = Math.Max(_baseSidebarMinimumWidth, Math.Ceiling(AppVersionRow.DesiredSize.Width + sidebarBorderWidth));
+        SidebarColumn.MaxWidth = Math.Max(_baseSidebarMaximumWidth, minimumWidth);
+        SidebarColumn.MinWidth = minimumWidth;
         if (_latestUpdate is { HasUpdate: true } latest)
         {
             string action = string.IsNullOrWhiteSpace(latest.DownloadUrl)
