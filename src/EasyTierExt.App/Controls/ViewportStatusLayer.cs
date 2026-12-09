@@ -84,7 +84,8 @@ internal sealed class ViewportStatusLayer : Panel
         var bounds = StatusBounds(finalSize);
         if (_useNativePopup)
         {
-            _popup.PlacementRect = new Rect(bounds.Position, default(Size));
+            _popup.HorizontalOffset = bounds.X;
+            _popup.VerticalOffset = bounds.Y;
             _popup.MaxWidth = bounds.Width;
             _popup.MaxHeight = bounds.Height;
             _popup.IsOpen = bounds.Width > 0 && bounds.Height > 0 && this.IsAttachedToVisualTree();
