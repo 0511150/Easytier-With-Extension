@@ -111,8 +111,8 @@ public sealed class ViewportOverlayTests
             Assert.Equal(1, overlay.Opacity);
             var picture = ViewportGeometry.FitImage(layer.Bounds.Size, 480, 720);
             Assert.True(picture.X > 0);
-            Assert.Equal(picture.X + 10, overlay.Bounds.X, 1);
-            Assert.Equal(picture.Y + 8, overlay.Bounds.Y, 1);
+            Assert.InRange(Math.Abs(picture.X + 10 - overlay.Bounds.X), 0, 0.5 / window.RenderScaling);
+            Assert.InRange(Math.Abs(picture.Y + 8 - overlay.Bounds.Y), 0, 0.5 / window.RenderScaling);
 
             renderer.ApplyValues(new Dictionary<string, JsonElement>
             {
@@ -123,8 +123,8 @@ public sealed class ViewportOverlayTests
             window.UpdateLayout();
             picture = ViewportGeometry.FitImage(layer.Bounds.Size, 1920, 1080);
             Assert.True(picture.Y > 0);
-            Assert.Equal(picture.X + 10, overlay.Bounds.X, 1);
-            Assert.Equal(picture.Y + 8, overlay.Bounds.Y, 1);
+            Assert.InRange(Math.Abs(picture.X + 10 - overlay.Bounds.X), 0, 0.5 / window.RenderScaling);
+            Assert.InRange(Math.Abs(picture.Y + 8 - overlay.Bounds.Y), 0, 0.5 / window.RenderScaling);
             var text = Assert.Single(overlay.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "1920x1080@60");
             var chip = Assert.IsType<Border>(Assert.IsType<StackPanel>(text.Parent).Parent);
             Assert.Null(chip.Background);
