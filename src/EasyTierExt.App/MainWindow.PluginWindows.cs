@@ -22,13 +22,13 @@ public sealed partial class MainWindow
     /// </summary>
     private void InitializeWindowChrome()
     {
-        Controls.WindowChrome.ArrangeTitleTools(TopBarGrid, PluginTitleSlot, NotificationLayer);
+        Controls.WindowChrome.ArrangeTitleTools(TopBarGrid, PluginStatusSlot, PluginTitleSlot, NotificationLayer);
         if (!Controls.WindowChrome.Enabled) return;
         Controls.WindowChrome.Apply(this, RootGrid);
         Controls.WindowChrome.MakeDragRegion(this, TopBar, maximize: false);
         Controls.WindowChrome.MakeDragRegion(this, SidebarHeader, maximize: false);
         var caption = Controls.WindowChrome.CreateCaptionButtons(this, minimizeOnly: true);
-        Grid.SetColumn(caption, 3);
+        Grid.SetColumn(caption, 4);
         TopBarGrid.Children.Add(caption);
         // 通知不盖住窗口按钮
         TopNotification.Margin = new Avalonia.Thickness(12, 0, 8, 0);

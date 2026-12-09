@@ -227,12 +227,15 @@ public class ScreenShareChipsTests
         var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, viewport) { TitleBarSupported = true };
         var page = renderer.Render("screen-share", "main", new UiPageSchema { Sections = [toolbar] }, null);
         var title = Assert.IsAssignableFrom<Panel>(renderer.TitleBarContent);
-        var host = new StackPanel { Children = { title, page } };
+        var statusContent = Assert.IsAssignableFrom<Panel>(renderer.TitleBarStatus);
+        var host = new StackPanel { Children = { statusContent, title, page } };
         window.Content = host;
         window.Show();
         try
         {
             window.UpdateLayout();
+            Assert.Contains(statusContent.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == "Sharing");
+            Assert.DoesNotContain(title.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == "Sharing");
             Assert.Single(title.GetVisualDescendants().OfType<ComboBox>());
             var toggles = title.GetVisualDescendants().OfType<Button>()
                 .Where(button => Equals(button.Tag, DeclarativePluginRenderer.IconToggleTag)).ToList();

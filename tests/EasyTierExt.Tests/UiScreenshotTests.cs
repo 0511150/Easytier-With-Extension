@@ -730,46 +730,34 @@ public class UiScreenshotTests
             ? new ViewportHostController(window, (_, _) => Task.CompletedTask, null, ViewportHostMode.SharedTexture)
             : new ViewportHostController(window, (_, _) => Task.CompletedTask);
         var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, viewport) { TitleBarSupported = true };
-        var page = renderer.Render("shot-ssv", "main", ScreenShare.Streaming.ScreenShareUi.BuildViewerTitleBarSchema(onPicture ? 0 : 5, 5, chipsOnViewport: onPicture), new Dictionary<string, JsonElement>
+        var schema = ScreenShare.Streaming.ScreenShareUi.BuildViewerTitleBarSchema(onPicture ? 0 : 5, 5, chipsOnViewport: onPicture);
+        if (onPicture) ScreenShare.Streaming.ScreenShareUi.ConfigureViewerLayout(schema, "preview");
+        var page = renderer.Render("shot-ssv", "main", schema, new Dictionary<string, JsonElement>
         {
             ["viewer_status"] = J(new object[] { new { text = "test (10.10.10.254)", tip = "正在观看", icon = UiIconNames.Monitor }, new { text = "2560x1600@30", tip = "分辨率与帧率" } }),
             ["viewer_codec"] = J(new object[] { new { text = "H.265 硬解", tip = "H.265 硬解" } }),
             ["btn_mute"] = J(false),
             ["btn_control"] = J(true),
-            ["main_canvas"] = J(new { message = "正在等待画面..." })
+            ["main_canvas"] = J(new { session = "preview", width = 1920, height = 1080, message = "正在等待画面..." })
         });
 
-        // 模拟主窗口顶栏：页面标题 + 状态胶囊 + 插件小标签与控件
-        var pill = new Border
-        {
-            Background = new SolidColorBrush(Color.Parse("#232329")), CornerRadius = new Avalonia.CornerRadius(10), Padding = new Avalonia.Thickness(10, 4),
-            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
-            Child = new StackPanel
-            {
-                Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 6,
-                Children =
-                {
-                    new Avalonia.Controls.Shapes.Ellipse { Width = 8, Height = 8, Fill = new SolidColorBrush(Color.Parse("#22C55E")), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center },
-                    new TextBlock { Text = "在线网络: 1", FontSize = 12, Foreground = new SolidColorBrush(Color.Parse("#D1D5DB")) }
-                }
-            }
-        };
+        var title = new TextBlock { Text = "屏幕共享", FontSize = 14.5, FontWeight = FontWeight.SemiBold, Foreground = new SolidColorBrush(Color.Parse("#F3F4F6")), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Margin = new Avalonia.Thickness(20, 0, 12, 0) };
+        var statusSlot = new Border { Child = renderer.TitleBarStatus, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
+        var toolSlot = new Border { Child = renderer.TitleBarContent, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
+        var barGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,0,*,Auto") };
+        Grid.SetColumn(statusSlot, 2);
+        Grid.SetColumn(toolSlot, 3);
+        barGrid.Children.Add(title);
+        barGrid.Children.Add(statusSlot);
+        barGrid.Children.Add(toolSlot);
+        WindowChrome.ArrangeTitleTools(barGrid, statusSlot, toolSlot, new Panel());
         var bar = new Border
         {
-            Height = 46, Background = new SolidColorBrush(Color.Parse("#161619")), BorderBrush = new SolidColorBrush(Color.Parse("#28282E")), BorderThickness = new Avalonia.Thickness(0, 0, 0, 1),
-            Child = new StackPanel
-            {
-                Orientation = Avalonia.Layout.Orientation.Horizontal,
-                Children =
-                {
-                    new TextBlock { Text = "屏幕共享", FontSize = 14.5, FontWeight = FontWeight.SemiBold, Foreground = new SolidColorBrush(Color.Parse("#F3F4F6")), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Margin = new Avalonia.Thickness(20, 0, 12, 0) },
-                    pill,
-                    renderer.TitleBarContent!
-                }
-            }
+            MinHeight = 46, Background = new SolidColorBrush(Color.Parse("#161619")), BorderBrush = new SolidColorBrush(Color.Parse("#28282E")), BorderThickness = new Avalonia.Thickness(0, 0, 0, 1),
+            Child = barGrid
         };
-        var grid = new Grid { RowDefinitions = new RowDefinitions("46,*") };
-        var body = new Border { Padding = new Avalonia.Thickness(20), Child = page };
+        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
+        var body = new Border { Padding = new Avalonia.Thickness(onPicture ? 0 : 20), Child = page };
         Grid.SetRow(body, 1);
         grid.Children.Add(bar);
         grid.Children.Add(body);

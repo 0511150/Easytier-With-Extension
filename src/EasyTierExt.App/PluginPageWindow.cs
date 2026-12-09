@@ -30,7 +30,8 @@ public sealed class PluginPageWindow : Window
     private readonly Border _titleBar;
     private readonly TextBlock _titleText;
     internal NetworkStatusButton NetworkButton { get; } = new();
-    private readonly Border _titleSlot = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 4, 6, 4) };
+    private readonly Border _titleSlot = new() { VerticalAlignment = VerticalAlignment.Center };
+    private readonly Border _statusSlot = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 0, 4) };
     private DeclarativePluginRenderer? _renderer;
 
     internal PluginPageWindow(string pluginId, string menuId, string title,
@@ -70,20 +71,23 @@ public sealed class PluginPageWindow : Window
             Margin = new Thickness(20, 0, 12, 0)
         };
         Notification = new TopBarNotification { Margin = new Thickness(12, 0, 16, 0) };
-        var barGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto") };
+        var barGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,0,*,Auto") };
         Grid.SetColumn(NetworkButton, 1);
-        Grid.SetColumn(_titleSlot, 2);
+        Grid.SetColumn(_statusSlot, 2);
+        Grid.SetColumn(_titleSlot, 3);
         var notificationLayer = new Panel { Children = { Notification } };
         Grid.SetColumn(notificationLayer, 2);
+        Grid.SetColumnSpan(notificationLayer, 2);
         barGrid.Children.Add(NetworkButton);
+        barGrid.Children.Add(_statusSlot);
         barGrid.Children.Add(_titleSlot);
         barGrid.Children.Add(_titleText);
         barGrid.Children.Add(notificationLayer);
         // Windows：顶栏兼作标题栏，窗口按钮在最右侧（与主窗口一致）
         var caption = WindowChrome.CreateCaptionButtons(this);
-        Grid.SetColumn(caption, 3);
+        Grid.SetColumn(caption, 4);
         barGrid.Children.Add(caption);
-        WindowChrome.ArrangeTitleTools(barGrid, _titleSlot, notificationLayer);
+        WindowChrome.ArrangeTitleTools(barGrid, _statusSlot, _titleSlot, notificationLayer);
         _titleBar = new Border
         {
             MinHeight = 46,
@@ -137,6 +141,7 @@ public sealed class PluginPageWindow : Window
             _renderer?.CloseOverlaysSilently();
             _renderer = null;
             _titleSlot.Child = null;
+            _statusSlot.Child = null;
             NetworkButton.SetAction(null, null);
             _contentHost.Children.Clear();
             _contentHost.Children.Add(new TextBlock
@@ -167,6 +172,7 @@ public sealed class PluginPageWindow : Window
         _renderer = renderer;
         _contentHost.Children.Insert(0, renderer.Render(PluginId, MenuId, schema, values));
         _titleSlot.Child = renderer.TitleBarContent;
+        _statusSlot.Child = renderer.TitleBarStatus;
     }
 
     private void SetViewerLayout(bool viewer)

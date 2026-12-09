@@ -13,8 +13,8 @@ namespace EasyTierExt.App.Controls;
 /// 顶栏小标签（<see cref="UiFeatures.TitleChips"/>）与图标开关（<see cref="UiFeatures.IconToggle"/>）。
 /// <list type="bullet">
 /// <item><c>layout: "title"</c> 的分组：主窗口（<see cref="TitleBarSupported"/>）把其中的 <c>chips</c> 与小控件（<see cref="UiFeatures.TitleControls"/>：
-/// 图标开关、<c>icon_button</c>、<c>button</c>、<c>select</c>，3.0.8 起还有 <c>number</c>）按顺序放到顶栏页面标题右侧（<see cref="TitleBarContent"/>），
-/// 每组 <c>chips</c>、每段相邻的控件之间用细竖线分隔；其他宿主窗口按同样的一行显示在页面顶部。</item>
+/// 图标开关、<c>icon_button</c>、<c>button</c>、<c>select</c>，3.0.8 起还有 <c>number</c>）分别放在标题旁（<see cref="TitleBarStatus"/>）
+/// 和顶栏右侧（<see cref="TitleBarContent"/>）。没有顶栏的宿主按原顺序显示在页面顶部。</item>
 /// <item>带 <c>icon</c> 的 <c>switch</c> / <c>checkbox</c> 显示为图标按钮，关闭时右下角带叉号；相邻的图标开关与紧挨在前面的 <c>segmented</c> 排成一行。</item>
 /// </list>
 /// </summary>
@@ -46,8 +46,11 @@ public sealed partial class DeclarativePluginRenderer
         Update(ResolveValue(action, cachedValues) ?? default);
     }
 
-    /// <summary>本次渲染要放进顶栏的小标签（没有 <c>title</c> 分组时为 null）。</summary>
+    /// <summary>本次渲染在顶栏右侧显示的操作控件。</summary>
     public Control? TitleBarContent { get; private set; }
+
+    /// <summary>本次渲染在标题和组网状态旁显示的插件状态标签。</summary>
+    public Control? TitleBarStatus { get; private set; }
 
     /// <summary>顶栏小标签之间的细竖线的 Tag（测试用）。</summary>
     internal const string TitleSeparatorTag = "title-separator";
@@ -74,7 +77,7 @@ public sealed partial class DeclarativePluginRenderer
     /// 所有 <c>title</c> 分组里的 <c>chips</c> 与小控件按顺序排成一行：每组 <c>chips</c>、每段相邻的控件为一组，组之间（以及与宿主状态胶囊之间）用细竖线分隔；
     /// 空的一组连同竖线一起隐藏。其他类型的控件忽略。
     /// </summary>
-    private Control CreateTitleChips(string pluginId, string menuId, IEnumerable<UiSection> sections, Dictionary<string, JsonElement>? cachedValues, bool leadingSeparator)
+    private Control CreateTitleChips(string pluginId, string menuId, IEnumerable<UiItem> items, Dictionary<string, JsonElement>? cachedValues, bool leadingSeparator)
     {
         var row = new WrapPanel { Orientation = Orientation.Horizontal, LineSpacing = 4, VerticalAlignment = VerticalAlignment.Center };
         var groups = new List<(Border Separator, Panel Chips)>();
@@ -89,6 +92,7 @@ public sealed partial class DeclarativePluginRenderer
                 sep.IsVisible = visible && (any || leadingSeparator);
                 any |= visible;
             }
+            row.IsVisible = any;
         }
 
         Border NewSeparator() => new()
@@ -102,7 +106,7 @@ public sealed partial class DeclarativePluginRenderer
         };
 
         WrapPanel? controls = null;
-        foreach (var item in sections.SelectMany(s => s.Items))
+        foreach (var item in items)
         {
             if (item.Type != "chips")
             {
