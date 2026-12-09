@@ -19,7 +19,9 @@ public sealed class WindowsRemoteControlNotice : IRemoteControlNotice
     private const uint WM_QUIT = 0x0012;
     private const uint WM_TIMER = 0x0113;
     private const uint WM_KEYDOWN = 0x0100;
+    private const uint WM_KEYUP = 0x0101;
     private const uint WM_SYSKEYDOWN = 0x0104;
+    private const uint WM_SYSKEYUP = 0x0105;
     private const uint WM_NCHITTEST = 0x0084;
     private const uint VK_ESCAPE = 0x1B;
     private const int WH_KEYBOARD_LL = 13;
@@ -47,7 +49,7 @@ public sealed class WindowsRemoteControlNotice : IRemoteControlNotice
 
     private readonly VideoCaptureTarget _target;
     private readonly Action _cancel;
-    private readonly string _label = Tr("正在被远程控制 · Esc 退出", "Being remotely controlled · Esc to exit");
+    private readonly string _label = Tr("正在被远程控制 · 长按 Esc 退出", "Remote control active · Hold Esc to exit");
     private readonly string _windowClass = $"EasyTierRemoteControlNotice_{Guid.NewGuid():N}";
     private readonly TaskCompletionSource<bool> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -57,6 +59,7 @@ public sealed class WindowsRemoteControlNotice : IRemoteControlNotice
     private uint _threadId;
 
     // Native handles and state below are used exclusively by the message thread.
+    private readonly EscapeHold _escape = new();
     private nint _window;
     private nint _font;
     private nint _targetWindow;
@@ -298,20 +301,43 @@ public sealed class WindowsRemoteControlNotice : IRemoteControlNotice
 
     private static int Scale(int units, uint dpi) => (int)((units * dpi + 48) / 96);
 
-    internal static bool IsLocalEscapePress(int code, nuint message, uint key, uint flags) =>
-        code >= 0 && message is WM_KEYDOWN or WM_SYSKEYDOWN && key == VK_ESCAPE &&
-        (flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) == 0;
+    internal sealed class EscapeHold
+    {
+        private const int HoldMilliseconds = 1000;
+        private long? _pressedAt;
+
+        public bool HandleKey(int code, nuint message, uint key, uint flags, long now)
+        {
+            if (code < 0 || key != VK_ESCAPE || (flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0)
+                return false;
+
+            if (message is WM_KEYDOWN or WM_SYSKEYDOWN)
+            {
+                // Physical auto-repeat must not restart the hold.
+                _pressedAt ??= now;
+                return HasElapsed(now);
+            }
+            if (message is WM_KEYUP or WM_SYSKEYUP)
+            {
+                bool elapsed = HasElapsed(now);
+                _pressedAt = null;
+                return elapsed;
+            }
+            return false;
+        }
+
+        public bool HasElapsed(long now) =>
+            _pressedAt is long pressedAt && now - pressedAt >= HoldMilliseconds;
+    }
 
     private nint ProcessKeyboardMessage(int code, nuint message, nint data)
     {
-        if (!Stopped && code >= 0 && message is WM_KEYDOWN or WM_SYSKEYDOWN)
+        if (!Stopped && code >= 0 && _ready.Task.IsCompletedSuccessfully && _ready.Task.Result &&
+            message is WM_KEYDOWN or WM_SYSKEYDOWN or WM_KEYUP or WM_SYSKEYUP)
         {
             var key = Marshal.PtrToStructure<KeyboardData>(data);
-            if (IsLocalEscapePress(code, message, key.VirtualKey, key.Flags))
-            {
+            if (_escape.HandleKey(code, message, key.VirtualKey, key.Flags, Environment.TickCount64))
                 StopFromLocalDesktop();
-                return 1;
-            }
         }
         return CallNextHookEx(0, code, message, data);
     }
@@ -350,7 +376,11 @@ public sealed class WindowsRemoteControlNotice : IRemoteControlNotice
                 StopFromLocalDesktop();
                 return 0;
             case WM_TIMER:
-                try { UpdateNotice(); }
+                try
+                {
+                    if (_escape.HasElapsed(Environment.TickCount64)) StopFromLocalDesktop();
+                    else UpdateNotice();
+                }
                 catch (Exception ex) { Fail(ex); }
                 return 0;
             case WM_PAINT:

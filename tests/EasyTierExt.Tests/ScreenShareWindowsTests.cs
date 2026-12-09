@@ -202,16 +202,37 @@ public class WindowsCursorBitmapTests(ITestOutputHelper output)
 public class WindowsRemoteControlNoticeTests
 {
     [Theory]
-    [InlineData(0, 0x0100, 0x1B, 0, true)]
-    [InlineData(0, 0x0104, 0x1B, 0, true)]
-    [InlineData(0, 0x0100, 0x1B, 0x10, false)]
-    [InlineData(0, 0x0100, 0x1B, 0x02, false)]
-    [InlineData(0, 0x0101, 0x1B, 0, false)]
-    [InlineData(0, 0x0100, 0x41, 0, false)]
-    [InlineData(-1, 0x0100, 0x1B, 0, false)]
-    public void EscapeHook_AcceptsOnlyPhysicalEscapeDown(int code, int message, int key, int flags, bool expected)
+    [InlineData(0x0100, 0x0101)]
+    [InlineData(0x0104, 0x0105)]
+    public void EscapeHold_RequiresOneContinuousSecondAndIgnoresRepeat(int down, int up)
     {
-        Assert.Equal(expected, WindowsRemoteControlNotice.IsLocalEscapePress(code, (nuint)message, (uint)key, (uint)flags));
+        var hold = new WindowsRemoteControlNotice.EscapeHold();
+        Assert.False(hold.HandleKey(0, (nuint)down, 0x1B, 0, 100));
+        Assert.False(hold.HandleKey(0, (nuint)up, 0x1B, 0, 250));
+        Assert.False(hold.HasElapsed(1200));
+
+        Assert.False(hold.HandleKey(0, (nuint)down, 0x1B, 0, 2000));
+        Assert.False(hold.HandleKey(0, (nuint)down, 0x1B, 0, 2400));
+        Assert.False(hold.HasElapsed(2999));
+        Assert.True(hold.HasElapsed(3000));
+        Assert.True(hold.HandleKey(0, (nuint)up, 0x1B, 0, 3001));
+        Assert.False(hold.HasElapsed(4000));
+    }
+
+    [Theory]
+    [InlineData(0x10)]
+    [InlineData(0x02)]
+    public void EscapeHold_InjectedEventsNeitherStartNorInterruptPhysicalHold(int injectedFlag)
+    {
+        var hold = new WindowsRemoteControlNotice.EscapeHold();
+        Assert.False(hold.HandleKey(0, 0x0100, 0x1B, (uint)injectedFlag, 100));
+        Assert.False(hold.HandleKey(-1, 0x0100, 0x1B, 0, 200));
+        Assert.False(hold.HandleKey(0, 0x0100, 0x41, 0, 220));
+        Assert.False(hold.HasElapsed(1300));
+
+        Assert.False(hold.HandleKey(0, 0x0100, 0x1B, 0, 2000));
+        Assert.False(hold.HandleKey(0, 0x0101, 0x1B, (uint)injectedFlag, 2400));
+        Assert.True(hold.HasElapsed(3000));
     }
 }
 
