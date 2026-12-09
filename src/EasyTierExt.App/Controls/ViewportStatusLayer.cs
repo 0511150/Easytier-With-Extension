@@ -132,10 +132,15 @@ internal sealed class ViewportStatusLayer : Panel
         const int transparent = 0x20;
         const int layered = 0x80000;
         const int noActivate = 0x08000000;
+        const uint alphaFlag = 2;
+        const uint keepPositionAndSize = 0x0001 | 0x0002;
+        const uint preserveFocus = 0x0010;
         int style = GetWindowLong(hwnd, extendedStyleIndex);
         SetWindowLong(hwnd, extendedStyleIndex, style | transparent | layered | noActivate);
         if ((style & layered) == 0)
-            SetLayeredWindowAttributes(hwnd, 0, 255, 2);
+            SetLayeredWindowAttributes(hwnd, 0, 255, alphaFlag);
+        // Avalonia's native popups are topmost by default. This one only belongs above its owner.
+        SetWindowPos(hwnd, new IntPtr(-2), 0, 0, 0, 0, keepPositionAndSize | preserveFocus);
     }
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
@@ -147,4 +152,8 @@ internal sealed class ViewportStatusLayer : Panel
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 }
