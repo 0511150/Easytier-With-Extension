@@ -116,8 +116,15 @@ public sealed class ViewportOverlayTests
 
             renderer.ApplyValues(new Dictionary<string, JsonElement>
             {
-                ["viewer_status"] = J(new[] { new { text = "1920x1080@60" } })
+                ["viewer_status"] = J(new[] { new { text = "1920x1080@60" } }),
+                ["main_canvas"] = J(new { session = "session", width = 1920, height = 1080 })
             });
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            picture = ViewportGeometry.FitImage(layer.Bounds.Size, 1920, 1080);
+            Assert.True(picture.Y > 0);
+            Assert.Equal(picture.X + 10, overlay.Bounds.X, 1);
+            Assert.Equal(picture.Y + 8, overlay.Bounds.Y, 1);
             var text = Assert.Single(overlay.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "1920x1080@60");
             var chip = Assert.IsType<Border>(Assert.IsType<StackPanel>(text.Parent).Parent);
             Assert.Null(chip.Background);
