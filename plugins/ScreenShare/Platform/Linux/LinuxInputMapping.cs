@@ -193,6 +193,9 @@ public sealed class LinuxRemoteInputState
         }
     }
 
+    public bool IsButtonDown(RemoteMouseButton button) =>
+        (Volatile.Read(ref _buttonsDown) & (1 << (int)button)) != 0;
+
     /// <summary>记录一条鼠标消息里的按下 / 抬起。</summary>
     public void Apply(IReadOnlyList<RemoteMouseAction> actions)
     {
@@ -253,15 +256,19 @@ public static class LinuxInputPlanner
         (int X, int Y)? point,
         WheelAccumulator verticalWheel,
         WheelAccumulator horizontalWheel,
-        long nowMilliseconds)
+        long nowMilliseconds,
+        bool moveBeforeActions = false)
     {
         var ops = new List<X11InputOp>(4);
+        if (moveBeforeActions && point is { } windowPoint)
+            ops.Add(X11InputOp.Motion(windowPoint.X, windowPoint.Y));
+
         foreach (var action in actions)
         {
             switch (action.Kind)
             {
                 case RemoteMouseActionKind.Move:
-                    if (point is { } p) ops.Add(X11InputOp.Motion(p.X, p.Y));
+                    if (!moveBeforeActions && point is { } p) ops.Add(X11InputOp.Motion(p.X, p.Y));
                     break;
                 case RemoteMouseActionKind.ButtonDown:
                     if (point is not null) ops.Add(X11InputOp.Press(LinuxMouseButtons.ToX11Button(action.Button)));

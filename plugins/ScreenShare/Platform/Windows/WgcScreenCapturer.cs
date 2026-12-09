@@ -20,6 +20,7 @@ public sealed class WgcScreenCapturer : IScreenCapturer
     private readonly IntPtr _targetWindowHwnd;
     private ID3D11Texture2D _copyTexture;
     private bool _hasFrame;
+    private int _poolWidth, _poolHeight;
     private volatile bool _targetClosed;
     private bool _disposed;
 
@@ -67,6 +68,8 @@ public sealed class WgcScreenCapturer : IScreenCapturer
 
         _copyTexture = CreateCopyTexture(Width, Height);
 
+        _poolWidth = Width;
+        _poolHeight = Height;
         _framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(
             _winrtDevice,
             DirectXPixelFormat.B8G8R8A8UIntNormalized,
@@ -110,14 +113,22 @@ public sealed class WgcScreenCapturer : IScreenCapturer
         }
 
         var contentSize = frame.ContentSize;
+        if (_targetWindowHwnd != IntPtr.Zero && (contentSize.Width < 2 || contentSize.Height < 2)) return false;
         if (contentSize.Width >= 2 && contentSize.Height >= 2 &&
-            (contentSize.Width != Width || contentSize.Height != Height))
+            (contentSize.Width != _poolWidth || contentSize.Height != _poolHeight))
         {
             _framePool.Recreate(
                 _winrtDevice,
                 DirectXPixelFormat.B8G8R8A8UIntNormalized,
                 2,
                 contentSize);
+            _poolWidth = contentSize.Width;
+            _poolHeight = contentSize.Height;
+            if (_targetWindowHwnd != IntPtr.Zero)
+            {
+                _hasFrame = false;
+                return false; // Resize frame from the previous pool can be clipped or padded.
+            }
         }
 
         var access = frame.Surface.As<IDirect3DDxgiInterfaceAccess>();
@@ -128,6 +139,7 @@ public sealed class WgcScreenCapturer : IScreenCapturer
         var desc = srcTex.Description;
         int texW = (int)desc.Width;
         int texH = (int)desc.Height;
+        if (_targetWindowHwnd != IntPtr.Zero && (texW != contentSize.Width || texH != contentSize.Height)) return false;
         if (texW >= 2 && texH >= 2 && (texW != Width || texH != Height))
         {
             _copyTexture.Dispose();

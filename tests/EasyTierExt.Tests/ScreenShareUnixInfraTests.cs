@@ -447,10 +447,12 @@ public class ScreenShareUnixInfraTests(Xunit.Abstractions.ITestOutputHelper outp
         static TranslatedInput One(EventViewportInputParams p) => Assert.Single(ViewportInputTranslator.Translate(p));
 
         var move = One(new EventViewportInputParams { Kind = ViewportInputKinds.MouseMove, X = 0.25, Y = 1.4 });
-        Assert.Equal((TranslatedInputKind.Mouse, 0.25, 1.0, RemoteMouseFlags.Move, 0), (move.Kind, move.X, move.Y, move.Flags, move.MouseData));
+        Assert.Equal((TranslatedInputKind.Mouse, 0.25, 1.4, RemoteMouseFlags.Move, 0), (move.Kind, move.X, move.Y, move.Flags, move.MouseData));
 
         var left = One(new EventViewportInputParams { Kind = ViewportInputKinds.MouseDown, X = 0.5, Y = 0.5, Button = "left" });
         Assert.Equal(RemoteMouseFlags.Move | RemoteMouseFlags.LeftDown, left.Flags);
+        var outside = One(new EventViewportInputParams { Kind = ViewportInputKinds.MouseDown, X = -0.1, Y = 0.5, Button = "left" });
+        Assert.Equal((-0.1, 0.5), (outside.X, outside.Y));
         var x2 = One(new EventViewportInputParams { Kind = ViewportInputKinds.MouseUp, X = 0.5, Y = 0.5, Button = "x2" });
         Assert.Equal((RemoteMouseFlags.Move | RemoteMouseFlags.XUp, RemoteMouseFlags.XButton2), (x2.Flags, x2.MouseData));
         Assert.Empty(ViewportInputTranslator.Translate(new EventViewportInputParams { Kind = ViewportInputKinds.MouseDown, Button = "x9" }));

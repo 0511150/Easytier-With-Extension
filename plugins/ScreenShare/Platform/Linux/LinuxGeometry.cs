@@ -168,6 +168,21 @@ public static class LinuxGeometry
         return (Axis(region.Left, region.Width, normalizedX), Axis(region.Top, region.Height, normalizedY));
     }
 
+    /// <summary>Map within the captured region and require the resulting pixel to still be inside the window.</summary>
+    public static (int X, int Y)? MapWindowPoint(ScreenRect captured, ScreenRect current, double x, double y,
+        bool requiresCurrentCapture)
+    {
+        if (captured.Width <= 0 || captured.Height <= 0 || (requiresCurrentCapture && captured != current) ||
+            !(x >= 0 && x <= 1 && y >= 0 && y <= 1))
+            return null;
+
+        var point = MapToRoot(captured, x, y);
+        return point.X >= current.Left && point.X < (long)current.Left + current.Width &&
+               point.Y >= current.Top && point.Y < (long)current.Top + current.Height
+            ? point
+            : null;
+    }
+
     /// <summary>
     /// 根窗口像素坐标 → 相对采集区域的 0–1 坐标（<see cref="MapToRoot"/> 的逆运算，远控注入与光标采样因此是同一坐标系）：
     /// x = (rootX − 左) / 宽，像素左上角对齐（与 Windows 版 WindowsCaptureGeometry.ToSourceCoordinates 一致）；区域外的点超出 0–1，不截断。

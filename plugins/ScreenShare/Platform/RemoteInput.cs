@@ -94,6 +94,9 @@ public interface IRemoteInputInjector
     /// </summary>
     void InjectMouse(VideoCaptureTarget target, double sourceX, double sourceY, uint flags, int mouseData);
 
+    void InjectMouse(VideoCaptureTarget target, double sourceX, double sourceY, uint flags, int mouseData, int frameWidth, int frameHeight) =>
+        InjectMouse(target, sourceX, sourceY, flags, mouseData);
+
     /// <summary>注入按键：PC/AT Set-1 扫描码，<paramref name="extended"/> 表示 E0 前缀键。</summary>
     void InjectKey(ushort scanCode, bool extended, bool keyUp);
 }

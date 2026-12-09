@@ -229,6 +229,29 @@ public class WindowsCursorGeometryTests(ITestOutputHelper output)
         Assert.False(CursorGeometry.IsInsideSource(outX, outY));
     }
 
+    [Theory]
+    [InlineData(0, 0, -1500, 120)]
+    [InlineData(0.5, 0.5, -1099, 421)]
+    [InlineData(1, 1, -699, 721)]
+    public void WindowInput_AddressesOnlyPixelsInsideCurrentFrame(double x, double y, int expectedX, int expectedY)
+    {
+        var desktop = new ScreenRect(-1920, 0, 4480, 1440);
+        var window = new ScreenRect(-1500, 120, 802, 602);
+        Assert.True(WindowsRemoteInputInjector.TryMapWindowPoint(x, y, window, desktop, out var point, out var absolute));
+        Assert.Equal((expectedX, expectedY), point);
+        Assert.Equal(point, (desktop.Left + absolute.X * desktop.Width / 65536, desktop.Top + absolute.Y * desktop.Height / 65536));
+    }
+
+    [Theory]
+    [InlineData(double.NaN, 0.5)]
+    [InlineData(1.01, 0.5)]
+    [InlineData(0, 0.5)]
+    public void WindowInput_RejectsInvalidOrOffDesktopDestination(double x, double y)
+    {
+        Assert.False(WindowsRemoteInputInjector.TryMapWindowPoint(x, y,
+            new ScreenRect(-40, 90, 640, 480), new ScreenRect(0, 0, 1920, 1080), out _, out _));
+    }
+
     [Fact]
     public void SourceBounds_MonitorFallsBackToPrimary_AndClosedWindowHasNone()
     {

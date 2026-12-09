@@ -335,7 +335,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     private AutoResetEvent? _cursorWake;
     private ISystemAudioCapturer? _audioCapturer;
     private volatile IVideoStreamer? _streamer;
-    private volatile StreamGeometry? _geometry;
+    private CaptureHost? _captureHost;
+    private VideoStreamOptions? _sessionVideoOptions;
     private string? _controllerSessionId;
     private uint _frameCounter;
     private uint _audioSeq;
@@ -542,7 +543,6 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             _adapter = new BitrateAdapter(VideoBitrates.Default, AdapterClock);
             Interlocked.Exchange(ref _bitrateChanged, 0);
         }
-        _geometry = null;
 
         // 旧端口（39600）只在过渡期保留，或宿主不支持网关 / 网关登记失败时才监听
         bool legacyListen = _gatewayTcp is null || PortGatewayProtocol.LegacyPortsEnabled;
@@ -573,6 +573,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             var encodable = AvailableEncodersLocked();
             _sessionCodec = VideoCodecNegotiation.Choose(encodable, []) ?? VideoCodec.Hevc;
             _codecNote = VideoCodecNegotiation.Note(_sessionCodec, encodable, [], softwareEncodable: SoftwareEncodeCodecs);
+            _sessionVideoOptions = new VideoStreamOptions(_settings.ToCaptureTarget(), _settings.Resolution, _settings.Fps, _sessionCodec);
             StartCaptureLocked(ct);
         }
 
@@ -668,6 +669,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     public void Stop()
     {
         _cts?.Cancel();
+        Volatile.Write(ref _captureHost, null);
         try { _cursorWake?.Set(); } catch { }
         ISystemAudioCapturer? audio;
         lock (_audioLock)
@@ -994,6 +996,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                         {
                             if (_settings.AllowRemoteControl && (_controllerSessionId is null || _controllerSessionId == sessionId))
                             {
+                                if (_controllerSessionId is null) session.LastWindowMousePosition = null;
                                 _controllerSessionId = sessionId;
                                 granted = true;
                             }
@@ -1010,7 +1013,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                     case ScreenShareProtocol.Types.Mouse:
                         if (_settings.AllowRemoteControl && _controllerSessionId == sessionId)
                         {
-                            InjectMouse(msg.X, msg.Y, msg.Flags, msg.MouseData);
+                            InjectMouse(session, msg.X, msg.Y, msg.Flags, msg.MouseData);
                         }
                         break;
                     case ScreenShareProtocol.Types.Key:
@@ -1186,12 +1189,15 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     /// <summary>（持有 _codecLock）用当前整场格式重建采集管线；旧管线取消后发出的帧被丢弃。</summary>
     private void StartCaptureLocked(CancellationToken serverCt)
     {
+        if (_sessionVideoOptions is not { } initial) return;
         _captureCts?.Cancel();
         var cts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
         _captureCts = cts;
-        var options = new VideoStreamOptions(_settings.ToCaptureTarget(), _settings.Resolution, _settings.Fps, _sessionCodec);
+        var options = initial with { Codec = _sessionCodec };
         var token = cts.Token;
-        _captureTask = Task.Run(() => CaptureLoopAsync(options, token));
+        var capture = new CaptureHost(this, options, token);
+        Volatile.Write(ref _captureHost, capture);
+        _captureTask = Task.Run(() => CaptureLoopAsync(options, capture, token));
     }
 
     /// <summary>（持有 _codecLock）切换整场格式：重建编码器、向已握手的观众广播带 codec / codec_note 的 video_config，并通知界面。</summary>
@@ -1236,7 +1242,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         }
     }
 
-    private async Task CaptureLoopAsync(VideoStreamOptions options, CancellationToken ct)
+    private async Task CaptureLoopAsync(VideoStreamOptions options, CaptureHost capture, CancellationToken ct)
     {
         VideoStreamResult result = VideoStreamResult.Stopped;
         IVideoStreamer? streamer = null;
@@ -1244,7 +1250,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         {
             streamer = _platform.CreateVideoStreamer(options);
             _streamer = streamer;
-            result = await streamer.RunAsync(new CaptureHost(this, options.Codec, ct), ct);
+            result = await streamer.RunAsync(capture, ct);
         }
         catch
         {
@@ -1252,6 +1258,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         }
         finally
         {
+            Interlocked.CompareExchange(ref _captureHost, null, capture);
             if (ReferenceEquals(_streamer, streamer)) _streamer = null;
             try { streamer?.Dispose(); } catch { }
         }
@@ -1341,19 +1348,19 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     /// <summary>采样一次；平台取不到光标或还没有编码几何时返回 null（保持上次的状态，不发新消息）。</summary>
     private CursorWireState? SampleCursor(CursorShapeRegistry registry, CursorWireState? previous)
     {
+        var capture = Volatile.Read(ref _captureHost);
+        if (capture?.Geometry is not { } geometry) return null;
         var source = _platform.CursorSource;
         CursorSample? sample;
         try
         {
-            sample = source.Sample(_settings.ToCaptureTarget());
+            sample = source.Sample(capture.Target, geometry.SourceWidth, geometry.SourceHeight);
         }
         catch
         {
             sample = null;
         }
         if (sample is not { } s) return null;
-        var geometry = _geometry;
-        if (geometry is null) return null;
 
         // 形状随画面一起缩放（采集源像素 → 编码画面像素），观看端看到的光标相对画面内容的大小与共享端屏幕上一致
         double shapeScale = CursorGeometry.ShapeScale(geometry.SourceWidth, geometry.SourceHeight, geometry.OutputWidth, geometry.OutputHeight);
@@ -1470,7 +1477,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     void IVideoStreamHost.BroadcastVideoConfig(int width, int height, int fps) => BroadcastVideoConfig(width, height, fps);
 
     void IVideoStreamHost.UpdateGeometry(int sourceWidth, int sourceHeight, int outputWidth, int outputHeight) =>
-        _geometry = new StreamGeometry(Math.Max(1, sourceWidth), Math.Max(1, sourceHeight), Math.Max(1, outputWidth), Math.Max(1, outputHeight));
+        Volatile.Read(ref _captureHost)?.UpdateGeometry(sourceWidth, sourceHeight, outputWidth, outputHeight);
 
     void IVideoStreamHost.NotifyStateChanged() => StateChanged?.Invoke();
 
@@ -1631,17 +1638,57 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     /// 观看端坐标（相对编码画面，含黑边）→ 采集源内的归一化坐标（扣除 <see cref="ColorConvert.ComputeLetterboxFit"/> 的黑边），
     /// 再交给平台注入。
     /// </summary>
-    private void InjectMouse(double normX, double normY, uint flags, int mouseData)
+    private void InjectMouse(ViewerSession session, double normX, double normY, uint flags, int mouseData)
     {
-        var g = _geometry ?? DefaultGeometry;
-        var (srcNormX, srcNormY) = MapViewerToSource(normX, normY, g.SourceWidth, g.SourceHeight, g.OutputWidth, g.OutputHeight);
+        var capture = Volatile.Read(ref _captureHost);
+        if (capture is null || !capture.IsRunning) return;
+        var target = capture.Target;
+        var geometry = capture.Geometry;
+        var g = geometry ?? DefaultGeometry;
+        double srcNormX, srcNormY;
+        if (target.IsWindow)
+        {
+            if (geometry is null) return;
+            if (TryMapViewerToWindow(normX, normY, geometry, out srcNormX, out srcNormY))
+            {
+                session.LastWindowMousePosition = (capture, srcNormX, srcNormY);
+            }
+            else
+            {
+                // 拖出画面后只转发抬键，沿用同一条采集管线上最近的有效位置。
+                const uint upFlags = RemoteMouseFlags.LeftUp | RemoteMouseFlags.RightUp |
+                    RemoteMouseFlags.MiddleUp | RemoteMouseFlags.XUp;
+                if (!double.IsFinite(normX) || !double.IsFinite(normY) || (flags & upFlags) == 0 ||
+                    (flags & ~(upFlags | RemoteMouseFlags.Move)) != 0 ||
+                    session.LastWindowMousePosition is not { } last || last.Capture != capture)
+                {
+                    return;
+                }
+                flags &= upFlags;
+                (srcNormX, srcNormY) = (last.X, last.Y);
+            }
+        }
+        else
+        {
+            (srcNormX, srcNormY) = MapViewerToSource(normX, normY, g.SourceWidth, g.SourceHeight, g.OutputWidth, g.OutputHeight);
+        }
         try
         {
-            _platform.InputInjector.InjectMouse(_settings.ToCaptureTarget(), srcNormX, srcNormY, flags, mouseData);
+            if (ReferenceEquals(capture, Volatile.Read(ref _captureHost)) && capture.IsRunning)
+                _platform.InputInjector.InjectMouse(target, srcNormX, srcNormY, flags, mouseData, g.SourceWidth, g.SourceHeight);
         }
         catch
         {
         }
+    }
+
+    private static bool TryMapViewerToWindow(double normX, double normY, StreamGeometry geometry, out double x, out double y)
+    {
+        var (padX, padY, fitW, fitH) = ColorConvert.ComputeLetterboxFit(
+            geometry.SourceWidth, geometry.SourceHeight, geometry.OutputWidth, geometry.OutputHeight);
+        x = (normX * geometry.OutputWidth - padX) / fitW;
+        y = (normY * geometry.OutputHeight - padY) / fitH;
+        return x is >= 0 and < 1 && y is >= 0 and < 1;
     }
 
     /// <summary>纯函数：编码画面上的归一化坐标 → 采集源上的归一化坐标（0~1）。逆运算见 <see cref="CursorGeometry.MapSourceToViewer"/>。</summary>
@@ -1681,9 +1728,18 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     /// 一条采集管线看到的服务端：帧按这条管线的格式打 UDP 包类型；管线被取消（换格式、停止共享）后发出的帧与 video_config 一律丢弃，
     /// 新旧编码器交接时观众不会收到格式与包类型不符的帧。
     /// </summary>
-    private sealed class CaptureHost(ScreenShareServer server, VideoCodec codec, CancellationToken ct) : IVideoStreamHost
+    private sealed class CaptureHost(ScreenShareServer server, VideoStreamOptions options, CancellationToken ct) : IVideoStreamHost
     {
+        private volatile StreamGeometry? _pendingGeometry;
+        private volatile StreamGeometry? _encodedGeometry;
+
         private IVideoStreamHost Server => server;
+
+        public VideoCaptureTarget Target => options.Target;
+
+        public bool IsRunning => !ct.IsCancellationRequested;
+
+        public StreamGeometry? Geometry => Target.IsWindow ? _encodedGeometry : _pendingGeometry;
 
         public bool HasViewers => Server.HasViewers;
 
@@ -1698,7 +1754,9 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
 
         public void OnEncodedFrame(byte[] annexB, long ptsUs)
         {
-            if (!ct.IsCancellationRequested) server.FanoutVideoFrame(annexB, ptsUs, codec);
+            if (!IsRunning) return;
+            _encodedGeometry = _pendingGeometry;
+            server.FanoutVideoFrame(annexB, ptsUs, options.Codec);
         }
 
         public void BroadcastVideoConfig(int width, int height, int fps)
@@ -1708,7 +1766,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
 
         public void UpdateGeometry(int sourceWidth, int sourceHeight, int outputWidth, int outputHeight)
         {
-            if (!ct.IsCancellationRequested) Server.UpdateGeometry(sourceWidth, sourceHeight, outputWidth, outputHeight);
+            if (IsRunning)
+                _pendingGeometry = new StreamGeometry(Math.Max(1, sourceWidth), Math.Max(1, sourceHeight), Math.Max(1, outputWidth), Math.Max(1, outputHeight));
         }
 
         public void NotifyStateChanged() => Server.NotifyStateChanged();
@@ -1760,6 +1819,8 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
 
         /// <summary>所属的那次共享（Start 的序号）。</summary>
         public int Generation { get; } = generation;
+
+        public (CaptureHost Capture, double X, double Y)? LastWindowMousePosition { get; set; }
 
         public IPEndPoint UdpEndPoint { get; } = udpEndPoint;
         public bool AudioMuted { get; set; }

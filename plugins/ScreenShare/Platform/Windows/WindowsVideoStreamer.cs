@@ -133,6 +133,7 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
             {
                 try
                 {
+                    if (target.WindowId == 0) return VideoStreamResult.TargetClosed;
                     capturer = new WgcScreenCapturer(device, new IntPtr(target.WindowId));
                 }
                 catch
