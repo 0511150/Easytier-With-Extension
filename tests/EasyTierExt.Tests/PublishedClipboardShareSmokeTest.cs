@@ -41,7 +41,8 @@ public class PublishedClipboardShareSmokeTest
             await pm.StartPluginAsync(PluginId);
             var schema = await bridge.SchemaReady.Task.WaitAsync(TimeSpan.FromSeconds(20));
             var items = schema.Sections.SelectMany(s => s.Items).ToList();
-            Assert.Contains(items, i => i.Key == "devices_table" && i.Type == "table");
+            Assert.Equal("btn_devices", schema.NetworkAction?.Key);
+            Assert.DoesNotContain(items, i => i.Key == "devices_table" || i.Key == "btn_devices");
             Assert.Contains(items, i => i.Key == "history" && i.Type == "card_list");
             // 同步设置默认收起，由顶部“同步设置”按钮展开
             Assert.Contains(items, i => i.Key == "btn_settings" && i.Type is "button" or "icon_button");
@@ -49,6 +50,10 @@ public class PublishedClipboardShareSmokeTest
 
             // 启动后会推送一次设备表与历史
             Assert.True(await bridge.ListsPushed.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+
+            await pm.SendUiActionAsync(PluginId, new EventUiActionParams { MenuId = "main", Key = schema.NetworkAction!.Key, Action = "click" });
+            var overlay = await bridge.DeviceOverlay.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(schema.NetworkAction.Key, overlay.Overlay);
 
             await pm.StopPluginAsync(PluginId);
             var dataDir = Path.Combine(tempDataRoot, "plugins_data", PluginId);
@@ -69,11 +74,16 @@ public class PublishedClipboardShareSmokeTest
         public TaskCompletionSource<UiPageSchema> SchemaReady { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> ListsPushed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        public TaskCompletionSource<UiSection> DeviceOverlay { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public void OnPluginMenusChanged() { }
 
         public void OnPluginSchemaUpdated(string pluginId, string menuId, UiPageSchema schema)
         {
-            if (pluginId == PluginId && menuId == "main") SchemaReady.TrySetResult(schema);
+            if (pluginId != PluginId || menuId != "main") return;
+            SchemaReady.TrySetResult(schema);
+            var section = schema.Sections.FirstOrDefault(s => s.Items.Any(i => i.Key == "devices_table" && i.Type == "table"));
+            if (section is not null) DeviceOverlay.TrySetResult(section);
         }
 
         public void OnPluginValuesUpdated(string pluginId, string menuId, Dictionary<string, JsonElement> values)
