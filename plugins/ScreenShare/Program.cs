@@ -35,8 +35,8 @@ internal static partial class Program
     private static IVideoViewer? _viewer;
     /// <summary>本次启动是否已记录过硬件解码检查（只记一次）。</summary>
     private static bool _hardwareDecodeLogged;
-    /// <summary>共享中直接显示在页面“共享设置”里的项（帧率、共享声音、允许远控）。</summary>
-    private static readonly HashSet<string> LiveShareSettingKeys = ["fps", "share_audio", AudioAppsKey, "allow_control"];
+    /// <summary>旧宿主将实时设置和声音排除列表一起放在内容区。</summary>
+    private static readonly HashSet<string> LegacyLiveShareSettingKeys = ["fps", "share_audio", AudioAppsKey, "allow_control"];
 
     private const string AudioAppsKey = "audio_apps";
     private static List<HostNetworkStatus> _networks = [];
@@ -277,7 +277,7 @@ internal static partial class Program
     /// <summary>刷新“不录制的程序”列表（内容变了才推送）。</summary>
     private static async Task PushAudioAppsAsync(bool force = false)
     {
-        if (_ipc is null || _inViewerMode || !ShowAudioApps || !(_sharePanelOpen || _sharingEnabled || !ModernLayout)) return;
+        if (_ipc is null || _inViewerMode || !ShowAudioApps || !(_sharePanelOpen || (_sharingEnabled && !UseShareTitleBar) || !ModernLayout)) return;
         var rows = JsonSerializer.SerializeToElement(BuildAudioAppRows());
         string json = rows.GetRawText();
         if (!force && json == _lastAudioAppRows) return;
@@ -598,6 +598,7 @@ internal static partial class Program
 
         // 上次观看留下的独立窗口（如收回请求失败）先收回，弹出状态以宿主为准而不是直接假定为未弹出
         await Popout.RetractAsync();
+        _viewerSession = Guid.NewGuid().ToString("N");
         _inViewerMode = true;
         _viewerTargetName = string.IsNullOrWhiteSpace(target.Hostname) ? target.Ipv4 : target.Hostname;
         await _host!.SetSchemaAsync(MainMenuId, BuildViewerSchema());
@@ -1303,6 +1304,8 @@ internal static partial class Program
     private static bool ModernLayout =>
         _host is { } h && h.HasUiFeature(UiFeatures.Overlay) && h.HasUiFeature(UiFeatures.TileGrid) && h.HasUiFeature(UiFeatures.Chips);
 
+    private static bool UseShareTitleBar => ModernLayout && UseViewerTitleBar;
+
     /// <summary>“共享屏幕”浮层是否打开。</summary>
     private static bool _sharePanelOpen;
 
@@ -1653,7 +1656,18 @@ internal static partial class Program
                 disabled = false
             })
         };
-        if (UseViewportMessage)
+        if (UseViewerLayout)
+        {
+            var dimensions = _client.StreamDimensions;
+            values["main_canvas"] = JsonSerializer.SerializeToElement(new
+            {
+                message = dimensions is null ? ScreenShareUi.ViewerConnectingMessage : _client.CenterMessage,
+                session = _viewerSession,
+                width = dimensions?.Width,
+                height = dimensions?.Height
+            });
+        }
+        else if (UseViewportMessage)
         {
             // 出画面之前的提示显示在画面中间（深色底），工具栏只留简短状态
             values["main_canvas"] = JsonSerializer.SerializeToElement(new { message = _client.CenterMessage });
@@ -1864,26 +1878,16 @@ internal static partial class Program
 
         if (ModernLayout)
         {
-            var sharePanelButton = new UiItem { Key = "btn_share_panel", Type = "button", Label = Tr("共享屏幕", "Share screen"), Icon = UiIconNames.Monitor, Style = UiItemStyles.Accent };
-            // 上：状态标签 + “共享屏幕”按钮（打开浮层）；下：正在共享的节点缩略图网格占满剩余高度
-            sections.Insert(0, new UiSection
+            bool titleBar = UseShareTitleBar;
+            sections.Insert(0, ScreenShareUi.BuildSharingToolbar(BuildShareStatusValue(), shareItems, titleBar, _sharingEnabled));
+            if (_sharingEnabled && !titleBar)
             {
-                Id = "top",
-                Compact = true,
-                Items =
-                [
-                    new UiItem { Key = "share_status", Type = "chips", Value = BuildShareStatusValue() },
-                    sharePanelButton
-                ]
-            });
-            if (_sharingEnabled)
-            {
-                // 共享中：帧率、共享声音、允许远控直接放在页面上（不用打开浮层），浮层里不再重复
+                // 旧宿主在内容区显示共享中的操作。
                 sections.Add(new UiSection
                 {
                     Id = "sharing_settings",
                     Title = Tr("共享设置", "Share settings"),
-                    Items = shareItems.Where(i => LiveShareSettingKeys.Contains(i.Key)).Select(i =>
+                    Items = shareItems.Where(i => LegacyLiveShareSettingKeys.Contains(i.Key)).Select(i =>
                     {
                         var copy = JsonSerializer.Deserialize<UiItem>(JsonSerializer.Serialize(i))!;
                         copy.Column = null;
@@ -1916,7 +1920,9 @@ internal static partial class Program
                     Items = shareItems.Select(i => i.Key == "share_status" && UseChips
                             ? new UiItem { Key = "share_details", Type = "chips", Column = "right", Value = BuildShareDetailsValue() }
                             : i)
-                        .Where(i => i.Key != "share_status" && !(_sharingEnabled && LiveShareSettingKeys.Contains(i.Key))).ToList()
+                        .Where(i => i.Key != "share_status" && !(_sharingEnabled && (titleBar
+                            ? ScreenShareUi.IsSharingTitleSetting(i)
+                            : LegacyLiveShareSettingKeys.Contains(i.Key)))).ToList()
                 });
             }
             return new UiPageSchema { Sections = sections };
@@ -1990,14 +1996,19 @@ internal static partial class Program
         return _caps.CanShareWindow ? [windowTab] : [screenTab];
     }
 
+    private static string? _viewerSession;
+    private static bool UseViewerLayout => _host?.HasUiFeature(UiFeatures.ViewerLayout) == true;
+
     private static UiPageSchema BuildViewerSchema()
     {
         int bitrate = _client?.BitrateMbps ?? VideoBitrates.Default;
         _viewerSchemaBitrate = bitrate;
         var schema = UseViewerTitleBar
             ? ScreenShareUi.BuildViewerTitleBarSchema(bitrate, Settings.PlayoutBufferSeconds,
-                chipsOnViewport: _host?.HasUiFeature(UiFeatures.ViewportOverlay) == true, numberInTitle: TitleNumberSupported)
+                chipsOnViewport: !UseViewerLayout && _host?.HasUiFeature(UiFeatures.ViewportOverlay) == true, numberInTitle: TitleNumberSupported)
             : ScreenShareUi.BuildViewerSchema(supportsPopout: false, bitrate, UseViewportMessage, Settings.PlayoutBufferSeconds, numberInput: TitleNumberSupported);
+        if (UseViewerLayout && _viewerSession is { } session)
+            ScreenShareUi.ConfigureViewerLayout(schema, session);
         return schema;
     }
 

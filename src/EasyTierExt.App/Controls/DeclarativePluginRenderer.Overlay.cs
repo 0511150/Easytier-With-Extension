@@ -113,13 +113,17 @@ public sealed partial class DeclarativePluginRenderer
                 }
             }
         }
-        return node.ToJsonString();
+        var action = JsonSerializer.SerializeToNode(schema.NetworkAction)?.AsObject();
+        action?.Remove("value");
+        return node.ToJsonString() + action?.ToJsonString();
     }
 
     /// <summary>非浮层控件的初始值（key → JSON），用于原地更新时找出变化的值。</summary>
     private static Dictionary<string, string> BaseValues(UiPageSchema schema)
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (schema.NetworkAction is { Value: { } value } action)
+            values[action.Key] = value.GetRawText();
         foreach (var s in schema.Sections.Where(s => !IsOverlaySection(s)))
         {
             foreach (var i in s.Items.Concat(s.HeaderItems ?? []))

@@ -25,6 +25,7 @@ internal sealed partial class McpShareApp
     private const string KeyRows = "rows";
     private const string KeySummary = "summary";
     private const string KeyDevices = "devices_table";
+    private const string KeyDevicesButton = "btn_devices";
     private const string KeyVisibleApps = "st_apps";
 
     /// <summary>本机、组网在切换框与列表里的颜色。</summary>
@@ -65,7 +66,13 @@ internal sealed partial class McpShareApp
 
     private async Task RebuildSchemaAsync()
     {
-        var schema = new UiPageSchema { Sections = BuildSections() };
+        var schema = new UiPageSchema
+        {
+            Sections = BuildSections(),
+            NetworkAction = UseTitleBar
+                ? new UiItem { Key = KeyDevicesButton, Type = "icon_button", Label = Tr("设备", "Devices"), Icon = UiIconNames.Monitor, Value = J(DeviceButtonValue()) }
+                : null
+        };
         await _host.SetSchemaAsync(MenuId, schema);
         _lastValues = string.Empty;
         await RefreshValuesAsync(force: true);
@@ -79,10 +86,11 @@ internal sealed partial class McpShareApp
             new()
             {
                 Id = "toolbar",
+                Layout = UseTitleBar ? "title" : null,
                 Compact = true,
                 Items =
                 [
-                    new UiItem { Key = KeySummary, Type = "status" },
+                    .. UseTitleBar ? Array.Empty<UiItem>() : [new UiItem { Key = KeySummary, Type = "status", Value = J(SummaryText()) }],
                     new UiItem
                     {
                         Key = "tab", Type = "select", Value = J(_tab), Placeholder = Tr("全部 / 本机 / 组网", "All / This device / Network"), Width = IsEnglish ? 110 : 72,
@@ -92,8 +100,7 @@ internal sealed partial class McpShareApp
                     // 刷新紧跟在状态文字右边（主程序 3.0.4 起；旧主程序仍在右侧）
                     new UiItem { Key = "btn_refresh", Type = "icon_button", Label = Tr("刷新", "Refresh"), Icon = UiIconNames.Refresh, Column = "left" },
                     new UiItem { Key = "btn_settings", Type = "icon_button", Label = Tr("设置（端口段）", "Settings (port range)"), Icon = UiIconNames.Settings },
-                    // 只用图标（文字作悬停提示），与插件规范的推荐图标一致：设备 monitor、添加 plus（主要操作蓝底）
-                    new UiItem { Key = "btn_devices", Type = "icon_button", Label = Tr("设备（接受哪些设备）", "Devices (which devices to accept)"), Icon = UiIconNames.Monitor },
+                    .. UseTitleBar ? Array.Empty<UiItem>() : [new UiItem { Key = KeyDevicesButton, Type = "icon_button", Label = Tr("设备（接受哪些设备）", "Devices (which devices to accept)"), Icon = UiIconNames.Monitor }],
                     new UiItem { Key = "btn_add", Type = "icon_button", Label = Tr("添加", "Add"), Icon = UiIconNames.Plus, Style = UiItemStyles.Accent }
                 ]
             },
@@ -108,6 +115,8 @@ internal sealed partial class McpShareApp
         if (OverlaySection() is { } overlay) sections.Add(overlay);
         return sections;
     }
+
+    private bool UseTitleBar => _host.HasUiFeature(UiFeatures.TitleBar);
 
     private string Placeholder()
     {
@@ -341,17 +350,24 @@ internal sealed partial class McpShareApp
         Id = "devices",
         Title = Tr("设备", "Devices"),
         Icon = UiIconNames.Monitor,
-        Overlay = "btn_devices",
+        Overlay = KeyDevicesButton,
         Items =
         [
             new UiItem
             {
                 Key = KeyDevices,
-                Type = "item_list",
-                Style = UiItemStyles.Inline,
+                Type = UseTitleBar ? "table" : "item_list",
+                Style = UseTitleBar ? null : UiItemStyles.Inline,
                 Placeholder = AnyTrustedNetwork() ? Tr("信任的网络里还没有其他设备运行 MCP 共享（双方都需要安装本插件）", "No other device on your trusted networks runs MCP Share yet (both devices need this plugin).") : TrustHint,
-                Columns = UseChecks ? [new UiTableColumn { Key = AcceptColumn, Label = Tr("接受", "Accept"), Badge = Tr("接受", "Accept"), Color = "#22C55E" }] : null,
-                RowActions = UseChecks ? null :
+                Columns = UseTitleBar
+                    ?
+                    [
+                        new() { Key = "name", Label = Tr("设备", "Device") },
+                        new() { Key = "network", Label = Tr("所属网络", "Network") },
+                        new() { Key = "state", Label = Tr("状态", "Status"), TooltipKey = "state_detail" }
+                    ]
+                    : UseChecks ? [new UiTableColumn { Key = AcceptColumn, Label = Tr("接受", "Accept"), Badge = Tr("接受", "Accept"), Color = "#22C55E" }] : null,
+                RowActions = !UseTitleBar && UseChecks ? null :
                 [
                     new() { Id = "accept", Label = Tr("接受", "Accept"), WhenKey = "accepted", WhenEquals = J(false) },
                     new() { Id = "reject", Label = Tr("不接受", "Don't accept"), WhenKey = "accepted", WhenEquals = J(true) }
@@ -401,7 +417,6 @@ internal sealed partial class McpShareApp
     {
         var values = new Dictionary<string, object?>
         {
-            [KeySummary] = SummaryText(),
             [KeyRows] = _tab switch
             {
                 TabLocal => LocalRowValues(),
@@ -417,6 +432,8 @@ internal sealed partial class McpShareApp
             ["disabled"] = refreshing,
             ["label"] = refreshing ? Tr("正在刷新…", "Refreshing…") : Tr("刷新", "Refresh")
         };
+        if (UseTitleBar) values[KeyDevicesButton] = DeviceButtonValue();
+        else values[KeySummary] = SummaryText();
         if (_overlay == "devices") values[KeyDevices] = DeviceRows();
         if (_overlay == "tools" && _toolsRow is not null)
         {
@@ -437,6 +454,26 @@ internal sealed partial class McpShareApp
         if (!force && json == _lastValues) return;
         _lastValues = json;
         await _host.UpdateValuesAsync(MenuId, values);
+    }
+
+    private object DeviceButtonValue()
+    {
+        string[] names;
+        lock (_lock)
+        {
+            // 发现缓存保留本次运行中见过的设备。退出网络信任后，不再显示缓存中的设备。
+            var trustedNetworks = _networks.Where(n => n.Trusted).Select(n => n.NetworkId).ToHashSet(StringComparer.Ordinal);
+            names = _remotes.Values
+                .Where(d => trustedNetworks.Contains(d.NetworkId) && !_settings.Blocked.Any(b => b.DeviceId == d.Id))
+                .OrderByDescending(d => d.Online)
+                .ThenBy(d => d.Name, StringComparer.CurrentCulture)
+                .Select(d => d.Online ? d.Name : Tr($"{d.Name}（离线）", $"{d.Name} (offline)"))
+                .ToArray();
+        }
+        string tooltip = names.Length == 0
+            ? Tr("尚未接受设备", "No accepted devices")
+            : Tr("已接受：", "Accepted: ") + string.Join(Tr("、", ", "), names);
+        return new { tooltip = $"{SummaryText()}\n{tooltip}" };
     }
 
     private string SummaryText()
@@ -942,24 +979,38 @@ internal sealed partial class McpShareApp
                 seen.Add(d.Id);
                 bool accepted = !_settings.Blocked.Any(b => b.DeviceId == d.Id);
                 string state = DeviceStateText(d, accepted);
-                rows.Add(DeviceRow(d.Id, d.Name, $"{d.NetworkName} · {state}", accepted,
+                rows.Add(DeviceRow(d.Id, d.Name, d.NetworkName, state, online: true, accepted,
                     accepted && d.Catalog is { State: CatalogShareState.Shared } ? UiTones.Success : UiTones.Muted, checks));
             }
             foreach (var b in _settings.Blocked.Where(b => !seen.Contains(b.DeviceId)).OrderBy(b => b.Name, StringComparer.CurrentCulture))
             {
-                rows.Add(DeviceRow(b.DeviceId, b.Name, Tr("离线 · 未接受", "Offline · Not accepted"), false, UiTones.Muted, checks));
+                rows.Add(DeviceRow(b.DeviceId, b.Name, "-", Tr("未接受", "Not accepted"), online: false, accepted: false, UiTones.Muted, checks));
             }
         }
         return rows;
     }
 
-    private static Dictionary<string, object?> DeviceRow(string id, string name, string subtitle, bool accepted, string dot, bool checks)
+    private Dictionary<string, object?> DeviceRow(string id, string name, string network, string detail, bool online, bool accepted, string dot, bool checks)
     {
+        var state = online ? Tr("在线", "Online") : Tr("离线", "Offline");
+        if (UseTitleBar)
+        {
+            return new Dictionary<string, object?>
+            {
+                ["row_id"] = id,
+                ["name"] = name,
+                ["network"] = network,
+                ["state"] = state,
+                ["state_detail"] = detail,
+                ["accepted"] = accepted
+            };
+        }
+
         var row = new Dictionary<string, object?>
         {
             ["id"] = id,
             ["title"] = name,
-            ["subtitle"] = subtitle,
+            ["subtitle"] = $"{(online ? network : state)} · {detail}",
             ["dot"] = dot,
             ["accepted"] = accepted
         };
@@ -1042,7 +1093,7 @@ internal sealed partial class McpShareApp
             case "btn_refresh":
                 Quietly.Fire(RefreshAllAsync);
                 return;
-            case "btn_devices":
+            case KeyDevicesButton:
                 await ToggleOverlayAsync("devices");
                 if (_overlay == "devices") Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
                 return;

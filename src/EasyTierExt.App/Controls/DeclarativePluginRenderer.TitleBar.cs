@@ -23,6 +23,29 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>宿主窗口有顶栏可放插件小标签（主窗口）；为 false 时 <c>title</c> 分组显示在页面顶部。</summary>
     public bool TitleBarSupported { get; init; }
 
+    internal NetworkStatusButton? NetworkButton { get; init; }
+
+    private void BindNetworkAction(string pluginId, string menuId, UiItem? action, Dictionary<string, JsonElement>? cachedValues)
+    {
+        if (NetworkButton is not { } button) return;
+        button.SetAction(null, null);
+        if (action is null) return;
+        RegisterAnchor(action.Key, button);
+        void Update(JsonElement value)
+        {
+            string? tip = action.Label;
+            bool disabled = action.Disabled;
+            if (value.ValueKind == JsonValueKind.Object)
+            {
+                tip = GetJsonString(value, "tooltip") ?? GetJsonString(value, "label") ?? tip;
+                if (value.TryGetProperty("disabled", out var state)) disabled = state.ValueKind == JsonValueKind.True;
+            }
+            button.SetAction(disabled ? null : () => RaiseAsync(pluginId, menuId, action.Key, "click", null), tip);
+        }
+        _updaters[action.Key] = Update;
+        Update(ResolveValue(action, cachedValues) ?? default);
+    }
+
     /// <summary>本次渲染要放进顶栏的小标签（没有 <c>title</c> 分组时为 null）。</summary>
     public Control? TitleBarContent { get; private set; }
 
@@ -42,7 +65,7 @@ public sealed partial class DeclarativePluginRenderer
     internal const double TitleControlHeight = 30;
 
     /// <summary>可以放进顶栏的控件（<see cref="UiFeatures.TitleControls"/>）。</summary>
-    private static bool IsTitleControl(UiItem item) => IsIconToggle(item) || item.Type is "icon_button" or "button" or "select" or "number";
+    private static bool IsTitleControl(UiItem item) => IsIconToggle(item) || item.Type is "icon_button" or "button" or "select" or "number" or "input";
 
     /// <summary>顶栏数字框的宽度（两位数加上光标的余量）。</summary>
     internal const double TitleNumberWidth = 52;
@@ -53,7 +76,7 @@ public sealed partial class DeclarativePluginRenderer
     /// </summary>
     private Control CreateTitleChips(string pluginId, string menuId, IEnumerable<UiSection> sections, Dictionary<string, JsonElement>? cachedValues, bool leadingSeparator)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var row = new WrapPanel { Orientation = Orientation.Horizontal, LineSpacing = 4, VerticalAlignment = VerticalAlignment.Center };
         var groups = new List<(Border Separator, Panel Chips)>();
 
         void Refresh()
@@ -78,7 +101,7 @@ public sealed partial class DeclarativePluginRenderer
             Tag = TitleSeparatorTag
         };
 
-        StackPanel? controls = null;
+        WrapPanel? controls = null;
         foreach (var item in sections.SelectMany(s => s.Items))
         {
             if (item.Type != "chips")
@@ -86,7 +109,7 @@ public sealed partial class DeclarativePluginRenderer
                 if (!IsTitleControl(item)) continue;
                 if (controls is null)
                 {
-                    controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+                    controls = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 4, VerticalAlignment = VerticalAlignment.Center };
                     var controlSep = NewSeparator();
                     groups.Add((controlSep, controls));
                     row.Children.Add(controlSep);
@@ -141,9 +164,19 @@ public sealed partial class DeclarativePluginRenderer
         Control control;
         switch (item.Type)
         {
+            case "input":
+                var input = CreateInput(pluginId, menuId, item, initial);
+                input.Width = Math.Clamp(item.Width ?? 160, 64, 300);
+                input.MinHeight = 0;
+                input.Height = TitleControlHeight;
+                input.FontSize = 12.5;
+                input.VerticalContentAlignment = VerticalAlignment.Center;
+                control = input;
+                break;
             case "select":
                 var combo = CreateSelect(pluginId, menuId, item, initial);
                 combo.MinWidth = 0;
+                if (item.Width is { } width) combo.Width = Math.Clamp(width, 48, 300);
                 combo.MinHeight = 0;
                 combo.Height = TitleControlHeight;
                 combo.FontSize = 12.5;

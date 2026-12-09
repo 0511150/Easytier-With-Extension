@@ -95,7 +95,16 @@ public static class RemoteUi
     public static UiPageSchema BuildSchema(RemoteView v, Func<string, bool> hasFeature, bool canPickFiles)
     {
         bool oneRow = IsOneRow(v);
-        var sections = new List<UiSection> { Toolbar(v, oneRow) };
+        bool titleBar = hasFeature(UiFeatures.TitleBar);
+        var sections = new List<UiSection> { Toolbar(v, oneRow, titleBar) };
+        if (titleBar && v.Servers.Count == 0)
+        {
+            sections.Add(new UiSection
+            {
+                Id = "empty_servers",
+                Items = [new UiItem { Key = "empty_servers_hint", Type = "text", Value = J(Summary(v)) }]
+            });
+        }
         if (!oneRow && v.Selected is not null && (v.Connected || v.Connecting || v.Error is not null))
         {
             sections.Add(new UiSection { Id = "state", Items = [new UiItem { Key = KeyState, Type = "activity" }] });
@@ -157,12 +166,11 @@ public static class RemoteUi
     public static bool IsOneRow(RemoteView v) =>
         v.Connected && v.Selected is not null && v.Probe is { IsSystemd: true, CoreVersion: not null };
 
-    private static UiSection Toolbar(RemoteView v, bool oneRow)
+    private static UiSection Toolbar(RemoteView v, bool oneRow, bool titleBar)
     {
-        var items = new List<UiItem>
-        {
-            oneRow ? new UiItem { Key = KeyStateChip, Type = "chips" } : new UiItem { Key = KeySummary, Type = "status" }
-        };
+        var items = new List<UiItem>();
+        if (oneRow || (titleBar && v.Servers.Count > 0)) items.Add(new UiItem { Key = KeyStateChip, Type = "chips" });
+        else if (!titleBar) items.Add(new UiItem { Key = KeySummary, Type = "status" });
         if (v.Servers.Count > 0)
         {
             // 下拉只显示名称（地址在悬停提示与状态标签的提示里），一行放得下
@@ -181,7 +189,7 @@ public static class RemoteUi
                 ? new UiItem { Key = "btn_connect", Type = "icon_button", Label = Tr("断开", "Disconnect"), Icon = UiIconNames.Unlink }
                 : new UiItem { Key = "btn_connect", Type = "icon_button", Label = Tr("连接", "Connect"), Icon = UiIconNames.Link, Style = "accent" });
         }
-        return new UiSection { Id = "toolbar", Compact = true, Items = items };
+        return new UiSection { Id = "toolbar", Layout = titleBar ? "title" : null, Compact = true, Items = items };
     }
 
     /// <summary>一行模式的状态标签与各操作按钮的值（图标、提示、着色、禁用）。</summary>
@@ -312,6 +320,14 @@ public static class RemoteUi
         var values = new Dictionary<string, object?> { [KeySummary] = Summary(v) };
         if (v.Selected is not null) values[KeyState] = State(v);
         if (IsOneRow(v)) AddOneRowValues(v, values);
+        else if (hasFeature(UiFeatures.TitleBar) && v.Servers.Count > 0)
+        {
+            string text = v.Connecting ? Tr("连接中", "Connecting")
+                : v.Connected ? Tr("已连接", "Connected")
+                : v.Error is not null ? Tr("连接失败", "Connection failed")
+                : Tr("未连接", "Disconnected");
+            values[KeyStateChip] = new[] { new { text, tip = v.Error ?? Summary(v) } };
+        }
         if (v.Connected && v.Toml is not null && HasEditor(hasFeature))
         {
             values[KeyConfig] = new Dictionary<string, object?>

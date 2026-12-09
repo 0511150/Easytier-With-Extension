@@ -173,7 +173,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
         _etManager.NetworksChanged += networks => Dispatcher.UIThread.Post(() =>
         {
-            UpdateStatusPill(networks);
+            UpdateNetworkIndicators(networks);
             _ = _pluginManager.BroadcastNetworksChangedAsync(networks);
             if (_activeRoute == "core:overview")
             {
@@ -225,12 +225,14 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     /// <summary>XAML 中的界面文字（XAML 默认中文）按当前语言重新设置。</summary>
     private void ApplyStaticTexts()
     {
+        Avalonia.Automation.AutomationProperties.SetName(SidebarSplitter, Tr("调整侧栏宽度", "Resize sidebar"));
+        ToolTip.SetTip(SidebarSplitter, Tr("拖动或按左右方向键调整侧栏宽度", "Drag or use the left and right arrow keys to resize the sidebar"));
         CoreMenuHeaderText.Text = Tr("EASYTIER 核心", "EASYTIER CORE");
         PluginMenuHeaderText.Text = Tr("扩展插件", "PLUGINS");
         ToolTip.SetTip(NewFolderButton, Tr("新建文件夹", "New folder"));
         ToolTip.SetTip(AppVersionLink, Tr("点击检查更新", "Click to check for updates"));
         PageTitleText.Text = Tr("网络概览", "Overview");
-        StatusPillText.Text = Tr("在线网络: 0", "Online networks: 0");
+        UpdateNetworkIndicators(_onlineNetworkCount);
     }
 
     /// <summary>

@@ -5,6 +5,10 @@ namespace EasyTierExt.Contracts.Models;
 
 public sealed class UiPageSchema
 {
+    /// <summary>配对设备按钮使用此控件的 key 回传 click，value.tooltip 可随配对状态更新。</summary>
+    [JsonPropertyName("network_action")]
+    public UiItem? NetworkAction { get; set; }
+
     [JsonPropertyName("sections")]
     public List<UiSection> Sections { get; set; } = [];
 }
@@ -444,6 +448,9 @@ public static class UiTones
 /// </summary>
 public static class UiFeatures
 {
+    /// <summary>配对设备按钮支持页面操作、设备状态提示和浮层锚点，标题栏支持搜索输入框。</summary>
+    public const string TitleBar = "title_bar";
+
     /// <summary>button 支持 <c>style</c> 配色。</summary>
     public const string ItemStyle = "item_style";
 
@@ -530,6 +537,9 @@ public static class UiFeatures
     /// 紧凑工具栏里不带 label 的 <c>select</c> 与按钮排在同一行。
     /// </summary>
     public const string ViewportMessage = "viewport_message";
+
+    /// <summary><c>layout: "viewer"</c> 使用无边距画面；viewport 的 <c>value</c> 可提供 session、width、height 用于初次调整窗口。</summary>
+    public const string ViewerLayout = "viewer_layout";
 
     /// <summary>分组 <c>tabs</c> 页签与控件 <c>tab</c> 归属（主程序 2.1.0 起，见 <see cref="UiSection.Tabs"/>）。</summary>
     public const string SectionTabs = "section_tabs";
@@ -633,8 +643,8 @@ public static class UiFeatures
 
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
-        Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage,
-        SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleChips, IconToggle, TitleControls, TitleNumber, ViewportOverlay, ItemListChecks, ItemListCheckLinks,
+        Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage, ViewerLayout,
+        SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleBar, TitleChips, IconToggle, TitleControls, TitleNumber, ViewportOverlay, ItemListChecks, ItemListCheckLinks,
         NetworkConfig, ItemListCheckAddr, ItemListExpand, ItemListGrid];
 }
 
@@ -653,6 +663,10 @@ public sealed class UiSelectOption
 
 public sealed class UiTableColumn
 {
+    /// <summary>可选的行数据字段，用作该单元格的悬停提示。</summary>
+    [JsonPropertyName("tooltip_key")]
+    public string? TooltipKey { get; set; }
+
     [JsonPropertyName("key")]
     public string Key { get; set; } = string.Empty;
 

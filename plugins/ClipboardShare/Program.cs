@@ -659,7 +659,7 @@ internal static partial class Program
         if (node is null) return;
         // 有无共享设备决定设备表常驻页面还是由“管理设备”弹出浮层：变化时重建页面
         bool paired = HasActivePairs();
-        if (Interlocked.Exchange(ref _lastPaired, paired ? 1 : 0) != (paired ? 1 : 0))
+        if (!UseTitleBar && Interlocked.Exchange(ref _lastPaired, paired ? 1 : 0) != (paired ? 1 : 0))
         {
             await Quietly.RunAsync(RebuildSchemaAsync);
             return;
@@ -672,6 +672,7 @@ internal static partial class Program
                 ["devices_table"] = BuildDeviceRows(node),
                 ["status"] = BuildStatusText(node)
             };
+            if (UseTitleBar) values[DevicesPanel.ToggleKey] = DeviceButtonValue(node);
             if (!NotifyMode) values["activity"] = string.IsNullOrEmpty(_activity) ? Tr("复制文字或图片后会立即发送给已共享的设备", "Text and images you copy are sent right away to shared devices") : _activity;
             string json = JsonSerializer.Serialize(values);
             if (json == _lastDevicesJson) return;
@@ -714,7 +715,8 @@ internal static partial class Program
                     ["row_id"] = p.DeviceId,
                     ["name"] = p.Name,
                     ["network"] = p.Endpoints.Count == 0 ? "-" : string.Join(" / ", p.Endpoints.Select(e => e.NetworkName).Distinct()),
-                    ["state"] = StateText(p, syncEnabled),
+                    ["state"] = UseTitleBar ? OnlineText(p.Online) : StateText(p, syncEnabled),
+                    ["state_detail"] = StateText(p, syncEnabled),
                     ["can_share"] = canShare,
                     ["can_pause"] = pairing is { Revoked: false, SendEnabled: true },
                     ["can_unpair"] = pairing is not null && !p.PairingInProgress
@@ -730,7 +732,8 @@ internal static partial class Program
                 ["row_id"] = $"x|{p.NetworkId}|{p.Ipv4}",
                 ["name"] = string.IsNullOrWhiteSpace(p.Hostname) ? p.Ipv4 : p.Hostname,
                 ["network"] = p.NetworkName,
-                ["state"] = Tr("插件版本不兼容", "Incompatible plugin version")
+                ["state"] = UseTitleBar ? OnlineText(true) : Tr("插件版本不兼容", "Incompatible plugin version"),
+                ["state_detail"] = Tr("插件版本不兼容", "Incompatible plugin version")
             });
         }
         return rows;
@@ -838,6 +841,23 @@ internal static partial class Program
     };
 
     /// <summary>主程序支持图标按钮（section_header）。</summary>
+    private static bool UseTitleBar => _host?.HasUiFeature(UiFeatures.TitleBar) == true;
+
+    private static string OnlineText(bool online) => online ? Tr("在线", "Online") : Tr("离线", "Offline");
+
+    private static object DeviceButtonValue(ClipSyncNode? node)
+    {
+        var names = node?.GetPeers()
+            .Where(p => p.Pairing is { Revoked: false })
+            .Select(p => p.Name)
+            .OrderBy(n => n, StringComparer.CurrentCulture)
+            .ToArray() ?? [];
+        string tooltip = names.Length == 0
+            ? Tr("尚未配对设备", "No paired devices")
+            : Tr("已配对：", "Paired: ") + string.Join(Tr("、", ", "), names);
+        return new { tooltip = node is null ? tooltip : $"{BuildStatusText(node)}\n{tooltip}" };
+    }
+
     private static bool UseIcons => _host?.HasUiFeature(UiFeatures.SectionHeader) == true;
 
     /// <summary>同步开关图标：开启为绿色无线图标，关闭为红色带 X 的无线图标；悬停提示说明点击后的动作。</summary>
@@ -875,39 +895,49 @@ internal static partial class Program
             sections.Add(issues);
         }
 
-        // 顶部一行状态；共享设备表默认收起（配对后长期使用，平时不需要），由“管理设备”展开
+        var clearButton = new UiItem
+        {
+            Key = "btn_clear",
+            Type = "button",
+            Label = Tr("清空历史", "Clear history"),
+            Icon = UseTitleBar ? UiIconNames.Trash : null
+        };
+
+        // 顶部操作与旧宿主的状态行
         sections.Add(new UiSection
         {
             Id = "overview",
+            Layout = UseTitleBar ? "title" : null,
             Compact = true,
             Items =
             [
-                new UiItem { Key = "status", Type = "status", Value = J(string.Empty) },
+                .. UseTitleBar ? Array.Empty<UiItem>() : [new UiItem { Key = "status", Type = "status", Value = J(string.Empty) }],
                 // 旧主程序的“最近动态”；支持通知时临时反馈改为顶栏通知，这里不再占位
                 .. NotifyMode ? Array.Empty<UiItem>() : [new UiItem { Key = "activity", Type = "status", Value = J(string.Empty) }],
                 // 主程序支持图标按钮时：同步开关为绿色 / 红色（带 X）的无线图标，与共享鼠标一致
                 .. UseIcons ? [new UiItem { Key = "btn_toggle", Type = "icon_button", Label = ToggleTip, Icon = ToggleIcon, Severity = ToggleSeverity }] : Array.Empty<UiItem>(),
                 // 还没有共享设备时设备表是主要内容、常驻页面，不显示“管理设备”（不让按钮改变页面布局）
                 // 主程序支持图标按钮时“管理设备”显示为电脑图标
-                .. HasActivePairs()
+                .. !UseTitleBar && HasActivePairs()
                     ? [_host?.HasUiFeature(UiFeatures.SectionHeader) == true
                         ? DevicesPanel.ToggleIconButton(UiIconNames.Monitor, keepLabel: true)
                         : DevicesPanel.ToggleButton(_host?.HasUiFeature(UiFeatures.Overlay) == true)]
                     : Array.Empty<UiItem>(),
                 // 主程序支持图标按钮时“同步设置”显示为齿轮图标（悬停显示文字）
-                _host?.HasUiFeature(UiFeatures.SectionHeader) == true ? SettingsPanel.ToggleIconButton(UiIconNames.Settings, keepLabel: true) : SettingsPanel.ToggleButton(_host?.HasUiFeature(UiFeatures.Overlay) == true)
+                _host?.HasUiFeature(UiFeatures.SectionHeader) == true ? SettingsPanel.ToggleIconButton(UiIconNames.Settings, keepLabel: true) : SettingsPanel.ToggleButton(_host?.HasUiFeature(UiFeatures.Overlay) == true),
+                .. UseTitleBar ? [clearButton] : Array.Empty<UiItem>()
             ]
         });
 
         Volatile.Write(ref _lastPaired, HasActivePairs() ? 1 : 0);
-        if (DevicesPanel.Expanded || !HasActivePairs())
+        if (DevicesPanel.Expanded || (!UseTitleBar && !HasActivePairs()))
         {
             sections.Add(new UiSection
             {
                 Id = "devices",
                 Title = Tr("共享设备", "Shared devices"),
                 // 已有共享设备时弹出为浮层；还没有共享任何设备时设备表是主要内容，留在页面中
-                Overlay = HasActivePairs() ? DevicesPanel.ToggleKey : null,
+                Overlay = UseTitleBar || HasActivePairs() ? DevicesPanel.ToggleKey : null,
                 Items =
                 [
                     new UiItem
@@ -919,7 +949,7 @@ internal static partial class Program
                         [
                             new() { Key = "name", Label = Tr("设备", "Device") },
                             new() { Key = "network", Label = Tr("所属网络", "Network") },
-                            new() { Key = "state", Label = Tr("状态", "Status") }
+                            new() { Key = "state", Label = Tr("状态", "Status"), TooltipKey = UseTitleBar ? "state_detail" : null }
                         ],
                         RowActions =
                         [
@@ -972,9 +1002,7 @@ internal static partial class Program
         }
 
 
-        // 主程序支持标题栏按钮时“清空历史”放在标题旁，与标题同一行
-        bool clearInHeader = _host?.HasUiFeature(UiFeatures.SectionHeader) == true;
-        var clearButton = new UiItem { Key = "btn_clear", Type = "button", Label = Tr("清空历史", "Clear history") };
+        bool clearInHeader = !UseTitleBar && _host?.HasUiFeature(UiFeatures.SectionHeader) == true;
         sections.Add(new UiSection
         {
             Id = "history",
@@ -997,11 +1025,17 @@ internal static partial class Program
                     ],
                     Value = J(new { legend = Array.Empty<object>(), cards = Array.Empty<object>() })
                 },
-                .. clearInHeader ? Array.Empty<UiItem>() : [clearButton]
+                .. clearInHeader || UseTitleBar ? Array.Empty<UiItem>() : [clearButton]
             ]
         });
 
-        return new UiPageSchema { Sections = sections };
+        return new UiPageSchema
+        {
+            Sections = sections,
+            NetworkAction = UseTitleBar
+                ? new UiItem { Key = DevicesPanel.ToggleKey, Type = "icon_button", Label = Tr("管理设备", "Manage devices"), Icon = UiIconNames.Monitor, Value = J(DeviceButtonValue(_node)) }
+                : null
+        };
     }
 
     private static JsonElement J<T>(T value) => UiValues.Json(value);

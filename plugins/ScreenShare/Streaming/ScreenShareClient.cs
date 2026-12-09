@@ -164,6 +164,18 @@ public sealed class ScreenShareClient : IAsyncDisposable
     public bool CodecNoticeInLabel { get; set; } = true;
     private int _streamWidth = 1920;
     private int _streamHeight = 1080;
+    private bool _hasStreamDimensions;
+
+    internal (int Width, int Height)? StreamDimensions
+    {
+        get
+        {
+            lock (_decoderLock)
+            {
+                return _hasStreamDimensions ? (_streamWidth, _streamHeight) : null;
+            }
+        }
+    }
     private int _streamFps;
 
     public bool IsConnected => _tcp is not null && _tcp.Connected;
@@ -990,6 +1002,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
             }
             if (width >= 64) _streamWidth = width;
             if (height >= 64) _streamHeight = height;
+            if (width >= 64 && height >= 64) _hasStreamDimensions = true;
             if (fps > 0) _streamFps = fps;
         }
         UpdateRemoteLabel();
@@ -1371,6 +1384,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
             _keyFrameFed = false;
             _framesWaitingForKeyFrame = 0;
             _waitingForKeyFrame = false;
+            _hasStreamDimensions = false;
         }
         SafeViewer(_viewer.ResetCursor);
         RemoteLabel = NotConnectedLabel;

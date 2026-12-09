@@ -2,7 +2,7 @@
   "id": "remote-easytier",
   "name": "EasyTier 服务器管理",
   "name_en": "EasyTier Server Manager",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "author": "EasyTier Extension",
   "description": "通过 SSH 管理 Linux 服务器上的 EasyTier：安装 / 更新核心，用与主程序相同的表单编辑网络配置，保存后重启服务（开机自启），查看状态与日志",
   "description_en": "Manage EasyTier on Linux servers over SSH: install or update the core, edit the network config with the same form as the main app, restart the service after saving (starts at boot), and view status and logs",

@@ -111,6 +111,15 @@ public sealed class EnglishUiTests(ITestOutputHelper output) : IDisposable
         var leftovers = new Dictionary<string, List<string>>();
         try
         {
+            window.UpdateNetworkIndicators(5);
+            Assert.Contains("5", Assert.IsType<string>(ToolTip.GetTip(window.BrandNetworkRow)));
+            Assert.False(window.StatusPill.IsVisible);
+            window.StatusPill.SetAction(() => Task.CompletedTask, null);
+            Assert.Equal("Pair devices", window.StatusPill.Content);
+            window.StatusPill.SetAction(null, null);
+            Assert.Equal("Resize sidebar", Avalonia.Automation.AutomationProperties.GetName(window.SidebarSplitter));
+            Assert.Equal("Drag or use the left and right arrow keys to resize the sidebar", ToolTip.GetTip(window.SidebarSplitter));
+
             void Check(string page)
             {
                 Pump(window);

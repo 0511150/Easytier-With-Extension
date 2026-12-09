@@ -197,7 +197,7 @@ public sealed class NotificationTests : IDisposable
 
             // 通知出现前后，顶栏各元素与页面区域的位置和尺寸都不变
             Visual topBar = window.PageTitleText.FindAncestorOfType<Border>()!;
-            var before = (BoundsIn(window.PageTitleText, window), BoundsIn(window.StatusPill, window), BoundsIn(topBar, window), BoundsIn(window.ContentHost, window));
+            var before = (BoundsIn(window.PageTitleText, window), BoundsIn(topBar, window), BoundsIn(window.ContentHost, window));
 
             window.ShowPluginNotification("file-share", "文件分享", "已开始下载 项目资料.zip", UiNotifySeverities.Info, 4000);
             Settle();
@@ -207,14 +207,14 @@ public sealed class NotificationTests : IDisposable
             Assert.Equal("文件分享 · 已开始下载 项目资料.zip", ToolTip.GetTip(note));
             Assert.Equal(TimeSpan.FromSeconds(4), note.Duration);
 
-            var after = (BoundsIn(window.PageTitleText, window), BoundsIn(window.StatusPill, window), BoundsIn(topBar, window), BoundsIn(window.ContentHost, window));
+            var after = (BoundsIn(window.PageTitleText, window), BoundsIn(topBar, window), BoundsIn(window.ContentHost, window));
             Assert.Equal(before, after);
 
-            // 浮在状态胶囊右侧、顶栏之内（垂直居中）
+            // 浮在页面标题右侧、顶栏之内（垂直居中）
             var noteRect = BoundsIn(note, window);
-            var pill = BoundsIn(window.StatusPill, window);
+            var title = BoundsIn(window.PageTitleText, window);
             var bar = BoundsIn(topBar, window);
-            Assert.True(noteRect.Left >= pill.Right, $"{noteRect} 应在 {pill} 右侧");
+            Assert.True(noteRect.Left >= title.Right, $"{noteRect} 应在 {title} 右侧");
             Assert.True(noteRect.Top >= bar.Top && noteRect.Bottom <= bar.Bottom, $"{noteRect} 应在顶栏 {bar} 内");
             Assert.True(noteRect.Right <= bar.Right);
 
@@ -229,7 +229,7 @@ public sealed class NotificationTests : IDisposable
             Assert.True(tb.TextLayout.TextLines[0].HasCollapsed, "超出宽度时应截断");
             Assert.Equal("文件分享 · " + longText, ToolTip.GetTip(note));
             Assert.True(BoundsIn(note, window).Right <= bar.Right);
-            Assert.Equal(before, (BoundsIn(window.PageTitleText, window), BoundsIn(window.StatusPill, window), BoundsIn(topBar, window), BoundsIn(window.ContentHost, window)));
+            Assert.Equal(before, (BoundsIn(window.PageTitleText, window), BoundsIn(topBar, window), BoundsIn(window.ContentHost, window)));
 
             // 切换页面不影响通知
             window.NavigateTo("core:quick");

@@ -146,11 +146,7 @@ public static class ViewportGeometry
     /// </summary>
     public static Size ComputePopoutSize(int contentWidth, int contentHeight, Size? workingArea = null)
     {
-        double aspect = contentWidth > 0 && contentHeight > 0
-            ? (double)contentWidth / contentHeight
-            : PopoutPreferredSize.Width / PopoutPreferredSize.Height;
-        // 极端宽高比（如 1 像素高的画面）会让窗口失去意义，限制在 1:4 – 4:1
-        aspect = Math.Clamp(aspect, 0.25, 4);
+        double aspect = InitialViewerAspect(contentWidth, contentHeight);
 
         double width;
         double height;
@@ -177,6 +173,32 @@ public static class ViewportGeometry
             Math.Round(Math.Max(PopoutMinSize.Width, width)),
             Math.Round(Math.Max(PopoutMinSize.Height, height)));
     }
+
+    internal static Size ComputeViewerWindowSize(int width, int height, Size chrome, Size minimum, Size available)
+    {
+        double aspect = InitialViewerAspect(width, height);
+        double maxWidth = Math.Max(1, available.Width - chrome.Width);
+        double maxHeight = Math.Max(1, available.Height - chrome.Height);
+        double targetHeight = Math.Min(PopoutPreferredSize.Height, PopoutPreferredSize.Width / aspect);
+        double minHeight = Math.Max(minimum.Height - chrome.Height, (minimum.Width - chrome.Width) / aspect);
+        double contentHeight = Math.Min(Math.Max(targetHeight, minHeight), Math.Min(maxHeight, maxWidth / aspect));
+        return new Size(
+            Math.Max(minimum.Width, Math.Round(contentHeight * aspect + chrome.Width)),
+            Math.Max(minimum.Height, Math.Round(contentHeight + chrome.Height)));
+    }
+
+    internal static double CalibrateViewerHeight(int width, int height, double windowWidth, Size chrome,
+        double minimumHeight, double availableHeight)
+    {
+        double aspect = InitialViewerAspect(width, height);
+        double desired = Math.Round(Math.Max(1, windowWidth - chrome.Width) / aspect + chrome.Height);
+        return Math.Max(minimumHeight, Math.Min(availableHeight, desired));
+    }
+
+    private static double InitialViewerAspect(int width, int height) =>
+        width > 0 && height > 0
+            ? Math.Clamp((double)width / height, 0.5, 2)
+            : PopoutPreferredSize.Width / PopoutPreferredSize.Height;
 
     private static double SafeLength(double value) =>
         double.IsNaN(value) || double.IsInfinity(value) || value < 0 ? 0 : value;

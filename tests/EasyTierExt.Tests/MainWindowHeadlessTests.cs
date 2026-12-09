@@ -1,5 +1,9 @@
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.Input.Raw;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Threading;
@@ -33,6 +37,78 @@ public sealed class MainWindowHeadlessTests : IDisposable
 
     private MainWindow CreateWindow() =>
         new(new MainWindowOptions { DataRootDirectory = _dataDir, StartBackgroundServices = false });
+
+    [AvaloniaFact]
+    public async Task SidebarSplitter_ResizesWithKeyboardAndPointerWithinLimits()
+    {
+        var window = CreateWindow();
+        window.Width = window.MinWidth;
+        window.Show();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            var sidebar = window.RootGrid.ColumnDefinitions[0];
+            var splitter = window.SidebarSplitter;
+            Assert.Equal(158, sidebar.ActualWidth);
+            Assert.Equal("调整侧栏宽度", Avalonia.Automation.AutomationProperties.GetName(splitter));
+            Assert.Equal("拖动或按左右方向键调整侧栏宽度", ToolTip.GetTip(splitter));
+
+            Assert.True(splitter.Focus());
+            window.KeyPress(Key.Right, RawInputModifiers.None, PhysicalKey.ArrowRight, null);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(166, sidebar.ActualWidth);
+
+            DragSplitterBy(400);
+            Assert.Equal(300, sidebar.ActualWidth);
+            var contentWidthAtMaximum = window.ContentHost.Bounds.Width;
+            Assert.True(contentWidthAtMaximum > 0);
+            Assert.False(window.StatusPill.IsVisible);
+            Assert.True(window.PageTitleText.Bounds.Right <= window.TopBarGrid.Bounds.Width);
+
+            DragSplitterBy(-250);
+            Assert.Equal(140, sidebar.ActualWidth);
+            Assert.Equal(contentWidthAtMaximum + 160, window.ContentHost.Bounds.Width);
+
+            void DragSplitterBy(double delta)
+            {
+                var start = splitter.TranslatePoint(new Point(splitter.Bounds.Width / 2, 115), window)!.Value;
+                var end = start + new Vector(delta, 0);
+                window.MouseDown(start, MouseButton.Left);
+                window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+                window.MouseUp(end, MouseButton.Left);
+                Dispatcher.UIThread.RunJobs();
+            }
+        }
+        finally
+        {
+            await window.ShutdownAndExitAsync();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task SidebarNetworkDots_CapAtFourAndKeepTheActualCountInTheTooltip()
+    {
+        var window = CreateWindow();
+        window.Show();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            foreach (int online in new[] { 0, 1, 4, 5, 0 })
+            {
+                window.UpdateNetworkIndicators(online);
+                Dispatcher.UIThread.RunJobs();
+
+                Assert.Equal(Math.Min(online, 4), window.SidebarNetworkDots.Children.Count);
+                Assert.All(window.SidebarNetworkDots.Children, dot => Assert.True(dot.IsEffectivelyVisible));
+                Assert.Contains(online.ToString(), Assert.IsType<string>(ToolTip.GetTip(window.BrandNetworkRow)));
+                Assert.False(window.StatusPill.IsVisible);
+            }
+        }
+        finally
+        {
+            await window.ShutdownAndExitAsync();
+        }
+    }
 
     [AvaloniaFact]
     public async Task MainWindow_NavigatesEveryCorePageWithoutErrors()

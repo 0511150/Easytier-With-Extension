@@ -573,6 +573,7 @@ public sealed class MarketplaceUiTests : IDisposable
             // 窄窗口：放不下的标签不显示，不换行（行高不变），名称始终显示
             double height = rowMany.Bounds.Height;
             window.Width = 760;
+            window.RootGrid.ColumnDefinitions[0].Width = new GridLength(236);
             Dispatcher.UIThread.RunJobs();
             window.UpdateLayout();
             Assert.InRange(rowMany.ShownCount, 1, rowMany.Children.Count - 1);
@@ -583,6 +584,17 @@ public sealed class MarketplaceUiTests : IDisposable
             Assert.True(name.Bounds.Width > 0);
             if (AvaloniaTestApp.ShotDirectory is { } shots2)
                 window.CaptureRenderedFrame()?.Save(Path.Combine(shots2, "market-tags-narrow.png"));
+
+            window.Width = window.MinWidth;
+            var sidebar = window.RootGrid.ColumnDefinitions[0];
+            sidebar.Width = new GridLength(sidebar.MaxWidth);
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            Assert.Equal(1, rowMany.ShownCount);
+            Assert.Equal(height, rowMany.Bounds.Height, 1);
+            Assert.True(name.Bounds.Width > 0);
+            foreach (var hidden in rowMany.Children.Skip(1))
+                Assert.True(hidden.Bounds.X >= rowMany.Bounds.Width);
         }
         finally
         {

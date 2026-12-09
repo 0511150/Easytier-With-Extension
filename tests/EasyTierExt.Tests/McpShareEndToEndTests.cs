@@ -145,7 +145,9 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         // 默认筛选“全部”；工具栏不随筛选变化（没有调用记录按钮，“添加”始终在）
         Assert.Equal("all", Str(ToolbarItem(a, "tab"), "value"));
         string toolbarAll = ToolbarKeys(a);
-        Assert.Equal("summary,tab,search,btn_refresh,btn_settings,btn_devices,btn_add", toolbarAll);
+        Assert.Equal("tab,search,btn_refresh,btn_settings,btn_add", toolbarAll);
+        Assert.Equal("title", a.Schema!.Sections.Single(s => s.Id == "toolbar").Layout);
+        Assert.Equal("btn_devices", a.Schema!.NetworkAction?.Key);
         await a.UiAsync("tab", "change", "network");
         await WaitAsync(() => Str(ToolbarItem(a, "tab"), "value") == "network", "A 切换到组网", a);
         Assert.Equal(toolbarAll, ToolbarKeys(a));
@@ -173,7 +175,16 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         Assert.False(a.HasSection("consent"));
         b.Snapshot(ShotDir, "b-network");
         await b.UiAsync("btn_devices");
-        await WaitAsync(() => DeviceRow(b, aid) is { } r && Str(r, "subtitle").EndsWith("可以使用对方的 MCP") && Str(r, "accepted") == "True", "B 的设备表默认接受 A", b);
+        await WaitAsync(() => DeviceRow(b, aid) is { } r && Str(r, "state_detail") == "可以使用对方的 MCP" && Str(r, "accepted") == "True", "B 的设备表默认接受 A", b);
+        var devices = b.Schema!.Sections.Single(s => s.Id == "devices");
+        Assert.Equal("btn_devices", devices.Overlay);
+        var deviceTable = Assert.Single(devices.Items);
+        Assert.Equal("table", deviceTable.Type);
+        Assert.Equal(new[] { "name", "network", "state" }, deviceTable.Columns!.Select(c => c.Key));
+        Assert.Equal("state_detail", deviceTable.Columns![2].TooltipKey);
+        Assert.Equal("e2e", Str(DeviceRow(b, aid), "network"));
+        Assert.Equal("在线", Str(DeviceRow(b, aid), "state"));
+        Assert.Contains("devA", Str(b.Values["btn_devices"], "tooltip"));
         b.Snapshot(ShotDir, "b-devices");
         await b.UiAsync("devices", "dismiss");
         // 行右侧显示对方的组网地址（IP:端口），菜单里没有挂载
@@ -228,13 +239,13 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await a.UiAsync("btn_devices");
         await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "True", "A 的设备表默认接受 B", a);
         await a.UiAsync("devices_table", "reject", null, bid);
-        await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "False" && Str(DeviceRow(a, bid), "subtitle").EndsWith("未接受"), "A 不再接受 B", a);
+        await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "False" && Str(DeviceRow(a, bid), "state_detail") == "未接受", "A 不再接受 B", a);
         a.Snapshot(ShotDir, "a-devices");
         Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync(directUrl, "127.0.0.3"));
         await WaitAsync(() => Rows(a).All(r => !Str(r, "id").StartsWith($"r:{bid}/", StringComparison.Ordinal)), "A 的组网列表不再有 B", a);
         await b.UiAsync("btn_refresh");
         await b.UiAsync("btn_devices");
-        await WaitAsync(() => Str(DeviceRow(b, aid), "subtitle").EndsWith("对方没有接受本机") && b.Row($"r:{aid}/local-http") is null, "B 看到 A 没有接受本机", b);
+        await WaitAsync(() => Str(DeviceRow(b, aid), "state_detail") == "对方没有接受本机" && b.Row($"r:{aid}/local-http") is null, "B 看到 A 没有接受本机", b);
         await b.UiAsync("devices", "dismiss");
         await a.UiAsync("devices_table", "accept", null, bid);
         await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "True", "A 重新接受 B", a);
@@ -361,6 +372,11 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await WaitAsync(() => Checked(a.Row(aShellRow), "codex") == false && !File.ReadAllText(codexPath).Contains(localKey), "A 从 Codex 移除本机 shell", a);
         Assert.False(a.HasSection("shellwarn"));
 
+        b.Other = null;
+        await b.PushDiscoveryAsync();
+        await WaitAsync(() => b.Values.TryGetValue("btn_devices", out var devicesTip) &&
+                              Str(devicesTip, "tooltip").Contains("devA（离线）"), "离线设备仍显示在当前会话的标题悬停中", b);
+
         output.WriteLine("A notifications: " + string.Join(" | ", a.Notifications));
         output.WriteLine("B notifications: " + string.Join(" | ", b.Notifications));
         output.WriteLine("A stderr: " + a.StdErr);
@@ -391,7 +407,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         if (!host.Values.TryGetValue("devices_table", out var rows) || rows.ValueKind != JsonValueKind.Array) return null;
         foreach (var r in rows.EnumerateArray())
         {
-            if (r.TryGetProperty("id", out var id) && id.GetString() == deviceId) return r.Clone();
+            if (r.TryGetProperty("row_id", out var id) && id.GetString() == deviceId) return r.Clone();
         }
         return null;
     }

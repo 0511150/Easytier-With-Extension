@@ -437,6 +437,49 @@ public static class ScreenShareUi
         return schema;
     }
 
+    internal static bool IsSharingTitleSetting(UiItem item) => item.Key is "fps" or "share_audio" or "allow_control";
+
+    internal static UiSection BuildSharingToolbar(JsonElement status, IReadOnlyList<UiItem> settings, bool titleBar, bool sharing)
+    {
+        var items = new List<UiItem>
+        {
+            new() { Key = "share_status", Type = "chips", Value = status },
+            new() { Key = "btn_share_panel", Type = "button", Label = Tr("共享屏幕", "Share screen"), Icon = UiIconNames.Monitor, Style = UiItemStyles.Accent }
+        };
+        if (titleBar && sharing)
+        {
+            foreach (var setting in settings.Where(IsSharingTitleSetting))
+            {
+                items.Add(new UiItem
+                {
+                    Key = setting.Key,
+                    Type = setting.Key == "fps" ? "select" : "switch",
+                    Icon = setting.Key switch
+                    {
+                        "share_audio" => UiIconNames.Volume,
+                        "allow_control" => UiIconNames.Mouse,
+                        _ => null
+                    },
+                    Label = setting.Label,
+                    Subtitle = setting.Subtitle,
+                    Disabled = setting.Disabled,
+                    Value = setting.Value,
+                    Options = setting.Options
+                });
+            }
+        }
+
+        return new UiSection { Id = "top", Layout = titleBar ? "title" : null, Compact = !titleBar, Items = items };
+    }
+
+    internal static void ConfigureViewerLayout(UiPageSchema schema, string session)
+    {
+        var canvas = schema.Sections.First(section => section.Id == "canvas");
+        canvas.Layout = "viewer";
+        canvas.Items.First(item => item.Type == "viewport").Value =
+            JsonSerializer.SerializeToElement(new { message = ViewerConnectingMessage, session });
+    }
+
     /// <param name="numberInput">宿主支持码率输入框（主程序 3.0.8 起）；旧宿主页面内工具栏里输入框排不进控件一行，改用下拉。</param>
     public static UiPageSchema BuildViewerSchema(bool supportsPopout, int bitrateMbps, bool viewportMessage = false, int bufferSeconds = PlayoutBufferSeconds.Default,
         bool numberInput = true)
