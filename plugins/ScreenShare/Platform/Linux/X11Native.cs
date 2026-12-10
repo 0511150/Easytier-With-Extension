@@ -521,6 +521,9 @@ internal static unsafe class X11Native
 
     /// <summary>窗口坐标 (x, y) → 目标窗口坐标；窗口不存在时返回 false。</summary>
     public static bool TranslateCoordinates(IntPtr dpy, nuint source, nuint destination, int x, int y, out int destX, out int destY)
+        => TranslateCoordinates(dpy, source, destination, x, y, out destX, out destY, out _);
+
+    public static bool TranslateCoordinates(IntPtr dpy, nuint source, nuint destination, int x, int y, out int destX, out int destY, out nuint childWindow)
     {
         int dx = 0, dy = 0;
         nuint child = 0;
@@ -528,7 +531,19 @@ internal static unsafe class X11Native
         int ok = _xTranslateCoordinates(dpy, source, destination, x, y, &dx, &dy, &child);
         destX = dx;
         destY = dy;
+        childWindow = child;
         return ok != 0 && LastError == 0;
+    }
+
+    public static nuint GetParentWindow(IntPtr dpy, nuint window)
+    {
+        nuint root = 0, parent = 0;
+        nuint* children = null;
+        uint count = 0;
+        ClearError();
+        int status = _xQueryTree(dpy, window, &root, &parent, &children, &count);
+        if (children != null) _xFree(children);
+        return status != 0 && LastError == 0 ? parent : 0;
     }
 
     /// <summary>子窗口列表（自底向上的叠放顺序）；失败返回 null。</summary>

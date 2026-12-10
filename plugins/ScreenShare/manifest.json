@@ -2,7 +2,7 @@
   "id": "screen-share",
   "name": "屏幕共享",
   "name_en": "Screen Share",
-  "version": "2.0.29",
+  "version": "2.0.30",
   "author": "EasyTier Extension",
   "description": "基于 EasyTier 虚拟局域网的低延迟多人屏幕共享插件，支持程序/屏幕缩略图选源、系统音频同步与远程键鼠协助",
   "description_en": "Low-latency screen sharing for multiple viewers over the EasyTier virtual LAN, with app/screen thumbnail source picking, system audio sync and remote keyboard/mouse assistance",

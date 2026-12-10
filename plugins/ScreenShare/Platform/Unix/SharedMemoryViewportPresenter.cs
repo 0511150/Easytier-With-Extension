@@ -135,10 +135,7 @@ public static class ViewportInputTranslator
     {
         x = input.X;
         y = input.Y;
-        if (double.IsNaN(x) || double.IsNaN(y) || double.IsInfinity(x) || double.IsInfinity(y)) return false;
-        x = Math.Clamp(x, 0, 1);
-        y = Math.Clamp(y, 0, 1);
-        return true;
+        return double.IsFinite(x) && double.IsFinite(y);
     }
 }
 

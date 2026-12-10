@@ -1,7 +1,7 @@
 // ============================================================================================
 // Linux 远控注入（X11 XTest：libXtst.so.6 + libX11.so.6）。
 //   - 鼠标：RemoteInputDecoder.DecodeMouse 拆成动作，归一化坐标按“当前正在采集的区域”换算成根窗口坐标
-//     （与观众看到的画面一致；还没开始采集时按显示器 / 窗口当前几何换算），XTestFakeMotionEvent / XTestFakeButtonEvent：
+//     （与观众看到的画面一致；整屏未开始采集时按当前显示器几何换算），XTestFakeMotionEvent / XTestFakeButtonEvent：
 //     左 / 中 / 右 / X1 / X2 = 按钮 1 / 2 / 3 / 8 / 9，滚轮向上 / 下 = 4 / 5、向左 / 右 = 6 / 7。
 //   - 键盘：PC/AT Set-1 扫描码（extended = E0 前缀）→ evdev 键码 → X 键码（+8），XTestFakeKeyEvent。
 //   - 所有 XTest 调用排队到 X11Worker.Input 的专用线程与连接上按顺序执行，队列空闲时 XFlush；调用方（观众的 TCP 读线程）不阻塞。
@@ -17,7 +17,7 @@ namespace ScreenShare.Platform.Linux;
 /// <summary>Linux（X11 XTest）键鼠注入。</summary>
 public sealed class LinuxRemoteInputInjector : IRemoteInputInjector
 {
-    /// <summary>还没有采集区域时按当前几何换算的结果缓存时长（避免每次移动都查询 XRandR）。</summary>
+    /// <summary>整屏还没有采集区域时按当前几何换算的结果缓存时长（避免每次移动都查询 XRandR）。</summary>
     private static readonly TimeSpan FallbackCacheDuration = TimeSpan.FromSeconds(1);
 
     private readonly LinuxCaptureState _state;
@@ -49,7 +49,6 @@ public sealed class LinuxRemoteInputInjector : IRemoteInputInjector
             }
             var actions = RemoteInputDecoder.DecodeMouse(flags, mouseData);
             if (actions.Count == 0) return;
-            _state.Pointer.Apply(actions);
             PostMouse(target, sourceX, sourceY, actions);
         }
         catch
@@ -79,9 +78,26 @@ public sealed class LinuxRemoteInputInjector : IRemoteInputInjector
         X11Worker.Input.Post(c =>
         {
             if (!c.HasXTest) return;
-            var region = ResolveRegion(c, target);
-            (int X, int Y)? point = region is { } r ? LinuxGeometry.MapToRoot(r, sourceX, sourceY) : null;
-            var ops = LinuxInputPlanner.PlanMouse(actions, point, _verticalWheel, _horizontalWheel, Environment.TickCount64);
+            var allowedActions = actions;
+            (int X, int Y)? point;
+            if (target.IsWindow)
+            {
+                point = ResolveWindowPoint(c, target, sourceX, sourceY, actions);
+                allowedActions = actions.Where(action => action.Kind != RemoteMouseActionKind.ButtonUp
+                    ? point.HasValue
+                    : _state.Pointer.IsButtonDown(action.Button) || (point.HasValue && actions.Any(other =>
+                        other.Kind == RemoteMouseActionKind.ButtonDown && other.Button == action.Button))).ToArray();
+                if (allowedActions.Count == 0) return;
+            }
+            else
+            {
+                var region = ResolveMonitorRegion(c, target);
+                point = region is { } r ? LinuxGeometry.MapToRoot(r, sourceX, sourceY) : null;
+            }
+
+            _state.Pointer.Apply(allowedActions);
+            var ops = LinuxInputPlanner.PlanMouse(allowedActions, point, _verticalWheel, _horizontalWheel,
+                Environment.TickCount64, moveBeforeActions: target.IsWindow);
             foreach (var op in ops)
             {
                 switch (op.Kind)
@@ -109,12 +125,31 @@ public sealed class LinuxRemoteInputInjector : IRemoteInputInjector
         });
     }
 
-    /// <summary>
-    /// 远控坐标对应的根窗口区域：优先用正在采集的区域（占位画面时为 null）；目标还没开始采集或刚切换时，
-    /// 按窗口 / 显示器当前几何换算（缓存 1 秒）。只在 X11Worker.Input 的线程上调用。
-    /// </summary>
     [SupportedOSPlatform("linux")]
-    private ScreenRect? ResolveRegion(X11Connection c, VideoCaptureTarget target)
+    private (int X, int Y)? ResolveWindowPoint(X11Connection c, VideoCaptureTarget target, double x, double y,
+        IReadOnlyList<RemoteMouseAction> actions)
+    {
+        if (target.WindowId <= 0 || _state.ActiveFor(target) is not { IsPlaceholder: false } active)
+            return null;
+
+        var window = (nuint)target.WindowId;
+        var current = X11Desktop.QueryWindow(c, window);
+        if (!current.IsCapturable || current.Region is not { } bounds)
+            return null;
+
+        // x11grab follows a moved/resized window by restarting. While it still
+        // shows the old crop, only allow motion inside the live window and release.
+        bool requiresCurrentCapture = actions.Any(action => action.Kind is
+            RemoteMouseActionKind.ButtonDown or RemoteMouseActionKind.Wheel or RemoteMouseActionKind.HorizontalWheel);
+
+        return LinuxGeometry.MapWindowPoint(active.Region, bounds, x, y, requiresCurrentCapture) is { } point &&
+               X11Desktop.IsWindowAtPoint(c, window, point.X, point.Y)
+            ? point
+            : null;
+    }
+
+    [SupportedOSPlatform("linux")]
+    private ScreenRect? ResolveMonitorRegion(X11Connection c, VideoCaptureTarget target)
     {
         if (_state.ActiveFor(target) is { } active)
         {
@@ -126,20 +161,8 @@ public sealed class LinuxRemoteInputInjector : IRemoteInputInjector
             return _fallbackRegion;
         }
 
-        ScreenRect? region = null;
-        if (target.IsWindow)
-        {
-            if (target.WindowId > 0)
-            {
-                var state = X11Desktop.QueryWindow(c, (nuint)target.WindowId);
-                region = state.IsCapturable ? state.Region : null;
-            }
-        }
-        else
-        {
-            var (monitors, rootW, rootH) = X11Desktop.QueryScreens(c);
-            region = LinuxCapturePlanner.MonitorRegion(monitors, target.MonitorId, target.MonitorDevice, rootW, rootH);
-        }
+        var (monitors, rootW, rootH) = X11Desktop.QueryScreens(c);
+        var region = LinuxCapturePlanner.MonitorRegion(monitors, target.MonitorId, target.MonitorDevice, rootW, rootH);
 
         _fallbackTarget = target;
         _fallbackRegion = region;

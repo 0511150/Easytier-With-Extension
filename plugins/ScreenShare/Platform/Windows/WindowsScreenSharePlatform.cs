@@ -36,6 +36,9 @@ public sealed class WindowsScreenSharePlatform : IScreenSharePlatform
 
     public IRemoteInputInjector InputInjector { get; } = new WindowsRemoteInputInjector();
 
+    public IRemoteControlNotice CreateRemoteControlNotice(VideoCaptureTarget target, Action cancel) =>
+        new WindowsRemoteControlNotice(target, cancel);
+
     public ICursorSource CursorSource { get; } = new WindowsCursorSource();
 
     public IVideoStreamer CreateVideoStreamer(VideoStreamOptions options) => new WindowsVideoStreamer(options);

@@ -1118,7 +1118,7 @@ float4 PSCursor(VSOut i) : SV_TARGET {
 
     private void EmitMouseAt(int px, int py, uint flags, int data)
     {
-        var (nx, ny) = ViewerCursorGeometry.ToPicture(CurrentPicture(), px, py);
+        var (nx, ny) = ViewerCursorGeometry.ToPicture(CurrentPicture(), px, py, clamp: false);
         try
         {
             MouseEvent?.Invoke(nx, ny, flags, data);

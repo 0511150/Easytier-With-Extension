@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Input.Raw;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
+using Avalonia.Media;
 using Avalonia.Threading;
 using EasyTierExt.App;
 using EasyTierExt.HostCore.Configuration;
@@ -49,14 +50,17 @@ public sealed class MainWindowHeadlessTests : IDisposable
             Dispatcher.UIThread.RunJobs();
             var sidebar = window.RootGrid.ColumnDefinitions[0];
             var splitter = window.SidebarSplitter;
-            Assert.Equal(158, sidebar.ActualWidth);
+            double initialWidth = Math.Max(158, sidebar.MinWidth);
+            Assert.Equal(initialWidth, sidebar.ActualWidth);
+            Assert.Equal(6, splitter.Bounds.Width);
+            Assert.Equal(Colors.Transparent, Assert.IsAssignableFrom<ISolidColorBrush>(splitter.Background).Color);
             Assert.Equal("调整侧栏宽度", Avalonia.Automation.AutomationProperties.GetName(splitter));
             Assert.Equal("拖动或按左右方向键调整侧栏宽度", ToolTip.GetTip(splitter));
 
             Assert.True(splitter.Focus());
             window.KeyPress(Key.Right, RawInputModifiers.None, PhysicalKey.ArrowRight, null);
             Dispatcher.UIThread.RunJobs();
-            Assert.Equal(166, sidebar.ActualWidth);
+            Assert.Equal(initialWidth + splitter.KeyboardIncrement, sidebar.ActualWidth);
 
             DragSplitterBy(400);
             Assert.Equal(300, sidebar.ActualWidth);
@@ -66,15 +70,18 @@ public sealed class MainWindowHeadlessTests : IDisposable
             Assert.True(window.PageTitleText.Bounds.Right <= window.TopBarGrid.Bounds.Width);
 
             DragSplitterBy(-250);
-            Assert.Equal(140, sidebar.ActualWidth);
-            Assert.Equal(contentWidthAtMaximum + 160, window.ContentHost.Bounds.Width);
+            Assert.Equal(sidebar.MinWidth, sidebar.ActualWidth);
+            Assert.Equal(contentWidthAtMaximum + sidebar.MaxWidth - sidebar.MinWidth, window.ContentHost.Bounds.Width);
 
             void DragSplitterBy(double delta)
             {
                 var start = splitter.TranslatePoint(new Point(splitter.Bounds.Width / 2, 115), window)!.Value;
                 var end = start + new Vector(delta, 0);
+                window.MouseMove(start);
+                Assert.Equal(Colors.Transparent, Assert.IsAssignableFrom<ISolidColorBrush>(splitter.Background).Color);
                 window.MouseDown(start, MouseButton.Left);
                 window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+                Assert.Equal(Colors.Transparent, Assert.IsAssignableFrom<ISolidColorBrush>(splitter.Background).Color);
                 window.MouseUp(end, MouseButton.Left);
                 Dispatcher.UIThread.RunJobs();
             }

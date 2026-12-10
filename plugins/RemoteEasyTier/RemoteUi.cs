@@ -51,10 +51,10 @@ public sealed record RemoteView
 }
 
 /// <summary>
-/// 页面：顶部一行（服务状态标签 + 选择服务器 + 启停 / 添加 / 服务器设置 / 刷新 / 断开，操作都是图标按钮），
+/// 页面：顶部一行（服务状态标签 + 选择服务器 + 启停 / 添加 / 服务器设置 / 刷新 / 连接，操作都是图标按钮），
 /// 下面是与主程序网络配置页相同的配置编辑器（<c>network_config</c>，占满剩余高度）。
 /// 连接中、出错、服务器还没装 EasyTier 等情况在顶部一行下面多一行状态（转圈、重试、安装）。
-/// 服务器设置（连接信息、更新核心、删除）、删除确认与保存配置后的“是否重启”都是浮层。服务启动时总是开启开机自启。
+/// 服务器设置（连接信息、断开连接、更新核心、删除）、删除确认与保存配置后的“是否重启”都是浮层。服务启动时总是开启开机自启。
 /// </summary>
 public static class RemoteUi
 {
@@ -183,11 +183,9 @@ public static class RemoteUi
         items.Add(new UiItem { Key = "btn_add", Type = "icon_button", Label = Tr("添加服务器", "Add server"), Icon = UiIconNames.Plus });
         if (v.Selected is not null)
         {
-            // 编辑连接、更新核心、删除都在服务器设置里
             items.Add(new UiItem { Key = "btn_settings", Type = "icon_button", Label = Tr("服务器设置", "Server settings"), Icon = UiIconNames.Settings });
-            items.Add(v.Connected || v.Connecting
-                ? new UiItem { Key = "btn_connect", Type = "icon_button", Label = Tr("断开", "Disconnect"), Icon = UiIconNames.Unlink }
-                : new UiItem { Key = "btn_connect", Type = "icon_button", Label = Tr("连接", "Connect"), Icon = UiIconNames.Link, Style = "accent" });
+            if (!v.Connected && !v.Connecting)
+                items.Add(new UiItem { Key = "btn_connect", Type = "icon_button", Label = Tr("连接", "Connect"), Icon = UiIconNames.Link, Style = "accent" });
         }
         return new UiSection { Id = "toolbar", Layout = titleBar ? "title" : null, Compact = true, Items = items };
     }
@@ -283,6 +281,14 @@ public static class RemoteUi
         else
         {
             items.Add(new UiItem { Key = "f_password", Type = "password", Label = Tr("密码", "Password"), Subtitle = Tr("非 root 用户也用它执行 sudo", "Also used for sudo if the user isn't root"), Placeholder = Saved(d.Password, Tr("登录密码", "Login password")) });
+        }
+        if (!f.IsNew && v.Selected is not null && (v.Connected || v.Connecting))
+        {
+            items.Insert(0, new UiItem
+            {
+                Key = "btn_disconnect", Type = "button", Label = Tr("服务器连接", "Server connection"),
+                Value = J(Tr("断开连接", "Disconnect")), Icon = UiIconNames.Unlink
+            });
         }
         // 服务器设置（编辑已有服务器）：核心更新 / 重装与删除也在这里
         if (!f.IsNew && v.Connected && v.Probe is { IsSystemd: true, CoreVersion: { } ver })

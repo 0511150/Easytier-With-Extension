@@ -119,6 +119,39 @@ public class ScreenShareLinuxTests(Xunit.Abstractions.ITestOutputHelper output)
     // ---------------- 几何 ----------------
 
     [Fact]
+    public void Geometry_WindowInput_UsesCaptureBoundsAndAvoidsStaleClicks()
+    {
+        var original = new ScreenRect(400, 300, 800, 600);
+        var moved = new ScreenRect(600, 350, 720, 500);
+
+        Assert.Equal((1199, 899), LinuxGeometry.MapWindowPoint(original, original, 1, 1, requiresCurrentCapture: true));
+        Assert.Null(LinuxGeometry.MapWindowPoint(original, moved, 0.5, 0.5, requiresCurrentCapture: true));
+        Assert.Null(LinuxGeometry.MapWindowPoint(original, moved, 0, 0, requiresCurrentCapture: false));
+        Assert.Equal((800, 600), LinuxGeometry.MapWindowPoint(original, moved, 0.5, 0.5, requiresCurrentCapture: false));
+        Assert.Equal((960, 600), LinuxGeometry.MapWindowPoint(moved, moved, 0.5, 0.5, requiresCurrentCapture: true));
+        Assert.Null(LinuxGeometry.MapWindowPoint(default, moved, 0.5, 0.5, requiresCurrentCapture: true));
+        Assert.Null(LinuxGeometry.MapWindowPoint(moved, moved, double.NaN, 0.5, requiresCurrentCapture: true));
+        Assert.Null(LinuxGeometry.MapWindowPoint(moved, moved, 1.01, 0.5, requiresCurrentCapture: true));
+    }
+
+    [Fact]
+    public void RemoteInputPlanner_WindowClickAndWheelMoveBeforeActing()
+    {
+        var vertical = new WheelAccumulator();
+        var horizontal = new WheelAccumulator();
+        var click = RemoteInputDecoder.DecodeMouse(RemoteMouseFlags.LeftDown, 0);
+        var scroll = RemoteInputDecoder.DecodeMouse(RemoteMouseFlags.Wheel, 120);
+
+        Assert.Equal([X11InputOp.Motion(850, 460), X11InputOp.Press(1)],
+            LinuxInputPlanner.PlanMouse(click, (850, 460), vertical, horizontal, 0, moveBeforeActions: true));
+        Assert.Equal([X11InputOp.Motion(850, 460), X11InputOp.Press(4), X11InputOp.Release(4)],
+            LinuxInputPlanner.PlanMouse(scroll, (850, 460), vertical, horizontal, 0, moveBeforeActions: true));
+        Assert.Empty(LinuxInputPlanner.PlanMouse(click, null, vertical, horizontal, 0, moveBeforeActions: true));
+        Assert.Equal([X11InputOp.Press(1)],
+            LinuxInputPlanner.PlanMouse(click, (850, 460), vertical, horizontal, 0));
+    }
+
+    [Fact]
     public void Geometry_MapToRoot_ClampsInsideRegion()
     {
         var region = new ScreenRect(1920, 0, 1920, 1080);

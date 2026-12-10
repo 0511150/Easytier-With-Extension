@@ -33,6 +33,8 @@ public interface ICursorSource
     /// </summary>
     CursorSample? Sample(VideoCaptureTarget target);
 
+    CursorSample? Sample(VideoCaptureTarget target, int frameWidth, int frameHeight) => Sample(target);
+
     /// <summary>取形状位图（BGRA，非预乘 alpha）。<paramref name="shapeKey"/> 来自 <see cref="Sample"/>；拿不到返回 null（服务端退回默认箭头）。</summary>
     CursorShapeImage? GetShape(long shapeKey);
 }

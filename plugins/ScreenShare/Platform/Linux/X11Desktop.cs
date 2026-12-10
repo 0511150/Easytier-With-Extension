@@ -120,6 +120,23 @@ internal static unsafe class X11Desktop
         return new LinuxWindowState(true, viewable, client, frame, region);
     }
 
+    public static bool IsWindowAtPoint(X11Connection c, nuint window, int x, int y)
+    {
+        if (!X11Native.TranslateCoordinates(c.Display, c.Root, c.Root, x, y, out _, out _, out nuint hit) || hit == 0)
+            return false;
+
+        // A reparenting window manager puts the client below the top-level frame.
+        // Comparing the frame also allows its title bar and resize borders.
+        for (nuint current = window; current != 0 && current != c.Root;)
+        {
+            nuint parent = X11Native.GetParentWindow(c.Display, current);
+            if (parent == c.Root) return current == hit;
+            current = parent;
+        }
+
+        return false;
+    }
+
     /// <summary>采集参数所需的屏幕信息：显示器列表与根窗口尺寸（一次查询）。</summary>
     public static (List<CapturableMonitorInfo> Monitors, int RootWidth, int RootHeight) QueryScreens(X11Connection c)
     {

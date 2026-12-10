@@ -47,10 +47,13 @@ public static class ViewerCursorGeometry
         }
     }
 
-    /// <summary>客户区像素 → 相对画面（编码画面，含黑边）的 0–1 坐标，限制在 0–1（远控鼠标消息用）。</summary>
-    public static (double X, double Y) ToPicture(PictureRect picture, double px, double py) => (
-        Math.Clamp((px - picture.X) / Math.Max(1f, picture.Width), 0.0, 1.0),
-        Math.Clamp((py - picture.Y) / Math.Max(1f, picture.Height), 0.0, 1.0));
+    /// <summary>客户区像素 → 相对编码画面的坐标。不截断时可区分画面边缘和观看端黑边。</summary>
+    public static (double X, double Y) ToPicture(PictureRect picture, double px, double py, bool clamp = true)
+    {
+        double x = (px - picture.X) / Math.Max(1f, picture.Width);
+        double y = (py - picture.Y) / Math.Max(1f, picture.Height);
+        return clamp ? (Math.Clamp(x, 0.0, 1.0), Math.Clamp(y, 0.0, 1.0)) : (x, y);
+    }
 
     /// <summary>相对画面的 0–1 坐标 → 客户区像素（不截断）。</summary>
     public static (double X, double Y) ToClient(PictureRect picture, double x, double y) =>

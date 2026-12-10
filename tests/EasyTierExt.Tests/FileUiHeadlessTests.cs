@@ -343,6 +343,45 @@ public sealed class FileUiHeadlessTests
     }
 
     [AvaloniaFact]
+    public void FileSharePage_UsesOneFooterDividerWithOrWithoutFiles()
+    {
+        var actions = new List<EventUiActionParams>();
+        var (window, viewport, renderer) = Create(actions, 900);
+        using var _ = viewport;
+        var page = FileShareUi.BuildPage(new FileSharePageModel(true, [], [], false, 0, null, true, [], true, "/home/me/Downloads",
+            DropOverlay: true));
+        var root = renderer.Render(PluginId, MenuId, page, null);
+        window.Content = root;
+        window.Show();
+        try
+        {
+            Layout(window);
+            var heading = Descendants<TextBlock>(root).Single(t => t.Text == "文件");
+            var footerLabel = Descendants<TextBlock>(root).Single(t => t.Text.StartsWith("保存至"));
+            var fileSection = heading.GetVisualAncestors().OfType<Border>().First(b => b.Child is Grid);
+            var footer = footerLabel.GetVisualAncestors().OfType<Border>().First(b => b.Child is LabeledRow);
+            Assert.Equal(default, fileSection.BorderThickness);
+            Assert.Equal(new Thickness(0, 1, 0, 0), footer.BorderThickness);
+            Assert.True(footer.IsEffectivelyVisible);
+
+            renderer.ApplyValues(new Dictionary<string, JsonElement>
+            {
+                ["files"] = J(new[] { new { id = "example", title = "example.txt" } })
+            });
+            Layout(window);
+            var row = Descendants<Border>(root).Single(b => Equals(b.Tag, "example"));
+            Assert.DoesNotContain(row.GetVisualAncestors().OfType<Border>(), b => b.BorderThickness == new Thickness(0, 0, 0, 1));
+            Assert.True(footer.IsEffectivelyVisible);
+            Assert.True(footer.TranslatePoint(default, root)!.Value.Y > row.TranslatePoint(default, root)!.Value.Y);
+            Assert.NotNull(FindButton(footer, "打开目录"));
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
     public void OverlaySection_FloatsOverPage_AndDismissIsReported()
     {
         var actions = new List<EventUiActionParams>();

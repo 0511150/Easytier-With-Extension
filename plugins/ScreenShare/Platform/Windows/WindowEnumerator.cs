@@ -140,7 +140,7 @@ public static class WindowEnumerator
 
     public static bool IsValidWindow(IntPtr hwnd) => hwnd != IntPtr.Zero && IsWindow(hwnd);
 
-    public static bool TryGetWindowCaptureBounds(IntPtr hwnd, out int left, out int top, out int width, out int height)
+    public static bool TryGetWindowCaptureBounds(IntPtr hwnd, out int left, out int top, out int width, out int height, int frameWidth = 0, int frameHeight = 0)
     {
         left = top = width = height = 0;
         if (!IsValidWindow(hwnd))
@@ -148,8 +148,14 @@ public static class WindowEnumerator
             return false;
         }
 
-        if (DwmGetWindowAttributeRect(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out RECT rect, Marshal.SizeOf<RECT>()) != 0 &&
-            !GetWindowRect(hwnd, out rect))
+        // WGC and DWM use physical pixels. Select the rectangle that describes the
+        // captured frame, including when an app's outer resize border is invisible.
+        bool MatchesFrame(RECT r) =>
+            r.Right > r.Left && r.Bottom > r.Top &&
+            (frameWidth == 0 || (r.Right - r.Left == frameWidth && r.Bottom - r.Top == frameHeight));
+
+        if ((DwmGetWindowAttributeRect(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out RECT rect, Marshal.SizeOf<RECT>()) != 0 || !MatchesFrame(rect)) &&
+            (!GetWindowRect(hwnd, out rect) || !MatchesFrame(rect)))
         {
             return false;
         }

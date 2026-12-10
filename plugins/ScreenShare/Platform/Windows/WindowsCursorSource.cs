@@ -18,14 +18,16 @@ public sealed class WindowsCursorSource : ICursorSource
     private readonly Dictionary<long, CursorShapeImage?> _shapes = [];
     private readonly Queue<long> _shapeOrder = new();
 
-    public CursorSample? Sample(VideoCaptureTarget target)
+    public CursorSample? Sample(VideoCaptureTarget target) => Sample(target, 0, 0);
+
+    public CursorSample? Sample(VideoCaptureTarget target, int frameWidth, int frameHeight)
     {
         try
         {
             var info = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
             // 安全桌面（UAC、锁屏）等情况下取不到：保持上次状态
             if (!GetCursorInfo(ref info)) return null;
-            if (!WindowsCaptureGeometry.TryGetSourceBounds(target, out var bounds)) return null;
+            if (!WindowsCaptureGeometry.TryGetSourceBounds(target, out var bounds, frameWidth, frameHeight)) return null;
             // CURSOR_SUPPRESSED（触摸 / 笔输入时系统不画光标）按不可见处理
             bool showing = (info.flags & CURSOR_SHOWING) != 0 && info.hCursor != IntPtr.Zero;
             var (x, y) = WindowsCaptureGeometry.ToSourceCoordinates(info.ptScreenPos.X, info.ptScreenPos.Y, bounds);

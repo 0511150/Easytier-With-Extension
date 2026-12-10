@@ -199,6 +199,43 @@ public class WindowsCursorBitmapTests(ITestOutputHelper output)
     private static byte[] Pixel(CursorShapeImage image, int x, int y) => image.Bgra.AsSpan((y * image.Width + x) * 4, 4).ToArray();
 }
 
+public class WindowsRemoteControlNoticeTests
+{
+    [Theory]
+    [InlineData(0x0100, 0x0101)]
+    [InlineData(0x0104, 0x0105)]
+    public void EscapeHold_RequiresOneContinuousSecondAndIgnoresRepeat(int down, int up)
+    {
+        var hold = new WindowsRemoteControlNotice.EscapeHold();
+        Assert.False(hold.HandleKey(0, (nuint)down, 0x1B, 0, 100));
+        Assert.False(hold.HandleKey(0, (nuint)up, 0x1B, 0, 250));
+        Assert.False(hold.HasElapsed(1200));
+
+        Assert.False(hold.HandleKey(0, (nuint)down, 0x1B, 0, 2000));
+        Assert.False(hold.HandleKey(0, (nuint)down, 0x1B, 0, 2400));
+        Assert.False(hold.HasElapsed(2999));
+        Assert.True(hold.HasElapsed(3000));
+        Assert.True(hold.HandleKey(0, (nuint)up, 0x1B, 0, 3001));
+        Assert.False(hold.HasElapsed(4000));
+    }
+
+    [Theory]
+    [InlineData(0x10)]
+    [InlineData(0x02)]
+    public void EscapeHold_InjectedEventsNeitherStartNorInterruptPhysicalHold(int injectedFlag)
+    {
+        var hold = new WindowsRemoteControlNotice.EscapeHold();
+        Assert.False(hold.HandleKey(0, 0x0100, 0x1B, (uint)injectedFlag, 100));
+        Assert.False(hold.HandleKey(-1, 0x0100, 0x1B, 0, 200));
+        Assert.False(hold.HandleKey(0, 0x0100, 0x41, 0, 220));
+        Assert.False(hold.HasElapsed(1300));
+
+        Assert.False(hold.HandleKey(0, 0x0100, 0x1B, 0, 2000));
+        Assert.False(hold.HandleKey(0, 0x0101, 0x1B, (uint)injectedFlag, 2400));
+        Assert.True(hold.HasElapsed(3000));
+    }
+}
+
 /// <summary>光标几何：采集源坐标（与远控注入互逆）、观看端 letterbox 画面内的光标位置与尺寸、主控时系统光标的选择。</summary>
 public class WindowsCursorGeometryTests(ITestOutputHelper output)
 {
@@ -227,6 +264,29 @@ public class WindowsCursorGeometryTests(ITestOutputHelper output)
         Assert.True(outX < 0 && outY < 0);
         Assert.Equal((0, 0), WindowsCaptureGeometry.ToVirtualDeskAbsolute(-5, -5, bounds, desktop));
         Assert.False(CursorGeometry.IsInsideSource(outX, outY));
+    }
+
+    [Theory]
+    [InlineData(0, 0, -1500, 120)]
+    [InlineData(0.5, 0.5, -1099, 421)]
+    [InlineData(1, 1, -699, 721)]
+    public void WindowInput_AddressesOnlyPixelsInsideCurrentFrame(double x, double y, int expectedX, int expectedY)
+    {
+        var desktop = new ScreenRect(-1920, 0, 4480, 1440);
+        var window = new ScreenRect(-1500, 120, 802, 602);
+        Assert.True(WindowsRemoteInputInjector.TryMapWindowPoint(x, y, window, desktop, out var point, out var absolute));
+        Assert.Equal((expectedX, expectedY), point);
+        Assert.Equal(point, (desktop.Left + absolute.X * desktop.Width / 65536, desktop.Top + absolute.Y * desktop.Height / 65536));
+    }
+
+    [Theory]
+    [InlineData(double.NaN, 0.5)]
+    [InlineData(1.01, 0.5)]
+    [InlineData(0, 0.5)]
+    public void WindowInput_RejectsInvalidOrOffDesktopDestination(double x, double y)
+    {
+        Assert.False(WindowsRemoteInputInjector.TryMapWindowPoint(x, y,
+            new ScreenRect(-40, 90, 640, 480), new ScreenRect(0, 0, 1920, 1080), out _, out _));
     }
 
     [Fact]

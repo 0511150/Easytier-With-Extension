@@ -24,6 +24,9 @@ public interface IScreenSharePlatform
     /// <summary>远控键鼠注入。</summary>
     IRemoteInputInjector InputInjector { get; }
 
+    /// <summary>Local controls for an authorized remote session, when supported by the platform.</summary>
+    IRemoteControlNotice? CreateRemoteControlNotice(VideoCaptureTarget target, Action cancel) => null;
+
     /// <summary>
     /// 共享端光标采样（采集画面不含光标，光标位置与形状由服务端单独发给观众）。取不到时返回 <see cref="NullCursorSource.Instance"/>。
     /// </summary>
@@ -51,4 +54,10 @@ public interface IScreenSharePlatform
     /// 并通过 <paramref name="channel"/> 登记帧文件、发送帧与光标通知。当前模式下无法观看时返回 null（不抛异常）。
     /// </summary>
     IVideoViewer? CreateViewer(ViewerHostInfo host, IViewportChannel channel);
+}
+
+public interface IRemoteControlNotice : IDisposable
+{
+    Task<bool> Ready { get; }
+    Task Closed => Task.CompletedTask;
 }

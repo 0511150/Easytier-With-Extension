@@ -152,7 +152,7 @@ public sealed partial class DeclarativePluginRenderer
             {
                 Background = Brush(CardBackground),
                 BorderBrush = Brush(CardBorder),
-                BorderThickness = new Thickness(1),
+                BorderThickness = FillSectionBorderThickness(section),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(18, 16, 18, 16),
                 Child = grid
@@ -201,12 +201,15 @@ public sealed partial class DeclarativePluginRenderer
         {
             Background = Brush(CardBackground),
             BorderBrush = Brush(CardBorder),
-            BorderThickness = new Thickness(1),
+            BorderThickness = FillSectionBorderThickness(section),
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(18, 16, 18, 16),
             Child = grid
         };
     }
+
+    private static Thickness FillSectionBorderThickness(UiSection section) =>
+        string.Equals(section.Layout, "flat", StringComparison.OrdinalIgnoreCase) ? default : new Thickness(1);
 
     private int _fillDepth;
     private bool _fillTableAllowed;

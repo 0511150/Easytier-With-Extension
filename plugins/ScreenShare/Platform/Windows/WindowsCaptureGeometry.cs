@@ -19,13 +19,13 @@ public static class WindowsCaptureGeometry
     /// 采集源区域：程序窗口取 DWM 扩展边框（与 WGC 采集到的画面一致）；显示器取显示器矩形，
     /// 显示器句柄失效时与采集端一样退回主显示器。窗口已关闭时返回 false。
     /// </summary>
-    public static bool TryGetSourceBounds(VideoCaptureTarget target, out ScreenRect bounds)
+    public static bool TryGetSourceBounds(VideoCaptureTarget target, out ScreenRect bounds, int frameWidth = 0, int frameHeight = 0)
     {
         bounds = default;
         int left, top, width, height;
         if (target.IsWindow)
         {
-            if (!WindowEnumerator.TryGetWindowCaptureBounds(new IntPtr(target.WindowId), out left, out top, out width, out height)) return false;
+            if (!WindowEnumerator.TryGetWindowCaptureBounds(new IntPtr(target.WindowId), out left, out top, out width, out height, frameWidth, frameHeight)) return false;
         }
         else if (!WindowEnumerator.TryGetMonitorBounds(new IntPtr(target.MonitorId), out left, out top, out width, out height) &&
                  !WindowEnumerator.TryGetMonitorBounds(MonitorFromPoint(default, MONITOR_DEFAULTTOPRIMARY), out left, out top, out width, out height))
