@@ -138,9 +138,10 @@ public sealed class StreamableHttpServer : IAsyncDisposable
         Session? session;
         bool created = false;
         var sid = request.Get(SessionHeader);
-        if (sid is null)
+        bool isInitialize = messages.Any(m => JsonRpc.Method(m) == "initialize" && JsonRpc.IsRequest(m));
+        if (sid is null || isInitialize)
         {
-            if (!messages.Any(m => JsonRpc.Method(m) == "initialize" && JsonRpc.IsRequest(m)))
+            if (!isInitialize)
             {
                 await WriteRpcErrorAsync(stream, 400, -32000, Tr("缺少 Mcp-Session-Id：请先发送 initialize", "Missing Mcp-Session-Id: send initialize first"), ct).ConfigureAwait(false);
                 return true;

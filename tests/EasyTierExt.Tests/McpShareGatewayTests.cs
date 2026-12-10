@@ -854,6 +854,65 @@ public sealed class McpShareGatewayTests
     }
 
     [Fact]
+    public async Task Proxy_UpstreamClosesIdleConnection_ReconnectsTransparently()
+    {
+        using var cts = Timeout();
+        int acceptCount = 0;
+        var upstream = new TcpListener(IPAddress.Loopback, 0);
+        upstream.Start();
+        int upstreamPort = ((IPEndPoint)upstream.LocalEndpoint).Port;
+        var serverTask = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                TcpClient c;
+                try { c = await upstream.AcceptTcpClientAsync(cts.Token); }
+                catch { break; }
+                int idx = Interlocked.Increment(ref acceptCount);
+                _ = Task.Run(async () =>
+                {
+                    using (c)
+                    {
+                        var stream = c.GetStream();
+                        var reader = new HttpReader(stream);
+                        var req = await reader.ReadHeadAsync(cts.Token);
+                        if (req is null) return;
+                        _ = await HttpBody.ReadAllAsync(reader, req, 1024 * 1024, cts.Token);
+                        var body = Encoding.UTF8.GetBytes($"ok-{idx}");
+                        await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {body.Length}\r\n\r\n"), cts.Token);
+                        await stream.WriteAsync(body, cts.Token);
+                        await stream.FlushAsync(cts.Token);
+                    }
+                });
+            }
+        });
+
+        try
+        {
+            await using var h = new ProxyHarness(() => ("127.0.0.1", upstreamPort));
+            using var client = await RawClient.ConnectAsync(h.Port, cts.Token);
+
+            await client.SendAsync("POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nreq1", cts.Token);
+            var (h1, b1) = await client.ReadResponseAsync(cts.Token, "POST");
+            Assert.Equal(200, h1.Status);
+            Assert.Equal("ok-1", Encoding.UTF8.GetString(b1));
+
+            await Task.Delay(50, cts.Token);
+
+            await client.SendAsync("POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nreq2", cts.Token);
+            var (h2, b2) = await client.ReadResponseAsync(cts.Token, "POST");
+            Assert.Equal(200, h2.Status);
+            Assert.Equal("ok-2", Encoding.UTF8.GetString(b2));
+            Assert.Equal(2, acceptCount);
+        }
+        finally
+        {
+            upstream.Stop();
+            await serverTask;
+        }
+    }
+
+    [Fact]
     public void Proxy_FormatAuthority_BracketsIpv6()
     {
         Assert.Equal("127.0.0.1:80", HttpProxy.FormatAuthority("127.0.0.1", 80));
@@ -1068,6 +1127,21 @@ public sealed class McpShareGatewayTests
         Assert.Equal(1, h.Server.SessionCount);
         await h.Server.CloseAllAsync();
         Assert.Equal(0, h.Server.SessionCount);
+    }
+
+    [Fact]
+    public async Task Server_InitializeWithStaleSessionId_StartsNewSession()
+    {
+        using var cts = Timeout();
+        await using var h = CliHarness(maxSessions: 4);
+        var req = Post(h.Url, InitializeJson(), "application/json");
+        req.Headers.Add(StreamableHttpServer.SessionHeader, "stale-session-id");
+        using var resp = await McpClient.Http.SendAsync(req, cts.Token);
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        Assert.True(resp.Headers.TryGetValues(StreamableHttpServer.SessionHeader, out var values));
+        var newSid = Assert.Single(values);
+        Assert.NotEqual("stale-session-id", newSid);
+        Assert.Equal(1, h.Server.SessionCount);
     }
 
     [Fact]

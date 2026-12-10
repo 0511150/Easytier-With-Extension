@@ -105,72 +105,120 @@ public sealed class HttpProxy
                 RewriteRequest(request, authority);
                 _decorate?.Invoke(request);
 
-                if (upstream is null || !upstream.Connected)
+                if (upstream is not null && !IsSocketAlive(upstream.Client))
                 {
                     upstreamStream?.Dispose();
-                    upstream?.Dispose();
-                    try
+                    upstreamStream = null;
+                    upstream.Dispose();
+                    upstream = null;
+                    upstreamReader = null;
+                }
+
+                // 复用旧上游连接时，若请求体不大则先缓冲，万一上游刚在空闲期关闭连接可无感重连重发一次
+                bool canBuffer = !upgrade && !request.IsChunked && (request.ContentLength is null or <= 1024 * 1024);
+                byte[]? bufferedBody = null;
+                if (upstream is not null && canBuffer)
+                {
+                    bufferedBody = await HttpBody.ReadAllAsync(clientReader, request, 1024 * 1024, ct).ConfigureAwait(false);
+                }
+
+                byte[] headBytes = request.Serialize();
+                HttpHead? response = null;
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    bool reused = upstream is not null;
+                    if (upstream is null)
                     {
-                        upstream = await ConnectAsync(host, port, ct).ConfigureAwait(false);
-                        upstreamStream = upstream.GetStream();
-                        if (tls)
+                        try
                         {
-                            var ssl = new SslStream(upstreamStream, leaveInnerStreamOpen: false);
-                            upstreamStream = ssl;
-                            using var hs = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                            hs.CancelAfter(ConnectTimeout);
-                            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, hs.Token).ConfigureAwait(false);
+                            upstream = await ConnectAsync(host, port, ct).ConfigureAwait(false);
+                            upstreamStream = upstream.GetStream();
+                            if (tls)
+                            {
+                                var ssl = new SslStream(upstreamStream, leaveInnerStreamOpen: false);
+                                upstreamStream = ssl;
+                                using var hs = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                                hs.CancelAfter(ConnectTimeout);
+                                await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, hs.Token).ConfigureAwait(false);
+                            }
+                            upstreamReader = new HttpReader(upstreamStream!);
+                        }
+                        catch (Exception ex)
+                        {
+                            LastError = ex.Message;
+                            upstreamStream?.Dispose();
+                            upstreamStream = null;
+                            upstream?.Dispose();
+                            upstream = null;
+                            upstreamReader = null;
+                            if (bufferedBody is null) await HttpBody.DrainAsync(clientReader, request, ct).ConfigureAwait(false);
+                            await HttpResponses.WriteErrorAsync(clientStream, 502, Tr($"无法连接 {authority}：{ex.Message}", $"Can't connect to {authority}: {ex.Message}"), ct, close: !clientKeepAlive).ConfigureAwait(false);
+                            if (!clientKeepAlive) return;
+                            break;
                         }
                     }
-                    catch (Exception ex)
+
+                    try
                     {
-                        LastError = ex.Message;
+                        await upstreamStream!.WriteAsync(headBytes, ct).ConfigureAwait(false);
+                        if (bufferedBody is not null)
+                        {
+                            if (bufferedBody.Length > 0) await upstreamStream.WriteAsync(bufferedBody, ct).ConfigureAwait(false);
+                            await upstreamStream.FlushAsync(ct).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            await HttpBody.RelayAsync(clientReader, upstreamStream, request, request.Method, ct).ConfigureAwait(false);
+                        }
+
+                        while (true)
+                        {
+                            var head = await upstreamReader!.ReadHeadAsync(ct).ConfigureAwait(false) ?? throw new IOException(Tr("上游关闭了连接", "The upstream closed the connection"));
+                            if (head.Status is >= 100 and < 200 and not 101)
+                            {
+                                await clientStream.WriteAsync(head.Serialize(), ct).ConfigureAwait(false);
+                                continue;
+                            }
+                            response = head;
+                            break;
+                        }
+                        break;
+                    }
+                    catch (Exception ex) when (ex is IOException or SocketException or EndOfStreamException)
+                    {
                         upstreamStream?.Dispose();
                         upstreamStream = null;
-                        upstream?.Dispose();
+                        upstream.Dispose();
                         upstream = null;
-                        await HttpBody.DrainAsync(clientReader, request, ct).ConfigureAwait(false);
-                        await HttpResponses.WriteErrorAsync(clientStream, 502, Tr($"无法连接 {authority}：{ex.Message}", $"Can't connect to {authority}: {ex.Message}"), ct, close: !clientKeepAlive).ConfigureAwait(false);
-                        if (!clientKeepAlive) return;
-                        continue;
+                        upstreamReader = null;
+                        if (reused && bufferedBody is not null && attempt == 0) continue;
+                        LastError = ex.Message;
+                        await HttpResponses.WriteErrorAsync(clientStream, 502, Tr($"上游连接中断（{authority}）：{ex.Message}", $"Upstream connection closed ({authority}): {ex.Message}"), ct, close: true).ConfigureAwait(false);
+                        return;
                     }
-                    upstreamReader = new HttpReader(upstreamStream!);
                 }
-
-                await upstreamStream!.WriteAsync(request.Serialize(), ct).ConfigureAwait(false);
-                await HttpBody.RelayAsync(clientReader, upstreamStream, request, request.Method, ct).ConfigureAwait(false);
-
-                HttpHead response;
-                while (true)
-                {
-                    response = await upstreamReader!.ReadHeadAsync(ct).ConfigureAwait(false) ?? throw new IOException(Tr("上游关闭了连接", "The upstream closed the connection"));
-                    if (response.Status is >= 100 and < 200 and not 101)
-                    {
-                        await clientStream.WriteAsync(response.Serialize(), ct).ConfigureAwait(false);
-                        continue;
-                    }
-                    break;
-                }
+                if (response is null) continue;
 
                 if (response.Status == 101 && upgrade)
                 {
                     await clientStream.WriteAsync(response.Serialize(), ct).ConfigureAwait(false);
-                    await PipeAsync(clientReader, clientStream, upstreamReader, upstreamStream, ct).ConfigureAwait(false);
+                    await PipeAsync(clientReader, clientStream, upstreamReader!, upstreamStream!, ct).ConfigureAwait(false);
                     return;
                 }
 
                 bool upstreamKeepAlive = response.KeepAlive;
                 if (!clientKeepAlive) response.Set("Connection", "close");
                 await clientStream.WriteAsync(response.Serialize(), ct).ConfigureAwait(false);
-                bool reusable = await HttpBody.RelayAsync(upstreamReader, clientStream, response, request.Method, ct).ConfigureAwait(false);
+                bool reusable = await HttpBody.RelayAsync(upstreamReader!, clientStream, response, request.Method, ct).ConfigureAwait(false);
                 await clientStream.FlushAsync(ct).ConfigureAwait(false);
                 if (!reusable) return; // 以关闭连接结束的响应：客户端也要靠关闭来判断结束
                 if (!upstreamKeepAlive)
                 {
-                    upstreamStream.Dispose();
+                    upstreamStream!.Dispose();
                     upstreamStream = null;
                     upstream.Dispose();
                     upstream = null;
+                    upstreamReader = null;
                 }
                 if (!clientKeepAlive) return;
             }
@@ -183,6 +231,18 @@ public sealed class HttpProxy
         {
             upstreamStream?.Dispose();
             upstream?.Dispose();
+        }
+    }
+
+    private static bool IsSocketAlive(Socket socket)
+    {
+        try
+        {
+            return socket.Connected && !(socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0);
+        }
+        catch
+        {
+            return false;
         }
     }
 
