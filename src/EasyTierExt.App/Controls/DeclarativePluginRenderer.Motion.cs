@@ -98,8 +98,13 @@ public sealed partial class DeclarativePluginRenderer
     }
 
     /// <summary>
-    /// 填充分组的卡片：标题与前面的控件按内容高度排列，最后一个控件占满卡片剩余高度（其中的表格虚拟化滚动）。
+    /// 填充分组中，标题与前面的控件按内容高度排列，最后一个列表控件占满剩余高度。
     /// </summary>
+    private Control CreateFillSection(string pluginId, string menuId, UiSection section, Dictionary<string, JsonElement>? cachedValues) =>
+        IsEdgeToEdgeSection(section)
+            ? CreateFillSectionGrid(pluginId, menuId, section, cachedValues, edgeToEdge: true)
+            : CreateFillSectionCard(pluginId, menuId, section, cachedValues);
+
     private Border CreateFillSectionCard(string pluginId, string menuId, UiSection section, Dictionary<string, JsonElement>? cachedValues)
     {
         if (IsBareNetworkConfig(section))
@@ -119,11 +124,27 @@ public sealed partial class DeclarativePluginRenderer
             }
         }
 
+        return new Border
+        {
+            Background = Brush(CardBackground),
+            BorderBrush = Brush(CardBorder),
+            BorderThickness = FillSectionBorderThickness(section),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(18, 16, 18, 16),
+            Child = CreateFillSectionGrid(pluginId, menuId, section, cachedValues, edgeToEdge: false)
+        };
+    }
+
+    private Grid CreateFillSectionGrid(string pluginId, string menuId, UiSection section,
+        Dictionary<string, JsonElement>? cachedValues, bool edgeToEdge)
+    {
         var grid = new Grid { RowSpacing = 12 };
         int row = 0;
         void Add(Control c, bool star)
         {
             grid.RowDefinitions.Add(new RowDefinition(star ? new GridLength(1, GridUnitType.Star) : GridLength.Auto));
+            if (edgeToEdge)
+                c.Margin = new Thickness(12, row == 0 ? 10 : 0, 12, star ? 8 : 0);
             Grid.SetRow(c, row++);
             grid.Children.Add(c);
         }
@@ -148,15 +169,7 @@ public sealed partial class DeclarativePluginRenderer
         {
             // 分组页签：当前页签的最后一个列表类控件取剩余高度（DeclarativePluginRenderer.Tabs.cs）
             Add(CreateTabbedBody(pluginId, menuId, section, cachedValues, fill: true), true);
-            return new Border
-            {
-                Background = Brush(CardBackground),
-                BorderBrush = Brush(CardBorder),
-                BorderThickness = FillSectionBorderThickness(section),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(18, 16, 18, 16),
-                Child = grid
-            };
+            return grid;
         }
 
         _fillDepth++;
@@ -197,15 +210,7 @@ public sealed partial class DeclarativePluginRenderer
             _fillTableAllowed = false;
         }
 
-        return new Border
-        {
-            Background = Brush(CardBackground),
-            BorderBrush = Brush(CardBorder),
-            BorderThickness = FillSectionBorderThickness(section),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(18, 16, 18, 16),
-            Child = grid
-        };
+        return grid;
     }
 
     private static Thickness FillSectionBorderThickness(UiSection section) =>

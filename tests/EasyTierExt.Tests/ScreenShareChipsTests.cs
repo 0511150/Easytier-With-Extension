@@ -177,7 +177,7 @@ public class ScreenShareChipsTests
             [
                 new UiSection
                 {
-                    Id = "peers", Title = "正在共享的节点", Fill = true,
+                    Id = "peers", Title = "正在共享的节点", Fill = true, Layout = UiSection.EdgeToEdgeLayout,
                     Items = [new UiItem { Key = "peers_grid", Type = "tile_grid", Placeholder = "暂无节点", Value = JsonSerializer.SerializeToElement(tiles) }]
                 }
             ]
@@ -186,6 +186,19 @@ public class ScreenShareChipsTests
         window.Content = root;
         window.Show();
         for (int i = 0; i < 3; i++) { Dispatcher.UIThread.RunJobs(); window.UpdateLayout(); }
+
+        Assert.True(DeclarativePluginRenderer.IsEdgeToEdgePage(schema));
+        Assert.False(DeclarativePluginRenderer.IsViewerPage(schema));
+        var scroller = Assert.IsType<ScrollViewer>(root);
+        var stack = Assert.IsType<FillStackPanel>(scroller.Content);
+        var peers = Assert.IsType<Grid>(stack.FillChild);
+        Assert.Null(peers.Background);
+        Assert.Equal(default, peers.Margin);
+        Assert.Equal(0, peers.Bounds.X);
+        Assert.Equal(0, peers.Bounds.Y);
+        Assert.InRange(peers.Bounds.Width, scroller.Bounds.Width - 1, scroller.Bounds.Width + 1);
+        Assert.InRange(peers.Bounds.Height, scroller.Bounds.Height - 1, scroller.Bounds.Height + 1);
+        Assert.Equal(new Avalonia.Thickness(12, 10, 12, 0), peers.Children[0].Margin);
 
         var texts = root.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
         Assert.Contains("Minecraft", texts);
@@ -202,6 +215,7 @@ public class ScreenShareChipsTests
         renderer.ApplyValues(new Dictionary<string, JsonElement> { ["peers_grid"] = JsonSerializer.SerializeToElement(Array.Empty<object>()) });
         for (int i = 0; i < 2; i++) { Dispatcher.UIThread.RunJobs(); window.UpdateLayout(); }
         Assert.Contains("暂无节点", root.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible).Select(t => t.Text));
+        Assert.InRange(peers.Bounds.Height, scroller.Bounds.Height - 1, scroller.Bounds.Height + 1);
         window.Close();
     }
 
