@@ -154,7 +154,7 @@ public sealed partial class MainWindow
         _logTextBox = null;
         _activePluginRenderer?.CloseOverlaysSilently();
         _activePluginRenderer = null;
-        SetViewerLayout(false);
+        SetContentLayout(false);
 
         if (_activeRoute != "core:overview")
         {
@@ -214,7 +214,7 @@ public sealed partial class MainWindow
             StatusPill.SetAction(null, null);
             PluginTitleSlot.Child = null;
             PluginStatusSlot.Child = null;
-            SetViewerLayout(false);
+            SetContentLayout(false);
             _viewportController.HideAll();
             ContentHost.Children.Clear();
             ContentHost.Children.Add(new TextBlock
@@ -239,7 +239,7 @@ public sealed partial class MainWindow
             PluginTitleSlot.Child = null;
             PluginStatusSlot.Child = null;
             StatusPill.SetAction(null, null);
-            SetViewerLayout(false);
+            SetContentLayout(false);
             ContentHost.Children.Clear();
             ContentHost.Children.Add(CreatePluginPendingView(pluginId, menuId));
             return;
@@ -257,7 +257,7 @@ public sealed partial class MainWindow
         // 旧页面的浮层静默关闭（不回传 dismiss，插件仍认为面板开着时新页面会再次弹出）
         _activePluginRenderer?.CloseOverlaysSilently();
         ContentHost.Children.Clear();
-        SetViewerLayout(DeclarativePluginRenderer.IsViewerPage(schema));
+        SetContentLayout(DeclarativePluginRenderer.IsViewerPage(schema), DeclarativePluginRenderer.IsEdgeToEdgePage(schema));
         var renderer = new DeclarativePluginRenderer(
             (pid, _, action) => _pluginManager.SendUiActionAsync(pid, action),
             _viewportController)
@@ -275,11 +275,11 @@ public sealed partial class MainWindow
         PluginStatusSlot.Child = renderer.TitleBarStatus;
     }
 
-    private void SetViewerLayout(bool viewer)
+    private void SetContentLayout(bool viewer, bool edgeToEdge = false)
     {
         var sidebar = RootGrid.ColumnDefinitions[0];
         sidebar.PropertyChanged -= OnViewerSidebarWidthChanged;
-        ContentHost.Margin = viewer ? default : new Thickness(20);
+        ContentHost.Margin = viewer || edgeToEdge ? default : new Thickness(20);
         MinWidth = viewer ? ViewerMinimumWidth(sidebar.Width.Value) : 720;
         MinHeight = viewer ? 360 : 520;
         if (viewer)
