@@ -895,6 +895,8 @@ internal static partial class Program
             sections.Add(issues);
         }
 
+        bool clearInHeader = UseIcons;
+        bool clearInTitleBar = UseTitleBar && !clearInHeader;
         var clearButton = new UiItem
         {
             Key = "btn_clear",
@@ -925,7 +927,7 @@ internal static partial class Program
                     : Array.Empty<UiItem>(),
                 // 主程序支持图标按钮时“同步设置”显示为齿轮图标（悬停显示文字）
                 _host?.HasUiFeature(UiFeatures.SectionHeader) == true ? SettingsPanel.ToggleIconButton(UiIconNames.Settings, keepLabel: true) : SettingsPanel.ToggleButton(_host?.HasUiFeature(UiFeatures.Overlay) == true),
-                .. UseTitleBar ? [clearButton] : Array.Empty<UiItem>()
+                .. clearInTitleBar ? [clearButton] : Array.Empty<UiItem>()
             ]
         });
 
@@ -1001,8 +1003,6 @@ internal static partial class Program
             sections.Add(new UiSection { Id = "settings", Title = Tr("同步设置", "Sync settings"), Items = settingsItems, Overlay = SettingsPanel.ToggleKey });
         }
 
-
-        bool clearInHeader = !UseTitleBar && _host?.HasUiFeature(UiFeatures.SectionHeader) == true;
         sections.Add(new UiSection
         {
             Id = "history",
@@ -1025,7 +1025,7 @@ internal static partial class Program
                     ],
                     Value = J(new { legend = Array.Empty<object>(), cards = Array.Empty<object>() })
                 },
-                .. clearInHeader || UseTitleBar ? Array.Empty<UiItem>() : [clearButton]
+                .. clearInHeader || clearInTitleBar ? Array.Empty<UiItem>() : [clearButton]
             ]
         });
 

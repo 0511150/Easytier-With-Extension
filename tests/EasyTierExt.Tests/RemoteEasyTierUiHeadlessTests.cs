@@ -154,13 +154,14 @@ public sealed class RemoteEasyTierUiHeadlessTests
         // 没有启动 / 停止按钮
         Assert.DoesNotContain(w.GetVisualDescendants().OfType<Button>(), b => ToolTip.GetTip(b) as string is "停止" or "启动");
         var settings = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "服务器设置");
-        var disconnect = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "断开");
-        // 重启、开机自启、更新核心、编辑、删除不在顶栏（在服务器设置里，或保存后询问）
+        var add = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "添加服务器");
+        // 断开连接、重启、开机自启、更新核心、编辑、删除不在顶栏
         var tips = w.GetVisualDescendants().OfType<Button>().Where(b => b.Content is Viewbox).Select(b => ToolTip.GetTip(b) as string).OfType<string>().ToList();
-        Assert.Equal(["添加服务器", "服务器设置", "断开"], tips.Where(t => t is "添加服务器" or "服务器设置" or "刷新状态与日志" or "断开").ToList());
+        Assert.Equal(["添加服务器", "服务器设置"], tips.Where(t => t is "添加服务器" or "服务器设置" or "刷新状态与日志").ToList());
+        Assert.DoesNotContain(tips, t => t is "断开" or "断开连接");
         Assert.DoesNotContain(tips, t => t.Contains("重启") || t.Contains("自启") || t.Contains("核心") || t is "编辑服务器" or "删除服务器");
-        Assert.True(Math.Abs(settings.TranslatePoint(default, w)!.Value.Y - disconnect.TranslatePoint(default, w)!.Value.Y) < 2, "操作按钮应在同一行");
-        Assert.All(new[] { settings, disconnect }, b => Assert.IsType<Viewbox>(b.Content));
+        Assert.True(Math.Abs(settings.TranslatePoint(default, w)!.Value.Y - add.TranslatePoint(default, w)!.Value.Y) < 2, "操作按钮应在同一行");
+        Assert.All(new[] { settings, add }, b => Assert.IsType<Viewbox>(b.Content));
         Shot(w, "remote-one-row");
         // 默认打开高级设置：功能开关、各项设置，下面是访问控制、端口转发（与主程序相同）
         Assert.Contains(w.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == NetworkConfigForms.AclSectionTitle);
@@ -239,16 +240,38 @@ public sealed class RemoteEasyTierUiHeadlessTests
         using var page = Render(Connected(), width: 920, height: 700);
         var w = page.Window;
         var select = w.GetVisualDescendants().OfType<ComboBox>().First(c => c.IsEffectivelyVisible);
-        var disconnect = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "断开");
+        var settings = w.GetVisualDescendants().OfType<Button>().Single(b => ToolTip.GetTip(b) as string == "服务器设置");
         var chip = w.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "运行中 · 2.4.5 · 3 个节点");
         double Mid(Visual v) => v.TranslatePoint(default, w)!.Value.Y + v.Bounds.Height / 2;
-        Assert.True(Math.Abs(Mid(select) - Mid(disconnect)) < 3 && Math.Abs(Mid(chip) - Mid(disconnect)) < 6,
-            $"下拉 {Mid(select)}、状态 {Mid(chip)}、断开 {Mid(disconnect)} 不在同一行");
+        Assert.True(Math.Abs(Mid(select) - Mid(settings)) < 3 && Math.Abs(Mid(chip) - Mid(settings)) < 6,
+            $"下拉 {Mid(select)}、状态 {Mid(chip)}、服务器设置 {Mid(settings)} 不在同一行");
         Shot(w, "remote-one-row-narrow");
 
         Assert.Equal("2.6.4", RemoteUi.ShortVersion("2.6.4-8428a89d"));
         Assert.Equal("2.7.1-beta", RemoteUi.ShortVersion("2.7.1-beta"));
     }
+    [Fact]
+    public void ConnectionAction_DisconnectIsInSettingsWhileConnectingOrConnected()
+    {
+        var form = new ServerForm { Draft = Hk.Clone() };
+        var view = Connected(RemoteUi.OverlayForm, form);
+        foreach (var state in new[] { view, view with { Connected = false, Connecting = true } })
+        {
+            var schema = RemoteUi.BuildSchema(state, _ => true, true);
+            Assert.DoesNotContain(schema.Sections.Single(s => s.Id == "toolbar").Items,
+                i => i.Key is "btn_connect" or "btn_disconnect");
+            var settings = schema.Sections.Single(s => s.Overlay == "btn_settings");
+            var disconnect = Assert.Single(settings.Items, i => i.Key == "btn_disconnect");
+            Assert.Equal("button", disconnect.Type);
+            Assert.False(disconnect.Disabled);
+        }
+
+        var disconnected = RemoteUi.BuildSchema(view with { Connected = false }, _ => true, true);
+        var connect = Assert.Single(disconnected.Sections.Single(s => s.Id == "toolbar").Items, i => i.Key == "btn_connect");
+        Assert.Equal(UiIconNames.Link, connect.Icon);
+        Assert.DoesNotContain(disconnected.Sections.Single(s => s.Overlay == "btn_settings").Items, i => i.Key == "btn_disconnect");
+    }
+
     [AvaloniaFact]
     public void ServerForm_Overlay()
     {
@@ -272,6 +295,10 @@ public sealed class RemoteEasyTierUiHeadlessTests
         var buttons = page.Window.GetVisualDescendants().OfType<Button>().Select(b => b.Content as string ?? (b.Content as TextBlock)?.Text
             ?? (b.Content as Panel)?.Children.OfType<TextBlock>().FirstOrDefault()?.Text).ToList();
         Assert.Contains("测试连接", buttons);
+        var disconnect = Assert.Single(scroller.GetVisualDescendants().OfType<Button>(), b =>
+            b.Content is Panel content && content.Children.OfType<TextBlock>().Any(t => t.Text == "断开连接"));
+        disconnect.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Single(page.Actions, a => a.Key == "btn_disconnect" && a.Action == "click");
         Shot(page.Window, "remote-server-form");
     }
 

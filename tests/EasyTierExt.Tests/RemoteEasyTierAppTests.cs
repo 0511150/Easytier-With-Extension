@@ -238,6 +238,23 @@ public sealed class RemoteEasyTierAppTests
     }
 
     [Fact]
+    public async Task SettingsDisconnect_DisconnectsAndIgnoresDuplicateClick()
+    {
+        var (app, _, _, connector, _) = Create();
+        await app.ConnectAsync();
+        Assert.True(app.View.Connected, app.View.Error);
+        await app.HandleUiActionAsync(Action("btn_settings", "click"));
+        Assert.Equal(RemoteUi.OverlayForm, app.View.Overlay);
+
+        await app.HandleUiActionAsync(Action("btn_disconnect", "click"));
+        await app.HandleUiActionAsync(Action("btn_disconnect", "click"));
+
+        Assert.False(app.View.Connected);
+        Assert.False(app.View.Connecting);
+        Assert.Single(connector.Targets);
+    }
+
+    [Fact]
     public async Task Connect_WithoutConfig_UsesDefaultToml()
     {
         var (app, server, _, _, _) = Create();

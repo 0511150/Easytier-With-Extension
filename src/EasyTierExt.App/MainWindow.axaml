@@ -72,21 +72,12 @@
       </Grid>
     </Border>
 
-    <GridSplitter x:Name="SidebarSplitter" Grid.Column="0" Width="8"
+    <GridSplitter x:Name="SidebarSplitter" Grid.Column="0" Width="6" Background="Transparent"
                   HorizontalAlignment="Right" VerticalAlignment="Stretch"
                   ResizeDirection="Columns" ResizeBehavior="CurrentAndNext"
                   Focusable="True" KeyboardIncrement="8"
                   AutomationProperties.Name="调整侧栏宽度"
-                  ToolTip.Tip="拖动或按左右方向键调整侧栏宽度">
-      <GridSplitter.Styles>
-        <Style Selector="GridSplitter#SidebarSplitter">
-          <Setter Property="Background" Value="Transparent" />
-        </Style>
-        <Style Selector="GridSplitter#SidebarSplitter:pointerover, GridSplitter#SidebarSplitter:focus-visible">
-          <Setter Property="Background" Value="#7658C0" />
-        </Style>
-      </GridSplitter.Styles>
-    </GridSplitter>
+                  ToolTip.Tip="拖动或按左右方向键调整侧栏宽度" />
 
     <!-- Right Area: TitleBar + Content -->
     <Grid Grid.Column="1" RowDefinitions="Auto,*">

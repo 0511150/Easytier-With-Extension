@@ -384,14 +384,16 @@ public sealed partial class DeclarativePluginRenderer
         var placeholder = WrapText(item.Placeholder ?? string.Empty, 13, TextMuted);
         placeholder.Margin = new Thickness(2, 10, 2, 10);
         var listPanel = new StackPanel { Spacing = 0 };
-        var listBorder = new Border
-        {
-            BorderBrush = Brush(RowDivider),
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Child = listPanel
-        };
+        Control listContainer = item.Style == UiItemStyles.NoBottomBorder
+            ? listPanel
+            : new Border
+            {
+                BorderBrush = Brush(RowDivider),
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Child = listPanel
+            };
         root.Children.Add(placeholder);
-        root.Children.Add(listBorder);
+        root.Children.Add(listContainer);
 
         var views = new Dictionary<string, FileRowView>(StringComparer.Ordinal);
 
@@ -440,11 +442,11 @@ public sealed partial class DeclarativePluginRenderer
                 listPanel.Children.Clear();
                 foreach (var el in wanted) listPanel.Children.Add(el);
             }
-            listBorder.IsVisible = wanted.Count > 0;
+            listContainer.IsVisible = wanted.Count > 0;
             placeholder.IsVisible = wanted.Count == 0 && !string.IsNullOrWhiteSpace(item.Placeholder);
         }
 
-        listBorder.IsVisible = false;
+        listContainer.IsVisible = false;
         placeholder.IsVisible = !string.IsNullOrWhiteSpace(item.Placeholder);
         Apply(initial);
         _updaters[item.Key] = v => Apply(v);
@@ -939,7 +941,16 @@ public sealed partial class DeclarativePluginRenderer
             if (v.ValueKind == JsonValueKind.String) SetPath(v.GetString() ?? string.Empty);
             else if (v.ValueKind == JsonValueKind.Object && v.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String) SetPath(p.GetString() ?? string.Empty);
         };
-        return new LabeledRow(left, right) { LabelMinWidth = 180, MinRowHeight = 30, Spacing = 12, StackSpacing = 6 };
+        var row = new LabeledRow(left, right) { LabelMinWidth = 180, MinRowHeight = 30, Spacing = 12, StackSpacing = 6 };
+        if (item.Style != UiItemStyles.TopDivider) return row;
+
+        return new Border
+        {
+            BorderBrush = Brush(RowDivider),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(0, 12, 0, 0),
+            Child = row
+        };
     }
 }
 

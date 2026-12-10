@@ -221,14 +221,14 @@ public sealed class RemoteApp : IAsyncDisposable
                 await DeleteSelectedAsync().ConfigureAwait(false);
                 return;
             case "btn_connect":
+                if (_client is null && !_connecting)
+                    StartConnect();
+                return;
+            case "btn_disconnect":
                 if (_client is not null || _connecting)
                 {
                     await DisconnectAsync().ConfigureAwait(false);
                     await RebuildAsync().ConfigureAwait(false);
-                }
-                else
-                {
-                    StartConnect();
                 }
                 return;
             case RemoteUi.KeyState:

@@ -27,6 +27,7 @@ public sealed class UiSection
     /// <summary>
     /// 可选 <c>"split"</c> 左右分栏；<c>"header"</c> 为页面标题行（<see cref="UiFeatures.SectionHeader"/>）：不画卡片，
     /// 大号标题 + 图标，<c>status</c> / <c>badge</c> 显示在标题行内（<c>column: "right"</c> 的靠右），其余控件排在标题行下方。
+    /// <c>"flat"</c> 隐藏填充分组（<see cref="Fill"/>）的外边框，旧主程序照常显示边框。
     /// </summary>
     [JsonPropertyName("layout")]
     public string? Layout { get; set; }
@@ -327,6 +328,12 @@ public static class UiItemStyles
 
     /// <summary>下划线文字链接（<c>path</c> 的操作，<see cref="UiFeatures.PathBar"/>）。</summary>
     public const string Link = "link";
+
+    /// <summary>隐藏 <c>file_list</c> 底部的边线。旧主程序忽略。</summary>
+    public const string NoBottomBorder = "no_bottom_border";
+
+    /// <summary>在 <c>path</c> 上方显示分割线。旧主程序忽略。</summary>
+    public const string TopDivider = "top_divider";
 
     /// <summary>
     /// 只显示图标（主程序 2.2.5 起）：<c>item_list</c> 的行操作显示为 32×32 图标按钮，<c>label</c> 作悬停提示（须带 <c>icon</c>）；

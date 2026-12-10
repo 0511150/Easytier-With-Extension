@@ -157,6 +157,7 @@ public static class FileShareUi
             Title = Tr("文件", "Files"),
             // 主程序 2.0.6 起占满剩余高度、文件列表在卡片内滚动；旧主程序忽略
             Fill = true,
+            Layout = "flat",
             Icon = UiIconNames.Folder,
             HeaderItems =
             [
@@ -182,12 +183,12 @@ public static class FileShareUi
                 ],
                 new UiItem
                 {
-                    Key = "files", Type = "file_list",
+                    Key = "files", Type = "file_list", Style = UiItemStyles.NoBottomBorder,
                     Placeholder = Tr("暂无文件：点“分享文件”分享给别人，别人分享给你的也显示在这里（对方也需要安装本插件）",
                         "No files yet. Click \"Share files\" to share with others. Files others share with you show up here too (they also need this plugin)"),
                     Value = J(Array.Empty<object>())
                 },
-                new UiItem { Key = "dl_dir", Type = "path", Label = Tr("保存至", "Save to"), Value = J(m.DownloadDirectory), RowActions = dirActions }
+                new UiItem { Key = "dl_dir", Type = "path", Label = Tr("保存至", "Save to"), Value = J(m.DownloadDirectory), RowActions = dirActions, Style = UiItemStyles.TopDivider }
             ]
         });
 
