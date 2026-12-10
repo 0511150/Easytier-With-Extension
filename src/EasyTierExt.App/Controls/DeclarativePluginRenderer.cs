@@ -52,13 +52,6 @@ public sealed partial class DeclarativePluginRenderer
 
     internal static bool IsViewerPage(UiPageSchema schema) => schema.Sections.Any(IsViewerSection);
 
-    internal static bool IsEdgeToEdgePage(UiPageSchema schema) => schema.Sections.Any(IsEdgeToEdgeSection);
-
-    private static bool IsEdgeToEdgeSection(UiSection section) =>
-        section.Fill && section.Overlay is null &&
-        string.Equals(section.Layout, UiSection.EdgeToEdgeLayout, StringComparison.OrdinalIgnoreCase) &&
-        section.Items.All(item => item.Type != "viewport");
-
     private static bool IsViewerSection(UiSection section) =>
         string.Equals(section.Layout, "viewer", StringComparison.OrdinalIgnoreCase)
         && section.Items.Any(item => item.Type == "viewport");
@@ -124,7 +117,7 @@ public sealed partial class DeclarativePluginRenderer
             bool fill = section.Fill && section.Items.All(i => i.Type != "viewport");
             bool containsViewport = false;
             var card = fill
-                ? CreateFillSection(pluginId, menuId, section, cachedValues)
+                ? CreateFillSectionCard(pluginId, menuId, section, cachedValues)
                 : CreateSectionCard(pluginId, menuId, section, cachedValues, out containsViewport);
             if (containsViewport)
             {
