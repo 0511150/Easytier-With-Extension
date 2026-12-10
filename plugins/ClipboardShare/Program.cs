@@ -859,6 +859,7 @@ internal static partial class Program
     }
 
     private static bool UseIcons => _host?.HasUiFeature(UiFeatures.SectionHeader) == true;
+    private static bool UseCardClick => _host?.HasUiFeature(UiFeatures.CardClick) == true;
 
     /// <summary>同步开关图标：开启为绿色无线图标，关闭为红色带 X 的无线图标；悬停提示说明点击后的动作。</summary>
     private static string ToggleIcon => _settings.SyncEnabled ? UiIconNames.Wifi : UiIconNames.WifiOff;
@@ -983,7 +984,9 @@ internal static partial class Program
                 new UiItem
                 {
                     Key = "auto_write", Type = "switch", Label = Tr("写入剪贴板", "Write to clipboard"),
-                    Subtitle = Tr("收到其他设备复制的内容后直接替换本机剪贴板；关闭后只加入历史，需要时点“复制”", "Content copied on other devices replaces this device's clipboard right away. When off, it's only added to history; click \"Copy\" when you need it"),
+                    Subtitle = UseCardClick
+                        ? Tr("收到其他设备复制的内容后直接替换本机剪贴板；关闭后只加入历史，需要时点击卡片复制", "Content copied on other devices replaces this device's clipboard right away. When off, it's only added to history; click a card to copy it")
+                        : Tr("收到其他设备复制的内容后直接替换本机剪贴板；关闭后只加入历史，需要时点“复制”", "Content copied on other devices replaces this device's clipboard right away. When off, it's only added to history; click \"Copy\" when you need it"),
                     Value = J(_settings.AutoWrite)
                 }
         };
@@ -1016,13 +1019,15 @@ internal static partial class Program
                 {
                     Key = "history",
                     Type = "card_list",
+                    CardAction = UseCardClick ? "copy" : null,
                     Placeholder = Tr("暂无记录，复制文字或图片后会显示在这里", "Nothing here yet. Text and images you copy will show up here"),
-                    RowActions =
-                    [
-                        // 主程序 2.2.8 起只显示图标（文字作悬停提示），旧主程序显示文字
-                        new() { Id = "copy", Label = Tr("复制", "Copy"), Icon = UiIconNames.Copy, Style = UiItemStyles.Icon },
-                        new() { Id = "delete", Label = Tr("删除", "Delete"), Icon = UiIconNames.Trash, Style = UiItemStyles.Icon }
-                    ],
+                    RowActions = UseCardClick
+                        ? [new() { Id = "delete", Label = Tr("删除", "Delete"), Icon = UiIconNames.Trash, Style = UiItemStyles.Icon }]
+                        : [
+                            // 主程序 2.2.8 起只显示图标（文字作悬停提示），旧主程序显示文字
+                            new() { Id = "copy", Label = Tr("复制", "Copy"), Icon = UiIconNames.Copy, Style = UiItemStyles.Icon },
+                            new() { Id = "delete", Label = Tr("删除", "Delete"), Icon = UiIconNames.Trash, Style = UiItemStyles.Icon }
+                        ],
                     Value = J(new { legend = Array.Empty<object>(), cards = Array.Empty<object>() })
                 },
                 .. clearInHeader || clearInTitleBar ? Array.Empty<UiItem>() : [clearButton]

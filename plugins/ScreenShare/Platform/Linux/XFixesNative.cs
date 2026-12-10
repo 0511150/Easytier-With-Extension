@@ -7,6 +7,7 @@
 
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using EasyTierExt.PluginKit.Setup;
 
 namespace ScreenShare.Platform.Linux;
 
@@ -81,7 +82,7 @@ internal static unsafe class XFixesNative
 
     private static bool Load()
     {
-        if (!NativeLibrary.TryLoad(LibXfixes, out var lib) && !NativeLibrary.TryLoad("libXfixes.so", out lib))
+        if (!BundledNative.TryLoadLibrary(LibXfixes, out var lib) && !BundledNative.TryLoadLibrary("libXfixes.so", out lib))
         {
             return false;
         }

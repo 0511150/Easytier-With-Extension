@@ -13,6 +13,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using EasyTierExt.PluginKit.Setup;
 
 namespace ScreenShare.Platform.Linux;
 
@@ -284,8 +285,8 @@ internal static unsafe class X11Native
 
     private static IntPtr Open(string name, string fallback)
     {
-        if (NativeLibrary.TryLoad(name, out var handle)) return handle;
-        return NativeLibrary.TryLoad(fallback, out handle) ? handle : IntPtr.Zero;
+        if (BundledNative.TryLoadLibrary(name, out var handle)) return handle;
+        return BundledNative.TryLoadLibrary(fallback, out handle) ? handle : IntPtr.Zero;
     }
 
     private static IntPtr Req(IntPtr lib, string name, ref bool ok)

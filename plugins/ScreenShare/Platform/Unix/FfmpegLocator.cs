@@ -1,7 +1,9 @@
+using EasyTierExt.PluginKit.Setup;
+
 namespace ScreenShare.Platform.Unix;
 
 /// <summary>
-/// 查找系统安装的 ffmpeg / ffprobe。顺序：环境变量 <see cref="OverrideVariable"/> 指定的路径 → PATH → 常见安装目录。
+/// 查找 ffmpeg / ffprobe。顺序：环境变量 <see cref="OverrideVariable"/> 指定的路径 → 插件随包 <c>native/bin</c> → PATH → 常见安装目录。
 /// macOS 上从访达 / 程序坞启动的 GUI 程序不继承 shell 的 PATH，Homebrew 的 /opt/homebrew/bin（Apple 芯片）与 /usr/local/bin（Intel）必须单独查找；
 /// Linux 上额外查找 /usr/bin 与 /snap/bin（snap 安装的 ffmpeg）。
 /// </summary>
@@ -19,13 +21,20 @@ public static class FfmpegLocator
         Environment.GetEnvironmentVariable("PATH"),
         toolName == "ffmpeg" ? Environment.GetEnvironmentVariable(OverrideVariable) : null,
         OperatingSystem.IsWindows(),
-        IsExecutableFile);
+        IsExecutableFile,
+        [BundledNative.BinDirectory]);
 
     /// <summary>
     /// 纯函数：按顺序返回第一个满足 <paramref name="isExecutable"/> 的候选路径。
     /// <paramref name="overridePath"/> 非空时优先检查它（不存在时继续按常规顺序查找）。
     /// </summary>
-    public static string? Resolve(string toolName, string? pathVariable, string? overridePath, bool isWindows, Func<string, bool> isExecutable)
+    public static string? Resolve(
+        string toolName,
+        string? pathVariable,
+        string? overridePath,
+        bool isWindows,
+        Func<string, bool> isExecutable,
+        IEnumerable<string>? bundledDirectories = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
         ArgumentNullException.ThrowIfNull(isExecutable);
@@ -39,7 +48,7 @@ public static class FfmpegLocator
             }
         }
 
-        foreach (var candidate in CandidatePaths(toolName, pathVariable, isWindows))
+        foreach (var candidate in CandidatePaths(toolName, pathVariable, isWindows, bundledDirectories))
         {
             if (SafeCheck(isExecutable, candidate))
             {
@@ -49,8 +58,12 @@ public static class FfmpegLocator
         return null;
     }
 
-    /// <summary>纯函数：候选路径（PATH 各目录在前，再追加 <see cref="ExtraUnixDirectories"/>；去重，忽略空项与相对路径）。</summary>
-    public static IReadOnlyList<string> CandidatePaths(string toolName, string? pathVariable, bool isWindows)
+    /// <summary>纯函数：候选路径（<paramref name="bundledDirectories"/> 在前，再 PATH 各目录，最后 <see cref="ExtraUnixDirectories"/>；去重，忽略空项与相对路径）。</summary>
+    public static IReadOnlyList<string> CandidatePaths(
+        string toolName,
+        string? pathVariable,
+        bool isWindows,
+        IEnumerable<string>? bundledDirectories = null)
     {
         char separator = isWindows ? ';' : ':';
         string fileName = isWindows && !toolName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? toolName + ".exe" : toolName;
@@ -68,6 +81,14 @@ public static class FfmpegLocator
             if (dir.Length == 0) dir = "/";
             string full = isWindows ? dir + "\\" + fileName : (dir == "/" ? "/" + fileName : dir + "/" + fileName);
             if (seen.Add(full)) result.Add(full);
+        }
+
+        if (bundledDirectories is not null)
+        {
+            foreach (var dir in bundledDirectories)
+            {
+                if (!string.IsNullOrEmpty(dir)) Add(dir);
+            }
         }
 
         if (!string.IsNullOrEmpty(pathVariable))

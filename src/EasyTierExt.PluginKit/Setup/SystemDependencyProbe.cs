@@ -58,12 +58,7 @@ public sealed class SystemView
             return false;
         }
     };
-    public Func<string, bool> CanLoadLibrary { get; init; } = name =>
-    {
-        if (!NativeLibrary.TryLoad(name, out var handle)) return false;
-        NativeLibrary.Free(handle);
-        return true;
-    };
+    public Func<string, bool> CanLoadLibrary { get; init; } = name => BundledNative.CanLoadLibrary(name);
 
     public static readonly SystemView Real = new();
 }

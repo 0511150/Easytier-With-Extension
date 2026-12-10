@@ -13,6 +13,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using EasyTierExt.PluginKit.Setup;
 
 namespace MouseShare.Platform.Linux;
 
@@ -486,7 +487,7 @@ internal static unsafe class X11Native
         return true;
     }
 
-    private static IntPtr Open(string name) => NativeLibrary.TryLoad(name, out var handle) ? handle : IntPtr.Zero;
+    private static IntPtr Open(string name) => BundledNative.TryLoadLibrary(name, out var handle) ? handle : IntPtr.Zero;
 
     private static IntPtr Req(IntPtr lib, string name, ref bool ok)
     {

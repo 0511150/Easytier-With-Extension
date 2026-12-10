@@ -281,6 +281,13 @@ public sealed class UiItem
     /// </summary>
     [JsonPropertyName("selectable")]
     public bool Selectable { get; set; }
+
+    /// <summary>
+    /// <c>card_list</c> 整卡点击操作（<see cref="UiFeatures.CardClick"/>）：非空时，点击卡片任意位置（除右侧操作按钮外）
+    /// 回传 <c>action: card_action</c> + <c>row_id</c>，并显示手型光标与悬停高亮。旧主程序忽略。
+    /// </summary>
+    [JsonPropertyName("card_action")]
+    public string? CardAction { get; set; }
 }
 
 /// <summary><see cref="UiFeatures.Overlay"/> 浮层分组的约定。</summary>
@@ -648,11 +655,17 @@ public static class UiFeatures
     /// </summary>
     public const string NetworkConfig = "network_config";
 
+    /// <summary>
+    /// <c>card_list</c> 整卡点击（主程序 3.1.0 起）：控件设 <c>card_action</c>（如 <c>"copy"</c>）时，
+    /// 点击卡片任意区域（除按钮外）直接触发该操作，省去单独的操作按钮。旧主程序忽略。
+    /// </summary>
+    public const string CardClick = "card_click";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
         Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage, ViewerLayout,
         SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleBar, TitleChips, IconToggle, TitleControls, TitleNumber, ViewportOverlay, ItemListChecks, ItemListCheckLinks,
-        NetworkConfig, ItemListCheckAddr, ItemListExpand, ItemListGrid];
+        NetworkConfig, ItemListCheckAddr, ItemListExpand, ItemListGrid, CardClick];
 }
 
 public sealed class UiSelectOption

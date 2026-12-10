@@ -78,4 +78,22 @@ public static class MacPermissions
             return null;
         }
     }
+
+    public const string ScreenRecordingSettingsUrl = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+    public const string AccessibilitySettingsUrl = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
+    /// <summary>用 /usr/bin/open 打开系统设置的对应隐私页面；非 macOS 返回 false。</summary>
+    public static bool OpenSettings(string url)
+    {
+        if (!OperatingSystem.IsMacOS()) return false;
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/usr/bin/open", url) { UseShellExecute = false });
+            return p is not null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 }
