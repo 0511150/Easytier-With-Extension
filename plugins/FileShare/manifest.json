@@ -2,7 +2,7 @@
   "id": "file-share",
   "name": "文件分享",
   "name_en": "File Share",
-  "version": "2.0.12",
+  "version": "2.0.13",
   "author": "EasyTier Extension",
   "description": "把本机文件挂到虚拟局域网上：只记录路径不复制，文件留在原处就一直在线；可分享给指定设备或所有人（含以后加入的设备），对方自己点下载才接收，支持断点续传与 SHA-256 校验",
   "description_en": "Share files from this device on the virtual network. Only the path is recorded, nothing is copied, so a file stays online as long as it stays where it is. Share with specific devices or everyone (including devices that join later). Others receive a file only when they click Download. Supports resuming and SHA-256 verification",
