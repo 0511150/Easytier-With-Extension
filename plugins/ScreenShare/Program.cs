@@ -1902,7 +1902,6 @@ internal static partial class Program
                 Id = "peers",
                 Title = Tr("正在共享的节点", "Peers sharing"),
                 Fill = true,
-                Layout = UiSection.EdgeToEdgeLayout,
                 Items =
                 [
                     new UiItem { Key = "peers_grid", Type = "tile_grid", Placeholder = Tr("暂无节点在共享屏幕", "No peer is sharing a screen"), Value = JsonSerializer.SerializeToElement(Array.Empty<object>()) }

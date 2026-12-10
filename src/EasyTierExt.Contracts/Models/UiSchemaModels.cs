@@ -15,8 +15,6 @@ public sealed class UiPageSchema
 
 public sealed class UiSection
 {
-    public const string EdgeToEdgeLayout = "edge_to_edge";
-
     [JsonPropertyName("id")]
     public string Id { get; set; } = string.Empty;
 
@@ -29,8 +27,7 @@ public sealed class UiSection
     /// <summary>
     /// 可选 <c>"split"</c> 左右分栏；<c>"header"</c> 为页面标题行（<see cref="UiFeatures.SectionHeader"/>）：不画卡片，
     /// 大号标题 + 图标，<c>status</c> / <c>badge</c> 显示在标题行内（<c>column: "right"</c> 的靠右），其余控件排在标题行下方。
-    /// <c>"flat"</c> 隐藏填充分组（<see cref="Fill"/>）的外边框。
-    /// <c>"edge_to_edge"</c> 让填充分组无卡片、页面无外边距。旧主程序按普通卡片显示。
+    /// <c>"flat"</c> 隐藏填充分组（<see cref="Fill"/>）的外边框，旧主程序照常显示边框。
     /// </summary>
     [JsonPropertyName("layout")]
     public string? Layout { get; set; }

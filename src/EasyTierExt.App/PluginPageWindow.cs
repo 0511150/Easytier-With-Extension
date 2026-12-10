@@ -137,7 +137,7 @@ public sealed class PluginPageWindow : Window
     {
         if (schema is null)
         {
-            SetContentLayout(false);
+            SetViewerLayout(false);
             _renderer?.CloseOverlaysSilently();
             _renderer = null;
             _titleSlot.Child = null;
@@ -161,7 +161,7 @@ public sealed class PluginPageWindow : Window
 
         _renderer?.CloseOverlaysSilently();
         _contentHost.Children.Clear();
-        SetContentLayout(DeclarativePluginRenderer.IsViewerPage(schema), DeclarativePluginRenderer.IsEdgeToEdgePage(schema));
+        SetViewerLayout(DeclarativePluginRenderer.IsViewerPage(schema));
         var renderer = new DeclarativePluginRenderer((pid, _, action) => _sendAction(pid, action), _viewport)
         {
             NetworkButton = NetworkButton,
@@ -175,9 +175,9 @@ public sealed class PluginPageWindow : Window
         _statusSlot.Child = renderer.TitleBarStatus;
     }
 
-    private void SetContentLayout(bool viewer, bool edgeToEdge = false)
+    private void SetViewerLayout(bool viewer)
     {
-        _contentHost.Margin = viewer || edgeToEdge ? default : new Thickness(20);
+        _contentHost.Margin = viewer ? default : new Thickness(20);
         MinWidth = viewer ? 360 : MinimumSize.Width;
         MinHeight = viewer ? 260 : MinimumSize.Height;
     }
