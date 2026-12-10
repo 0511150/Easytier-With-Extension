@@ -10,6 +10,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using EasyTierExt.App.Native;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
@@ -1995,18 +1996,20 @@ public sealed partial class DeclarativePluginRenderer
             {
                 content.Children.Add(WrapText(subtitle, 11.5, TextSecondary));
             }
+            string? cardAction = string.IsNullOrWhiteSpace(item.CardAction) ? null : item.CardAction;
             if (GetJsonString(card, "text") is { Length: > 0 } text)
             {
-                content.Children.Add(new SelectableTextBlock
-                {
-                    Text = text,
-                    FontSize = 13,
-                    Foreground = Brush(TextBody),
-                    TextWrapping = TextWrapping.Wrap,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    MaxLines = item.Max is >= 1 ? (int)item.Max.Value : 4,
-                    Margin = new Thickness(0, content.Children.Count > 0 ? 2 : 0, 0, 0)
-                });
+                TextBlock textBlock = cardAction is not null
+                    ? new TextBlock()
+                    : new SelectableTextBlock();
+                textBlock.Text = text;
+                textBlock.FontSize = 13;
+                textBlock.Foreground = Brush(TextBody);
+                textBlock.TextWrapping = TextWrapping.Wrap;
+                textBlock.TextTrimming = TextTrimming.CharacterEllipsis;
+                textBlock.MaxLines = item.Max is >= 1 ? (int)item.Max.Value : 4;
+                textBlock.Margin = new Thickness(0, content.Children.Count > 0 ? 2 : 0, 0, 0);
+                content.Children.Add(textBlock);
             }
             if ((GetJsonString(card, "image") ?? GetJsonString(card, "image_base64")) is { Length: > 0 } imageSource)
             {
@@ -2065,7 +2068,7 @@ public sealed partial class DeclarativePluginRenderer
             Grid.SetColumn(body, 1);
             grid.Children.Add(body);
 
-            return new Border
+            var border = new Border
             {
                 Background = Brush(PaneBackground),
                 BorderBrush = Brush(PaneBorder),
@@ -2073,6 +2076,57 @@ public sealed partial class DeclarativePluginRenderer
                 CornerRadius = new CornerRadius(8),
                 Child = grid
             };
+            if (cardAction is not null)
+            {
+                border.Cursor = new Cursor(StandardCursorType.Hand);
+                bool pressed = false;
+                static bool IsInsideButton(object? source, Visual stopAt)
+                {
+                    for (var v = source as Visual; v is not null && !ReferenceEquals(v, stopAt); v = v.GetVisualParent())
+                    {
+                        if (v is Button) return true;
+                    }
+                    return false;
+                }
+                border.PointerEntered += (_, _) =>
+                {
+                    if (!pressed)
+                    {
+                        border.Background = Brush(CardBackground);
+                        border.BorderBrush = Brush(ControlBorder);
+                    }
+                };
+                border.PointerExited += (_, _) =>
+                {
+                    pressed = false;
+                    border.Background = Brush(PaneBackground);
+                    border.BorderBrush = Brush(PaneBorder);
+                };
+                border.PointerPressed += (_, e) =>
+                {
+                    if (!e.GetCurrentPoint(border).Properties.IsLeftButtonPressed || IsInsideButton(e.Source, border)) return;
+                    pressed = true;
+                    border.Background = Brush(ControlBackground);
+                    border.BorderBrush = Brush(AccentBorder);
+                };
+                border.PointerReleased += async (_, e) =>
+                {
+                    if (!pressed) return;
+                    pressed = false;
+                    bool over = border.IsPointerOver;
+                    border.Background = Brush(over ? CardBackground : PaneBackground);
+                    border.BorderBrush = Brush(over ? ControlBorder : PaneBorder);
+                    if (!over || e.InitialPressMouseButton != MouseButton.Left || IsInsideButton(e.Source, border)) return;
+                    await _onUiAction(pluginId, menuId, new EventUiActionParams
+                    {
+                        MenuId = menuId,
+                        Key = item.Key,
+                        Action = cardAction,
+                        RowId = id
+                    });
+                };
+            }
+            return border;
         }
 
         void RenderCards()

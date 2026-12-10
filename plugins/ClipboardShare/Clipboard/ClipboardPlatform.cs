@@ -1,6 +1,7 @@
 using ClipboardShare.Platform.Linux;
 using ClipboardShare.Platform.MacOS;
 using EasyTierExt.PluginKit.Imaging;
+using EasyTierExt.PluginKit.Setup;
 #if WINDOWS
 using ClipboardShare.Platform.Windows;
 #endif
@@ -50,7 +51,7 @@ public static class ClipboardPlatform
                     return new WindowsClipboardBackend();
 #endif
                 case ClipboardPlatformKind.Linux:
-                    return CreateLinuxBackend(Environment.GetEnvironmentVariable, File.Exists);
+                    return CreateLinuxBackend(Environment.GetEnvironmentVariable, File.Exists, bundledBinDirectory: BundledNative.BinDirectory);
                 case ClipboardPlatformKind.MacOS:
                     return new MacPasteboardBackend();
             }
@@ -65,12 +66,13 @@ public static class ClipboardPlatform
             : new UnavailableClipboardBackend("Unknown", Tr("剪贴板共享只支持 Windows、Linux 与 macOS。", "Clipboard Share only supports Windows, Linux and macOS."));
     }
 
-    /// <summary>按会话与已安装的工具创建 Linux 实现（缺少工具时返回只给出安装方法的实现）。</summary>
+    /// <summary>按会话与已安装的工具创建 Linux 实现（优先使用插件自带工具，缺少时返回只给出安装方法的实现）。</summary>
     public static IClipboardBackend CreateLinuxBackend(Func<string, string?> getEnvironmentVariable, Func<string, bool> fileExists,
-        IClipboardCommandRunner? runner = null)
+        IClipboardCommandRunner? runner = null, string? bundledBinDirectory = null)
     {
         var session = LinuxClipboardSession.Detect(getEnvironmentVariable);
-        var tools = LinuxClipboardTools.Find(getEnvironmentVariable("PATH"), fileExists);
+        var tools = LinuxClipboardTools.Find(getEnvironmentVariable("PATH"), fileExists,
+            string.IsNullOrWhiteSpace(bundledBinDirectory) ? null : [bundledBinDirectory]);
         var plan = LinuxClipboardPlanner.Plan(session, tools);
         return plan.Mode == LinuxClipboardMode.Unavailable
             ? new UnavailableClipboardBackend(plan.Capabilities)

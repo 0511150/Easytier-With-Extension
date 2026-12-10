@@ -60,13 +60,18 @@ public sealed record LinuxClipboardTools(string? WlPaste, string? WlCopy, string
     /// <summary>PATH 之外也查找的目录（桌面环境启动的程序 PATH 可能不完整）。</summary>
     public static readonly IReadOnlyList<string> FallbackDirectories = ["/usr/local/bin", "/usr/bin", "/bin"];
 
-    /// <summary>按 PATH（冒号分隔）与 <see cref="FallbackDirectories"/> 查找各工具。</summary>
-    public static LinuxClipboardTools Find(string? pathVariable, Func<string, bool> fileExists)
+    /// <summary>按随包目录、PATH（冒号分隔）与 <see cref="FallbackDirectories"/> 查找各工具。</summary>
+    public static LinuxClipboardTools Find(string? pathVariable, Func<string, bool> fileExists, IEnumerable<string>? extraLeadingDirectories = null)
     {
         ArgumentNullException.ThrowIfNull(fileExists);
-        var directories = (pathVariable ?? string.Empty)
-            .Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(d => d.StartsWith('/'))
+        var leading = (extraLeadingDirectories ?? [])
+            .Where(d => !string.IsNullOrWhiteSpace(d))
+            .Select(d => d.Trim())
+            .Where(d => d.StartsWith('/'));
+        var directories = leading
+            .Concat((pathVariable ?? string.Empty)
+                .Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(d => d.StartsWith('/')))
             .Concat(FallbackDirectories)
             .Distinct(StringComparer.Ordinal)
             .ToList();

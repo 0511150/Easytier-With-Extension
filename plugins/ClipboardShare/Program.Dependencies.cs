@@ -26,7 +26,9 @@ internal static partial class Program
             {
                 var session = LinuxClipboardSession.Detect(Environment.GetEnvironmentVariable);
                 if (session.Kind == LinuxDisplayServer.None) return DependencyCheck.None;
-                return SystemDependencyProbe.ClipboardLinux(session.Kind == LinuxDisplayServer.Wayland, SystemDependencyInstaller.FindExecutable);
+                return SystemDependencyProbe.ClipboardLinux(
+                    session.Kind == LinuxDisplayServer.Wayland,
+                    name => BundledNative.FindTool(name) ?? SystemDependencyInstaller.FindExecutable(name));
             }
         }
         catch
