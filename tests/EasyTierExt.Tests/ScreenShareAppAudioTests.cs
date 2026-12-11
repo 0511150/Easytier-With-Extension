@@ -93,6 +93,116 @@ public sealed class ScreenShareAppAudioTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void Mixer_ContinuousStream_DoesNotResetPrimedWhenExactlyDrained()
+    {
+        var mixer = new PcmMixer();
+        mixer.AddSource(1);
+        var frame = new short[PcmMixer.FrameSamples];
+        mixer.Write(1, Enumerable.Repeat((short)100, PcmMixer.PrebufferSamples).ToArray());
+        Assert.True(mixer.ReadFrame(frame));
+        Assert.True(mixer.ReadFrame(frame)); // 恰好读空（Count == 0），但不应立刻取消 Primed
+
+        // 紧接着到达 1 帧（20 ms）：应直接播出，而不是重新空等 40 ms 预缓冲
+        mixer.Write(1, Enumerable.Repeat((short)200, PcmMixer.FrameSamples).ToArray());
+        Assert.True(mixer.ReadFrame(frame));
+        Assert.Equal(200, frame[0]);
+
+        // 真正停播：读空后下一帧返回 false 并重置 Primed
+        Assert.False(mixer.ReadFrame(frame));
+        mixer.Write(1, Enumerable.Repeat((short)300, PcmMixer.FrameSamples).ToArray());
+        Assert.False(mixer.ReadFrame(frame)); // 已重置，需要重新攒够预缓冲
+    }
+
+    [Fact]
+    public void AudioPlayoutRing_Prebuffers_HandlesGraceAndOverflow()
+    {
+        var ring = new AudioPlayoutRing();
+        var dst = new short[AudioPlayoutRing.FrameSamples];
+        var one = new short[AudioPlayoutRing.FrameSamples];
+
+        // 少于 PrebufferFrames（3 帧）不出声
+        for (int i = 1; i < AudioPlayoutRing.PrebufferFrames; i++)
+        {
+            Array.Fill(one, (short)i);
+            ring.Enqueue(one);
+            Assert.False(ring.IsPrimed);
+            Assert.False(ring.TryDequeue(dst, out _));
+        }
+
+        // 攒够 PrebufferFrames 后开始按顺序输出
+        Array.Fill(one, (short)AudioPlayoutRing.PrebufferFrames);
+        ring.Enqueue(one);
+        Assert.True(ring.IsPrimed);
+        for (int i = 1; i <= AudioPlayoutRing.PrebufferFrames; i++)
+        {
+            Assert.True(ring.TryDequeue(dst, out int count));
+            Assert.Equal(AudioPlayoutRing.FrameSamples, count);
+            Assert.Equal(i, dst[0]);
+        }
+
+        // 偶发一次读空仍在宽限期内（不重置 Primed），新帧到了直接播
+        Assert.False(ring.TryDequeue(dst, out _));
+        Assert.True(ring.IsPrimed);
+        Array.Fill(one, (short)42);
+        ring.Enqueue(one);
+        Assert.True(ring.TryDequeue(dst, out _));
+        Assert.Equal(42, dst[0]);
+
+        // 连续读空达到 UnderrunGraceReads 后重置 Primed
+        for (int i = 0; i < AudioPlayoutRing.UnderrunGraceReads; i++) Assert.False(ring.TryDequeue(dst, out _));
+        Assert.False(ring.IsPrimed);
+
+        // 积压超过 MaxQueuedFrames 时丢弃最旧帧回落到 TargetFrames，保留最新帧
+        for (short i = 1; i <= AudioPlayoutRing.MaxQueuedFrames + 5; i++)
+        {
+            Array.Fill(one, i);
+            ring.Enqueue(one);
+        }
+        Assert.InRange(ring.Count, AudioPlayoutRing.TargetFrames, AudioPlayoutRing.MaxQueuedFrames);
+        short last = 0;
+        while (ring.TryDequeue(dst, out _)) last = dst[0];
+        Assert.Equal((short)(AudioPlayoutRing.MaxQueuedFrames + 5), last);
+
+        ring.Clear();
+        Assert.Equal(0, ring.Count);
+        Assert.False(ring.IsPrimed);
+    }
+
+    [Fact]
+    public void NextAudioTimestampUs_SmoothsCoarseClock_AndResyncsAfterSilence()
+    {
+        long last = 0;
+        bool hasLast = false;
+
+        // 模拟 15.6 ms 粗糙时钟抖动：连续包必须严格按 20 ms 步进，无锯齿
+        long[] coarse = [1_000_000, 1_015_000, 1_031_000, 1_062_000, 1_078_000, 1_093_000];
+        long[] pts = coarse.Select(now => ScreenShareServer.NextAudioTimestampUs(now, ref last, ref hasLast)).ToArray();
+        for (int i = 1; i < pts.Length; i++)
+        {
+            Assert.Equal(ScreenShareServer.AudioFrameUs, pts[i] - pts[i - 1]);
+        }
+
+        // 静音停顿 500 ms 后恢复：重新对齐到当前时钟
+        long afterSilence = ScreenShareServer.NextAudioTimestampUs(1_600_000, ref last, ref hasLast);
+        Assert.Equal(1_600_000, afterSilence);
+    }
+
+    [Fact]
+    public void OpusPcmDecoder_DecodePacketLoss_ProducesFullStereoFrame()
+    {
+        byte[]? encoded = null;
+        var encoder = new OpusPcmEncoder(pkt => encoded = pkt);
+        var pcmIn = new short[OpusAudioFormat.FrameSamplesPerChannel * OpusAudioFormat.Channels];
+        for (int i = 0; i < pcmIn.Length; i++) pcmIn[i] = (short)(Math.Sin(i * 0.05) * 8000);
+        encoder.Write(pcmIn);
+        Assert.NotNull(encoded);
+
+        var decoder = new OpusPcmDecoder();
+        Assert.Equal(pcmIn.Length, decoder.Decode(encoded!).Length);
+        Assert.Equal(pcmIn.Length, decoder.DecodePacketLoss().Length);
+    }
+
+    [Fact]
     public void Scope_FromSettings_AndKeyChangesWithTarget()
     {
         var s = new ShareSettings { CaptureSource = "window", TargetWindowId = 123, ExcludedAudioApps = ["oopz"] };

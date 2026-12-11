@@ -134,6 +134,17 @@ public sealed class FfmpegOpusAudioPlayer : IAudioPlayer
         }
     }
 
+    public void PlayPacketLoss()
+    {
+        if (Muted) return;
+        lock (_lock)
+        {
+            if (_disposed || _player is null) return;
+            var pcm = _decoder.DecodePacketLoss();
+            if (!pcm.IsEmpty) _player.Write(OpusPcmDecoder.ToBytes(pcm));
+        }
+    }
+
     public void Dispose()
     {
         lock (_lock)

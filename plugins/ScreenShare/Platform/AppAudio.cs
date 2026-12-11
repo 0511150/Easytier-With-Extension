@@ -148,7 +148,7 @@ public sealed class PcmMixer
                 int n = Math.Min(FrameSamples, s.Samples.Count);
                 for (int i = 0; i < n; i++) _acc[i] += s.Samples.Dequeue();
                 if (n > 0) any = true;
-                if (s.Samples.Count == 0) s.Primed = false;
+                else s.Primed = false;
             }
         }
         if (!any) return false;

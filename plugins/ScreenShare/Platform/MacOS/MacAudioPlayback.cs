@@ -208,6 +208,23 @@ public sealed class MacOpusAudioPlayer : IAudioPlayer
         }
     }
 
+    public void PlayPacketLoss()
+    {
+        if (Muted || _commands.Count == 0) return;
+        try
+        {
+            lock (_lock)
+            {
+                if (_disposed || _player is null) return;
+                var pcm = _decoder.DecodePacketLoss();
+                if (!pcm.IsEmpty) _player.Write(OpusPcmDecoder.ToBytes(pcm));
+            }
+        }
+        catch
+        {
+        }
+    }
+
     public void Dispose()
     {
         lock (_lock)
