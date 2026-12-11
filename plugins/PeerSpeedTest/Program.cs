@@ -37,6 +37,7 @@ internal static class Program
 
     // 界面推送：新主程序只推送变化的值；旧主程序在结构变化时重新提交 Schema
     private static bool _modern;
+    private static bool _titleBarTools;
 
     /// <summary>“测速记录”浮层是否打开（新布局）。</summary>
     private static bool _historyOpen;
@@ -84,6 +85,7 @@ internal static class Program
         await _host.ConnectAsync();
         _notices = new PluginNotifier(_host, (_, _) => { });
         _modern = SpeedTestUi.SupportsModern(_host.HasUiFeature);
+        _titleBarTools = _modern && _host.HasUiFeature(UiFeatures.TitleControls);
         _networks = await _host.GetNetworksAsync();
 
         // 自己正在测速或已有待确认请求时直接拒绝，避免两路测速互相干扰
@@ -497,7 +499,7 @@ internal static class Program
             : (_server?.ListeningCount ?? 0) == 0 ? Tr("暂无在线虚拟网络", "No network online") : null;
 
         return new SpeedPageModel(Machine.Snapshot(), peers, incoming, BusyElsewhere, notice, _history.ToList(),
-            _curveExpanded, _expandedHistoryId, _settings.Streams, now, _historyOpen);
+            _curveExpanded, _expandedHistoryId, _settings.Streams, now, _historyOpen, _titleBarTools);
     }
 
     /// <summary>请求刷新界面：多次请求合并为一次，按顺序执行。</summary>
