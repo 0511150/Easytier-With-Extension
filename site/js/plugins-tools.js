@@ -266,7 +266,7 @@
     bar.innerHTML = `
       <div class="row">
         <select class="select" id="stPeer" style="min-width:210px">
-          ${['0511150 (10.10.0.0)', 'MacBook-Pro (10.10.0.2)', 'Ubuntu-Server (10.10.0.5)'].map(p =>
+          ${['Media-NAS-4K (10.12.0.10)', 'Game-Server-MC (10.11.0.2)', 'Home-Workstation (10.10.0.2)', 'Home-Ubuntu-Lab (10.10.0.5)'].map(p =>
             `<option value="${esc(p)}" ${st.targetPeer === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
         </select>
         <div class="segmented">
