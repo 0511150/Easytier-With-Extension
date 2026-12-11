@@ -555,18 +555,18 @@ public sealed class EasyTierManager : IAsyncDisposable
     }
 
     /// <summary>
-    /// <c>dhcp</c> 写成网段需要 EasyTier 2.7.1 及以上；当前核心不认时改回 <c>dhcp = true</c>（从默认网段分配）并记日志，
-    /// 免得旧核心因此启动失败。
+    /// EasyTier 2.7.1 新增配置项（DHCP 网段、UDP FEC、禁止中转数据、优先节点中转）在旧核心上不被识别时，
+    /// 运行时自动剥离并记日志，免得旧核心因此启动失败。
     /// </summary>
     private async Task<string> CompatibleRuntimeTomlAsync(string toml, string networkId)
     {
-        if (!NetworkConfigToml.HasDhcpSubnet(toml)) return toml;
+        if (!NetworkConfigToml.HasV271Features(toml)) return toml;
         try
         {
             if (await CoreCheckErrorAsync(toml) is null) return toml;
-            var fallback = NetworkConfigToml.WithoutDhcpSubnet(toml);
+            var fallback = NetworkConfigToml.WithoutV271Features(toml);
             if (await CoreCheckErrorAsync(fallback) is not null) return toml;
-            AppendLog(networkId, Tr("[Host] 当前核心不支持指定 DHCP 网段（需要 EasyTier 2.7.1 及以上），本次从默认网段分配地址", "[Host] This core doesn't support a custom DHCP range (needs EasyTier 2.7.1 or later). Assigning an address from the default range this time"));
+            AppendLog(networkId, Tr("[Host] 当前核心不支持部分 2.7.1 新特性（如 DHCP 网段 / UDP FEC），本次已自动忽略这些选项启动", "[Host] This core doesn't support some 2.7.1 features (such as custom DHCP range / UDP FEC); starting without them this time"));
             return fallback;
         }
         catch (Exception ex) when (ex is TimeoutException or InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
@@ -584,12 +584,12 @@ public sealed class EasyTierManager : IAsyncDisposable
     public async Task<bool> CheckConfigAsync(string toml) => await CheckConfigErrorAsync(toml) is null;
 
     /// <summary>由核心检查配置；通过时返回 null，否则返回核心输出的错误说明（没有输出时为通用说明）。</summary>
-    /// <remarks>旧核心不认 <c>dhcp</c> 网段，但启动时会改回 <c>dhcp = true</c>，所以只因这一项不通过的配置视为可用。</remarks>
+    /// <remarks>旧核心不认 2.7.1 新项，但启动时会自动忽略，所以只因这些项不通过的配置视为可用。</remarks>
     public async Task<string?> CheckConfigErrorAsync(string toml)
     {
         if (await CoreCheckErrorAsync(toml) is not { } error) return null;
-        if (NetworkConfigToml.HasDhcpSubnet(toml) &&
-            await CoreCheckErrorAsync(NetworkConfigToml.WithoutDhcpSubnet(toml)) is null) return null;
+        if (NetworkConfigToml.HasV271Features(toml) &&
+            await CoreCheckErrorAsync(NetworkConfigToml.WithoutV271Features(toml)) is null) return null;
         return error;
     }
 

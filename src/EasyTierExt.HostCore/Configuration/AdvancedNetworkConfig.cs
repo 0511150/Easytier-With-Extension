@@ -91,6 +91,8 @@ public static class AdvancedNetworkConfig
         new("flags", "disable_sym_hole_punching", Tr("禁用对称 NAT 打洞", "Disable symmetric NAT hole punching"), Tr("不对对称 NAT（NAT4）尝试生日攻击式打洞，这种方式可能被运营商拦截", "Don't try birthday-style hole punching for symmetric NAT (NAT4); ISPs may block it")),
         new("flags", "accept_dns", Tr("启用魔法 DNS", "Enable magic DNS"), Tr("可用 节点名.et.net 访问其他节点；会修改系统 DNS 设置", "Reach other peers as hostname.et.net; changes the system DNS settings")),
         new("flags", "private_mode", Tr("启用私有模式", "Private mode"), Tr("只允许网络密钥相同的节点经本节点中转", "Only relay for peers with the same network secret")),
+        new("flags", "disable_relay_data", Tr("禁止中转数据", "Disable data relay"), Tr("只转发控制信令，不为其他节点中转数据流量（需要 EasyTier 2.7.1 及以上核心）", "Only relay control packets; do not relay data traffic for other peers (needs EasyTier 2.7.1 or later)")),
+        new("flags", "prefer_peer_relay", Tr("优先节点中转", "Prefer peer relay"), Tr("优先通过已中转到目标的同网直连节点转发，减少重复建立直连（需要 EasyTier 2.7.1 及以上核心）", "Prefer direct credential peers that already relay to the destination (needs EasyTier 2.7.1 or later)")),
     ];
 
     // ---------------- 功能开关 ----------------

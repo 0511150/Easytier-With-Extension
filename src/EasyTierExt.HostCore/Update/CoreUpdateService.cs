@@ -32,6 +32,13 @@ public sealed class CoreUpdateService
     public const string ReleasesApiUrl = $"https://api.github.com/repos/{Repo}/releases?per_page=40";
     public const string ReleasesPageUrl = $"https://github.com/{Repo}/releases";
 
+    /// <summary>推荐的 Beta 核心版本（支持 UDP FEC、自定义 DHCP 网段等新特性）。</summary>
+    public const string RecommendedBetaVersion = "2.7.1";
+
+    /// <summary>是否为推荐的 Beta 核心版本。</summary>
+    public static bool IsRecommendedBeta(CoreRelease release) =>
+        release.Prerelease && string.Equals(release.Version, RecommendedBetaVersion, StringComparison.OrdinalIgnoreCase);
+
     private static readonly HttpClient Http = CreateHttpClient();
     private readonly HttpClient _http;
 

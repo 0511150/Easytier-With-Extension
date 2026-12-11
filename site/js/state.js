@@ -112,6 +112,9 @@
       `default_protocol = "${net.protocol === 'kcp' ? 'tcp' : net.protocol === 'quic' ? 'quic' : 'tcp'}"`,
       `enable_kcp_proxy = ${net.protocol === 'kcp'}`,
       `enable_quic_proxy = ${net.protocol === 'quic'}`,
+      `enable_udp_fec = ${!!net.fec}`,
+      `enable_udp_fec_kcp = ${!!net.fec && net.protocol === 'kcp'}`,
+      `enable_udp_fec_quic = ${!!net.fec && net.protocol === 'quic'}`,
       `use_smoltcp = ${!!net.gameCompat}`,
       `bind_device = ${!!net.gameCompat}`,
       `enable_encryption = ${net.enableEncryption !== false}`,
@@ -119,6 +122,8 @@
       `latency_first = ${!!net.latencyFirst}`,
       `multi_thread = ${net.multiThread !== false}`,
       `private_mode = ${!!net.privateMode}`,
+      `disable_relay_data = ${!!(net.flags && net.flags.disable_relay_data)}`,
+      `prefer_peer_relay = ${!!(net.flags && net.flags.prefer_peer_relay)}`,
       `compression = "${net.compression || 'none'}"`
     );
     return lines.join('\n');
@@ -137,6 +142,7 @@
       dhcp: false,
       staticIpv4: '10.11.0.9',
       protocol: 'kcp',
+      fec: true,
       gameCompat: true,
       autoStart: true,
       running: true,

@@ -42,6 +42,11 @@ public class CoreUpdateTests
         Assert.Equal(["v2.6.4", "v2.6.3"], CoreUpdateService.ParseReleases(ReleasesJson, "linux-x64").Select(r => r.Tag));
         Assert.Equal(["v2.6.4"], CoreUpdateService.ForChannel(list, includeBeta: false).Select(r => r.Tag));
         Assert.Equal(2, CoreUpdateService.ForChannel(list, includeBeta: true).Count);
+
+        var recBeta = new CoreRelease("v2.7.1", true, null, "easytier-windows-x86_64-v2.7.1.zip", "https://example.invalid/271.zip", 10);
+        Assert.True(CoreUpdateService.IsRecommendedBeta(recBeta));
+        Assert.False(CoreUpdateService.IsRecommendedBeta(list[0])); // v2.7.0-rc1
+        Assert.False(CoreUpdateService.IsRecommendedBeta(list[1])); // v2.6.4 stable
     }
 
     [Fact]

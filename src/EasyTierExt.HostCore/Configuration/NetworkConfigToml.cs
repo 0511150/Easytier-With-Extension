@@ -26,6 +26,9 @@ public sealed record NetworkFormValues
     public string StaticIpv4 { get; init; } = string.Empty;
     public string Protocol { get; init; } = ProtocolDefault;
 
+    /// <summary>UDP FEC 前向纠错：按所选协议自动启用 enable_udp_fec（及 KCP / QUIC 对应 FEC 开关）。</summary>
+    public bool Fec { get; init; }
+
     /// <summary>联机兼容：为子网代理和 KCP 代理开启用户态网络栈，并绑定物理网卡。</summary>
     public bool GameCompat { get; init; } = true;
 
@@ -37,7 +40,7 @@ public sealed record NetworkFormValues
     public bool SameAs(NetworkFormValues other) =>
         SamePeers(other) && SameAddress(other) &&
         NetworkName == other.NetworkName && NetworkSecret == other.NetworkSecret &&
-        Hostname == other.Hostname && Protocol == other.Protocol && GameCompat == other.GameCompat;
+        Hostname == other.Hostname && Protocol == other.Protocol && Fec == other.Fec && GameCompat == other.GameCompat;
 }
 
 /// <summary>
@@ -142,6 +145,40 @@ public static class NetworkConfigToml
         catch (FormatException) { return false; }
     }
 
+    /// <summary>EasyTier 2.7.1 起新增的 [flags] 键（旧核心不认时由运行时降级剥离）。</summary>
+    private static readonly string[] V271OnlyFlags =
+    [
+        "enable_udp_fec",
+        "enable_udp_fec_kcp",
+        "enable_udp_fec_quic",
+        "disable_relay_data",
+        "prefer_peer_relay"
+    ];
+
+    /// <summary>配置是否包含需要 EasyTier 2.7.1 及以上核心的新项（DHCP 网段、UDP FEC、禁止中转数据、优先节点中转）。语法错误时为 false。</summary>
+    public static bool HasV271Features(string toml)
+    {
+        try
+        {
+            var doc = new TomlDocumentEditor(toml);
+            if (ReadDhcpSubnet(doc) is not null) return true;
+            return V271OnlyFlags.Any(key => doc.Contains("flags", key));
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>旧核心不认 2.7.1 新项：把 <c>dhcp</c> 网段改回 <c>dhcp = true</c> 并移除 2.7.1 新增的 flags 键。</summary>
+    public static string WithoutV271Features(string toml)
+    {
+        var doc = new TomlDocumentEditor(toml);
+        if (ReadDhcpSubnet(doc) is not null) doc.Set("", "dhcp", "true");
+        foreach (var key in V271OnlyFlags) doc.Remove("flags", key);
+        return doc.Text;
+    }
+
     /// <summary>旧核心不认 <c>dhcp</c> 网段：改回 <c>dhcp = true</c>（从默认网段或已有节点的网段分配）。</summary>
     public static string WithoutDhcpSubnet(string toml)
     {
@@ -166,6 +203,7 @@ public static class NetworkConfigToml
         Protocol = doc.GetBool("flags", "enable_kcp_proxy") ? NetworkFormValues.ProtocolKcp
             : doc.GetBool("flags", "enable_quic_proxy") ? NetworkFormValues.ProtocolQuic
             : NetworkFormValues.ProtocolDefault,
+        Fec = doc.GetBool("flags", "enable_udp_fec"),
         // 未写明时按默认开启处理，保存时会由 EnsureDefaults 补全
         GameCompat = doc.GetBool("flags", "use_smoltcp", true) && doc.GetBool("flags", "bind_device", true)
     };
@@ -198,10 +236,13 @@ public static class NetworkConfigToml
         if (!form.SamePeers(current))
             doc.SyncArrayTableStrings("peer", "uri", form.Peers.Distinct().ToList());
 
-        if (form.Protocol != current.Protocol)
+        if (form.Protocol != current.Protocol || form.Fec != current.Fec)
         {
             SetFlag(doc, "enable_kcp_proxy", form.Protocol == NetworkFormValues.ProtocolKcp);
             SetFlag(doc, "enable_quic_proxy", form.Protocol == NetworkFormValues.ProtocolQuic);
+            SetFlag(doc, "enable_udp_fec", form.Fec);
+            SetFlag(doc, "enable_udp_fec_kcp", form.Fec && form.Protocol == NetworkFormValues.ProtocolKcp);
+            SetFlag(doc, "enable_udp_fec_quic", form.Fec && form.Protocol == NetworkFormValues.ProtocolQuic);
         }
         if (form.GameCompat != current.GameCompat)
         {
