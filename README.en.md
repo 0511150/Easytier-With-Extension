@@ -1,6 +1,6 @@
 # EasyTier with Extension
 
-[简体中文](README.md) | English
+[简体中文](README.md) | English | [Live Interactive UI Demo](https://0511150.github.io/Easytier-With-Extension/)
 
 Cross-platform **EasyTier** desktop client (Windows / Linux / macOS) with a built-in plugin ecosystem.
 

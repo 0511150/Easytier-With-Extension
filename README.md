@@ -1,6 +1,6 @@
 # EasyTier with Extension
 
-简体中文 | [English](README.en.md)
+简体中文 | [English](README.en.md) | [在线 UI 动态体验](https://0511150.github.io/Easytier-With-Extension/)
 
 跨平台 **EasyTier** 图形客户端（Windows / Linux / macOS），内置插件生态。
 
