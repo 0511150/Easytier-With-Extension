@@ -231,17 +231,18 @@ public static class AdvancedNetworkConfig
         return doc.Text;
     }
 
-    // ---------------- VPN Portal ----------------
+    // ---------------- VPN Portal (WireGuard) ----------------
 
-    /// <summary>VPN Portal（<c>[vpn_portal_config]</c>）；没开时为 null。</summary>
+    /// <summary>VPN Portal（<c>[vpn_portal_config]</c>）；没开或 <c>enabled = false</c> 时为 null。</summary>
     public static (string ClientCidr, string Listen)? GetVpnPortal(string toml)
     {
         var doc = new TomlDocumentEditor(toml);
         var t = doc.GetTables().FirstOrDefault(t => !t.IsArray && t.Name == "vpn_portal_config");
-        return t is null ? null : (Str(t.Raw("client_cidr")), Str(t.Raw("wireguard_listen")));
+        if (t is null || !Bool(t.Raw("enabled"), true)) return null;
+        return (Str(t.Raw("client_cidr")), Str(t.Raw("wireguard_listen")));
     }
 
-    /// <summary>写入或删除（<paramref name="portal"/> 为 null）VPN Portal。</summary>
+    /// <summary>写入或删除（<paramref name="portal"/> 为 null）VPN Portal（EasyTier 2.7.1 格式：enabled + wireguard_listen，不写已移除的 client_cidr）。</summary>
     public static string SetVpnPortal(string toml, (string ClientCidr, string Listen)? portal)
     {
         var doc = new TomlDocumentEditor(toml);
@@ -251,7 +252,8 @@ public static class AdvancedNetworkConfig
             doc.Remove("", "vpn_portal_config");
             return doc.Text;
         }
-        doc.Set("vpn_portal_config", "client_cidr", TomlDocumentEditor.Quote(p.ClientCidr.Trim()));
+        doc.Remove("vpn_portal_config", "client_cidr");
+        doc.Set("vpn_portal_config", "enabled", "true");
         doc.Set("vpn_portal_config", "wireguard_listen", TomlDocumentEditor.Quote(p.Listen.Trim()));
         return doc.Text;
     }

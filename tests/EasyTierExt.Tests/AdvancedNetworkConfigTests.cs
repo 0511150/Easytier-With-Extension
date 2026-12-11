@@ -81,7 +81,9 @@ public class AdvancedNetworkConfigTests
         Assert.Contains("mapped_cidr = \"172.16.0.0/24\"", t);
 
         t = AdvancedNetworkConfig.SetVpnPortal(t, (AdvancedNetworkConfig.DefaultVpnPortalCidr, AdvancedNetworkConfig.DefaultVpnPortalListen));
-        Assert.Equal((AdvancedNetworkConfig.DefaultVpnPortalCidr, AdvancedNetworkConfig.DefaultVpnPortalListen), AdvancedNetworkConfig.GetVpnPortal(t));
+        Assert.Equal((string.Empty, AdvancedNetworkConfig.DefaultVpnPortalListen), AdvancedNetworkConfig.GetVpnPortal(t));
+        Assert.DoesNotContain("client_cidr", t);
+        Assert.Contains("enabled = true", t);
         t = AdvancedNetworkConfig.SetSocks5Port(t, 1081);
         Assert.Equal(1081, AdvancedNetworkConfig.GetSocks5Port(t));
 
