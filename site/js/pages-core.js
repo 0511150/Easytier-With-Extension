@@ -167,27 +167,53 @@
     }).join('');
   }
 
-  // ===================== 2. 网络配置 =====================
+  // ===================== 2. 网络配置 (v3.1.0 真实 4 标签布局) =====================
+  const ADVANCED_FLAGS = [
+    ['latency_first', '开启延迟优先模式'], ['disable_ipv6', '禁用 IPv6'], ['accept_dns_ipv6', '自动获取公网 IPv6'],
+    ['disable_kcp_input', '禁用 KCP 输入'], ['disable_quic_input', '禁用 QUIC 输入'], ['disable_p2p', '禁用 P2P'],
+    ['p2p_only', '仅 P2P'], ['relay_all_peer_rpc', '延迟 P2P'], ['no_tun', '无 TUN 模式'],
+    ['enable_exit_node', '启用出口节点'], ['forward_rpc', '转发 RPC 包'], ['require_p2p', '需要 P2P'],
+    ['multi_thread', '启用多线程'], ['enable_sys_forward', '系统转发'], ['disable_encryption', '禁用加密'],
+    ['disable_tcp_hole_punching', '禁用 TCP 打洞'], ['disable_udp_hole_punching', '禁用 UDP 打洞'], ['disable_udp_broadcast', 'UDP 广播中继'],
+    ['disable_upnp', '禁用 UPnP'], ['disable_sym_hole_punching', '禁用对称 NAT 打洞'], ['enable_magic_dns', '启用魔法 DNS'],
+    ['private_mode', '启用私有模式']
+  ];
+
+  function ensureAdvancedState(net) {
+    if (!net.flags) {
+      net.flags = {
+        latency_first: !!net.latencyFirst,
+        disable_ipv6: !!net.disableIpv6,
+        multi_thread: net.multiThread !== false,
+        disable_udp_broadcast: true,
+        private_mode: !!net.privateMode
+      };
+    }
+    if (!net.listeners) net.listeners = [`tcp://0.0.0.0:${net.listenPort || 11010}`, `udp://0.0.0.0:${net.listenPort || 11010}`];
+    if (!net.mappedListeners) net.mappedListeners = [];
+    if (!net.exitNodes) net.exitNodes = [];
+    if (!net.routes) net.routes = [];
+    if (net.trusted === undefined) net.trusted = net.id === 'net-private';
+  }
+
   function renderNetworkConfig(host) {
     const net = State.networks.find(n => n.id === State.selectedNetworkId) || State.networks[0];
     State.selectedNetworkId = net.id;
-    const tabs = ['普通设置', '高级设置', '端口转发', '访问控制', '运行日志'];
+    ensureAdvancedState(net);
+    const tabs = ['普通设置', '高级设置', '客户端设置', '运行日志'];
     if (!tabs.includes(State.networkConfigTab)) State.networkConfigTab = '普通设置';
 
     const page = document.createElement('div');
     page.className = 'page-fill';
 
-    // Network selector bar
+    // Network selector bar (exact match to Image 1)
     const selBar = document.createElement('div');
-    selBar.className = 'row-between';
+    selBar.className = 'row';
     selBar.innerHTML = `
-      <div class="row">
-        <span style="color:#9CA3AF;font-size:13px">当前编辑网络</span>
-        <select class="select" id="cfgNetSelect" style="min-width:240px">
-          ${State.networks.map(n => `<option value="${esc(n.id)}" ${n.id === net.id ? 'selected' : ''}>${esc(n.displayName)} (${esc(n.networkName)})</option>`).join('')}
-        </select>
-      </div>
-      <span class="chip ${net.running ? 'success' : ''}">${net.running ? '运行中' : '未连接'}</span>
+      <span style="color:#D1D5DB;font-size:13px">当前编辑网络:</span>
+      <select class="select" id="cfgNetSelect" style="min-width:240px">
+        ${State.networks.map(n => `<option value="${esc(n.id)}" ${n.id === net.id ? 'selected' : ''}>${esc(n.displayName)}</option>`).join('')}
+      </select>
     `;
     selBar.querySelector('#cfgNetSelect').onchange = (e) => {
       State.selectedNetworkId = e.target.value;
@@ -196,7 +222,6 @@
     };
     page.appendChild(selBar);
 
-    // Tabbed card
     const card = document.createElement('div');
     card.className = 'tabbed-card';
 
@@ -219,28 +244,27 @@
     body.className = 'tabbed-card-body';
 
     const tab = State.networkConfigTab;
+    const saves = tab === '普通设置' || tab === '高级设置';
     if (tab === '普通设置') {
       renderGeneralTab(body, net);
     } else if (tab === '高级设置') {
-      renderAdvancedTab(body, net);
-    } else if (tab === '端口转发') {
-      renderPortForwardTab(body, net, () => renderNetworkConfig(host));
-    } else if (tab === '访问控制') {
-      renderAclTab(body, net, () => renderNetworkConfig(host));
+      renderAdvancedTab(body, net, () => renderNetworkConfig(host));
+    } else if (tab === '客户端设置') {
+      renderClientSettingsTab(body);
     } else {
       renderLogsTab(body, net);
     }
     card.appendChild(body);
 
-    if (tab !== '运行日志') {
+    if (saves) {
       const footer = document.createElement('div');
       footer.className = 'tabbed-card-footer';
       footer.innerHTML = `
         <div class="row">
           <button class="btn" id="btnSaveCfg">保存配置</button>
           <button class="btn btn-accent" id="btnSaveAndConn">保存并连接</button>
-          <label class="row" style="gap:6px;cursor:pointer;font-size:13px;color:#D1D5DB;margin-left:4px">
-            <input type="checkbox" id="chkAutoStart" ${net.autoStart ? 'checked' : ''} /> 随软件自动启动
+          <label class="flag-check" style="margin-left:4px">
+            <input type="checkbox" class="fluent-check" id="chkAutoStart" ${net.autoStart ? 'checked' : ''} /> 软件启动后自动开启该网络
           </label>
         </div>
         <button class="btn" id="btnTomlEdit" title="在新窗口中直接编辑这个网络的配置文件（TOML）">文件编辑</button>
@@ -316,7 +340,7 @@
       </div>
       <div class="option-row">
         <span class="option-label">节点名</span>
-        <input class="input input-wide" id="fHostname" placeholder="Win-Workstation" value="${esc(net.hostname)}" />
+        <input class="input input-wide" id="fHostname" placeholder="My-Desktop" value="${esc(net.hostname)}" />
       </div>
       <div class="option-row">
         <span class="option-label">地址</span>
@@ -343,19 +367,13 @@
         </div>
       </div>
       <div class="section-divider"></div>
-      <div class="sub-title">客户端全局设置</div>
-      <div class="option-row" id="rowAutoStartup">
+      <label class="flag-check" style="align-items:flex-start">
+        <input type="checkbox" class="fluent-check" id="fTrustNet" ${net.trusted ? 'checked' : ''} style="margin-top:2px" />
         <div class="option-label-wrap">
-          <span class="option-label">开机自启动 (登录系统后静默驻留托盘)</span>
-          <span class="option-desc">通过 Windows 任务计划程序在登录时以管理员权限启动，无需每次确认 UAC</span>
+          <span class="option-label">完全信任该网络</span>
+          <span class="option-desc">仅对自己完全掌控的专用网络勾选。勾选后才允许剪贴板共享、共享鼠标、MCP 共享等“专用网络”插件在该网络上通信</span>
         </div>
-      </div>
-      <div class="option-row" id="rowPersistPriv">
-        <div class="option-label-wrap">
-          <span class="option-label">持久化提权</span>
-          <span class="option-desc">后台核心创建虚拟网卡时自动复用授权，无需重复弹窗</span>
-        </div>
-      </div>
+      </label>
     `;
 
     body.querySelector('#fDisplayName').oninput = (e) => { net.displayName = e.target.value; };
@@ -375,126 +393,121 @@
       body.querySelector('#fStaticIp').classList.toggle('hidden', net.dhcp);
     };
     body.querySelector('#fProtocol').onchange = (e) => { net.protocol = e.target.value; };
-
     body.querySelector('#rowGameCompat').appendChild(makeToggle(net.gameCompat, '开启', '关闭', (v) => { net.gameCompat = v; }));
-    body.querySelector('#rowAutoStartup').appendChild(makeToggle(State.globalSettings.runOnStartup, '开启', '关闭', (v) => {
-      State.globalSettings.runOnStartup = v;
+    body.querySelector('#fTrustNet').onchange = (e) => {
+      net.trusted = e.target.checked;
       saveState();
-      notify(`开机自启动已${v ? '开启' : '关闭'}`, 'success');
-    }));
-    body.querySelector('#rowPersistPriv').appendChild(makeToggle(State.globalSettings.persistentPrivilege, '已启用', '关闭', (v) => {
-      State.globalSettings.persistentPrivilege = v;
-      saveState();
-      notify(`持久化提权已${v ? '启用' : '关闭'}`, 'info');
-    }));
-  }
-
-  function renderAdvancedTab(body, net) {
-    body.innerHTML = `
-      <div class="option-row">
-        <span class="option-label">虚拟网卡名称</span>
-        <input class="input input-wide" id="aDevName" value="${esc(net.devName || '')}" placeholder="系统分配" />
-      </div>
-      <div class="option-row">
-        <span class="option-label">监听端口</span>
-        <input class="input" id="aPort" type="number" style="width:140px" value="${net.listenPort || 11010}" />
-      </div>
-      <div class="option-row">
-        <span class="option-label">流量压缩算法</span>
-        <select class="select" id="aComp" style="width:150px">
-          ${['none', 'zstd'].map(c => `<option value="${c}" ${net.compression === c ? 'selected' : ''}>${c === 'none' ? '不压缩' : 'Zstd'}</option>`).join('')}
-        </select>
-      </div>
-      <div class="option-row">
-        <div class="option-label-wrap">
-          <span class="option-label">子网代理 (CIDR)</span>
-          <span class="option-desc">多个网段用逗号分隔，例如 192.168.10.0/24</span>
-        </div>
-        <input class="input input-wide" id="aCidrs" value="${esc((net.proxyCidrs || []).join(', '))}" placeholder="192.168.1.0/24" />
-      </div>
-      <div class="section-divider"></div>
-      <div class="option-row" id="aEnc"><span class="option-label">启用流量加密 (AES-GCM)</span></div>
-      <div class="option-row" id="aLat"><span class="option-label">延迟优先模式</span></div>
-      <div class="option-row" id="aMt"><span class="option-label">多线程核心</span></div>
-      <div class="option-row" id="aIpv6"><span class="option-label">禁用 IPv6</span></div>
-      <div class="option-row" id="aPriv"><span class="option-label">私有模式 (禁止陌生网络转发)</span></div>
-    `;
-    body.querySelector('#aDevName').oninput = (e) => { net.devName = e.target.value; };
-    body.querySelector('#aPort').oninput = (e) => { net.listenPort = Number(e.target.value) || 11010; };
-    body.querySelector('#aComp').onchange = (e) => { net.compression = e.target.value; };
-    body.querySelector('#aCidrs').oninput = (e) => { net.proxyCidrs = e.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean); };
-    body.querySelector('#aEnc').appendChild(makeToggle(net.enableEncryption !== false, '开启', '关闭', v => net.enableEncryption = v));
-    body.querySelector('#aLat').appendChild(makeToggle(!!net.latencyFirst, '开启', '关闭', v => net.latencyFirst = v));
-    body.querySelector('#aMt').appendChild(makeToggle(net.multiThread !== false, '开启', '关闭', v => net.multiThread = v));
-    body.querySelector('#aIpv6').appendChild(makeToggle(!!net.disableIpv6, '开启', '关闭', v => net.disableIpv6 = v));
-    body.querySelector('#aPriv').appendChild(makeToggle(!!net.privateMode, '开启', '关闭', v => net.privateMode = v));
-  }
-
-  function renderPortForwardTab(body, net, refresh) {
-    body.innerHTML = `
-      <div class="row-between">
-        <span style="color:#9CA3AF;font-size:12.5px">将本机监听端口转发到虚拟局域网内任意节点的端口</span>
-        <button class="btn btn-sm btn-accent" id="btnAddPf">${icon('plus')} 添加规则</button>
-      </div>
-      <div id="pfList" style="display:flex;flex-direction:column;gap:8px"></div>
-    `;
-    const list = body.querySelector('#pfList');
-    if (!net.portForwards.length) {
-      list.innerHTML = `<div style="color:#6B7280;padding:18px 0;text-align:center">暂无端口转发规则</div>`;
-    } else {
-      net.portForwards.forEach((pf, idx) => {
-        const row = document.createElement('div');
-        row.className = 'item-row';
-        row.innerHTML = `
-          <div class="row">
-            <span class="chip accent">${esc(pf.proto.toUpperCase())}</span>
-            <span style="font-family:var(--font-mono)">${esc(pf.bind)}</span>
-            <span style="color:#6B7280">→</span>
-            <span style="font-family:var(--font-mono);color:#C4B5FD">${esc(pf.dst)}</span>
-          </div>
-          <button class="btn btn-sm btn-danger">删除</button>
-        `;
-        row.querySelector('button').onclick = () => { net.portForwards.splice(idx, 1); refresh(); };
-        list.appendChild(row);
-      });
-    }
-    body.querySelector('#btnAddPf').onclick = () => {
-      showModal({
-        title: '添加端口转发规则',
-        bodyHtml: `
-          <div class="option-row"><span class="option-label">协议</span><select class="select" id="pfProto"><option value="tcp">TCP</option><option value="udp">UDP</option></select></div>
-          <div class="option-row"><span class="option-label">本地绑定</span><input class="input input-wide" id="pfBind" value="0.0.0.0:18080" /></div>
-          <div class="option-row"><span class="option-label">目标地址</span><input class="input input-wide" id="pfDst" value="10.10.0.2:8080" /></div>
-        `,
-        footerButtons: [
-          { label: '取消' },
-          {
-            label: '添加', className: 'btn-accent',
-            onClick: (c) => {
-              net.portForwards.push({
-                proto: c.querySelector('#pfProto').value,
-                bind: c.querySelector('#pfBind').value.trim(),
-                dst: c.querySelector('#pfDst').value.trim()
-              });
-              refresh();
-            }
-          }
-        ]
-      });
+      notify(net.trusted ? `已将“${net.displayName}”设为完全信任网络` : `已取消信任“${net.displayName}”`, 'info');
     };
   }
 
-  function renderAclTab(body, net, refresh) {
+  function makeListEditor(items, placeholder, onChange) {
+    const wrap = document.createElement('div');
+    wrap.className = 'list-editor';
+    const render = () => {
+      wrap.innerHTML = `
+        <div class="list-editor-input-row">
+          <input class="input" placeholder="${esc(placeholder)}" />
+          <button class="btn" type="button">添加</button>
+        </div>
+        ${items.length ? `<div class="list-editor-tags">${items.map((v, i) => `<span class="chip">${esc(v)} <span data-rm="${i}" style="cursor:pointer;color:#9CA3AF;margin-left:4px">×</span></span>`).join('')}</div>` : ''}
+      `;
+      const inp = wrap.querySelector('input');
+      wrap.querySelector('button').onclick = () => {
+        const val = inp.value.trim();
+        if (!val) return;
+        items.push(val);
+        onChange(items);
+        render();
+      };
+      wrap.querySelectorAll('[data-rm]').forEach(x => {
+        x.onclick = () => { items.splice(Number(x.dataset.rm), 1); onChange(items); render(); };
+      });
+    };
+    render();
+    return wrap;
+  }
+
+  function renderAdvancedTab(body, net, refresh) {
     body.innerHTML = `
-      <div class="row-between">
-        <span style="color:#9CA3AF;font-size:12.5px">基于源 / 目标 IP 与端口的虚拟网访问控制策略 (ACL)</span>
-        <button class="btn btn-sm btn-accent" id="btnAddAcl">${icon('plus')} 添加策略</button>
+      <div class="sub-title">功能开关</div>
+      <div class="flags-grid" id="advFlags">
+        ${ADVANCED_FLAGS.map(([key, label]) => `
+          <label class="flag-check">
+            <input type="checkbox" class="fluent-check" data-flag="${key}" ${net.flags[key] ? 'checked' : ''} />
+            <span>${esc(label)}</span>
+          </label>
+        `).join('')}
       </div>
-      <div id="aclList" style="display:flex;flex-direction:column;gap:8px"></div>
+      <div class="section-divider"></div>
+      <div class="option-row" id="advProxyRow" style="align-items:flex-start">
+        <div class="option-label-wrap"><span class="option-label">子网代理 CIDR</span><span class="option-desc">把本机所在的局域网共享给虚拟网络中的其他节点</span></div>
+      </div>
+      <div class="section-divider"></div>
+      <div class="option-row" id="advListenRow" style="align-items:flex-start">
+        <div class="option-label-wrap"><span class="option-label">监听地址</span><span class="option-desc">其他节点可以连接的地址；不填表示不监听，只主动连接 Peer</span></div>
+      </div>
+      <div class="section-divider"></div>
+      <div class="option-row" id="advMapRow" style="align-items:flex-start">
+        <div class="option-label-wrap"><span class="option-label">监听映射</span><span class="option-desc">手动指定监听地址的公网地址，其他节点用它连接本机</span></div>
+      </div>
+      <div class="section-divider"></div>
+      <div class="option-row" id="advExitRow" style="align-items:flex-start">
+        <div class="option-label-wrap"><span class="option-label">出口节点</span><span class="option-desc">经这些节点访问外网，排在前面的优先</span></div>
+      </div>
+      <div class="section-divider"></div>
+      <div class="option-row">
+        <span class="option-label">TUN 接口名称</span>
+        <input class="input" id="advDev" style="width:436px;max-width:100%" value="${esc(net.devName || '')}" placeholder="系统分配" />
+      </div>
+      <div class="section-divider"></div>
+      <div class="option-row">
+        <span class="option-label">MTU</span>
+        <input class="input" id="advMtu" style="width:436px;max-width:100%" value="${esc(net.mtu || '')}" placeholder="默认 1380（加密时 1360）" />
+      </div>
+      <div class="section-divider"></div>
+      <div class="option-row">
+        <div class="option-label-wrap"><span class="option-label">实例接收限速</span><span class="option-desc">限制本网络的总入站速率</span></div>
+        <div class="row" style="width:436px;max-width:100%">
+          <input class="input" id="advRecvLimit" style="flex:1" value="${esc(net.recvLimit || '')}" placeholder="不限" />
+          <span style="color:#9CA3AF;font-size:12.5px">Mbit/s</span>
+        </div>
+      </div>
+      <div class="section-divider"></div>
+      <div class="sub-title">访问控制</div>
+      <div class="row-between">
+        <span style="font-size:12px;color:#9CA3AF">访问控制列表：限制节点之间的通信。规则按从上到下的顺序匹配，没有匹配的规则时按默认动作处理</span>
+        <button class="btn btn-sm" id="btnAddAcl">+ 添加规则链</button>
+      </div>
+      <div id="advAclList" style="display:flex;flex-direction:column;gap:8px"></div>
+      <div class="section-divider"></div>
+      <div class="sub-title">端口转发</div>
+      <div style="font-size:12px;color:#9CA3AF">把本机端口转发到虚拟网络中的地址，如本机 UDP 0.0.0.0:12345 转发到 10.126.126.1:23456</div>
+      <div id="advPfList" style="display:flex;flex-direction:column;gap:8px"></div>
+      <div><button class="btn btn-sm" id="btnAddPf">+ 添加端口转发</button></div>
     `;
-    const list = body.querySelector('#aclList');
+
+    body.querySelectorAll('[data-flag]').forEach(cb => {
+      cb.onchange = () => {
+        net.flags[cb.dataset.flag] = cb.checked;
+        if (cb.dataset.flag === 'latency_first') net.latencyFirst = cb.checked;
+        if (cb.dataset.flag === 'disable_ipv6') net.disableIpv6 = cb.checked;
+        if (cb.dataset.flag === 'multi_thread') net.multiThread = cb.checked;
+        if (cb.dataset.flag === 'private_mode') net.privateMode = cb.checked;
+      };
+    });
+    body.querySelector('#advProxyRow').appendChild(makeListEditor(net.proxyCidrs, '如 192.168.1.0/24，映射写 网段->网段', () => {}));
+    body.querySelector('#advListenRow').appendChild(makeListEditor(net.listeners, '如 tcp://0.0.0.0:11010', () => {}));
+    body.querySelector('#advMapRow').appendChild(makeListEditor(net.mappedListeners, '如 tcp://1.2.3.4:11010', () => {}));
+    body.querySelector('#advExitRow').appendChild(makeListEditor(net.exitNodes, '出口节点的虚拟 IP', () => {}));
+    body.querySelector('#advDev').oninput = (e) => { net.devName = e.target.value; };
+    body.querySelector('#advMtu').oninput = (e) => { net.mtu = e.target.value; };
+    body.querySelector('#advRecvLimit').oninput = (e) => { net.recvLimit = e.target.value; };
+
+    // ACL list inside Advanced tab
+    const aclEl = body.querySelector('#advAclList');
     if (!net.acls.length) {
-      list.innerHTML = `<div style="color:#6B7280;padding:18px 0;text-align:center">未配置访问控制策略（默认放行组网流量）</div>`;
+      aclEl.innerHTML = `<div style="color:#6B7280;font-size:12.5px">还没有规则链，所有通信都允许</div>`;
     } else {
       net.acls.forEach((a, idx) => {
         const row = document.createElement('div');
@@ -505,40 +518,98 @@
             <span class="chip">${esc(a.proto.toUpperCase())}</span>
             <span style="font-family:var(--font-mono);font-size:12.5px">${esc(a.src)} → ${esc(a.dst)} : ${esc(a.ports)}</span>
           </div>
-          <button class="btn btn-sm btn-danger">删除</button>
+          <button class="btn btn-icon btn-sm" title="删除">${icon('trash')}</button>
         `;
         row.querySelector('button').onclick = () => { net.acls.splice(idx, 1); refresh(); };
-        list.appendChild(row);
+        aclEl.appendChild(row);
       });
     }
     body.querySelector('#btnAddAcl').onclick = () => {
-      showModal({
-        title: '添加访问控制策略',
-        bodyHtml: `
-          <div class="option-row"><span class="option-label">动作</span><select class="select" id="aclAct"><option value="allow">允许 (Allow)</option><option value="deny">拒绝 (Deny)</option></select></div>
-          <div class="option-row"><span class="option-label">协议</span><select class="select" id="aclProto"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="icmp">ICMP</option></select></div>
-          <div class="option-row"><span class="option-label">源 CIDR</span><input class="input input-wide" id="aclSrc" value="10.10.0.0/24" /></div>
-          <div class="option-row"><span class="option-label">目标地址</span><input class="input input-wide" id="aclDst" value="10.10.0.9" /></div>
-          <div class="option-row"><span class="option-label">端口范围</span><input class="input input-wide" id="aclPorts" value="65000-65020" /></div>
-        `,
-        footerButtons: [
-          { label: '取消' },
-          {
-            label: '添加', className: 'btn-accent',
-            onClick: (c) => {
-              net.acls.push({
-                action: c.querySelector('#aclAct').value,
-                proto: c.querySelector('#aclProto').value,
-                src: c.querySelector('#aclSrc').value.trim(),
-                dst: c.querySelector('#aclDst').value.trim(),
-                ports: c.querySelector('#aclPorts').value.trim()
-              });
-              refresh();
-            }
-          }
-        ]
-      });
+      net.acls.push({ action: 'allow', proto: 'tcp', src: '10.10.0.0/24', dst: '10.10.0.9', ports: '65000-65020' });
+      refresh();
     };
+
+    // Port forward rows inside Advanced tab
+    const pfEl = body.querySelector('#advPfList');
+    net.portForwards.forEach((pf, idx) => {
+      const row = document.createElement('div');
+      row.className = 'row-nowrap';
+      row.innerHTML = `
+        <select class="select" style="width:86px"><option value="tcp" ${pf.proto === 'tcp' ? 'selected' : ''}>TCP</option><option value="udp" ${pf.proto === 'udp' ? 'selected' : ''}>UDP</option></select>
+        <input class="input" style="flex:1" value="${esc(pf.bind)}" placeholder="本机地址，如 0.0.0.0:12345" />
+        <span style="color:#9CA3AF">→</span>
+        <input class="input" style="flex:1" value="${esc(pf.dst)}" placeholder="目标地址，如 10.126.126.1:23456" />
+        <button class="btn btn-icon btn-sm" title="删除" style="color:#F87171">${icon('trash')}</button>
+      `;
+      row.querySelector('select').onchange = (e) => { pf.proto = e.target.value; };
+      const inputs = row.querySelectorAll('input');
+      inputs[0].oninput = (e) => { pf.bind = e.target.value; };
+      inputs[1].oninput = (e) => { pf.dst = e.target.value; };
+      row.querySelector('button').onclick = () => { net.portForwards.splice(idx, 1); refresh(); };
+      pfEl.appendChild(row);
+    });
+    body.querySelector('#btnAddPf').onclick = () => {
+      net.portForwards.push({ proto: 'tcp', bind: '0.0.0.0:', dst: '' });
+      refresh();
+    };
+  }
+
+  function renderClientSettingsTab(body) {
+    body.innerHTML = `
+      <div class="sub-title">界面</div>
+      <div class="option-row">
+        <div class="option-label-wrap">
+          <span class="option-label">界面语言</span>
+          <span class="option-desc">切换语言后重新打开界面生效</span>
+        </div>
+        <select class="select" id="csLang" style="width:160px">
+          <option value="zh">简体中文</option>
+          <option value="en">English</option>
+        </select>
+      </div>
+      <div class="section-divider"></div>
+      <div class="sub-title">EasyTier 核心</div>
+      <div class="option-row">
+        <div class="option-label-wrap">
+          <span class="option-label">当前核心版本</span>
+          <span class="option-desc">easytier-core.exe · 支持在线切换官方发行版本</span>
+        </div>
+        <div class="row">
+          <select class="select" id="csCoreVer" style="width:140px">
+            <option value="v2.3.1" selected>v2.3.1 (当前)</option>
+            <option value="v2.3.0">v2.3.0</option>
+            <option value="v2.2.4">v2.2.4</option>
+          </select>
+          <button class="btn btn-sm" id="csCoreCheck">${icon('refresh')} 检查更新</button>
+        </div>
+      </div>
+      <div class="section-divider"></div>
+      <div class="sub-title">启动与授权</div>
+      <div class="option-row" id="rowAutoStartup">
+        <div class="option-label-wrap">
+          <span class="option-label">开机自启动 (登录系统后静默驻留托盘)</span>
+          <span class="option-desc">通过 Windows 任务计划程序在登录时以管理员权限启动，无需每次确认 UAC</span>
+        </div>
+      </div>
+      <div class="option-row" id="rowPersistPriv">
+        <div class="option-label-wrap">
+          <span class="option-label">持久化提权</span>
+          <span class="option-desc">后台核心创建虚拟网卡时自动复用授权，无需重复弹窗</span>
+        </div>
+      </div>
+    `;
+    body.querySelector('#csLang').onchange = () => notify('演示站当前固定展示简体中文界面', 'info');
+    body.querySelector('#csCoreCheck').onclick = () => notify('EasyTier 核心已是最新 v2.3.1', 'success');
+    body.querySelector('#rowAutoStartup').appendChild(makeToggle(State.globalSettings.runOnStartup, '开启', '关闭', (v) => {
+      State.globalSettings.runOnStartup = v;
+      saveState();
+      notify(`开机自启动已${v ? '开启' : '关闭'}`, 'success');
+    }));
+    body.querySelector('#rowPersistPriv').appendChild(makeToggle(State.globalSettings.persistentPrivilege, '已启用', '关闭', (v) => {
+      State.globalSettings.persistentPrivilege = v;
+      saveState();
+      notify(`持久化提权已${v ? '启用' : '关闭'}`, 'info');
+    }));
   }
 
   function renderLogsTab(body, net) {

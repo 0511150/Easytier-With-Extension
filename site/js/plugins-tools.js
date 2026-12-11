@@ -421,7 +421,7 @@
   function renderRemoteEasyTier(host, opts = {}) {
     const rs = State.remoteServer;
     const srv = rs.servers.find(s => s.id === rs.selectedId) || rs.servers[0];
-    const cfgTabs = ['普通设置', '高级设置', '端口转发', '访问控制', '运行日志'];
+    const cfgTabs = ['普通设置', '高级设置', '运行日志'];
     if (!cfgTabs.includes(rs.cfgTab)) rs.cfgTab = '普通设置';
 
     if (opts.titleBarStatus) {
