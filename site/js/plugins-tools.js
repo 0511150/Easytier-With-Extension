@@ -322,8 +322,8 @@
           <span style="font-size:12px;color:#9CA3AF">${esc(p.rtt)}</span>
         </div>
         <div class="row">
-          <button class="btn btn-sm btn-plugin-accent" data-run="multi" ${st.running ? 'disabled' : ''}>测速</button>
-          <button class="btn btn-sm" data-run="single" ${st.running ? 'disabled' : ''} title="单线程测速">单线程</button>
+          <button class="btn btn-sm" data-run="single" ${st.running ? 'disabled' : ''}>单线程</button>
+          <button class="btn btn-sm btn-plugin-accent" data-run="multi" ${st.running ? 'disabled' : ''}>多线程</button>
         </div>
       `;
       row.querySelector('[data-run="multi"]').onclick = () => startTest(p, 'multi');

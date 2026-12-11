@@ -133,7 +133,15 @@ internal static class Program
         if (Consent.TryHandleAction(ev.Key, ev.Action)) return;
         switch (ev.Key)
         {
-            // 节点行“测速”：新主程序从弹出菜单带回线程数，直接开始；旧主程序没有 value，进入页面内的配置行
+            // 节点行“单线程 / 多线程”按钮：直接按对应线程数开始测速
+            case SpeedTestUi.KeyPeers when ev.Action is SpeedTestUi.ActionTestSingle or SpeedTestUi.ActionTestMulti && !string.IsNullOrEmpty(ev.RowId):
+            {
+                var peer = _servicePeers.FirstOrDefault(p => RowId(p) == ev.RowId);
+                if (peer is null) break;
+                StartTest(peer, ev.Action == SpeedTestUi.ActionTestSingle ? 1 : SpeedProtocol.MaxStreams);
+                break;
+            }
+            // 旧主程序（表格行“测速”）：进入页面内的配置行
             case SpeedTestUi.KeyPeers or SpeedTestUi.KeyPeersTable when ev.Action == SpeedTestUi.ActionTest && !string.IsNullOrEmpty(ev.RowId):
             {
                 var peer = _servicePeers.FirstOrDefault(p => RowId(p) == ev.RowId);
