@@ -90,6 +90,21 @@ public sealed class FileShareUiTests
     }
 
     [Fact]
+    public void BuildPage_TitleBarTools_MovesButtonsToTitleBarAndHidesHeaderAndPlaceholder()
+    {
+        var page = FileShareUi.BuildPage(Model() with { TitleBarTools = true, DropOverlay = true });
+        Assert.Equal(["title_tools", "files"], page.Sections.Select(s => s.Id));
+        var title = page.Sections[0];
+        Assert.Equal("title", title.Layout);
+        Assert.Equal(["pending_chips", "btn_refresh", "btn_download_all", "btn_add"], title.Items.Select(i => i.Key));
+        var files = page.Sections[1];
+        Assert.Equal(string.Empty, files.Title);
+        Assert.Null(files.Icon);
+        Assert.Null(files.HeaderItems);
+        Assert.Null(files.Items.Single(i => i.Key == "files").Placeholder);
+    }
+
+    [Fact]
     public void BuildPage_SettingsAndEditSections_AndNoOpenDirWithoutOpenPath()
     {
         var page = FileShareUi.BuildPage(Model() with { ShowSettings = true, PendingShareCount = 3, EditingName = "a.zip", CanOpenPath = false });

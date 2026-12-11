@@ -79,7 +79,7 @@ internal static class WindowChrome
         grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
         status.ClipToBounds = true;
         slot.HorizontalAlignment = HorizontalAlignment.Right;
-        slot.Margin = new Thickness(12, 4, 16, 4);
+        slot.Margin = new Thickness(12, 4, 12, 4);
         void Arrange()
         {
             bool hasTools = slot.Child is not null;
@@ -139,6 +139,15 @@ internal static class WindowChrome
             if (e.Property == Window.WindowStateProperty) UpdateMaxGlyph();
         };
 
+        panel.Children.Add(new Border
+        {
+            Width = 1,
+            Height = 14,
+            Background = new SolidColorBrush(Color.FromRgb(58, 58, 66)),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false,
+            Tag = CaptionSeparatorTag
+        });
         panel.Children.Add(CaptionButton(new Path { Data = Geometry.Parse("M0,0.5 H10"), Stroke = GlyphBrush, StrokeThickness = 1, Width = 10, Height = 1 },
             Tr("最小化", "Minimize"), HoverBrush, height, () => window.WindowState = WindowState.Minimized));
         if (minimizeOnly) return panel;
@@ -181,4 +190,5 @@ internal static class WindowChrome
     }
 
     internal const string CaptionTag = "window-caption-button";
+    internal const string CaptionSeparatorTag = "window-caption-separator";
 }

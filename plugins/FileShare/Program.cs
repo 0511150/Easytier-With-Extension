@@ -42,6 +42,8 @@ internal static class Program
     private static bool _dropOpen;
     /// <summary>主程序支持浮层：拖放区弹在“分享文件”按钮下方，不占文件列表的位置。</summary>
     private static bool _dropOverlay;
+    /// <summary>主程序支持顶栏控件：刷新 / 全部下载 / 分享文件放到窗口顶栏，文件卡片不显示标题与空提示。</summary>
+    private static bool _titleBarTools;
     /// <summary>新布局：还没选分享对象时拖入 / 选择的文件，选好对象后再分享。</summary>
     private static List<string> _pendingPaths = [];
     private static string _activitySeverity = "info";
@@ -108,6 +110,7 @@ internal static class Program
         _modern = FileShareUi.Supported(_host.HasUiFeature, _host.HasHostFeature);
         _canToggleDrop = _modern && _host.HasUiFeature(UiFeatures.Visibility);
         _dropOverlay = _modern && _host.HasUiFeature(UiFeatures.Overlay);
+        _titleBarTools = _modern && _host.HasUiFeature(UiFeatures.TitleControls);
         _networks = await _host.GetNetworksAsync();
 
         _hasher = new ShareHasher(_store);
@@ -989,6 +992,7 @@ internal static class Program
             [UiVisibility.Key("drop")] = !_canToggleDrop || _dropOpen,
             ["btn_add"] = new { label = _canToggleDrop ? FileShareUi.AddButtonLabel(_dropOpen) : Tr("分享文件", "Share files") },
             ["pending_badge"] = new { text = FileShareUi.PendingBadgeText(pending), severity = "info", visible = pending > 0 },
+            ["pending_chips"] = pending > 0 ? new object[] { new { text = FileShareUi.PendingBadgeText(pending), tone = UiTones.Accent } } : Array.Empty<object>(),
             ["btn_download_all"] = new { disabled = pending == 0 },
             ["dl_dir"] = _settings.DownloadDirectory
         };
@@ -1002,7 +1006,8 @@ internal static class Program
             SharedFile? editing = _editingShareId is { } eid ? _store.Get(eid) : null;
             return FileShareUi.BuildPage(new FileSharePageModel(
                 _settings.NewAllDevices, _settings.NewDeviceIds, DeviceOptions(), _showSettings, _pendingPaths.Count,
-                editing?.Name, _editAll, _editIds, _canOpenPath, _settings.DownloadDirectory, _canToggleDrop, _dropOpen, _dropOverlay, LegacyNotice: _notices?.Enabled != true));
+                editing?.Name, _editAll, _editIds, _canOpenPath, _settings.DownloadDirectory, _canToggleDrop, _dropOpen, _dropOverlay,
+                LegacyNotice: _notices?.Enabled != true, TitleBarTools: _titleBarTools));
         }
         return BuildLegacySchema();
     }

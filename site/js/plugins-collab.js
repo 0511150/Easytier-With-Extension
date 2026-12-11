@@ -217,18 +217,18 @@
     const fs = State.fileShare;
     const pendingCount = fs.files.filter(f => f.dir === 'recv' && (f.status === 'ready' || f.status === 'partial')).length;
 
+    setTitleBar({
+      statusHtml: pendingCount > 0 ? `<span class="titlebar-sep"></span><span class="chip info">${pendingCount} 个待下载</span>` : '',
+      controlsHtml: `
+        <button class="btn btn-icon btn-sm" id="fsRefresh" title="刷新">${icon('refresh')}</button>
+        <button class="btn btn-sm" id="fsDlAll" ${pendingCount === 0 ? 'disabled' : ''}>全部下载</button>
+        <button class="btn btn-sm btn-plugin-accent" id="fsAdd">${icon('plus')} 分享文件</button>
+      `
+    });
+
     const card = document.createElement('div');
     card.className = 'card card-fill';
     card.innerHTML = `
-      <div class="card-header">
-        <div class="card-title">${icon('folder')} 文件</div>
-        <div class="row">
-          ${pendingCount > 0 ? `<span class="chip info">${pendingCount} 个待下载</span>` : ''}
-          <button class="btn btn-icon btn-sm" id="fsRefresh" title="刷新">${icon('refresh')}</button>
-          <button class="btn btn-sm" id="fsDlAll">全部下载</button>
-          <button class="btn btn-sm btn-plugin-accent" id="fsAdd">${icon('plus')} 分享文件</button>
-        </div>
-      </div>
       <div id="fsDropWrap" class="${fs.dropOpen ? '' : 'hidden'}" style="margin-bottom:12px">
         <div class="drop-zone" id="fsDropZone">将文件拖到这里，或点击选择文件</div>
       </div>
@@ -302,13 +302,13 @@
       listEl.appendChild(row);
     }
 
-    card.querySelector('#fsRefresh').onclick = () => notify('已刷新文件列表', 'info');
-    card.querySelector('#fsDlAll').onclick = () => {
+    document.getElementById('fsRefresh').onclick = () => notify('已刷新文件列表', 'info');
+    document.getElementById('fsDlAll').onclick = () => {
       const targets = fs.files.filter(f => f.dir === 'recv' && f.status !== 'done' && f.status !== 'running');
       if (!targets.length) { notify('没有待下载的文件', 'info'); return; }
       targets.forEach(startDownload);
     };
-    card.querySelector('#fsAdd').onclick = () => { fs.dropOpen = !fs.dropOpen; renderFileShare(host); };
+    document.getElementById('fsAdd').onclick = () => { fs.dropOpen = !fs.dropOpen; renderFileShare(host); };
     card.querySelector('#fsDropZone').onclick = () => {
       showModal({
         title: '分享 1 个文件',

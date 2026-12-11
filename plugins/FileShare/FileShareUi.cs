@@ -44,7 +44,8 @@ public sealed record FileSharePageModel(
     bool CanToggleDrop = false,
     bool DropOpen = false,
     bool DropOverlay = false,
-    bool LegacyNotice = false);
+    bool LegacyNotice = false,
+    bool TitleBarTools = false);
 
 /// <summary>
 /// 文件分享页面的新布局（主程序声明 section_header / file_list / drop_zone / path_bar 界面能力与 pick_files / pick_folder 时启用）：
@@ -151,24 +152,40 @@ public static class FileShareUi
 
         var dirActions = new List<UiRowAction> { new() { Id = "change", Label = Tr("更改", "Change"), Style = UiItemStyles.Link } };
         if (m.CanOpenPath) dirActions.Add(new UiRowAction { Id = "open_dir", Label = Tr("打开目录", "Open folder"), Icon = UiIconNames.External });
+        var addButton = new UiItem
+        {
+            Key = "btn_add", Type = "button", Label = m.CanToggleDrop ? AddButtonLabel(m.DropOpen) : Tr("分享文件", "Share files"),
+            Icon = UiIconNames.Plus, Style = UiItemStyles.Accent
+        };
+        if (m.TitleBarTools)
+        {
+            sections.Add(new UiSection
+            {
+                Id = "title_tools",
+                Layout = "title",
+                Items =
+                [
+                    new UiItem { Key = "pending_chips", Type = "chips", Value = J(Array.Empty<object>()) },
+                    new UiItem { Key = "btn_refresh", Type = "icon_button", Label = Tr("刷新", "Refresh"), Icon = UiIconNames.Refresh },
+                    new UiItem { Key = "btn_download_all", Type = "button", Label = Tr("全部下载", "Download all") },
+                    addButton
+                ]
+            });
+        }
         sections.Add(new UiSection
         {
             Id = "files",
-            Title = Tr("文件", "Files"),
+            Title = m.TitleBarTools ? string.Empty : Tr("文件", "Files"),
             // 主程序 2.0.6 起占满剩余高度、文件列表在卡片内滚动；旧主程序忽略
             Fill = true,
             Layout = "flat",
-            Icon = UiIconNames.Folder,
-            HeaderItems =
+            Icon = m.TitleBarTools ? null : UiIconNames.Folder,
+            HeaderItems = m.TitleBarTools ? null :
             [
                 new UiItem { Key = "pending_badge", Type = "badge", Severity = "info", Value = J(new { text = PendingBadgeText(0), visible = false }) },
                 new UiItem { Key = "btn_refresh", Type = "icon_button", Label = Tr("刷新", "Refresh"), Icon = UiIconNames.Refresh },
                 new UiItem { Key = "btn_download_all", Type = "button", Label = Tr("全部下载", "Download all") },
-                new UiItem
-                {
-                    Key = "btn_add", Type = "button", Label = m.CanToggleDrop ? AddButtonLabel(m.DropOpen) : Tr("分享文件", "Share files"),
-                    Icon = UiIconNames.Plus, Style = UiItemStyles.Accent
-                }
+                addButton
             ],
             Items =
             [
@@ -184,7 +201,7 @@ public static class FileShareUi
                 new UiItem
                 {
                     Key = "files", Type = "file_list", Style = UiItemStyles.NoBottomBorder,
-                    Placeholder = Tr("暂无文件：点“分享文件”分享给别人，别人分享给你的也显示在这里（对方也需要安装本插件）",
+                    Placeholder = m.TitleBarTools ? null : Tr("暂无文件：点“分享文件”分享给别人，别人分享给你的也显示在这里（对方也需要安装本插件）",
                         "No files yet. Click \"Share files\" to share with others. Files others share with you show up here too (they also need this plugin)"),
                     Value = J(Array.Empty<object>())
                 },
