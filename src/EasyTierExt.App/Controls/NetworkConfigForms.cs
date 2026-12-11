@@ -288,6 +288,63 @@ internal static partial class NetworkConfigForms
         }
 
         Rebuild();
+
+        // 访问控制分组（声明分组 + 节点所属分组，对应 [acl.acl_v1.group]）
+        var groups = AdvancedNetworkConfig.GetAclGroups(get());
+        var declares = groups.Declares.ToList();
+        var members = groups.Members.ToList();
+        void SaveGroups() => set(AdvancedNetworkConfig.SetAclGroups(get(), new AclGroupConfig(declares, members)));
+
+        var groupBox = new StackPanel { Spacing = 10 };
+        var declareHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        declareHeader.Children.Add(MutedText(Tr("声明分组：在网络中定义分组名称与密钥，供规则按分组匹配",
+            "Declared groups: define group identities and secrets in the network for rules to match")));
+        var addGroup = new Button { Content = Tr("+ 添加分组", "+ Add group") };
+        Grid.SetColumn(addGroup, 1);
+        declareHeader.Children.Add(addGroup);
+        groupBox.Children.Add(declareHeader);
+
+        var declareRows = new StackPanel { Spacing = 8 };
+        void RebuildDeclares()
+        {
+            declareRows.Children.Clear();
+            for (int i = 0; i < declares.Count; i++)
+            {
+                int idx = i;
+                var d = declares[i];
+                var gName = new TextBox { Text = d.GroupName, Watermark = Tr("分组名称", "Group name") };
+                var gSecret = new TextBox { Text = d.GroupSecret, Watermark = Tr("分组密钥", "Group secret") };
+                var delBtn = IconButton(UiIcons.Create(UiIconNames.Trash, 15, RgbBrush(248, 113, 113)), Tr("删除", "Delete"));
+                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,Auto"), ColumnSpacing = 8 };
+                Grid.SetColumn(gSecret, 1);
+                Grid.SetColumn(delBtn, 2);
+                row.Children.Add(gName);
+                row.Children.Add(gSecret);
+                row.Children.Add(delBtn);
+                gName.TextChanged += (_, _) => { declares[idx] = declares[idx] with { GroupName = gName.Text ?? string.Empty }; SaveGroups(); };
+                gSecret.TextChanged += (_, _) => { declares[idx] = declares[idx] with { GroupSecret = gSecret.Text ?? string.Empty }; SaveGroups(); };
+                delBtn.Click += (_, _) => { declares.RemoveAt(idx); SaveGroups(); RebuildDeclares(); };
+                declareRows.Children.Add(row);
+            }
+        }
+        addGroup.Click += (_, _) => { declares.Add(new AclGroupDeclare("", "")); RebuildDeclares(); };
+        RebuildDeclares();
+        groupBox.Children.Add(declareRows);
+
+        groupBox.Children.Add(TopRow(Tr("节点所属分组", "Node memberships"),
+            CreateListEditor(members, Tr("输入分组名后点添加", "Enter a group name and click Add"),
+                list => { members = [.. list]; SaveGroups(); }),
+            Tr("当前节点加入的分组名称", "Group names this node belongs to")));
+
+        root.Children.Add(new Border
+        {
+            Background = RgbBrush(24, 24, 28),
+            BorderBrush = RgbBrush(46, 46, 53),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 10),
+            Child = groupBox
+        });
         return root;
     }
 

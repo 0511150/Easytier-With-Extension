@@ -132,6 +132,17 @@ public class AdvancedNetworkConfigTests
         // 再写一次结果不变（没有重复的表）
         Assert.Equal(t, AdvancedNetworkConfig.SetAclChains(t, back));
         Assert.Empty(AdvancedNetworkConfig.GetAclChains(AdvancedNetworkConfig.SetAclChains(t, [])));
+
+        // 分组（声明分组与节点所属分组）读写，且不影响规则链
+        var g = new AclGroupConfig([new("admins", "s1"), new("dev", "s2")], ["admins"]);
+        var withGroups = AdvancedNetworkConfig.SetAclGroups(t, g);
+        var readBack = AdvancedNetworkConfig.GetAclGroups(withGroups);
+        Assert.Equal(g.Declares, readBack.Declares);
+        Assert.Equal(g.Members, readBack.Members);
+        Assert.Equal(2, AdvancedNetworkConfig.GetAclChains(withGroups).Count);
+        var cleared = AdvancedNetworkConfig.SetAclGroups(withGroups, new AclGroupConfig([], []));
+        Assert.DoesNotContain("[acl.acl_v1.group]", cleared);
+        Assert.DoesNotContain("[[acl.acl_v1.group.declares]]", cleared);
     }
 
     /// <summary>生成的各项能被真实核心解析（本机有构建好的核心时运行）。</summary>
@@ -164,6 +175,7 @@ public class AdvancedNetworkConfigTests
             },
             new AclChain { Name = "Fwd", ChainType = AdvancedNetworkConfig.AclForward, Rules = [new AclRule { Name = "any", Action = AdvancedNetworkConfig.AclDrop }] }
         ]);
+        t = AdvancedNetworkConfig.SetAclGroups(t, new AclGroupConfig([new("admins", "secret1")], ["admins"]));
 
         var file = Path.Combine(Path.GetTempPath(), $"adv_{Guid.NewGuid():N}.toml");
         File.WriteAllText(file, t);

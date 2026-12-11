@@ -42,6 +42,12 @@ public sealed record AclChain
     public IReadOnlyList<(string Key, string Raw)> Extra { get; init; } = [];
 }
 
+/// <summary>访问控制声明分组（<c>[[acl.acl_v1.group.declares]]</c>）。</summary>
+public sealed record AclGroupDeclare(string GroupName, string GroupSecret);
+
+/// <summary>访问控制分组配置（<c>[acl.acl_v1.group]</c>）：声明分组与当前节点所属分组。</summary>
+public sealed record AclGroupConfig(IReadOnlyList<AclGroupDeclare> Declares, IReadOnlyList<string> Members);
+
 /// <summary>
 /// 高级设置表单与 TOML 的读写：每个方法读或改写一份 TOML 文本中的对应键，其余内容（注释、未识别字段）原样保留。
 /// 普通设置已有的项（节点名、地址、Peer、KCP / QUIC 代理、用户态协议栈 / 绑定物理网卡）不在这里重复。
@@ -301,6 +307,54 @@ public static class AdvancedNetworkConfig
 
     private const string ChainsTable = "acl.acl_v1.chains";
     private const string RulesTable = "acl.acl_v1.chains.rules";
+    private const string GroupTable = "acl.acl_v1.group";
+    private const string GroupDeclaresTable = "acl.acl_v1.group.declares";
+
+    /// <summary>读取访问控制分组配置（声明分组与节点所属分组）。</summary>
+    public static AclGroupConfig GetAclGroups(string toml)
+    {
+        var doc = new TomlDocumentEditor(toml);
+        var members = doc.GetStringArray(GroupTable, "members") ?? [];
+        var declares = doc.GetTables()
+            .Where(t => t.IsArray && t.Name == GroupDeclaresTable)
+            .Select(t => new AclGroupDeclare(Str(t.Raw("group_name")), Str(t.Raw("group_secret"))))
+            .Where(d => d.GroupName.Length > 0)
+            .ToList();
+        return new AclGroupConfig(declares, members);
+    }
+
+    /// <summary>写入访问控制分组配置；声明分组与成员均为空时删除相关表，不影响规则链。</summary>
+    public static string SetAclGroups(string toml, AclGroupConfig groups)
+    {
+        var doc = new TomlDocumentEditor(toml);
+        doc.RemoveTables(n => n is GroupTable or GroupDeclaresTable);
+        var declares = groups.Declares
+            .Select(d => new AclGroupDeclare(d.GroupName.Trim(), d.GroupSecret.Trim()))
+            .Where(d => d.GroupName.Length > 0)
+            .ToList();
+        var members = groups.Members
+            .Select(m => m.Trim())
+            .Where(m => m.Length > 0)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (declares.Count == 0 && members.Count == 0) return doc.Text;
+
+        var sb = new StringBuilder();
+        if (members.Count > 0)
+        {
+            sb.Append('[').Append(GroupTable).Append("]\n");
+            Line(sb, "members", TomlDocumentEditor.StringArray(members));
+        }
+        foreach (var d in declares)
+        {
+            if (sb.Length > 0) sb.Append('\n');
+            sb.Append("[[").Append(GroupDeclaresTable).Append("]]\n");
+            Line(sb, "group_name", TomlDocumentEditor.Quote(d.GroupName));
+            Line(sb, "group_secret", TomlDocumentEditor.Quote(d.GroupSecret));
+        }
+        doc.AppendTables(sb.ToString());
+        return doc.Text;
+    }
 
     /// <summary>规则链（按 TOML 中的顺序，规则归属于它前面最近的规则链）。分组等其他 ACL 配置不在这里读写。</summary>
     public static List<AclChain> GetAclChains(string toml)
