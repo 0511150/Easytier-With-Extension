@@ -110,28 +110,24 @@ internal static partial class NetworkConfigForms
             v => AdvancedNetworkConfig.SetRecvLimitMbps(get(), v), set, unit: "Mbit/s"),
             Tr("限制本网络的总入站速率", "Limit the total inbound rate of this network")));
 
-        // 点击开启类：开关打开后显示设置项
+        // 点击开启类：开关打开后显示设置项（EasyTier 2.7.1 起 [vpn_portal_config] 使用 enabled + wireguard_listen）
         var portal = AdvancedNetworkConfig.GetVpnPortal(get());
-        var cidrBox = new TextBox { Text = portal?.ClientCidr ?? AdvancedNetworkConfig.DefaultVpnPortalCidr, Watermark = Tr("客户端网段", "Client subnet") };
-        var listenBox = new TextBox { Text = portal?.Listen ?? AdvancedNetworkConfig.DefaultVpnPortalListen, Watermark = Tr("WireGuard 监听", "WireGuard listener") };
-        ToolTip.SetTip(cidrBox, Tr("VPN 客户端分配到的网段", "Subnet assigned to VPN clients"));
+        var listenBox = new TextBox
+        {
+            Text = string.IsNullOrWhiteSpace(portal?.Listen) ? AdvancedNetworkConfig.DefaultVpnPortalListen : portal.Value.Listen,
+            Watermark = Tr("WireGuard 监听地址，如 0.0.0.0:11013", "WireGuard listener, e.g. 0.0.0.0:11013")
+        };
         ToolTip.SetTip(listenBox, Tr("WireGuard 服务监听的地址与端口", "Address and port the WireGuard server listens on"));
-        var portalFields = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 8 };
-        Grid.SetColumn(listenBox, 1);
-        portalFields.Children.Add(cidrBox);
-        portalFields.Children.Add(listenBox);
         void WritePortal(bool on)
         {
-            bool valid = IsCidr(cidrBox.Text) && AdvancedNetworkConfig.IsSocketAddress(listenBox.Text);
-            MarkInvalid(cidrBox, on && !IsCidr(cidrBox.Text));
-            MarkInvalid(listenBox, on && !AdvancedNetworkConfig.IsSocketAddress(listenBox.Text));
+            bool valid = AdvancedNetworkConfig.IsSocketAddress(listenBox.Text);
+            MarkInvalid(listenBox, on && !valid);
             if (!on) set(AdvancedNetworkConfig.SetVpnPortal(get(), null));
-            else if (valid) set(AdvancedNetworkConfig.SetVpnPortal(get(), (cidrBox.Text!.Trim(), listenBox.Text!.Trim())));
+            else if (valid) set(AdvancedNetworkConfig.SetVpnPortal(get(), (string.Empty, listenBox.Text!.Trim())));
         }
-        var portalSwitch = CreateOptionalSwitch(portal is not null, portalFields, WritePortal);
-        cidrBox.TextChanged += (_, _) => { if (portalSwitch.IsChecked == true) WritePortal(true); };
+        var portalSwitch = CreateOptionalSwitch(portal is not null, listenBox, WritePortal);
         listenBox.TextChanged += (_, _) => { if (portalSwitch.IsChecked == true) WritePortal(true); };
-        stack.Children.Add(OptionalRow("VPN Portal", Tr("允许 WireGuard 客户端接入虚拟网络", "Let WireGuard clients join the virtual network"), portalSwitch, portalFields));
+        stack.Children.Add(OptionalRow("VPN Portal (WireGuard)", Tr("允许 WireGuard 客户端接入虚拟网络", "Let WireGuard clients join the virtual network"), portalSwitch, listenBox));
 
         var whitelistBox = new TextBox { Text = AdvancedNetworkConfig.GetString(get(), "flags", "relay_network_whitelist"), Watermark = Tr("网络名，空格分隔，支持 *", "Network names, space-separated, * allowed") };
         if (string.IsNullOrEmpty(whitelistBox.Text)) whitelistBox.Text = "*";
