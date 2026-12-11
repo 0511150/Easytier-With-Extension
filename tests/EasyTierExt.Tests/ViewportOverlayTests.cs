@@ -164,9 +164,11 @@ public sealed class ViewportOverlayTests
         {
             var window = new Window();
             var main = Assert.IsType<StackPanel>(WindowChrome.CreateCaptionButtons(window, minimizeOnly: true));
-            Assert.Equal(["最小化"], main.Children.Select(c => ToolTip.GetTip(c) as string));
+            Assert.Contains(main.Children, c => Equals(c.Tag, WindowChrome.CaptionSeparatorTag));
+            Assert.Equal(["最小化"], main.Children.Where(c => Equals(c.Tag, WindowChrome.CaptionTag)).Select(c => ToolTip.GetTip(c) as string));
             var page = Assert.IsType<StackPanel>(WindowChrome.CreateCaptionButtons(window));
-            Assert.Equal(["最小化", "最大化", "关闭"], page.Children.Select(c => ToolTip.GetTip(c) as string));
+            Assert.Contains(page.Children, c => Equals(c.Tag, WindowChrome.CaptionSeparatorTag));
+            Assert.Equal(["最小化", "最大化", "关闭"], page.Children.Where(c => Equals(c.Tag, WindowChrome.CaptionTag)).Select(c => ToolTip.GetTip(c) as string));
         }
         finally
         {
