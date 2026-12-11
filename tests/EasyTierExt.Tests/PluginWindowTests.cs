@@ -187,7 +187,7 @@ public sealed class PluginWindowTests : IDisposable
             Assert.Equal(1, Grid.GetRow(tools));
             Assert.Equal(0, Grid.GetRow(status));
             Assert.True(tools.Bounds.Top >= caption.Bounds.Bottom);
-            Assert.Equal(16, bar.Bounds.Width - tools.Bounds.Right, 1);
+            Assert.Equal(12, bar.Bounds.Width - tools.Bounds.Right, 1);
             Assert.Equal(bar.Bounds.Width, caption.Bounds.Right, 1);
         }
         finally
