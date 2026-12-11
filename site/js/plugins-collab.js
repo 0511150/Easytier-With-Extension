@@ -110,7 +110,7 @@
 
     right.querySelector('#csSimCopy').onclick = () => {
       const samples = [
-        'https://0511150.github.io/Easytier-With-Extension/',
+        'easytier-core --network-name game-kcp-mesh --ipv4 10.11.0.9',
         'easytier-core --network-name studio-mesh --ipv4 10.10.0.9',
         '已收到来自 MacBook-Pro 的实时剪贴板同步内容'
       ];
@@ -308,7 +308,7 @@
           <div class="option-row"><span class="option-label">文件名</span><input class="input input-wide" id="fsNewName" value="project-demo-v3.1.0.zip" /></div>
           <div class="option-row">
             <span class="option-label">分享给</span>
-            <select class="select" id="fsAud"><option value="所有人">所有人</option><option value="指定用户 (0511150, MacBook-Pro)">指定用户</option></select>
+            <select class="select" id="fsAud"><option value="所有人">所有人</option><option value="指定用户 (Home-Workstation, MacBook-Pro)">指定用户</option></select>
           </div>
         `,
         footerButtons: [

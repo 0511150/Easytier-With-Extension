@@ -1,6 +1,6 @@
 // Pure client-side reactive store + live GitHub API / Registry integration
 (function () {
-  const STORAGE_KEY = 'et_ext_demo_v310';
+  const STORAGE_KEY = 'et_ext_demo_v311';
 
   const DEFAULT_REGISTRY = [
     {
@@ -127,28 +127,99 @@
   function createInitialState() {
     const now = Date.now();
     const net1 = {
-      id: 'net-home',
-      displayName: '主力私有组网',
-      networkName: 'studio-mesh',
-      networkSecret: 'et-secret-2026',
-      hostname: 'Win-Workstation',
-      peerScheme: 'tcp',
-      peers: ['tcp://public.easytier.top:11010'],
+      id: 'net-game-kcp',
+      displayName: '游戏kcp承载线路',
+      networkName: 'game-kcp-mesh',
+      networkSecret: 'game-kcp-2026',
+      hostname: 'My-Desktop',
+      peerScheme: 'udp',
+      peers: ['udp://game-relay.easytier.top:11010'],
       dhcp: false,
-      staticIpv4: '10.10.0.9',
+      staticIpv4: '10.11.0.9',
       protocol: 'kcp',
       gameCompat: true,
       autoStart: true,
       running: true,
       listenPort: 11010,
-      devName: 'et_studio0',
+      devName: 'et_game0',
+      enableEncryption: true,
+      disableIpv6: true,
+      latencyFirst: true,
+      multiThread: true,
+      privateMode: false,
+      compression: 'none',
+      proxyCidrs: [],
+      portForwards: [
+        { proto: 'udp', bind: '0.0.0.0:25565', dst: '10.11.0.2:25565' }
+      ],
+      acls: [],
+      logs: [
+        '[14:10:02] INFO  easytier_core: starting instance "game-kcp-mesh" (v2.3.1)',
+        '[14:10:02] INFO  tun: created virtual interface et_game0 -> 10.11.0.9/24',
+        '[14:10:03] INFO  kcp_proxy: KCP proxy enabled with smoltcp + bind_device (联机兼容)',
+        '[14:10:04] INFO  hole_punch: P2P direct tunnel established with Game-Server-MC (10.11.0.2, 8.2 ms)',
+        '[14:10:05] INFO  hole_punch: P2P direct tunnel established with Teammate-Rig (10.11.0.3, 14.6 ms)'
+      ]
+    };
+    net1.toml = buildToml(net1);
+
+    const net2 = {
+      id: 'net-stream-quic',
+      displayName: '大流quic承载线路',
+      networkName: 'stream-quic-mesh',
+      networkSecret: 'quic-stream-8848',
+      hostname: 'My-Desktop',
+      peerScheme: 'tcp',
+      peers: ['tcp://backbone.easytier.top:11010'],
+      dhcp: false,
+      staticIpv4: '10.12.0.9',
+      protocol: 'quic',
+      gameCompat: false,
+      autoStart: true,
+      running: true,
+      listenPort: 11011,
+      devName: 'et_quic0',
       enableEncryption: true,
       disableIpv6: false,
-      latencyFirst: true,
+      latencyFirst: false,
       multiThread: true,
       privateMode: false,
       compression: 'zstd',
       proxyCidrs: ['192.168.10.0/24'],
+      portForwards: [],
+      acls: [],
+      logs: [
+        '[14:11:10] INFO  easytier_core: starting instance "stream-quic-mesh" (v2.3.1)',
+        '[14:11:11] INFO  quic_proxy: QUIC high-throughput proxy enabled (compression=zstd)',
+        '[14:11:12] INFO  peer_mgr: connected to Media-NAS-4K (10.12.0.10) via P2P',
+        '[14:11:13] INFO  peer_mgr: connected to Render-Node-01 (10.12.0.11) via P2P'
+      ]
+    };
+    net2.toml = buildToml(net2);
+
+    const net3 = {
+      id: 'net-private',
+      displayName: '私有网路',
+      networkName: 'private-mesh',
+      networkSecret: 'et-private-2026',
+      hostname: 'My-Desktop',
+      peerScheme: 'wss',
+      peers: ['wss://private.easytier.top:443'],
+      dhcp: false,
+      staticIpv4: '10.10.0.9',
+      protocol: 'default',
+      gameCompat: true,
+      autoStart: true,
+      running: true,
+      listenPort: 11012,
+      devName: 'et_priv0',
+      enableEncryption: true,
+      disableIpv6: false,
+      latencyFirst: true,
+      multiThread: true,
+      privateMode: true,
+      compression: 'none',
+      proxyCidrs: [],
       portForwards: [
         { proto: 'tcp', bind: '0.0.0.0:13389', dst: '10.10.0.2:3389' }
       ],
@@ -157,48 +228,13 @@
         { action: 'allow', proto: 'icmp', src: '10.10.0.0/24', dst: '10.10.0.0/24', ports: '*' }
       ],
       logs: [
-        '[13:40:02] INFO  easytier_core: starting instance "studio-mesh" (v2.3.1)',
-        '[13:40:02] INFO  tun: created virtual interface et_studio0 -> 10.10.0.9/24',
-        '[13:40:03] INFO  peer_mgr: connected to tcp://public.easytier.top:11010 (18.4 ms)',
-        '[13:40:04] INFO  kcp_proxy: KCP proxy enabled with smoltcp user-space stack',
-        '[13:40:05] INFO  hole_punch: P2P direct tunnel established with 0511150 (10.10.0.0)',
-        '[13:40:06] INFO  hole_punch: P2P direct tunnel established with MacBook-Pro (10.10.0.2)'
+        '[14:12:01] INFO  easytier_core: starting instance "private-mesh" (private_mode=true)',
+        '[14:12:02] INFO  tun: created virtual interface et_priv0 -> 10.10.0.9/24',
+        '[14:12:03] INFO  hole_punch: P2P direct tunnel established with Home-Workstation (10.10.0.2)',
+        '[14:12:04] INFO  hole_punch: P2P direct tunnel established with MacBook-Pro (10.10.0.3)'
       ]
     };
-    net1.toml = buildToml(net1);
-
-    const net2 = {
-      id: 'net-lab',
-      displayName: '测试实验室',
-      networkName: 'dev-lab',
-      networkSecret: 'lab-key-8848',
-      hostname: 'Win-Workstation',
-      peerScheme: 'wss',
-      peers: ['wss://relay.easytier.top:443'],
-      dhcp: true,
-      staticIpv4: '10.20.0.5',
-      protocol: 'default',
-      gameCompat: false,
-      autoStart: false,
-      running: true,
-      listenPort: 11011,
-      devName: 'et_lab0',
-      enableEncryption: true,
-      disableIpv6: true,
-      latencyFirst: false,
-      multiThread: true,
-      privateMode: true,
-      compression: 'none',
-      proxyCidrs: [],
-      portForwards: [],
-      acls: [],
-      logs: [
-        '[13:41:10] INFO  easytier_core: starting instance "dev-lab"',
-        '[13:41:11] INFO  dhcp: assigned virtual IPv4 10.20.0.12/24',
-        '[13:41:12] INFO  peer_mgr: connected to Linux-Dev (10.20.0.3) via P2P'
-      ]
-    };
-    net2.toml = buildToml(net2);
+    net3.toml = buildToml(net3);
 
     return {
       appVersion: 'v3.1.0',
@@ -209,17 +245,21 @@
         runOnStartup: true,
         persistentPrivilege: true
       },
-      selectedNetworkId: 'net-home',
+      selectedNetworkId: 'net-game-kcp',
       networkConfigTab: '普通设置',
       peerFilterNetworkId: '__all__',
-      networks: [net1, net2],
+      networks: [net1, net2, net3],
       peers: [
-        { networkId: 'net-home', networkName: 'studio-mesh', hostname: 'Win-Workstation (本机)', ipv4: '10.10.0.9', routeType: 'LOCAL', rtt: 0.2, loss: '0.0%', nat: 'FullCone', isSelf: true },
-        { networkId: 'net-home', networkName: 'studio-mesh', hostname: '0511150', ipv4: '10.10.0.0', routeType: 'P2P', rtt: 11.4, loss: '0.0%', nat: 'FullCone', isSelf: false },
-        { networkId: 'net-home', networkName: 'studio-mesh', hostname: 'MacBook-Pro', ipv4: '10.10.0.2', routeType: 'P2P', rtt: 4.8, loss: '0.0%', nat: 'Restricted', isSelf: false },
-        { networkId: 'net-home', networkName: 'studio-mesh', hostname: 'Ubuntu-Server', ipv4: '10.10.0.5', routeType: 'RELAY', rtt: 36.2, loss: '0.2%', nat: 'Symmetric', isSelf: false },
-        { networkId: 'net-lab', networkName: 'dev-lab', hostname: 'Win-Workstation (本机)', ipv4: '10.20.0.12', routeType: 'LOCAL', rtt: 0.1, loss: '0.0%', nat: 'FullCone', isSelf: true },
-        { networkId: 'net-lab', networkName: 'dev-lab', hostname: 'Linux-Dev', ipv4: '10.20.0.3', routeType: 'P2P', rtt: 19.6, loss: '0.0%', nat: 'PortRestricted', isSelf: false }
+        { networkId: 'net-game-kcp', networkName: '游戏kcp承载线路', hostname: 'My-Desktop (本机)', ipv4: '10.11.0.9', routeType: 'LOCAL', rtt: 0.2, loss: '0.0%', nat: 'FullCone', isSelf: true },
+        { networkId: 'net-game-kcp', networkName: '游戏kcp承载线路', hostname: 'Game-Server-MC', ipv4: '10.11.0.2', routeType: 'P2P', rtt: 8.2, loss: '0.0%', nat: 'FullCone', isSelf: false },
+        { networkId: 'net-game-kcp', networkName: '游戏kcp承载线路', hostname: 'Teammate-Rig', ipv4: '10.11.0.3', routeType: 'P2P', rtt: 14.6, loss: '0.0%', nat: 'PortRestricted', isSelf: false },
+        { networkId: 'net-stream-quic', networkName: '大流quic承载线路', hostname: 'My-Desktop (本机)', ipv4: '10.12.0.9', routeType: 'LOCAL', rtt: 0.2, loss: '0.0%', nat: 'FullCone', isSelf: true },
+        { networkId: 'net-stream-quic', networkName: '大流quic承载线路', hostname: 'Media-NAS-4K', ipv4: '10.12.0.10', routeType: 'P2P', rtt: 6.5, loss: '0.0%', nat: 'FullCone', isSelf: false },
+        { networkId: 'net-stream-quic', networkName: '大流quic承载线路', hostname: 'Render-Node-01', ipv4: '10.12.0.11', routeType: 'RELAY', rtt: 28.4, loss: '0.1%', nat: 'Symmetric', isSelf: false },
+        { networkId: 'net-private', networkName: '私有网路', hostname: 'My-Desktop (本机)', ipv4: '10.10.0.9', routeType: 'LOCAL', rtt: 0.1, loss: '0.0%', nat: 'FullCone', isSelf: true },
+        { networkId: 'net-private', networkName: '私有网路', hostname: 'Home-Workstation', ipv4: '10.10.0.2', routeType: 'P2P', rtt: 11.4, loss: '0.0%', nat: 'FullCone', isSelf: false },
+        { networkId: 'net-private', networkName: '私有网路', hostname: 'MacBook-Pro', ipv4: '10.10.0.3', routeType: 'P2P', rtt: 4.8, loss: '0.0%', nat: 'Restricted', isSelf: false },
+        { networkId: 'net-private', networkName: '私有网路', hostname: 'Home-Ubuntu-Lab', ipv4: '10.10.0.5', routeType: 'RELAY', rtt: 36.2, loss: '0.2%', nat: 'Symmetric', isSelf: false }
       ],
       registry: JSON.parse(JSON.stringify(DEFAULT_REGISTRY)),
       registryLiveLoaded: false,
@@ -253,15 +293,15 @@
         syncImages: true,
         ttlMinutes: 60,
         pairedDevices: [
-          { id: '0511150', name: '0511150', ip: '10.10.0.0', online: true, paired: true },
-          { id: 'macbook', name: 'MacBook-Pro', ip: '10.10.0.2', online: true, paired: true },
-          { id: 'ubuntu', name: 'Ubuntu-Server', ip: '10.10.0.5', online: true, paired: false }
+          { id: 'home-ws', name: 'Home-Workstation', ip: '10.10.0.2', online: true, paired: true },
+          { id: 'macbook', name: 'MacBook-Pro', ip: '10.10.0.3', online: true, paired: true },
+          { id: 'ubuntu', name: 'Home-Ubuntu-Lab', ip: '10.10.0.5', online: true, paired: false }
         ],
         history: [
-          { id: 'c1', kind: 'text', text: 'gh release view v3.1.0 --repo 0511150/Easytier-With-Extension', source: 'Win-Workstation', ts: now - 25 * 1000 },
-          { id: 'c2', kind: 'text', text: 'http://10.10.0.0:65003/mcp — Antigravity 2.0 已直接连通 Full Shell Access', source: '0511150', ts: now - 4 * 60 * 1000 },
+          { id: 'c1', kind: 'text', text: 'easytier-cli peer --network-name game-kcp-mesh', source: 'My-Desktop', ts: now - 25 * 1000 },
+          { id: 'c2', kind: 'text', text: 'http://10.10.0.2:65003/mcp — Antigravity 已连通私有网路 Full Shell Access', source: 'Home-Workstation', ts: now - 4 * 60 * 1000 },
           { id: 'c3', kind: 'image', label: '屏幕截图 1920×1080 (PNG · 248 KB)', source: 'MacBook-Pro', ts: now - 22 * 60 * 1000 },
-          { id: 'c4', kind: 'text', text: 'dotnet test tests/EasyTierExt.Tests/EasyTierExt.Tests.csproj --filter McpShare', source: '0511150', ts: now - 3 * 3600 * 1000 }
+          { id: 'c4', kind: 'text', text: 'dotnet test tests/EasyTierExt.Tests/EasyTierExt.Tests.csproj --filter McpShare', source: 'Home-Workstation', ts: now - 3 * 3600 * 1000 }
         ]
       },
 
@@ -269,12 +309,12 @@
         downloadDir: 'C:\\Users\\admin\\Downloads\\EasyTierShare',
         dropOpen: false,
         audience: 'all',
-        selectedDevices: ['0511150', 'MacBook-Pro'],
+        selectedDevices: ['Home-Workstation', 'MacBook-Pro'],
         files: [
           { id: 's:1', dir: 'share', name: 'EasyTierExt-v3.1.0-win-x64.zip', size: '65.3 MB', audience: '所有人', sha256: 'a8f1…92c4', status: 'online' },
-          { id: 'r:1', dir: 'recv', name: 'design-assets-2026.tar.zst', size: '142.8 MB', from: 'MacBook-Pro (10.10.0.2)', status: 'ready', progress: 0 },
-          { id: 'r:2', dir: 'recv', name: 'benchmark-report.pdf', size: '4.6 MB', from: '0511150 (10.10.0.0)', status: 'done', progress: 100 },
-          { id: 'r:3', dir: 'recv', name: 'ubuntu-22.04-deps.deb', size: '28.1 MB', from: 'Ubuntu-Server (10.10.0.5)', status: 'partial', progress: 47 }
+          { id: 'r:1', dir: 'recv', name: 'design-assets-2026.tar.zst', size: '142.8 MB', from: 'Media-NAS-4K (10.12.0.10)', status: 'ready', progress: 0 },
+          { id: 'r:2', dir: 'recv', name: 'benchmark-report.pdf', size: '4.6 MB', from: 'Home-Workstation (10.10.0.2)', status: 'done', progress: 100 },
+          { id: 'r:3', dir: 'recv', name: 'ubuntu-22.04-deps.deb', size: '28.1 MB', from: 'Home-Ubuntu-Lab (10.10.0.5)', status: 'partial', progress: 47 }
         ]
       },
 
@@ -287,11 +327,11 @@
           { id: 'lm3', name: 'postgres-local', kind: 'stdio', detail: 'uvx mcp-server-postgres', tools: 6, published: true, apps: ['Claude Code', 'Codex'], status: 'ok' }
         ],
         networkServers: [
-          { id: 'nm1', name: 'Full Shell Access', peer: '0511150', detail: 'shell · User', endpoint: '10.10.0.0:65003', tools: 1, access: 'granted', apps: ['Antigravity', 'Claude Code'], status: 'ok', dot: '#22C55E' },
-          { id: 'nm2', name: 'blender', peer: '0511150', detail: '26 个工具', endpoint: '10.10.0.0:65001', tools: 26, access: 'granted', apps: ['Antigravity'], status: 'ok', dot: '#3B82F6' },
-          { id: 'nm3', name: 'comsol', peer: '0511150', detail: '135 个工具', endpoint: '10.10.0.0:65002', tools: 135, access: 'granted', apps: [], status: 'ok', dot: '#3B82F6' },
-          { id: 'nm4', name: 'Git', peer: '0511150', detail: '2 个工具', endpoint: '10.10.0.0:65005', tools: 2, access: 'granted', apps: ['Codex'], status: 'ok', dot: '#3B82F6' },
-          { id: 'nm5', name: '.NET CLI', peer: '0511150', detail: '2 个工具', endpoint: '10.10.0.0:65006', tools: 2, access: 'request', apps: [], status: 'ok', dot: '#3B82F6' }
+          { id: 'nm1', name: 'Full Shell Access', peer: 'Home-Workstation', detail: 'shell · User', endpoint: '10.10.0.2:65003', tools: 1, access: 'granted', apps: ['Antigravity', 'Claude Code'], status: 'ok', dot: '#22C55E' },
+          { id: 'nm2', name: 'blender', peer: 'Home-Workstation', detail: '26 个工具', endpoint: '10.10.0.2:65001', tools: 26, access: 'granted', apps: ['Antigravity'], status: 'ok', dot: '#3B82F6' },
+          { id: 'nm3', name: 'comsol', peer: 'Render-Node-01', detail: '135 个工具', endpoint: '10.12.0.11:65002', tools: 135, access: 'granted', apps: [], status: 'ok', dot: '#3B82F6' },
+          { id: 'nm4', name: 'Git', peer: 'Home-Workstation', detail: '2 个工具', endpoint: '10.10.0.2:65005', tools: 2, access: 'granted', apps: ['Codex'], status: 'ok', dot: '#3B82F6' },
+          { id: 'nm5', name: '.NET CLI', peer: 'Home-Ubuntu-Lab', detail: '2 个工具', endpoint: '10.10.0.5:65006', tools: 2, access: 'request', apps: [], status: 'ok', dot: '#3B82F6' }
         ],
         cliTools: [
           { id: 'cli1', name: 'Full Shell Access', path: 'pwsh.exe (User)', published: true, calls: 42 },
@@ -300,7 +340,7 @@
         ],
         auditLogs: [
           { time: '13:48:12', peer: 'MacBook-Pro', tool: 'Git', cmd: 'git status --short', exit: 0, ms: 42 },
-          { time: '13:45:03', peer: '0511150', tool: 'Full Shell Access', cmd: 'dotnet --version', exit: 0, ms: 118 }
+          { time: '13:45:03', peer: 'Home-Workstation', tool: 'Full Shell Access', cmd: 'dotnet --version', exit: 0, ms: 118 }
         ]
       },
 
@@ -310,23 +350,23 @@
         selectedMonitor: 'm-local',
         identifyActive: false,
         monitors: [
-          { id: 'm-mac', host: 'MacBook-Pro', ip: '10.10.0.2', label: 'Built-in Retina', res: '3024×1964', scale: 200, inches: 14.2, x: 48, y: 110, w: 152, h: 98, local: false },
-          { id: 'm-local', host: 'Win-Workstation (本机)', ip: '10.10.0.9', label: '主显示器 1', res: '2560×1440', scale: 125, inches: 27.0, x: 202, y: 84, w: 208, h: 124, local: true },
-          { id: 'm-051', host: '0511150', ip: '10.10.0.0', label: '4K Studio', res: '3840×2160', scale: 150, inches: 32.0, x: 412, y: 74, w: 224, h: 134, local: false }
+          { id: 'm-mac', host: 'MacBook-Pro', ip: '10.10.0.3', label: 'Built-in Retina', res: '3024×1964', scale: 200, inches: 14.2, x: 48, y: 110, w: 152, h: 98, local: false },
+          { id: 'm-local', host: 'My-Desktop (本机)', ip: '10.10.0.9', label: '主显示器 1', res: '2560×1440', scale: 125, inches: 27.0, x: 202, y: 84, w: 208, h: 124, local: true },
+          { id: 'm-ws', host: 'Home-Workstation', ip: '10.10.0.2', label: '4K Studio', res: '3840×2160', scale: 150, inches: 32.0, x: 412, y: 74, w: 224, h: 134, local: false }
         ]
       },
 
       speedTest: {
-        targetPeer: '0511150 (10.10.0.0)',
+        targetPeer: 'Media-NAS-4K (10.12.0.10)',
         streams: 'multi',
         running: false,
         phase: 'idle',
         progress: 0,
         livePoints: [],
-        metrics: { rtt: 11.4, jitter: 0.9, down: 418.6, up: 362.4 },
+        metrics: { rtt: 6.5, jitter: 0.7, down: 512.4, up: 448.2 },
         history: [
-          { id: 'st1', time: '13:20', peer: '0511150 (10.10.0.0)', mode: '多线程 (4)', rtt: '11.4 ms', jitter: '0.9 ms', down: '418.6 Mbps', up: '362.4 Mbps', expanded: false },
-          { id: 'st2', time: '12:55', peer: 'MacBook-Pro (10.10.0.2)', mode: '单线程', rtt: '4.8 ms', jitter: '0.4 ms', down: '684.2 Mbps', up: '612.0 Mbps', expanded: false }
+          { id: 'st1', time: '13:20', peer: 'Media-NAS-4K (10.12.0.10)', mode: '多线程 (4)', rtt: '6.5 ms', jitter: '0.7 ms', down: '512.4 Mbps', up: '448.2 Mbps', expanded: false },
+          { id: 'st2', time: '12:55', peer: 'Game-Server-MC (10.11.0.2)', mode: '单线程', rtt: '8.2 ms', jitter: '0.4 ms', down: '296.0 Mbps', up: '274.5 Mbps', expanded: false }
         ]
       },
 
@@ -335,25 +375,25 @@
         tab: 'status',
         servers: [
           {
-            id: 'srv1', name: 'prod-hk-01', host: '45.77.120.18:22', user: 'root', os: 'Ubuntu 22.04 LTS (x64)',
+            id: 'srv1', name: 'game-kcp-relay', host: '45.77.120.18:22', user: 'root', os: 'Ubuntu 22.04 LTS (x64)',
             coreVer: 'v2.3.1', serviceActive: true, autostart: true, uptime: '14 天 6 小时',
-            networkName: 'studio-mesh', ipv4: '10.10.0.100',
+            networkName: 'game-kcp-mesh', ipv4: '10.11.0.100',
             logs: [
               '● easytier.service - EasyTier Mesh Daemon',
               '   Loaded: loaded (/etc/systemd/system/easytier.service; enabled)',
               '   Active: active (running) since 14 days ago',
-              'Dec 11 13:49:01 prod-hk-01 easytier-core[982]: peer count=4, relay_tx=12.4MB'
+              'Dec 11 13:49:01 game-kcp-relay easytier-core[982]: peer count=4, relay_tx=12.4MB'
             ]
           },
           {
-            id: 'srv2', name: 'home-nas-ubuntu', host: '192.168.1.50:22', user: 'ubuntu', os: 'Debian 12 (arm64)',
+            id: 'srv2', name: 'quic-nas-node', host: '192.168.1.50:22', user: 'ubuntu', os: 'Debian 12 (arm64)',
             coreVer: 'v2.3.0', serviceActive: true, autostart: true, uptime: '3 天 19 小时',
-            networkName: 'studio-mesh', ipv4: '10.10.0.5',
+            networkName: 'stream-quic-mesh', ipv4: '10.12.0.10',
             logs: [
               '● easytier.service - EasyTier Mesh Daemon',
               '   Loaded: loaded (/etc/systemd/system/easytier.service; enabled)',
               '   Active: active (running) since 3 days ago',
-              'Dec 11 13:47:20 home-nas easytier-core[441]: P2P direct with 10.10.0.9'
+              'Dec 11 13:47:20 quic-nas-node easytier-core[441]: P2P direct with 10.12.0.9'
             ]
           }
         ]
@@ -367,12 +407,12 @@
         codec: 'H.265 HW',
         shareAudio: true,
         allowRemoteControl: true,
-        watchingPeer: '0511150',
+        watchingPeer: 'Home-Workstation',
         remoteControlActive: false,
         useHostCursor: true,
         peers: [
-          { id: '0511150', name: '0511150', ip: '10.10.0.0', source: '显示器 1 (1920×1080)', codec: 'H.265 HW', fps: 60, bitrate: '8 Mbps', viewers: 1, active: true },
-          { id: 'MacBook-Pro', name: 'MacBook-Pro', ip: '10.10.0.2', source: 'VS Code 窗口', codec: 'H.265 HW', fps: 30, bitrate: '4 Mbps', viewers: 0, active: true }
+          { id: 'Home-Workstation', name: 'Home-Workstation', ip: '10.10.0.2', source: '显示器 1 (1920×1080)', codec: 'H.265 HW', fps: 60, bitrate: '8 Mbps', viewers: 1, active: true },
+          { id: 'Render-Node-01', name: 'Render-Node-01', ip: '10.12.0.11', source: 'Blender 渲染窗口', codec: 'H.265 HW', fps: 30, bitrate: '4 Mbps', viewers: 0, active: true }
         ]
       }
     };
