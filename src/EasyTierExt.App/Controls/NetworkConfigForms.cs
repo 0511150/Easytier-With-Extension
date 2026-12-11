@@ -127,7 +127,7 @@ internal static partial class NetworkConfigForms
         }
         var portalSwitch = CreateOptionalSwitch(portal is not null, listenBox, WritePortal);
         listenBox.TextChanged += (_, _) => { if (portalSwitch.IsChecked == true) WritePortal(true); };
-        stack.Children.Add(OptionalRow("VPN Portal (WireGuard)", Tr("允许 WireGuard 客户端接入虚拟网络", "Let WireGuard clients join the virtual network"), portalSwitch, listenBox));
+        stack.Children.Add(OptionalRow("VPN Portal", Tr("允许 WireGuard 客户端接入虚拟网络", "Let WireGuard clients join the virtual network"), portalSwitch, listenBox));
 
         var whitelistBox = new TextBox { Text = AdvancedNetworkConfig.GetString(get(), "flags", "relay_network_whitelist"), Watermark = Tr("网络名，空格分隔，支持 *", "Network names, space-separated, * allowed") };
         if (string.IsNullOrEmpty(whitelistBox.Text)) whitelistBox.Text = "*";
