@@ -36,7 +36,8 @@ public sealed record SpeedPageModel(
     string? ExpandedHistoryId,
     int DefaultStreams,
     DateTime Now,
-    bool HistoryOpen = false);
+    bool HistoryOpen = false,
+    bool TitleBarTools = false);
 
 /// <summary>
 /// 对端测速页面（状态驱动 + 渐进式披露）。两种布局由同一个 <see cref="SpeedPageModel"/> 派生：
@@ -82,6 +83,7 @@ public static class SpeedTestUi
     private const string DownColor = "#34D399";
 
     // 新布局的键
+    public const string SectionTitleTools = "title_tools";
     public const string SectionSpeed = "speed";
     public const string SectionConsole = "console";
     public const string SectionHistory = "history";
@@ -194,18 +196,28 @@ public static class SpeedTestUi
     {
         var vis = Visibility(m);
         bool Hidden(string id) => !vis[id];
-        var sections = new List<UiSection>
+        UiItem[] toolItems =
+        [
+            new UiItem { Key = KeyRefresh, Type = "icon_button", Label = Tr("刷新节点", "Refresh peers"), Icon = UiIconNames.Refresh },
+            // 测速记录收在按钮里（浮层），页面上只有节点与当前测速
+            new UiItem { Key = KeyHistoryButton, Type = "button", Label = HistoryTitle, Icon = UiIconNames.Document }
+        ];
+        var sections = new List<UiSection>();
+        if (m.TitleBarTools)
         {
+            sections.Add(new UiSection
+            {
+                Id = SectionTitleTools,
+                Layout = "title",
+                Items = [.. toolItems]
+            });
+        }
+        sections.Add(
             new UiSection
             {
                 Id = SectionSpeed,
-                Title = Tr("网络测速", "Network speed test"),
-                HeaderItems =
-                [
-                    new UiItem { Key = KeyRefresh, Type = "icon_button", Label = Tr("刷新节点", "Refresh peers"), Icon = UiIconNames.Refresh },
-                    // 测速记录收在按钮里（浮层），页面上只有节点与当前测速
-                    new UiItem { Key = KeyHistoryButton, Type = "button", Label = HistoryTitle, Icon = UiIconNames.Document }
-                ],
+                Title = m.TitleBarTools ? string.Empty : Tr("网络测速", "Network speed test"),
+                HeaderItems = m.TitleBarTools ? null : [.. toolItems],
                 Items =
                 [
                     new UiItem { Key = KeyNotice, Type = "text", Hidden = Hidden(KeyNotice) },
@@ -229,7 +241,8 @@ public static class SpeedTestUi
                         ]
                     }
                 ]
-            },
+            });
+        sections.Add(
             new UiSection
             {
                 Id = SectionConsole,
@@ -243,8 +256,7 @@ public static class SpeedTestUi
                     new UiItem { Key = KeyMetrics, Type = "metrics", Hidden = Hidden(KeyMetrics) },
                     new UiItem { Key = KeyChart, Type = "chart", Hidden = Hidden(KeyChart), Value = UiValues.Json(BuildChart(m)) }
                 ]
-            }
-        };
+            });
         if (!m.HistoryOpen) return sections;
         sections.Add(
             new UiSection

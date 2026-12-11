@@ -95,6 +95,16 @@ public sealed class PeerSpeedTestUiTests
         var open = SpeedTestUi.BuildSchema(model with { HistoryOpen = true }, modern: true);
         Assert.Equal(SpeedTestUi.KeyHistoryButton, open.Sections.Single(s => s.Id == SpeedTestUi.SectionHistory).Overlay);
         Assert.True(console.Items.Single(i => i.Key == SpeedTestUi.KeyChart).Hidden);
+
+        // 支持顶栏控件时：刷新 / 测速记录移到顶栏，节点卡片不显示“网络测速”标题与 HeaderItems
+        var titled = SpeedTestUi.BuildSchema(model with { TitleBarTools = true, HistoryOpen = true }, modern: true);
+        var tools = titled.Sections.Single(s => s.Id == SpeedTestUi.SectionTitleTools);
+        Assert.Equal("title", tools.Layout);
+        Assert.Equal([SpeedTestUi.KeyRefresh, SpeedTestUi.KeyHistoryButton], tools.Items.Select(i => i.Key));
+        var speed = titled.Sections.Single(s => s.Id == SpeedTestUi.SectionSpeed);
+        Assert.Equal(string.Empty, speed.Title);
+        Assert.Null(speed.HeaderItems);
+        Assert.Equal(SpeedTestUi.KeyHistoryButton, titled.Sections.Single(s => s.Id == SpeedTestUi.SectionHistory).Overlay);
     }
 
     [Fact]

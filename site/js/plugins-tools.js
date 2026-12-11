@@ -1,7 +1,7 @@
 // Faithful 1:1 replicas of McpShare, PeerSpeedTest, RemoteEasyTier (matching BuildSchema + DeclarativePluginRenderer)
 (function () {
   const { State, buildToml } = window.ETState;
-  const { icon, esc, notify, showModal, showContextMenu, showGlobalConsent } = window.ETUI;
+  const { icon, esc, notify, showModal, showContextMenu, showGlobalConsent, setTitleBar } = window.ETUI;
 
   const AI_APPS = ['Antigravity', 'Claude Code', 'Codex'];
 
@@ -295,19 +295,18 @@
       }, 260);
     };
 
-    // Section 1: 网络测速
+    // TitleBar tools: 刷新节点 + 测速记录
+    setTitleBar({
+      controlsHtml: `
+        <button class="btn btn-icon btn-sm" id="stRefresh" title="刷新节点">${icon('refresh')}</button>
+        <button class="btn btn-sm" id="stHistBtn">${icon('doc')} 测速记录</button>
+      `
+    });
+
+    // Section 1: 节点列表（无“网络测速”标题栏）
     const speedCard = document.createElement('div');
     speedCard.className = 'card';
-    speedCard.innerHTML = `
-      <div class="card-header">
-        <div class="card-title">网络测速</div>
-        <div class="row">
-          <button class="btn btn-icon btn-sm" id="stRefresh" title="刷新节点">${icon('refresh')}</button>
-          <button class="btn btn-sm" id="stHistBtn">${icon('doc')} 测速记录</button>
-        </div>
-      </div>
-      <div id="stPeerList" style="display:flex;flex-direction:column;gap:8px"></div>
-    `;
+    speedCard.innerHTML = `<div id="stPeerList" style="display:flex;flex-direction:column;gap:8px"></div>`;
     const listEl = speedCard.querySelector('#stPeerList');
     const visiblePeers = st.running ? peers.filter(p => st.targetPeer.startsWith(p.name)) : peers;
     for (const p of visiblePeers) {
@@ -331,8 +330,8 @@
       listEl.appendChild(row);
     }
 
-    speedCard.querySelector('#stRefresh').onclick = () => notify('已刷新可测速节点', 'info');
-    speedCard.querySelector('#stHistBtn').onclick = () => {
+    document.getElementById('stRefresh').onclick = () => notify('已刷新可测速节点', 'info');
+    document.getElementById('stHistBtn').onclick = () => {
       showModal({
         title: '测速记录',
         wide: true,
