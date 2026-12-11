@@ -761,13 +761,31 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 
     public Task<AccessDecision> AuthorizeAsync(LocalService service, IPEndPoint remote, string? key, CancellationToken ct)
     {
-        // 本机访问本机的 shell：必须带本机密钥（本插件写进本机应用的条目带着它），本机其他程序不能借用（尤其是管理员 shell）
-        if (service.Kind == ServiceKind.Shell && IsSelf(remote.Address))
+        if (service.Kind == ServiceKind.Shell)
         {
-            string expected;
-            lock (_lock) expected = _settings.ShellLocalKey;
-            bool ok = key is not null && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(expected));
-            return Task.FromResult(ok ? AccessDecision.Allow : AccessDecision.Deny(Tr("本机的 shell 只接受 MCP 共享写进本机应用的条目", "This device's shell only accepts entries that MCP Share wrote to apps on this device")));
+            var ip = Normalize(remote.Address);
+            bool validLocalKey = false;
+            if (key is not null)
+            {
+                string expected;
+                lock (_lock) expected = _settings.ShellLocalKey;
+                validLocalKey = CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(expected));
+            }
+            // 本机经 127.0.0.1 / ::1 访问本机 shell：必须带本机密钥（本插件写进本机应用的条目带着它），本机其他程序不能借用
+            if (IPAddress.IsLoopback(ip))
+            {
+                return Task.FromResult(validLocalKey
+                    ? AccessDecision.Allow
+                    : AccessDecision.Deny(Tr("本机的 shell 只接受 MCP 共享写进本机应用的条目", "This device's shell only accepts entries that MCP Share wrote to apps on this device")));
+            }
+            // EasyTier 开启 KCP/QUIC 代理时，对端连到本机虚拟 IP 的 TCP 来源地址可能是本机自己的虚拟 IP：
+            // 只要该虚拟 IP 属于完全信任的网络（或带有本机密钥）就放行，避免误拒合法对端
+            if (IsSelf(ip))
+            {
+                return Task.FromResult(validLocalKey || IsTrustedIp(ip)
+                    ? AccessDecision.Allow
+                    : AccessDecision.Deny(Tr($"{SelfName} 只与完全信任的网络中的设备共享 MCP", $"{SelfName} only shares MCP with devices on fully trusted networks")));
+            }
         }
         return Task.FromResult(ShareStateFor(remote, key, out _) switch
         {
