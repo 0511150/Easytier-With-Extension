@@ -51,14 +51,24 @@ public sealed class McpShareAppAdapterTests : IDisposable
         Assert.All(all, a => Assert.True(a.SupportsRemote));
     }
 
-    /// <summary>Antigravity 远程服务写成 serverUrl。</summary>
+    /// <summary>Antigravity 2.0 写入 ~/.gemini/config/mcp_config.json 并使用 url；仅存在旧目录时兼容 serverUrl。</summary>
     [Fact]
-    public void Antigravity_UsesServerUrl()
+    public void Antigravity_UsesV2ConfigPathAndUrl_WithLegacyFallback()
     {
         Directory.CreateDirectory(Path.Combine(_env.Home, ".gemini", "antigravity"));
-        Assert.True(Get("antigravity").IsInstalled());
-        Get("antigravity").Upsert("r", Http());
-        Assert.Contains("\"serverUrl\"", File.ReadAllText(Get("antigravity").ConfigPath));
+        var legacy = Get("antigravity");
+        Assert.True(legacy.IsInstalled());
+        Assert.Equal(Path.Combine(_env.Home, ".gemini", "antigravity", "mcp_config.json"), legacy.ConfigPath);
+        legacy.Upsert("r", Http());
+        Assert.Contains("\"serverUrl\"", File.ReadAllText(legacy.ConfigPath));
+
+        Directory.CreateDirectory(Path.Combine(_env.Home, ".gemini", "config"));
+        var v2 = Get("antigravity");
+        Assert.True(v2.IsInstalled());
+        Assert.Equal(Path.Combine(_env.Home, ".gemini", "config", "mcp_config.json"), v2.ConfigPath);
+        v2.Upsert("r", Http());
+        Assert.Contains("\"url\"", File.ReadAllText(v2.ConfigPath));
+        Assert.DoesNotContain("\"serverUrl\"", File.ReadAllText(v2.ConfigPath));
     }
 
     /// <summary>新增的应用（1.8.1 起）按各自官方文档的格式写入。</summary>
