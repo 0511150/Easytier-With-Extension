@@ -44,8 +44,17 @@ public class AdvancedNetworkConfigTests
         Assert.Equal("Minecraft", NetworkConfigToml.Read(t).NetworkName);
         Assert.True(AdvancedNetworkConfig.GetFlag(t, Flag("enable_encryption")));
 
-        // 普通设置已有的项不重复出现
-        Assert.DoesNotContain(AdvancedNetworkConfig.Flags, f => f.Key is "enable_kcp_proxy" or "enable_quic_proxy" or "use_smoltcp" or "bind_device");
+        // 普通设置已有的项不重复出现（含协议与 FEC 开关）
+        Assert.DoesNotContain(AdvancedNetworkConfig.Flags, f => f.Key is "enable_kcp_proxy" or "enable_quic_proxy" or "use_smoltcp" or "bind_device"
+            or "enable_udp_fec" or "enable_udp_fec_kcp" or "enable_udp_fec_quic");
+
+        // EasyTier 2.7.1 新增高级开关可正常读写
+        t = AdvancedNetworkConfig.SetFlag(t, Flag("disable_relay_data"), true);
+        t = AdvancedNetworkConfig.SetFlag(t, Flag("prefer_peer_relay"), true);
+        Assert.Contains("disable_relay_data = true", t);
+        Assert.Contains("prefer_peer_relay = true", t);
+        Assert.True(AdvancedNetworkConfig.GetFlag(t, Flag("disable_relay_data")));
+        Assert.True(AdvancedNetworkConfig.GetFlag(t, Flag("prefer_peer_relay")));
     }
 
     [Fact]

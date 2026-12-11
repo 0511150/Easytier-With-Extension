@@ -527,7 +527,8 @@ public sealed partial class MainWindow
         var title = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         title.Children.Add(new TextBlock { Text = $"v{r.Version}", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = RgbBrush(243, 244, 246), VerticalAlignment = VerticalAlignment.Center });
         if (current) title.Children.Add(MarketVersionTagChip(Tr("当前", "Current"), RgbBrush(74, 222, 128), new SolidColorBrush(Color.FromArgb(40, 34, 197, 94))));
-        if (r.Prerelease) title.Children.Add(MarketVersionTagChip("Beta", RgbBrush(251, 191, 36), new SolidColorBrush(Color.FromArgb(40, 251, 191, 36))));
+        if (CoreUpdateService.IsRecommendedBeta(r)) title.Children.Add(MarketVersionTagChip(Tr("推荐 Beta", "Recommended Beta"), RgbBrush(251, 191, 36), new SolidColorBrush(Color.FromArgb(55, 251, 191, 36))));
+        else if (r.Prerelease) title.Children.Add(MarketVersionTagChip("Beta", RgbBrush(251, 191, 36), new SolidColorBrush(Color.FromArgb(40, 251, 191, 36))));
         else if (latestStable) title.Children.Add(MarketVersionTagChip(Tr("最新稳定版", "Latest stable"), RgbBrush(196, 181, 253), new SolidColorBrush(Color.FromArgb(50, 124, 92, 255))));
 
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };

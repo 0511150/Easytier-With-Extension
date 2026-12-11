@@ -176,7 +176,7 @@
     ['multi_thread', '启用多线程'], ['enable_sys_forward', '系统转发'], ['disable_encryption', '禁用加密'],
     ['disable_tcp_hole_punching', '禁用 TCP 打洞'], ['disable_udp_hole_punching', '禁用 UDP 打洞'], ['disable_udp_broadcast', 'UDP 广播中继'],
     ['disable_upnp', '禁用 UPnP'], ['disable_sym_hole_punching', '禁用对称 NAT 打洞'], ['enable_magic_dns', '启用魔法 DNS'],
-    ['private_mode', '启用私有模式']
+    ['private_mode', '启用私有模式'], ['disable_relay_data', '禁止中转数据'], ['prefer_peer_relay', '优先节点中转']
   ];
 
   function ensureAdvancedState(net) {
@@ -360,6 +360,12 @@
           <option value="quic" ${net.protocol === 'quic' ? 'selected' : ''}>QUIC</option>
         </select>
       </div>
+      <div class="option-row" id="rowFec">
+        <div class="option-label-wrap">
+          <span class="option-label">FEC</span>
+          <span class="option-desc">前向纠错抗丢包，随所选协议自动映射 UDP / KCP / QUIC FEC</span>
+        </div>
+      </div>
       <div class="option-row" id="rowGameCompat">
         <div class="option-label-wrap">
           <span class="option-label">联机兼容</span>
@@ -393,6 +399,7 @@
       body.querySelector('#fStaticIp').classList.toggle('hidden', net.dhcp);
     };
     body.querySelector('#fProtocol').onchange = (e) => { net.protocol = e.target.value; };
+    body.querySelector('#rowFec').appendChild(makeToggle(!!net.fec, '开启', '关闭', (v) => { net.fec = v; }));
     body.querySelector('#rowGameCompat').appendChild(makeToggle(net.gameCompat, '开启', '关闭', (v) => { net.gameCompat = v; }));
     body.querySelector('#fTrustNet').onchange = (e) => {
       net.trusted = e.target.checked;
@@ -575,10 +582,10 @@
           <span class="option-desc">easytier-core.exe · 支持在线切换官方发行版本</span>
         </div>
         <div class="row">
-          <select class="select" id="csCoreVer" style="width:140px">
-            <option value="v2.3.1" selected>v2.3.1 (当前)</option>
-            <option value="v2.3.0">v2.3.0</option>
-            <option value="v2.2.4">v2.2.4</option>
+          <select class="select" id="csCoreVer" style="width:190px">
+            <option value="v2.7.1" selected>v2.7.1 (推荐 Beta · 当前)</option>
+            <option value="v2.6.4">v2.6.4 (最新稳定版)</option>
+            <option value="v2.6.3">v2.6.3</option>
           </select>
           <button class="btn btn-sm" id="csCoreCheck">${icon('refresh')} 检查更新</button>
         </div>
@@ -599,7 +606,7 @@
       </div>
     `;
     body.querySelector('#csLang').onchange = () => notify('演示站当前固定展示简体中文界面', 'info');
-    body.querySelector('#csCoreCheck').onclick = () => notify('EasyTier 核心已是最新 v2.3.1', 'success');
+    body.querySelector('#csCoreCheck').onclick = () => notify('EasyTier 核心已是推荐 Beta v2.7.1', 'success');
     body.querySelector('#rowAutoStartup').appendChild(makeToggle(State.globalSettings.runOnStartup, '开启', '关闭', (v) => {
       State.globalSettings.runOnStartup = v;
       saveState();

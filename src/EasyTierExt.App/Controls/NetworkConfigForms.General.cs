@@ -64,6 +64,9 @@ internal static partial class NetworkConfigForms
     /// <summary>DHCP 网段输入框的 Tag（测试用）。</summary>
     internal const string DhcpSubnetBoxTag = "dhcp-subnet";
 
+    /// <summary>FEC 开关的 Tag（测试用）。</summary>
+    internal const string FecSwitchTag = "fec-switch";
+
     // ================= 普通设置 =================
 
     /// <summary>
@@ -124,6 +127,11 @@ internal static partial class NetworkConfigForms
         protocolCombo.Items.Add(new ComboBoxItem { Content = "KCP", Tag = NetworkFormValues.ProtocolKcp });
         protocolCombo.Items.Add(new ComboBoxItem { Content = "QUIC", Tag = NetworkFormValues.ProtocolQuic });
 
+        var fecSwitch = new ToggleSwitch { OnContent = Tr("开启", "On"), OffContent = Tr("关闭", "Off"), MinWidth = 0, Tag = FecSwitchTag };
+        ToolTip.SetTip(fecSwitch, Tr(
+            "开启 UDP 前向纠错（FEC），降低弱网丢包卡顿；根据所选协议自动启用对应 FEC 开关（需要 EasyTier 2.7.1 及以上核心）",
+            "Enable UDP Forward Error Correction (FEC) to reduce packet-loss stuttering; automatically enables the matching FEC option for the selected protocol (needs EasyTier 2.7.1 or later)"));
+
         var compatSwitch = new ToggleSwitch { OnContent = Tr("开启", "On"), OffContent = Tr("关闭", "Off"), MinWidth = 0 };
         ToolTip.SetTip(compatSwitch, Tr("为子网代理和 KCP 代理开启用户网络栈，并绑定物理网卡",
             "Use the user-space network stack for subnet proxy and KCP proxy, and bind to the physical adapter"));
@@ -134,6 +142,7 @@ internal static partial class NetworkConfigForms
         stack.Children.Add(OptionRow(Tr("节点名", "Hostname"), hostBox));
         stack.Children.Add(OptionRow(Tr("地址", "Address"), addressPanel));
         stack.Children.Add(OptionRow(Tr("协议", "Protocol"), protocolCombo));
+        stack.Children.Add(OptionRow("FEC", fecSwitch, Tr("前向纠错抗丢包，随所选协议自动映射 UDP / KCP / QUIC FEC", "Forward error correction mapped to UDP / KCP / QUIC FEC")));
         stack.Children.Add(OptionRow(Tr("联机兼容", "Gaming compatibility"), compatSwitch));
 
         var tomlError = new TextBlock
@@ -156,6 +165,7 @@ internal static partial class NetworkConfigForms
             DhcpSubnet = NetworkConfigToml.NormalizeDhcpSubnet(dhcpSubnetBox.Text) ?? (dhcpSubnetBox.Text ?? string.Empty).Trim(),
             StaticIpv4 = NetworkConfigToml.NormalizeIpv4(staticIpBox.Text),
             Protocol = (protocolCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? NetworkFormValues.ProtocolDefault,
+            Fec = fecSwitch.IsChecked == true,
             GameCompat = compatSwitch.IsChecked == true
         };
 
@@ -196,6 +206,7 @@ internal static partial class NetworkConfigForms
                     NetworkFormValues.ProtocolQuic => 2,
                     _ => 0
                 };
+                fecSwitch.IsChecked = v.Fec;
                 compatSwitch.IsChecked = v.GameCompat;
             }
             finally
@@ -237,6 +248,7 @@ internal static partial class NetworkConfigForms
         ipModeCombo.SelectionChanged += (_, _) => OnFormChanged();
         protocolCombo.SelectionChanged += (_, _) => OnFormChanged();
         peerProtocolCombo.SelectionChanged += (_, _) => OnFormChanged();
+        fecSwitch.IsCheckedChanged += (_, _) => OnFormChanged();
         compatSwitch.IsCheckedChanged += (_, _) => OnFormChanged();
         return stack;
     }

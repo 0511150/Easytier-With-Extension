@@ -107,6 +107,49 @@ public class NetworkConfigTomlTests
     }
 
     [Fact]
+    public void Apply_FecMapsToProtocolSpecificFlags_AndLegacyStripperRemovesV271Features()
+    {
+        var baseForm = NetworkConfigToml.Read(Sample);
+
+        // Default + FEC 开 -> 仅 enable_udp_fec = true
+        var udpFec = NetworkConfigToml.Apply(Sample, baseForm with { Protocol = NetworkFormValues.ProtocolDefault, Fec = true });
+        Assert.Contains("enable_udp_fec = true", udpFec);
+        Assert.DoesNotContain("enable_udp_fec_kcp", udpFec);
+        Assert.DoesNotContain("enable_udp_fec_quic", udpFec);
+        Assert.True(NetworkConfigToml.Read(udpFec).Fec);
+
+        // KCP + FEC 开 -> enable_kcp_proxy + enable_udp_fec + enable_udp_fec_kcp
+        var kcpFec = NetworkConfigToml.Apply(udpFec, baseForm with { Protocol = NetworkFormValues.ProtocolKcp, Fec = true });
+        Assert.Contains("enable_kcp_proxy = true", kcpFec);
+        Assert.Contains("enable_udp_fec = true", kcpFec);
+        Assert.Contains("enable_udp_fec_kcp = true", kcpFec);
+        Assert.DoesNotContain("enable_udp_fec_quic", kcpFec);
+
+        // 切到 QUIC + FEC 开 -> 自动清除 enable_udp_fec_kcp，启用 enable_udp_fec_quic
+        var quicFec = NetworkConfigToml.Apply(kcpFec, baseForm with { Protocol = NetworkFormValues.ProtocolQuic, Fec = true });
+        Assert.Contains("enable_quic_proxy = true", quicFec);
+        Assert.Contains("enable_udp_fec = true", quicFec);
+        Assert.Contains("enable_udp_fec_quic = true", quicFec);
+        Assert.DoesNotContain("enable_udp_fec_kcp", quicFec);
+
+        // 关闭 FEC -> 三个 FEC 键全部清除，保留协议
+        var quicNoFec = NetworkConfigToml.Apply(quicFec, baseForm with { Protocol = NetworkFormValues.ProtocolQuic, Fec = false });
+        Assert.Contains("enable_quic_proxy = true", quicNoFec);
+        Assert.DoesNotContain("enable_udp_fec", quicNoFec);
+        Assert.False(NetworkConfigToml.Read(quicNoFec).Fec);
+
+        // 旧核心兼容：剥离 2.7.1 新增 flags 与 DHCP 网段
+        var withAllV271 = quicFec + "\ndisable_relay_data = true\nprefer_peer_relay = true\n";
+        Assert.True(NetworkConfigToml.HasV271Features(withAllV271));
+        var stripped = NetworkConfigToml.WithoutV271Features(withAllV271);
+        Assert.False(NetworkConfigToml.HasV271Features(stripped));
+        Assert.DoesNotContain("enable_udp_fec", stripped);
+        Assert.DoesNotContain("disable_relay_data", stripped);
+        Assert.DoesNotContain("prefer_peer_relay", stripped);
+        Assert.Contains("enable_quic_proxy = true", stripped);
+    }
+
+    [Fact]
     public void Apply_OnEmptyDocument_CreatesTables()
     {
         var form = new NetworkFormValues
