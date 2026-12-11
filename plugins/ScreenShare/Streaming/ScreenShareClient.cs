@@ -184,6 +184,9 @@ public sealed class ScreenShareClient : IAsyncDisposable
     /// <summary>连上时是否关闭声音（观看端保存的选择）。</summary>
     public bool StartMuted { get; set; }
 
+    /// <summary>当前观看网络是否已开启主程序 EasyTier 底层 UDP FEC：为 true 时不请求应用层视频 FEC 与音频冗余，避免双重 FEC 嵌套。</summary>
+    public bool UnderlayFecEnabled { get; set; }
+
     /// <summary>连上后请共享端改用的码率（观看端保存的选择，0 为自动）；-1 或其他无效值表示沿用共享端当前码率。</summary>
     public int PreferredBitrateMbps { get; set; } = -1;
     public bool IsControlling
@@ -394,6 +397,9 @@ public sealed class ScreenShareClient : IAsyncDisposable
             // 本机在组网里的地址：TCP 经代理（KCP / QUIC）转发时共享端看到的来源不是本机，必须据此发送画面。
             // 宿主没给出地址时，用这条 TCP 连接的本机地址（系统按路由选的组网网卡地址）
             string? udpHost = ResolveUdpHost(localBindIp, ((IPEndPoint)_tcp.Client.LocalEndPoint!).Address);
+            List<string> helloFeatures = UnderlayFecEnabled
+                ? [.. ScreenShareProtocol.Features.All.Where(f => f is not (ScreenShareProtocol.Features.Fec or ScreenShareProtocol.Features.AudioRed))]
+                : [.. ScreenShareProtocol.Features.All];
             await SendControlMsgAsync(new ControlMsg
             {
                 Type = ScreenShareProtocol.Types.Hello,
@@ -403,7 +409,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
                 UdpHost = udpHost,
                 Proto = ScreenShareProtocol.Version,
                 Decoders = VideoCodecs.ToWireList(decodable),
-                Features = [.. ScreenShareProtocol.Features.All]
+                Features = helloFeatures
             });
 
             var welcomeLine = await reader.ReadLineAsync(handshake.Token)

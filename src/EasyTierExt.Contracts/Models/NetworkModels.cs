@@ -44,6 +44,13 @@ public sealed class HostNetworkStatus
     /// </summary>
     [JsonPropertyName("trusted")]
     public bool Trusted { get; set; }
+
+    /// <summary>
+    /// 该网络在主程序配置中启用了 EasyTier 底层 UDP FEC（enable_udp_fec = true）：
+    /// 插件（如屏幕共享）据此自动关闭应用层视频 FEC 与音频冗余，避免与主程序底层 FEC 嵌套。旧主程序不发送此字段，按 false 处理。
+    /// </summary>
+    [JsonPropertyName("udp_fec")]
+    public bool UdpFec { get; set; }
 }
 
 public sealed class HostPeerInfo

@@ -111,6 +111,8 @@ internal static partial class Program
         RefreshSourceListsMetadata();
 
         _server = new ScreenShareServer(Settings, _platform);
+        // 主程序已开启 EasyTier 底层 UDP FEC 的网络，跳过应用层视频 FEC 与音频冗余，避免双重 FEC 嵌套
+        _server.IsUnderlayFecEnabled = ip => HostNetworks.HasUdpFecForAddress(_networks, ip);
         // 节点列表里别人看到的缩略图：当前共享的窗口 / 屏幕
         _server.ThumbnailProvider = CaptureSharedThumbnailAsync;
         _server.StateChanged += () =>
@@ -611,6 +613,7 @@ internal static partial class Program
             bool viaGateway = PortGatewayClient.UsesGateway(target) && _host!.SupportsGateway;
             _client.StartMuted = Settings.ViewerMuted;
             _client.PreferredBitrateMbps = Settings.PreferredViewerBitrate;
+            _client.UnderlayFecEnabled = HostNetworks.HasUdpFec(_networks, target.NetworkId);
             await _client.ConnectAsync(
                 target.Ipv4,
                 viaGateway ? target.GatewayPort : target.Port > 0 ? target.Port : ScreenShareServer.ControlPort,
@@ -864,6 +867,7 @@ internal static partial class Program
                 bool viaGateway = PortGatewayClient.UsesGateway(target) && _host!.SupportsGateway;
                 _client.StartMuted = _client.IsMuted || Settings.ViewerMuted;
                 _client.PreferredBitrateMbps = Settings.PreferredViewerBitrate;
+                _client.UnderlayFecEnabled = HostNetworks.HasUdpFec(_networks, target.NetworkId);
                 await _client.ConnectAsync(
                     target.Ipv4,
                     viaGateway ? target.GatewayPort : target.Port > 0 ? target.Port : ScreenShareServer.ControlPort,
