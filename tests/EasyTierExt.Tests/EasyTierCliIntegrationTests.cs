@@ -56,7 +56,7 @@ public class EasyTierCliIntegrationTests
             listeners = []
 
             [network_identity]
-            network_name = "{{id}}"
+            network_name = "{{id}}${TEMP}"
             network_secret = "s${TEMP}"
 
             [flags]
@@ -149,7 +149,8 @@ public class EasyTierCliIntegrationTests
         {
             Assert.Contains(mgr.GetLogs("tnet1"), l => l.Contains($"启动方式 {LocalCoreProcessHost.DefaultDescription}"));
         }
-        Assert.Contains(mgr.GetLogs("tnet1"), l => l.Contains("s${TEMP}"));
+        // v2.7.1 起核心日志对 network_secret 脱敏，通过 network_name 验证 --disable-env-parsing 未展开环境变量
+        Assert.Contains(mgr.GetLogs("tnet1"), l => l.Contains("tnet1${TEMP}"));
         Assert.Empty(Directory.GetFiles(Path.Combine(dataRoot, "config", "networks")));
         Directory.Delete(dataRoot, true);
     }

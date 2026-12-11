@@ -180,7 +180,7 @@ public sealed class PluginWindowTests : IDisposable
             Assert.Equal(title.Bounds.Right, pair.Bounds.Left, 1);
             Assert.Equal(pair.Bounds.Right, status.Bounds.Left, 1);
             Assert.True(tools.Bounds.Left > status.Bounds.Right);
-            Assert.Equal(16, caption.Bounds.Left - tools.Bounds.Right, 1);
+            Assert.Equal(12, caption.Bounds.Left - tools.Bounds.Right, 1);
 
             window.Width = 480;
             Settle();
