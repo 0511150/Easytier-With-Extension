@@ -12,6 +12,8 @@
     download: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 3v7.5M5 8l3 3 3-3M3 12.5h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     doc: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5v-11zM9.5 2.5v3h3M6 8.5h4M6 11h3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     monitor: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.5" width="12" height="8.5" rx="1.2" stroke="currentColor" stroke-width="1.3"/><path d="M6 13.5h4M8 11v2.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
+    wireless: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 6.2a8 8 0 0 1 11 0M4.8 8.6a4.8 4.8 0 0 1 6.4 0M7.2 11.2a1.4 1.4 0 0 1 1.6 0" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="12.6" r="1" fill="currentColor"/></svg>',
+    wirelessOff: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 6.2a8 8 0 0 1 11 0M5.2 8.9a4.5 4.5 0 0 1 5.6 0M2.5 2.5l11 11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
     external: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3.5a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1H7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>'
   };
 

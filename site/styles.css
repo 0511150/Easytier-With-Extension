@@ -12,6 +12,10 @@
   --border-input: #36363F;
   --accent: #7C5CFF;
   --accent-hover: #8E72FF;
+  --plugin-accent: #3B82F6;
+  --plugin-accent-hover: #60A5FA;
+  --plugin-pane: #1A1A1E;
+  --plugin-pane-border: #2A2A32;
   --accent-soft: rgba(124, 92, 255, 0.16);
   --accent-light: #A78BFA;
   --text-primary: #F3F4F6;
@@ -1315,6 +1319,180 @@ button, input, select, textarea {
 }
 
 /* App Checkbox Pill (MCP Share) */
+.titlebar-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 10px;
+  flex-shrink: 0;
+}
+
+.titlebar-sep {
+  width: 1px;
+  height: 16px;
+  background: #2E2E36;
+}
+
+.titlebar-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 10px;
+  flex-shrink: 0;
+}
+
+.btn-plugin-accent {
+  background: var(--plugin-accent);
+  border-color: var(--plugin-accent);
+  color: #FFF;
+  font-weight: 500;
+}
+
+.btn-plugin-accent:hover:not(:disabled) {
+  background: #2563EB;
+  border-color: var(--plugin-accent-hover);
+}
+
+.icon-wireless-on {
+  color: #10B981 !important;
+  border-color: rgba(16, 185, 129, 0.35) !important;
+  background: rgba(16, 185, 129, 0.1) !important;
+}
+
+.icon-wireless-off {
+  color: #EF4444 !important;
+  border-color: rgba(239, 68, 68, 0.35) !important;
+  background: rgba(239, 68, 68, 0.1) !important;
+}
+
+/* ScreenShare Tile Grid */
+.tile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.peer-tile {
+  background: var(--plugin-pane);
+  border: 1px solid var(--plugin-pane-border);
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 0.14s, transform 0.1s;
+}
+
+.peer-tile:hover {
+  border-color: var(--plugin-accent);
+  transform: translateY(-1px);
+}
+
+.peer-tile-thumb {
+  height: 138px;
+  background: linear-gradient(135deg, #14141F 0%, #1E1B38 55%, #0F172A 100%);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.peer-tile-body {
+  padding: 10px 12px;
+}
+
+/* MCP Share Square Checkboxes (exact match to screenshot) */
+.mcp-app-checks {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: 12px;
+}
+
+.mcp-sq-check {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1.5px solid #52525E;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 12px;
+  color: transparent;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+
+.mcp-sq-check:hover {
+  border-color: #9CA3AF;
+}
+
+.mcp-sq-check.checked {
+  background: var(--plugin-accent);
+  border-color: var(--plugin-accent);
+  color: #FFF;
+}
+
+.mcp-row {
+  background: #1A1A1E;
+  border: 1px solid #2A2A32;
+  border-radius: 8px;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mcp-row:hover {
+  border-color: #3A3A46;
+}
+
+.mcp-more-btn {
+  width: 34px;
+  height: 30px;
+  border-radius: 6px;
+  background: #2A2A32;
+  border: 1px solid #383844;
+  color: #D1D5DB;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.mcp-more-btn:hover {
+  background: #353540;
+  color: #FFF;
+}
+
+/* Simple Table (Devices / SpeedTest History) */
+.et-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.et-table th {
+  text-align: left;
+  font-weight: 500;
+  color: #9CA3AF;
+  padding: 8px 10px;
+  border-bottom: 1px solid #2E2E35;
+  background: #1B1B20;
+}
+
+.et-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid rgba(46, 46, 53, 0.55);
+  color: #E5E7EB;
+}
+
+.et-table tr:hover td {
+  background: rgba(255, 255, 255, 0.025);
+}
+
 .app-pill-check {
   display: inline-flex;
   align-items: center;

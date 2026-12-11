@@ -4,13 +4,13 @@
   const { icon, esc, notify, showModal, showContextMenu, showGlobalConsent, openDetachedWindow } = window.ETUI;
 
   const PLUGIN_RENDERERS = {
-    'clipboard-share': (h) => window.ETCollabPlugins.renderClipboardShare(h),
-    'file-share': (h) => window.ETCollabPlugins.renderFileShare(h),
-    'mouse-share': (h) => window.ETCollabPlugins.renderMouseShare(h),
-    'screen-share': (h) => window.ETCollabPlugins.renderScreenShare(h),
-    'mcp-share': (h) => window.ETToolPlugins.renderMcpShare(h),
-    'peer-speedtest': (h) => window.ETToolPlugins.renderPeerSpeedTest(h),
-    'remote-easytier': (h) => window.ETToolPlugins.renderRemoteEasyTier(h)
+    'clipboard-share': (h, o) => window.ETCollabPlugins.renderClipboardShare(h, o),
+    'file-share': (h, o) => window.ETCollabPlugins.renderFileShare(h, o),
+    'mouse-share': (h, o) => window.ETCollabPlugins.renderMouseShare(h, o),
+    'screen-share': (h, o) => window.ETCollabPlugins.renderScreenShare(h, o),
+    'mcp-share': (h, o) => window.ETToolPlugins.renderMcpShare(h, o),
+    'peer-speedtest': (h, o) => window.ETToolPlugins.renderPeerSpeedTest(h, o),
+    'remote-easytier': (h, o) => window.ETToolPlugins.renderRemoteEasyTier(h, o)
   };
 
   function getPluginMeta(id) {
@@ -226,10 +226,18 @@
     renderCurrent();
   }
 
+  function clearTitleBarExtras() {
+    const st = document.getElementById('titleBarStatus');
+    const ct = document.getElementById('titleBarControls');
+    if (st) st.innerHTML = '';
+    if (ct) ct.innerHTML = '';
+  }
+
   function renderCurrent() {
     const host = document.getElementById('contentHost');
     const titleEl = document.getElementById('pageTitle');
     updateStatusPill();
+    clearTitleBarExtras();
 
     if (State.activeRoute === 'core:overview') {
       titleEl.textContent = '网络概览';
@@ -245,7 +253,10 @@
       const meta = getPluginMeta(pid);
       titleEl.textContent = meta.menuTitle;
       const fn = PLUGIN_RENDERERS[pid];
-      if (fn) fn(host);
+      if (fn) fn(host, {
+        titleBarStatus: document.getElementById('titleBarStatus'),
+        titleBarControls: document.getElementById('titleBarControls')
+      });
       else host.innerHTML = `<div class="card">插件界面加载中...</div>`;
     }
   }
