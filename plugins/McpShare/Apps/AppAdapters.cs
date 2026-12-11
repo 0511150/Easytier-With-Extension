@@ -91,17 +91,33 @@ internal sealed class ClaudeCodeAdapter(AppEnvironment env)
     }
 }
 
-/// <summary>Google Antigravity：~/.gemini/antigravity/mcp_config.json，远程服务用 serverUrl。</summary>
+/// <summary>
+/// Google Antigravity：2.0 起全局配置位于 ~/.gemini/config/mcp_config.json（远程服务用 url）；
+/// 仅存在旧版 ~/.gemini/antigravity 目录时兼容旧路径与 serverUrl。
+/// </summary>
 internal sealed class AntigravityAdapter(AppEnvironment env)
-    : JsonAppAdapter("antigravity", "Antigravity", Path.Combine(env.Home, ".gemini", "antigravity", "mcp_config.json"), "mcpServers")
+    : JsonAppAdapter("antigravity", "Antigravity", ResolveConfigPath(env), "mcpServers")
 {
+    private readonly bool _legacy = IsLegacyOnly(env);
+
+    private static bool IsLegacyOnly(AppEnvironment env)
+    {
+        var v2Dir = Path.Combine(env.Home, ".gemini", "config");
+        var legacyDir = Path.Combine(env.Home, ".gemini", "antigravity");
+        return !Directory.Exists(v2Dir) && Directory.Exists(legacyDir);
+    }
+
+    private static string ResolveConfigPath(AppEnvironment env) => IsLegacyOnly(env)
+        ? Path.Combine(env.Home, ".gemini", "antigravity", "mcp_config.json")
+        : Path.Combine(env.Home, ".gemini", "config", "mcp_config.json");
+
     protected override McpDefinition? Parse(JsonObject o) =>
-        ParseStdio(o) ?? ParseRemote(o, "serverUrl", McpTransport.Http) ?? ParseRemote(o, "url", McpTransport.Http) ?? ParseRemote(o, "httpUrl", McpTransport.Http);
+        ParseStdio(o) ?? ParseRemote(o, "url", McpTransport.Http) ?? ParseRemote(o, "serverUrl", McpTransport.Http) ?? ParseRemote(o, "httpUrl", McpTransport.Http);
 
     protected override JsonObject Build(McpDefinition d)
     {
         var o = new JsonObject();
-        if (d.IsRemote) PutRemote(o, d, "serverUrl"); else PutStdio(o, d, false);
+        if (d.IsRemote) PutRemote(o, d, _legacy ? "serverUrl" : "url"); else PutStdio(o, d, false);
         return o;
     }
 }
