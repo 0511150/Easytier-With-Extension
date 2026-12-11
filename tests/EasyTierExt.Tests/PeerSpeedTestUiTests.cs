@@ -73,15 +73,19 @@ public sealed class PeerSpeedTestUiTests
         var values = SpeedTestUi.BuildValues(model, modern: true);
         var rows = El(values[SpeedTestUi.KeyPeers]).EnumerateArray().ToList();
         Assert.Equal(2, rows.Count);
-        Assert.All(rows, r => Assert.Equal("test", r.GetProperty("action").GetString()));
+        Assert.All(rows, r =>
+        {
+            Assert.True(r.GetProperty("can_single").GetBoolean());
+            Assert.True(r.GetProperty("can_multi").GetBoolean());
+        });
         Assert.Equal("RELAY · 190 ms", rows[0].GetProperty("subtitle").GetString());
         Assert.Equal(UiTones.Success, rows[0].GetProperty("dot").GetString());
-        // 每行的线程菜单勾选上次的选择
-        var menu = rows[0].GetProperty("menus").GetProperty("test").EnumerateArray().ToList();
-        Assert.Contains(menu, i => i.TryGetProperty("id", out var id) && id.GetString() == "8" && i.GetProperty("checked").GetBoolean());
 
         // 新布局：全部区域都在 Schema 里，按状态隐藏
         var schema = SpeedTestUi.BuildSchema(model, modern: true);
+        var peerActions = schema.Sections[0].Items.Single(i => i.Key == SpeedTestUi.KeyPeers).RowActions!;
+        Assert.Equal(["单线程", "多线程"], peerActions.Select(a => a.Label));
+        Assert.Equal([SpeedTestUi.ActionTestSingle, SpeedTestUi.ActionTestMulti], peerActions.Select(a => a.Id));
         var console = schema.Sections.Single(s => s.Id == SpeedTestUi.SectionConsole);
         Assert.True(console.Hidden);
         // 测速记录收在“测速记录”按钮里：平时不在页面上，打开后是锚在按钮下的浮层；当前测速占满剩余高度
@@ -134,7 +138,8 @@ public sealed class PeerSpeedTestUiTests
 
         var rows = El(values[SpeedTestUi.KeyPeers]).EnumerateArray().ToList();
         var row = Assert.Single(rows);
-        Assert.Equal("none", row.GetProperty("action").GetString());
+        Assert.False(row.GetProperty("can_single").GetBoolean());
+        Assert.False(row.GetProperty("can_multi").GetBoolean());
         Assert.Equal("等待确认", row.GetProperty("status").GetProperty("text").GetString());
     }
 
@@ -189,10 +194,13 @@ public sealed class PeerSpeedTestUiTests
         Assert.True(SpeedTestUi.Visibility(expanded)[SpeedTestUi.KeyChart]);
         Assert.Equal("收起曲线 ⌃", El(SpeedTestUi.BuildValues(expanded, true)[SpeedTestUi.KeyMetrics]).GetProperty("actions")[0].GetProperty("label").GetString());
 
-        // 被测节点行显示“重新测速”
+        // 测速完成后节点行仍可直接点“单线程”或“多线程”重新测速
         var rows = El(SpeedTestUi.BuildValues(model, true)[SpeedTestUi.KeyPeers]).EnumerateArray().ToList();
-        Assert.Equal("retest", rows.Single(r => r.GetProperty("id").GetString() == "n|10.0.0.2").GetProperty("action").GetString());
-        Assert.Equal("test", rows.Single(r => r.GetProperty("id").GetString() == "n|10.0.0.3").GetProperty("action").GetString());
+        Assert.All(rows, r =>
+        {
+            Assert.True(r.GetProperty("can_single").GetBoolean());
+            Assert.True(r.GetProperty("can_multi").GetBoolean());
+        });
     }
 
     [Theory]
@@ -261,7 +269,7 @@ public sealed class PeerSpeedTestUiTests
         Assert.Equal(["cfg_status", "cfg_streams", "btn_start", "btn_cancel"], config.Items.Select(i => i.Key));
         Assert.Equal(["单线程", "多线程"], config.Items[1].Options!.Select(o => o.Label));
 
-        // 对端只支持 1 线程：菜单里多线程不可选，并说明
+        // 对端只支持 1 线程：行操作只显示“单线程”，隐藏“多线程”
         var old = Peer(maxStreams: 1);
         var m2 = new SpeedTestStateMachine();
         m2.Configure(TargetOf(old));
@@ -269,17 +277,18 @@ public sealed class PeerSpeedTestUiTests
         var task2 = El(SpeedTestUi.BuildValues(model2, true)[SpeedTestUi.KeyTask]);
         Assert.Contains("最多支持 1 线程", task2.GetProperty("sub").GetString());
         Assert.True(task2.GetProperty("actions")[1].GetProperty("disabled").GetBoolean());
-        var menu = El(SpeedTestUi.StreamsMenu(8, 1)).EnumerateArray().Where(i => i.TryGetProperty("id", out _)).ToList();
-        Assert.Equal(["单线程 · 接近单个应用", "多线程 · 更易跑满带宽（对方不支持）"], menu.Select(i => i.GetProperty("label").GetString()));
-        Assert.False(menu[0].GetProperty("disabled").GetBoolean());
-        Assert.True(menu[1].GetProperty("disabled").GetBoolean());
+        var idleOld = El(SpeedTestUi.BuildValues(Model(new SpeedTestStateMachine(), peers: [old]), true)[SpeedTestUi.KeyPeers]).EnumerateArray().Single();
+        Assert.True(idleOld.GetProperty("can_single").GetBoolean());
+        Assert.False(idleOld.GetProperty("can_multi").GetBoolean());
 
         // 对端最多 4 条：多线程仍可选，按 4 条测速
         var mid = new SpeedTestStateMachine();
-        mid.Configure(TargetOf(Peer(maxStreams: 4)));
+        var midPeer = Peer(maxStreams: 4);
+        mid.Configure(TargetOf(midPeer));
         mid.Start(8, T0);
         Assert.Equal(4, mid.Streams);
-        Assert.False(El(SpeedTestUi.StreamsMenu(8, 4)).EnumerateArray().Last().GetProperty("disabled").GetBoolean());
+        var idleMid = El(SpeedTestUi.BuildValues(Model(new SpeedTestStateMachine(), peers: [midPeer]), true)[SpeedTestUi.KeyPeers]).EnumerateArray().Single();
+        Assert.True(idleMid.GetProperty("can_multi").GetBoolean());
     }
 
     [Fact]
@@ -357,7 +366,11 @@ public sealed class PeerSpeedTestUiTests
         Assert.True(vis[SpeedTestUi.KeyIncoming]);
         var values = SpeedTestUi.BuildValues(model, true);
         Assert.Equal("正在被 GAMING 测速", El(values[SpeedTestUi.KeyIncoming]).GetProperty("text").GetString());
-        Assert.All(El(values[SpeedTestUi.KeyPeers]).EnumerateArray(), r => Assert.Equal("none", r.GetProperty("action").GetString()));
+        Assert.All(El(values[SpeedTestUi.KeyPeers]).EnumerateArray(), r =>
+        {
+            Assert.False(r.GetProperty("can_single").GetBoolean());
+            Assert.False(r.GetProperty("can_multi").GetBoolean());
+        });
     }
 
     [Fact]
@@ -365,7 +378,7 @@ public sealed class PeerSpeedTestUiTests
     {
         Assert.True(SpeedTestUi.SupportsModern(f => UiFeatures.All.Contains(f)));
         Assert.False(SpeedTestUi.SupportsModern(_ => false));
-        Assert.False(SpeedTestUi.SupportsModern(f => f != UiFeatures.RowActionMenu && UiFeatures.All.Contains(f)));
+        Assert.False(SpeedTestUi.SupportsModern(f => f != UiFeatures.ItemList && UiFeatures.All.Contains(f)));
         // 2.0.1 主程序只声明 item_style 等少数能力：走旧布局
         var oldHello = new PluginHelloResult { UiFeatures = [UiFeatures.ItemStyle] };
         Assert.False(SpeedTestUi.SupportsModern(oldHello.HasUiFeature));

@@ -42,7 +42,7 @@ public sealed record SpeedPageModel(
 /// 对端测速页面（状态驱动 + 渐进式披露）。两种布局由同一个 <see cref="SpeedPageModel"/> 派生：
 /// <list type="bullet">
 /// <item>新主程序（<see cref="RequiredFeatures"/> 都支持）：Schema 一次提交全部区域，按状态用 <c>visible:&lt;id&gt;</c> 显示 / 隐藏（带过渡动画），
-/// 节点“测速”按钮弹出线程菜单，记录表填满剩余高度并虚拟化滚动、可展开详情。</item>
+/// 节点行提供“单线程”与“多线程”两个按钮直接开始测速，记录表填满剩余高度并虚拟化滚动、可展开详情。</item>
 /// <item>旧主程序：只提交当前状态需要的区域（结构变化时重新 <c>ui.setSchema</c>），线程在页面内的选择行里选，记录只发最近 <see cref="LegacyHistoryRows"/> 条。</item>
 /// </list>
 /// </summary>
@@ -111,6 +111,8 @@ public static class SpeedTestUi
 
     // 行操作 / 任务按钮
     public const string ActionTest = "test";
+    public const string ActionTestSingle = "test_single";
+    public const string ActionTestMulti = "test_multi";
     public const string ActionToggle = "toggle";
     public const string TaskCancel = "cancel";
     public const string TaskStop = "stop";
@@ -123,7 +125,7 @@ public static class SpeedTestUi
     /// <summary>新布局需要的主程序界面能力；缺任何一项都用旧布局。</summary>
     public static readonly string[] RequiredFeatures =
     [
-        UiFeatures.Visibility, UiFeatures.RowActionMenu, UiFeatures.ItemList, UiFeatures.Activity, UiFeatures.Metrics,
+        UiFeatures.Visibility, UiFeatures.ItemList, UiFeatures.Activity, UiFeatures.Metrics,
         UiFeatures.TablePaging, UiFeatures.TableRowDetail, UiFeatures.SectionFill, UiFeatures.SectionHeader, UiFeatures.ItemStyle
     ];
 
@@ -216,13 +218,13 @@ public static class SpeedTestUi
                         [
                             new UiRowAction
                             {
-                                Id = ActionTest, Label = TestLabel, Style = UiItemStyles.Accent,
-                                WhenKey = "action", WhenEquals = UiValues.Json(ActionTest), Menu = UiValues.Json(StreamsMenu(m.DefaultStreams, SpeedProtocol.MaxStreams))
+                                Id = ActionTestSingle, Label = SingleStreamLabel,
+                                WhenKey = "can_single", WhenEquals = UiValues.Json(true)
                             },
                             new UiRowAction
                             {
-                                Id = ActionTest, Label = RetestLabel, Style = UiItemStyles.Link,
-                                WhenKey = "action", WhenEquals = UiValues.Json("retest"), Menu = UiValues.Json(StreamsMenu(m.DefaultStreams, SpeedProtocol.MaxStreams))
+                                Id = ActionTestMulti, Label = MultiStreamLabel, Style = UiItemStyles.Accent,
+                                WhenKey = "can_multi", WhenEquals = UiValues.Json(true)
                             }
                         ]
                     }
@@ -435,25 +437,7 @@ public static class SpeedTestUi
             : string.Empty);
 
     /// <summary>线程数的显示文字：1 为“单线程”，多条为“多线程”，未知为“-”。</summary>
-    public static string StreamsText(int streams) => streams <= 0 ? "-" : streams == 1 ? Tr("单线程", "Single stream") : Tr("多线程", "Multi-stream");
-
-    /// <summary>线程选择菜单：标题行 + 单线程 / 多线程（勾选上次的选择；对方只支持单线程时多线程不可选）。</summary>
-    public static object[] StreamsMenu(int selected, int maxStreams) =>
-    [
-        new { label = StreamsLabel, disabled = true },
-        new { separator = true },
-        .. SpeedProtocol.StreamOptions.Select(n => (object)new
-        {
-            id = n.ToString(),
-            label = n switch
-            {
-                1 => Tr("单线程 · 接近单个应用", "Single stream · Close to a single app"),
-                _ => Tr("多线程 · 更易跑满带宽", "Multi-stream · Fills the bandwidth more easily")
-            } + (n > 1 && maxStreams <= 1 ? Tr("（对方不支持）", " (not supported by the other device)") : string.Empty),
-            @checked = n == selected,
-            disabled = n > 1 && maxStreams <= 1
-        })
-    ];
+    public static string StreamsText(int streams) => streams <= 0 ? "-" : streams == 1 ? SingleStreamLabel : MultiStreamLabel;
 
     /// <summary>行标题：网络名在前（2.0.11 起），如 Private · OsakaStar。</summary>
     private static string PeerTitle(PeerView p) => string.IsNullOrEmpty(p.NetworkName) ? p.Hostname : $"{p.NetworkName} · {p.Hostname}";
@@ -478,7 +462,8 @@ public static class SpeedTestUi
             else if (!p.Compatible) status = new { text = OutdatedLabel, tone = UiTones.Warning };
             else if (!string.IsNullOrEmpty(p.LastResult)) status = new { text = p.LastResult, tone = UiTones.Muted };
 
-            string action = !p.Compatible || !canStart ? "none" : isTarget && t.IsTerminal ? "retest" : ActionTest;
+            bool canSingle = p.Compatible && canStart;
+            bool canMulti = canSingle && p.MaxStreams > 1;
             return new Dictionary<string, object?>
             {
                 ["id"] = p.Id,
@@ -486,8 +471,8 @@ public static class SpeedTestUi
                 ["subtitle"] = PeerSubtitle(p),
                 ["dot"] = p.Compatible ? UiTones.Success : UiTones.Muted,
                 ["status"] = status,
-                ["action"] = action,
-                ["menus"] = new Dictionary<string, object> { [ActionTest] = StreamsMenu(m.DefaultStreams, p.MaxStreams) }
+                ["can_single"] = canSingle,
+                ["can_multi"] = canMulti
             };
         }).ToList();
     }
@@ -878,6 +863,8 @@ public static class SpeedTestUi
     private static string HistoryTitle => Tr("测速记录", "Test history");
     private static string NoHistoryText => Tr("暂无测速记录", "No tests yet");
     private static string TestLabel => Tr("测速", "Test");
+    private static string SingleStreamLabel => Tr("单线程", "Single stream");
+    private static string MultiStreamLabel => Tr("多线程", "Multi-stream");
     private static string RetestLabel => Tr("重新测速", "Test again");
     private static string CancelLabel => Tr("取消", "Cancel");
     private static string CloseLabel => Tr("关闭", "Close");

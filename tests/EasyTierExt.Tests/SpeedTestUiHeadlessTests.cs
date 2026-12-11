@@ -627,7 +627,8 @@ public sealed class SpeedTestUiHeadlessTests
             switch (phase)
             {
                 case SpeedTestPhase.Idle:
-                    Assert.Contains("测速", texts);
+                    Assert.Contains("单线程", texts);
+                    Assert.Contains("多线程", texts);
                     Assert.DoesNotContain("停止", texts);
                     Assert.DoesNotContain("实时上传", texts);
                     break;
@@ -643,7 +644,8 @@ public sealed class SpeedTestUiHeadlessTests
                 case SpeedTestPhase.Completed:
                     Assert.Contains("测速完成", texts);
                     Assert.Contains("查看曲线 ⌄", texts);
-                    Assert.Contains("重新测速", texts);
+                    Assert.Contains("单线程", texts);
+                    Assert.Contains("多线程", texts);
                     Assert.DoesNotContain("停止", texts);
                     break;
                 case SpeedTestPhase.Failed:
