@@ -1,6 +1,6 @@
 // Pure client-side reactive store + live GitHub API / Registry integration
 (function () {
-  const STORAGE_KEY = 'et_ext_demo_v311';
+  const STORAGE_KEY = 'et_ext_demo_v312';
 
   const DEFAULT_REGISTRY = [
     {
@@ -279,12 +279,10 @@
         'screen-share': { enabled: true, version: '2.0.33' }
       },
       sidebarLayout: [
-        { type: 'folder', id: 'fld-collab', name: '远程协作', collapsed: false, items: ['screen-share', 'mouse-share'] },
-        { type: 'plugin', id: 'clipboard-share' },
-        { type: 'plugin', id: 'file-share' },
-        { type: 'plugin', id: 'mcp-share' },
         { type: 'plugin', id: 'peer-speedtest' },
-        { type: 'plugin', id: 'remote-easytier' }
+        { type: 'plugin', id: 'file-share' },
+        { type: 'plugin', id: 'screen-share' },
+        { type: 'folder', id: 'fld-private', name: 'Private', collapsed: false, items: ['clipboard-share', 'remote-easytier', 'mouse-share', 'mcp-share'] }
       ],
 
       // ---- Plugin States ----

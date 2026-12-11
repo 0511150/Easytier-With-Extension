@@ -33,9 +33,11 @@
   }
 
   function updateStatusPill() {
-    const online = State.networks.filter(n => n.running).length;
-    document.getElementById('statusPillText').textContent = `在线网络: ${online}`;
-    document.getElementById('statusDot').classList.toggle('online', online > 0);
+    const dotsEl = document.getElementById('brandNetworkDots');
+    if (!dotsEl) return;
+    dotsEl.innerHTML = State.networks.map(n =>
+      `<span class="brand-net-dot ${n.running ? '' : 'off'}" title="${esc(n.displayName)}：${n.running ? '已连接' : '已断开'}"></span>`
+    ).join('');
   }
 
   function makeNavItem(route, label, opts = {}) {
@@ -146,7 +148,8 @@
         folder.className = 'nav-folder' + (node.collapsed ? ' collapsed' : '');
         const hdr = document.createElement('div');
         hdr.className = 'nav-folder-header';
-        hdr.innerHTML = `<span class="nav-folder-chevron">${icon('chevron')}</span>${icon('folder')}<span class="nav-label">${esc(node.name)}</span>`;
+        const visibleCount = node.items.filter(id => State.installedPlugins[id]?.enabled).length;
+        hdr.innerHTML = `<span class="nav-folder-chevron">${icon('chevron')}</span>${icon('folder')}<span class="nav-label">${esc(node.name)}</span><span class="nav-folder-count">${visibleCount}</span>`;
         hdr.onclick = () => {
           node.collapsed = !node.collapsed;
           saveState();

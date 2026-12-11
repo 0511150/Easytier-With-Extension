@@ -31,7 +31,10 @@
       <aside class="sidebar" id="sidebar">
         <!-- Branding Header (56px) -->
         <div class="sidebar-header">
-          <div class="brand-title">EasyTier</div>
+          <div class="brand-title-row">
+            <span class="brand-title">EasyTier</span>
+            <span class="brand-dots" id="brandNetworkDots" title="每个绿点代表一个在线网络"></span>
+          </div>
           <div class="brand-version-row">
             <span class="brand-sub">with Extension · </span>
             <button class="version-link" id="appVersionLink" title="点击检查更新">v3.1.0</button>
@@ -77,10 +80,6 @@
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           </button>
           <h1 class="page-title" id="pageTitle">网络概览</h1>
-          <div class="status-pill" id="statusPill" title="当前正在运行的 EasyTier 虚拟网络数量">
-            <span class="status-dot" id="statusDot"></span>
-            <span id="statusPillText">在线网络: 3</span>
-          </div>
           <div class="titlebar-status" id="titleBarStatus"></div>
           <div class="top-bar-spacer">
             <div class="top-notification hidden" id="topNotification">

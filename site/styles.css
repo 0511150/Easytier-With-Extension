@@ -190,11 +190,36 @@ button, input, select, textarea {
   flex-shrink: 0;
 }
 
+.brand-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .brand-title {
   font-size: 16px;
   font-weight: 600;
   color: var(--text-primary);
   line-height: 1.25;
+}
+
+.brand-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.brand-net-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.45);
+}
+
+.brand-net-dot.off {
+  background: #4B5563;
+  box-shadow: none;
 }
 
 .brand-version-row {
@@ -383,11 +408,89 @@ button, input, select, textarea {
   transform: rotate(-90deg);
 }
 
+.nav-folder-count {
+  font-size: 11px;
+  color: #6B7280;
+  margin-left: auto;
+  padding-right: 4px;
+}
+
 .nav-folder-children {
-  padding-left: 14px;
+  margin-left: 16px;
+  padding-left: 12px;
+  border-left: 1px solid #2E2E36;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.nav-folder-children .nav-item {
+  position: relative;
+}
+
+.nav-folder-children .nav-item::before {
+  content: "";
+  position: absolute;
+  left: -12px;
+  top: 50%;
+  width: 9px;
+  height: 1px;
+  background: #2E2E36;
+}
+
+/* 3-Column Feature Flags Grid (exact match to AdvancedNetworkConfig.Flags) */
+.flags-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin: 6px 0 8px 0;
+}
+
+.flag-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #E5E7EB;
+  cursor: pointer;
+  user-select: none;
+}
+
+.flag-check input[type="checkbox"],
+.fluent-check {
+  accent-color: #C026D3;
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.list-editor {
+  width: 436px;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.list-editor-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.list-editor-input-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.list-editor-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-width: 720px) {
+  .flags-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .nav-folder.collapsed .nav-folder-children { display: none; }
