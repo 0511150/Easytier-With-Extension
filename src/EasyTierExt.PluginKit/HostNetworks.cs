@@ -52,6 +52,23 @@ public static class HostNetworks
     public static bool IsTrustedNetwork(IEnumerable<HostNetworkStatus> networks, string? networkId) =>
         !string.IsNullOrEmpty(networkId) && networks.Any(n => n.Running && n.Trusted && n.NetworkId == networkId);
 
+    /// <summary>地址所在的运行中网络是否已开启主程序底层 UDP FEC（用于插件避免与主程序 FEC 嵌套）。</summary>
+    public static bool HasUdpFecForAddress(IEnumerable<HostNetworkStatus> networks, IPAddress? address)
+    {
+        if (address is null) return false;
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        foreach (var n in networks)
+        {
+            if (!n.Running || !n.UdpFec) continue;
+            if (InSubnet(n.Ipv4, address)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>网络 <paramref name="networkId"/> 正在运行且已开启主程序底层 UDP FEC 时返回 true。</summary>
+    public static bool HasUdpFec(IEnumerable<HostNetworkStatus> networks, string? networkId) =>
+        !string.IsNullOrEmpty(networkId) && networks.Any(n => n.Running && n.UdpFec && n.NetworkId == networkId);
+
     /// <summary><paramref name="cidrIp"/>（如 <c>10.0.0.1/24</c>，没有前缀长度时按 /24）所在网段是否包含 <paramref name="address"/>。</summary>
     public static bool InSubnet(string? cidrIp, IPAddress address)
     {

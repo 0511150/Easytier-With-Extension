@@ -439,6 +439,12 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     /// <summary>自动码率用的单调时钟（微秒），测试用；默认 Stopwatch。下次 <see cref="Start"/> 起生效。</summary>
     internal Func<long>? AdapterClock { get; init; }
 
+    /// <summary>
+    /// 判断某观众地址所在网络是否已开启主程序 EasyTier 底层 UDP FEC：
+    /// 为 true 时对该观众跳过应用层视频 FEC（0x05）与音频冗余（0x06），保证主程序 FEC 优先、避免双重 FEC 嵌套。
+    /// </summary>
+    public Func<IPAddress, bool>? IsUnderlayFecEnabled { get; set; }
+
     /// <summary>等待观众 hello 的时间（默认 <see cref="ScreenShareProtocol.HelloTimeout"/>；测试可调短）。</summary>
     public TimeSpan HelloTimeout { get; init; } = ScreenShareProtocol.HelloTimeout;
 
@@ -959,7 +965,14 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             int viewerUdpPort = viewerChannel is not null
                 ? (channel!.GatewayPort > 0 ? channel.GatewayPort : PortGatewayProtocol.Port)
                 : hello.UdpPort > 0 ? hello.UdpPort : MediaUdpPort;
+            bool underlayFec = IsUnderlayFecEnabled?.Invoke(mediaIp) == true;
             var features = ScreenShareProtocol.Features.Supported(hello.Features);
+            if (underlayFec)
+            {
+                features.Remove(ScreenShareProtocol.Features.Fec);
+                features.Remove(ScreenShareProtocol.Features.AudioRed);
+                ShareLog.Write($"观众 {viewerName}（{mediaIp}）所在网络已开启主程序 UDP FEC，跳过应用层视频 FEC 与音频冗余（避免嵌套）");
+            }
             var session = new ViewerSession(sessionId, generation, tcp, writer, new IPEndPoint(mediaIp, viewerUdpPort), viewerName, decoders,
                 _udpSender, viewerChannel is null ? null : channel, viewerChannel)
             {

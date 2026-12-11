@@ -158,10 +158,12 @@ public sealed class EasyTierManager : IAsyncDisposable
         var list = new List<HostNetworkStatus>();
         foreach (var profile in profiles)
         {
+            bool udpFec = IsProfileUdpFecEnabled(profile);
             if (_instances.TryGetValue(profile.NetworkId, out var inst) && inst.IsRunning)
             {
                 var status = inst.ToStatus();
                 status.Trusted = profile.TrustNetwork;
+                status.UdpFec = udpFec;
                 list.Add(status);
             }
             else
@@ -173,11 +175,19 @@ public sealed class EasyTierManager : IAsyncDisposable
                     DisplayName = profile.DisplayName,
                     Running = false,
                     Hostname = profile.Hostname,
-                    Trusted = profile.TrustNetwork
+                    Trusted = profile.TrustNetwork,
+                    UdpFec = udpFec
                 });
             }
         }
         return list;
+    }
+
+    private static bool IsProfileUdpFecEnabled(NetworkProfile profile)
+    {
+        if (string.IsNullOrWhiteSpace(profile.ConfigToml)) return false;
+        try { return NetworkConfigToml.Read(profile.ConfigToml).Fec; }
+        catch (FormatException) { return false; }
     }
 
     /// <summary>网络设置（如“完全信任该网络”）变化后立即向订阅者推送最新的网络列表。</summary>

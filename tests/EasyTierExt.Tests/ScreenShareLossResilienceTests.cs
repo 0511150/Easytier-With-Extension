@@ -628,4 +628,43 @@ public class ScreenShareLossResilienceTests
         Assert.True(await TestWait.UntilAsync(() => server.BitrateMbps == 16, TimeSpan.FromSeconds(5)));
         Assert.Equal(1, server.ActiveViewerCount);
     }
+
+    [Fact]
+    public async Task Server_SkipsAppLayerFecAndAudioRed_WhenUnderlayUdpFecIsEnabled()
+    {
+        var platform = new StubScreenSharePlatform();
+        await using var server = new ScreenShareServer(new ShareSettings { ShareAudio = false }, platform, controlPort: 0)
+        {
+            IsUnderlayFecEnabled = _ => true
+        };
+        server.Start(["127.0.0.1"]);
+
+        await using var viewer = await TestViewer.ConnectAsync(server, new
+        {
+            type = "hello", viewer_name = "v", udp_port = 49997, proto = ScreenShareProtocol.Version,
+            features = new[] { "fec", "rx_stats", "audio_red", "bitrate_auto" }
+        });
+        using (var welcome = JsonDocument.Parse(await viewer.ReadAsync("welcome")))
+        {
+            var feats = welcome.RootElement.GetProperty("features").EnumerateArray().Select(e => e.GetString()).ToList();
+            Assert.DoesNotContain("fec", feats);
+            Assert.DoesNotContain("audio_red", feats);
+            Assert.Contains("rx_stats", feats);
+            Assert.Contains("bitrate_auto", feats);
+        }
+
+        // HostNetworks 辅助判断：按网段与 networkId 识别底层 UDP FEC
+        var nets = new[]
+        {
+            new EasyTierExt.Contracts.Models.HostNetworkStatus { NetworkId = "n1", Running = true, Ipv4 = "10.10.0.1/24", UdpFec = true },
+            new EasyTierExt.Contracts.Models.HostNetworkStatus { NetworkId = "n2", Running = true, Ipv4 = "10.20.0.1/24", UdpFec = false },
+            new EasyTierExt.Contracts.Models.HostNetworkStatus { NetworkId = "n3", Running = false, Ipv4 = "10.30.0.1/24", UdpFec = true }
+        };
+        Assert.True(EasyTierExt.PluginKit.HostNetworks.HasUdpFec(nets, "n1"));
+        Assert.False(EasyTierExt.PluginKit.HostNetworks.HasUdpFec(nets, "n2"));
+        Assert.False(EasyTierExt.PluginKit.HostNetworks.HasUdpFec(nets, "n3"));
+        Assert.True(EasyTierExt.PluginKit.HostNetworks.HasUdpFecForAddress(nets, IPAddress.Parse("10.10.0.42")));
+        Assert.False(EasyTierExt.PluginKit.HostNetworks.HasUdpFecForAddress(nets, IPAddress.Parse("10.20.0.42")));
+        Assert.False(EasyTierExt.PluginKit.HostNetworks.HasUdpFecForAddress(nets, IPAddress.Parse("10.30.0.42")));
+    }
 }
