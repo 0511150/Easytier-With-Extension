@@ -347,8 +347,10 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     private int _selectedMbps = VideoBitrates.Default;
     private BitrateAdapter _adapter = new(VideoBitrates.Default);
     private int _bitrateChanged;
-    // 音频冗余：上一包 Opus（只在音频回调线程上读写）
+    // 音频冗余与平滑时间戳（只在音频回调线程上读写）
     private byte[]? _prevOpus;
+    private long _lastAudioPtsUs;
+    private bool _hasLastAudioPts;
     // 每次 Start 加一：光标线程只给同一次共享的观众发送（shape_id 只在一次共享内唯一）
     private int _generation;
 
@@ -1672,15 +1674,50 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         }
     }
 
+    /// <summary>一个 Opus 音频包的时长（20 ms，微秒）。</summary>
+    internal const long AudioFrameUs = 20_000;
+
+    /// <summary>
+    /// 计算下一包音频的高精度单调时间戳（微秒）：
+    /// 连续流严格按 20 ms 步进，消除系统时钟粗糙度与 WASAPI 批量回调引起的锯齿；
+    /// 静音停顿超过 100 ms 或漂移超过 40 ms 时重新对齐到真实单调时钟，保持音画同步。
+    /// </summary>
+    internal static long NextAudioTimestampUs(long nowUs, ref long lastPtsUs, ref bool hasLast)
+    {
+        if (!hasLast)
+        {
+            hasLast = true;
+            lastPtsUs = nowUs;
+            return nowUs;
+        }
+        long next = lastPtsUs + AudioFrameUs;
+        long drift = nowUs - next;
+        if (drift > 100_000 || drift < -100_000)
+        {
+            // 静音停顿后恢复或系统大幅卡顿：直接对齐当前时钟
+            lastPtsUs = nowUs;
+            return nowUs;
+        }
+        if (drift > 40_000 || drift < -40_000)
+        {
+            // 声卡晶振漂移超出 40 ms：平滑向真实时钟靠拢一半，既不跳变也不累积漂移
+            next += drift / 2;
+        }
+        lastPtsUs = next;
+        return next;
+    }
+
     private void OnOpusAudioPacket(byte[] opus)
     {
         if (!_settings.ShareAudio || _viewers.IsEmpty || opus.Length == 0 || opus.Length > ushort.MaxValue)
         {
             _prevOpus = null;
+            _hasLastAudioPts = false;
             return;
         }
         uint seq = Interlocked.Increment(ref _audioSeq);
-        long timestampUs = Environment.TickCount64 * 1000;
+        long nowUs = Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency;
+        long timestampUs = NextAudioTimestampUs(nowUs, ref _lastAudioPtsUs, ref _hasLastAudioPts);
         var prev = _prevOpus;
         _prevOpus = opus;
         byte[]? plain = null, red = null;

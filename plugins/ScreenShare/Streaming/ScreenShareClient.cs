@@ -216,7 +216,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
     public TimeSpan EffectiveBufferDelay => _isControlling ? TimeSpan.Zero : TimeSpan.FromSeconds(_bufferSeconds);
 
     private readonly PlayoutBuffer<BufferedFrame> _videoBuffer;
-    private readonly PlayoutBuffer<byte[]> _audioBuffer;
+    // null 表示缺失一包音频，交出时调用 IAudioPlayer.PlayPacketLoss 做 Opus 丢包隐藏（PLC）
+    private readonly PlayoutBuffer<byte[]?> _audioBuffer;
     private long _keyFrameQueuedTicks;
 
     private readonly record struct BufferedFrame(byte[] AnnexB, long PtsHns, int Session, VideoCodec Codec);
@@ -277,7 +278,11 @@ public sealed class ScreenShareClient : IAsyncDisposable
         {
             if (f.Session == Volatile.Read(ref _session)) DecodeAndPresent(f.AnnexB, f.PtsHns, f.Session, f.Codec);
         }, "ScreenShare video buffer");
-        _audioBuffer = new PlayoutBuffer<byte[]>(opus => _audioPlayer.PlayOpusPacket(opus), "ScreenShare audio buffer");
+        _audioBuffer = new PlayoutBuffer<byte[]?>(opus =>
+        {
+            if (opus is null) _audioPlayer.PlayPacketLoss();
+            else _audioPlayer.PlayOpusPacket(opus);
+        }, "ScreenShare audio buffer");
         ApplyBufferDelay();
         _viewer.MouseEvent += (x, y, flags, data) => _ = SendControlMsgAsync(new ControlMsg
         {
@@ -906,9 +911,22 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
                 if (buf[2] == VideoCodecs.AudioPacketType && buf.Length > 15)
                 {
+                    uint seq = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(3, 4));
+                    long ts = BinaryPrimitives.ReadInt64LittleEndian(buf.AsSpan(7, 8));
+                    if (hasAudioSeq)
+                    {
+                        int delta = unchecked((int)(seq - lastAudioSeq));
+                        if (delta <= 0) continue;
+                        if (delta is >= 2 and <= MaxAudioPlcFrames + 1)
+                        {
+                            for (int k = delta - 1; k >= 1; k--) _audioBuffer.Enqueue(null, ts - k * OpusFrameUs);
+                        }
+                    }
+                    hasAudioSeq = true;
+                    lastAudioSeq = seq;
                     var opus = new byte[buf.Length - 15];
                     Buffer.BlockCopy(buf, 15, opus, 0, opus.Length);
-                    _audioBuffer.Enqueue(opus, BinaryPrimitives.ReadInt64LittleEndian(buf.AsSpan(7, 8)));
+                    _audioBuffer.Enqueue(opus, ts);
                     continue;
                 }
 
@@ -919,7 +937,21 @@ public sealed class ScreenShareClient : IAsyncDisposable
                     {
                         int delta = unchecked((int)(red.Seq - lastAudioSeq));
                         if (delta <= 0) continue; // 重复或迟到（已越过）
-                        if (delta == 2 && red.Previous is { } prev) _audioBuffer.Enqueue(prev, red.TimestampUs - OpusFrameUs);
+                        if (delta >= 2)
+                        {
+                            bool hasPrev = red.Previous is not null;
+                            int unrecovered = delta - (hasPrev ? 2 : 1);
+                            int plcCount = unrecovered is > 0 and <= MaxAudioPlcFrames ? unrecovered : 0;
+                            int prevOffset = hasPrev ? 1 : 0;
+                            for (int k = plcCount; k >= 1; k--)
+                            {
+                                _audioBuffer.Enqueue(null, red.TimestampUs - (k + prevOffset) * OpusFrameUs);
+                            }
+                            if (hasPrev)
+                            {
+                                _audioBuffer.Enqueue(red.Previous!, red.TimestampUs - OpusFrameUs);
+                            }
+                        }
                     }
                     hasAudioSeq = true;
                     lastAudioSeq = red.Seq;
@@ -976,6 +1008,9 @@ public sealed class ScreenShareClient : IAsyncDisposable
 
     /// <summary>一个 Opus 包的时长（20ms）。</summary>
     private const long OpusFrameUs = 20_000;
+
+    /// <summary>连续丢包时最多用 Opus PLC 补这么多帧（60ms）；更长的断流说明静音或重连，不乱补。</summary>
+    private const int MaxAudioPlcFrames = 3;
 
     /// <summary>音频冗余包（0x06）：序号、时间戳、上一包（没有时为 null）、本包；格式不对时返回 null。</summary>
     internal static (uint Seq, long TimestampUs, byte[]? Previous, byte[] Current)? ParseRedAudio(byte[] buf)

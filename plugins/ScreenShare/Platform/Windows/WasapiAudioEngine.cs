@@ -1,6 +1,4 @@
 using System.Runtime.InteropServices;
-using Concentus.Enums;
-using Concentus.Structs;
 
 namespace ScreenShare.Platform.Windows;
 
@@ -98,27 +96,28 @@ internal static class WasapiNative
 
 public sealed class WasapiLoopbackOpusCapturer : ISystemAudioCapturer
 {
-    private const int FrameSamplesPerChannel = 960; // 20ms @ 48kHz
-    private readonly OpusEncoder _encoder = new(48000, 2, OpusApplication.OPUS_APPLICATION_RESTRICTED_LOWDELAY);
     private readonly Action<byte[]> _onOpusPacket;
     private readonly CancellationTokenSource _cts = new();
-    private Task? _loopTask;
+    private Thread? _thread;
 
     public WasapiLoopbackOpusCapturer(Action<byte[]> onOpusPacket)
     {
         _onOpusPacket = onOpusPacket;
-        _encoder.Bitrate = 96000;
     }
 
     public void Start()
     {
-        _loopTask ??= Task.Run(CaptureLoopAsync);
+        if (_thread is not null || _cts.IsCancellationRequested) return;
+        _thread = new Thread(CaptureLoop) { IsBackground = true, Name = "屏幕共享 · 系统声音采集" };
+        _thread.Start();
     }
 
-    private async Task CaptureLoopAsync()
+    private void CaptureLoop()
     {
         WasapiNative.IAudioClient? audioClient = null;
         WasapiNative.IAudioCaptureClient? captureClient = null;
+        using var timer = new TimerResolutionHold(1);
+        timer.Set(true);
         try
         {
             var clsid = WasapiNative.CLSID_MMDeviceEnumerator;
@@ -142,13 +141,12 @@ public sealed class WasapiLoopbackOpusCapturer : ISystemAudioCapturer
             captureClient = (WasapiNative.IAudioCaptureClient)capObj;
             Marshal.ThrowExceptionForHR(audioClient.Start());
 
-            var ring = new short[FrameSamplesPerChannel * 2];
-            int ringCount = 0;
-            var opusOut = new byte[512];
+            var encoder = new OpusPcmEncoder(_onOpusPacket);
+            var temp = new short[4800];
 
             while (!_cts.IsCancellationRequested)
             {
-                while (captureClient.GetNextPacketSize(out uint packetFrames) == 0 && packetFrames > 0)
+                while (!_cts.IsCancellationRequested && captureClient.GetNextPacketSize(out uint packetFrames) == 0 && packetFrames > 0)
                 {
                     if (captureClient.GetBuffer(out IntPtr pData, out uint numFrames, out uint bufFlags, out _, out _) != 0)
                         break;
@@ -156,32 +154,10 @@ public sealed class WasapiLoopbackOpusCapturer : ISystemAudioCapturer
                     try
                     {
                         int sampleCount = (int)numFrames * 2;
-                        var temp = new short[sampleCount];
-                        if ((bufFlags & 0x2) == 0) // not silent
-                        {
-                            Marshal.Copy(pData, temp, 0, sampleCount);
-                        }
-
-                        int offset = 0;
-                        while (offset < sampleCount)
-                        {
-                            int toCopy = Math.Min(ring.Length - ringCount, sampleCount - offset);
-                            Array.Copy(temp, offset, ring, ringCount, toCopy);
-                            ringCount += toCopy;
-                            offset += toCopy;
-
-                            if (ringCount == ring.Length)
-                            {
-                                int encoded = _encoder.Encode(ring, 0, FrameSamplesPerChannel, opusOut, 0, opusOut.Length);
-                                if (encoded > 0)
-                                {
-                                    var pkt = new byte[encoded];
-                                    Buffer.BlockCopy(opusOut, 0, pkt, 0, encoded);
-                                    _onOpusPacket(pkt);
-                                }
-                                ringCount = 0;
-                            }
-                        }
+                        if (temp.Length < sampleCount) temp = new short[sampleCount];
+                        if ((bufFlags & 0x2) != 0) Array.Clear(temp, 0, sampleCount); // AUDCLNT_BUFFERFLAGS_SILENT
+                        else Marshal.Copy(pData, temp, 0, sampleCount);
+                        encoder.Write(temp.AsSpan(0, sampleCount));
                     }
                     finally
                     {
@@ -189,11 +165,8 @@ public sealed class WasapiLoopbackOpusCapturer : ISystemAudioCapturer
                     }
                 }
 
-                await Task.Delay(5, _cts.Token);
+                _cts.Token.WaitHandle.WaitOne(5);
             }
-        }
-        catch (OperationCanceledException)
-        {
         }
         catch
         {
@@ -207,26 +180,164 @@ public sealed class WasapiLoopbackOpusCapturer : ISystemAudioCapturer
     public void Dispose()
     {
         _cts.Cancel();
-        try { _loopTask?.Wait(500); } catch { }
+        try { _thread?.Join(500); } catch { }
         _cts.Dispose();
     }
 }
 
+/// <summary>
+/// Windows 观看端音频播放：Opus 解码写入 <see cref="AudioPlayoutRing"/>，独立播放线程以 1 ms 定时器精度
+/// 将 PCM 稳定喂给 200 ms WASAPI 渲染缓冲（目标水位 100 ms），消除 15.6 ms 系统时钟抖动与小突发引起的卡顿和电音。
+/// </summary>
 public sealed class WasapiOpusPlayer : IAudioPlayer
 {
-    private const int FrameSamplesPerChannel = 960;
-    private readonly OpusDecoder _decoder = new(48000, 2);
-    private WasapiNative.IAudioClient? _audioClient;
-    private WasapiNative.IAudioRenderClient? _renderClient;
-    private uint _bufferFrames;
-    private readonly short[] _pcmBuffer = new short[FrameSamplesPerChannel * 2];
-    private readonly object _lock = new();
-    private bool _disposed;
+    private const int FrameSamplesPerChannel = OpusAudioFormat.FrameSamplesPerChannel;
+    /// <summary>WASAPI 硬件缓冲时长：200 ms（100ns 单位）。</summary>
+    private const long BufferDurationHns = 2_000_000;
+    /// <summary>向 WASAPI 喂数据的目标水位：100 ms（4800 帧），留出 100 ms 抗突发余量。</summary>
+    private const uint TargetPaddingFrames = 4800;
 
-    public bool Muted { get; set; }
+    private readonly OpusPcmDecoder _decoder = new();
+    private readonly AudioPlayoutRing _ring = new();
+    private readonly object _decodeLock = new();
+    private readonly AutoResetEvent _wake = new(false);
+    private readonly Thread _playThread;
+    private volatile bool _muted;
+    private volatile bool _disposed;
+
+    public bool Muted
+    {
+        get => _muted;
+        set
+        {
+            _muted = value;
+            if (value) _ring.Clear();
+            else SignalWake();
+        }
+    }
 
     public WasapiOpusPlayer()
     {
+        _playThread = new Thread(PlaybackLoop) { IsBackground = true, Name = "屏幕共享 · 声音播放" };
+        _playThread.Start();
+    }
+
+    public void PlayOpusPacket(byte[] opus)
+    {
+        if (_disposed || _muted || opus is null || opus.Length == 0) return;
+        lock (_decodeLock)
+        {
+            if (_disposed || _muted) return;
+            var pcm = _decoder.Decode(opus);
+            if (pcm.IsEmpty) return;
+            _ring.Enqueue(pcm);
+        }
+        SignalWake();
+    }
+
+    public void PlayPacketLoss()
+    {
+        if (_disposed || _muted) return;
+        lock (_decodeLock)
+        {
+            if (_disposed || _muted || !_ring.IsPrimed) return;
+            var pcm = _decoder.DecodePacketLoss();
+            if (pcm.IsEmpty) return;
+            _ring.Enqueue(pcm);
+        }
+        SignalWake();
+    }
+
+    private void SignalWake()
+    {
+        try { _wake.Set(); } catch (ObjectDisposedException) { }
+    }
+
+    private void PlaybackLoop()
+    {
+        WasapiNative.IAudioClient? audioClient = null;
+        WasapiNative.IAudioRenderClient? renderClient = null;
+        uint bufferFrames = 0;
+        var framePcm = new short[AudioPlayoutRing.FrameSamples];
+        using var timer = new TimerResolutionHold(1);
+
+        try
+        {
+            while (!_disposed)
+            {
+                if (_muted)
+                {
+                    timer.Set(false);
+                    _wake.WaitOne(50);
+                    continue;
+                }
+
+                if (audioClient is null || renderClient is null)
+                {
+                    if (!_ring.IsPrimed)
+                    {
+                        timer.Set(false);
+                        _wake.WaitOne(50);
+                        continue;
+                    }
+                    if (!TryOpenRenderDevice(out audioClient, out renderClient, out bufferFrames))
+                    {
+                        timer.Set(false);
+                        _ring.Clear();
+                        _wake.WaitOne(1000);
+                        continue;
+                    }
+                }
+
+                if (audioClient.GetCurrentPadding(out uint padding) != 0)
+                {
+                    // 音频设备失效或切换：释放并在下次有声音时重开默认设备
+                    CloseRenderDevice(ref audioClient, ref renderClient);
+                    timer.Set(false);
+                    _wake.WaitOne(200);
+                    continue;
+                }
+
+                uint target = Math.Min(bufferFrames, TargetPaddingFrames);
+                bool wroteAny = false;
+                while (!_disposed && !_muted && padding + FrameSamplesPerChannel <= target &&
+                       _ring.TryDequeue(framePcm, out int samples))
+                {
+                    uint frames = (uint)(samples / OpusAudioFormat.Channels);
+                    if (frames == 0 || bufferFrames - padding < frames) break;
+                    if (renderClient.GetBuffer(frames, out IntPtr pData) != 0)
+                    {
+                        CloseRenderDevice(ref audioClient, ref renderClient);
+                        break;
+                    }
+                    Marshal.Copy(framePcm, 0, pData, samples);
+                    renderClient.ReleaseBuffer(frames, 0);
+                    padding += frames;
+                    wroteAny = true;
+                }
+
+                bool active = wroteAny || _ring.IsPrimed || padding > 0;
+                timer.Set(active);
+                _wake.WaitOne(active ? 5 : 50);
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            CloseRenderDevice(ref audioClient, ref renderClient);
+        }
+    }
+
+    private static bool TryOpenRenderDevice(
+        out WasapiNative.IAudioClient? audioClient,
+        out WasapiNative.IAudioRenderClient? renderClient,
+        out uint bufferFrames)
+    {
+        audioClient = null;
+        renderClient = null;
+        bufferFrames = 0;
         try
         {
             var clsid = WasapiNative.CLSID_MMDeviceEnumerator;
@@ -237,49 +348,41 @@ public sealed class WasapiOpusPlayer : IAudioPlayer
 
             var iidClient = WasapiNative.IID_IAudioClient;
             Marshal.ThrowExceptionForHR(device.Activate(ref iidClient, WasapiNative.CLSCTX_ALL, IntPtr.Zero, out var clientObj));
-            _audioClient = (WasapiNative.IAudioClient)clientObj;
+            audioClient = (WasapiNative.IAudioClient)clientObj;
 
             var fmt = WasapiNative.CreatePcm48kStereo16();
             uint flags = WasapiNative.AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | WasapiNative.AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-            Marshal.ThrowExceptionForHR(_audioClient.Initialize(WasapiNative.AUDCLNT_SHAREMODE_SHARED, flags, 600_000, 0, ref fmt, IntPtr.Zero));
-            Marshal.ThrowExceptionForHR(_audioClient.GetBufferSize(out _bufferFrames));
+            Marshal.ThrowExceptionForHR(audioClient.Initialize(WasapiNative.AUDCLNT_SHAREMODE_SHARED, flags, BufferDurationHns, 0, ref fmt, IntPtr.Zero));
+            Marshal.ThrowExceptionForHR(audioClient.GetBufferSize(out bufferFrames));
 
             var iidRender = WasapiNative.IID_IAudioRenderClient;
-            Marshal.ThrowExceptionForHR(_audioClient.GetService(ref iidRender, out var renderObj));
-            _renderClient = (WasapiNative.IAudioRenderClient)renderObj;
-            Marshal.ThrowExceptionForHR(_audioClient.Start());
+            Marshal.ThrowExceptionForHR(audioClient.GetService(ref iidRender, out var renderObj));
+            renderClient = (WasapiNative.IAudioRenderClient)renderObj;
+            Marshal.ThrowExceptionForHR(audioClient.Start());
+            return true;
         }
         catch
         {
-            _audioClient = null;
-            _renderClient = null;
+            CloseRenderDevice(ref audioClient, ref renderClient);
+            bufferFrames = 0;
+            return false;
         }
     }
 
-    public void PlayOpusPacket(byte[] opus)
+    private static void CloseRenderDevice(ref WasapiNative.IAudioClient? audioClient, ref WasapiNative.IAudioRenderClient? renderClient)
     {
-        if (_disposed || Muted || _audioClient is null || _renderClient is null) return;
-        lock (_lock)
-        {
-            int decodedFrames = _decoder.Decode(opus, 0, opus.Length, _pcmBuffer, 0, FrameSamplesPerChannel, false);
-            if (decodedFrames <= 0) return;
-
-            if (_audioClient.GetCurrentPadding(out uint padding) != 0) return;
-            uint available = _bufferFrames - padding;
-            if (available < (uint)decodedFrames) return;
-
-            if (_renderClient.GetBuffer((uint)decodedFrames, out IntPtr pData) == 0)
-            {
-                Marshal.Copy(_pcmBuffer, 0, pData, decodedFrames * 2);
-                _renderClient.ReleaseBuffer((uint)decodedFrames, 0);
-            }
-        }
+        try { audioClient?.Stop(); } catch { }
+        audioClient = null;
+        renderClient = null;
     }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        try { _audioClient?.Stop(); } catch { }
+        _ring.Clear();
+        SignalWake();
+        try { _playThread.Join(500); } catch { }
+        _wake.Dispose();
     }
 }
