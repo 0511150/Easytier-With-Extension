@@ -146,6 +146,42 @@ public class OverlayInPlaceTests
         var popup = Assert.Single(renderer.Overlays).Value;
         Assert.True(popup.IsOpen);
         Assert.True(popup.ShouldUseOverlayLayer);
+        Assert.True(popup.IsLightDismissEnabled);
+
+        // 含输入框的表单浮层（如添加服务器）：关闭轻触消失，防止失焦/选文件时意外关闭，并提供显式关闭按钮
+        var formPage = new UiPageSchema
+        {
+            Sections =
+            [
+                new() { Id = "top", Compact = true, Items = [new UiItem { Key = "btn_settings", Type = "button", Label = "同步设置" }] },
+                new() { Id = "history", Title = "历史", Items = [new UiItem { Key = "t", Type = "text", Value = JsonSerializer.SerializeToElement("内容") }] },
+                new()
+                {
+                    Id = "server_form", Title = "添加服务器", Overlay = "btn_settings",
+                    Items =
+                    [
+                        new UiItem { Key = "f_host", Type = "input", Label = "主机" },
+                        new UiItem { Key = "f_cancel", Type = "button", Label = "取消" }
+                    ]
+                }
+            ]
+        };
+        Assert.True(renderer.TryUpdateOverlaysOnly("p", "m", formPage, null));
+        Settle(window);
+        var formPopup = Assert.Single(renderer.Overlays).Value;
+        Assert.True(formPopup.IsOpen);
+        Assert.False(formPopup.IsLightDismissEnabled);
+        var closeBtn = Avalonia.LogicalTree.LogicalExtensions.GetLogicalDescendants(formPopup.Child!).OfType<Button>()
+            .Single(b => Equals(b.Tag, DeclarativePluginRenderer.OverlayCloseButtonTag));
+        closeBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Settle(window);
+        Assert.False(formPopup.IsOpen);
+        Assert.Contains(actions, a => a.Key == "server_form" && a.Action == UiOverlay.DismissAction);
+        actions.Clear();
+
+        // 切回普通面板并测试关闭不回传 dismiss
+        Assert.True(renderer.TryUpdateOverlaysOnly("p", "m", Page(true), null));
+        Settle(window);
 
         // 关闭面板：浮层移除，不回传 dismiss
         Assert.True(renderer.TryUpdateOverlaysOnly("p", "m", Page(false), null));

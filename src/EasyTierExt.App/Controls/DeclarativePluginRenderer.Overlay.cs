@@ -7,6 +7,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using System.Text.Json;
 using EasyTierExt.Contracts.Models;
+using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App.Controls;
 
@@ -33,6 +34,17 @@ public sealed partial class DeclarativePluginRenderer
 
     /// <summary>浮层内容滚动区的 Tag（测试用）。</summary>
     internal const string OverlayScrollTag = "overlay-scroll";
+
+    /// <summary>表单类浮层右上角关闭按钮的 Tag（测试用）。</summary>
+    internal const string OverlayCloseButtonTag = "overlay-close";
+
+    /// <summary>
+    /// 浮层是否包含用户输入或文件选择控件（如添加服务器、分享文件）：
+    /// 这类浮层关闭轻触消失（IsLightDismissEnabled = false），避免点“选择文件”弹出系统对话框、
+    /// 切到其他窗口复制内容或误触浮层外部时导致表单意外关闭丢失。
+    /// </summary>
+    internal static bool IsFormOverlay(UiSection section) =>
+        section.Items.Any(i => i.Type is "input" or "password" or "textarea" or "number" or "file_drop");
 
     /// <summary>滚动条占用的宽度：内容右侧留出，滚动条画在卡片的右内边距里。</summary>
     private const double OverlayScrollGutter = 14;
@@ -289,6 +301,8 @@ public sealed partial class DeclarativePluginRenderer
 
     private Popup CreateOverlay(string pluginId, string menuId, UiSection section, Border card, Control root, Control pageContent)
     {
+        bool isForm = IsFormOverlay(section);
+        Popup? popup = null;
         // 卡片换成浮层样式：更明显的边框、圆角与投影，内容过高时滚动
         StyleOverlayCard(card);
         if (IsSplitOverlay(section) && card.Child is Grid fillGrid)
@@ -313,6 +327,37 @@ public sealed partial class DeclarativePluginRenderer
                 {
                     header = stack.Children[0];
                     stack.Children.RemoveAt(0);
+                }
+            }
+            if (isForm)
+            {
+                var closeBtn = new Button
+                {
+                    Tag = OverlayCloseButtonTag,
+                    Content = UiIcons.Create(UiIconNames.Close, 14, Brush(TextSecondary)),
+                    Background = Brushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    Padding = new Thickness(6),
+                    MinWidth = 28,
+                    MinHeight = 28,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    Cursor = new Cursor(StandardCursorType.Hand)
+                };
+                ToolTip.SetTip(closeBtn, Tr("关闭", "Close"));
+                closeBtn.Click += (_, _) => { if (popup is not null) popup.IsOpen = false; };
+                if (header is not null)
+                {
+                    var headerBar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+                    header.VerticalAlignment = VerticalAlignment.Center;
+                    headerBar.Children.Add(header);
+                    Grid.SetColumn(closeBtn, 1);
+                    headerBar.Children.Add(closeBtn);
+                    header = headerBar;
+                }
+                else
+                {
+                    header = closeBtn;
                 }
             }
             // 滚动条画在卡片右侧内边距里，不压住靠右的输入框与按钮
@@ -343,12 +388,13 @@ public sealed partial class DeclarativePluginRenderer
         card.Focusable = true;
 
         bool anchored = !string.IsNullOrEmpty(section.Overlay) && _anchors.TryGetValue(section.Overlay, out _);
-        var popup = new Popup
+        popup = new Popup
         {
             // 画在主窗口内（不是独立的置顶小窗口），不会盖住其他程序
             ShouldUseOverlayLayer = true,
             Child = new Border { Padding = new Thickness(12, 4, 12, 20), Child = card },
-            IsLightDismissEnabled = true,
+            // 表单类浮层禁用轻触关闭：避免切窗口复制、弹系统文件选择器或误触外部导致表单丢失
+            IsLightDismissEnabled = !isForm,
             // 点浮层外只关闭浮层，不同时点到下面的控件（如再次点打开它的按钮）
             OverlayDismissEventPassThrough = false,
             Placement = anchored ? PlacementMode.BottomEdgeAlignedRight : PlacementMode.Center,
