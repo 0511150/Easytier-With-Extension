@@ -14,7 +14,7 @@ namespace McpShare;
 /// <summary>
 /// 页面：上方一行工具栏（状态、本机 / 组网切换、搜索、按钮），下方占满剩余高度的列表（MCP 与命令行工具在同一个列表里）；
 /// 每行显示 MCP 的工具（启动时读取，之后手动刷新）；添加 / 编辑、设备、设置是浮层。
-/// 组网共享只在本机完全信任的网络中可用：其中的设备默认都可以使用本机的服务，“设备”里选择接受哪些设备，不需要对方同意。
+/// 组网共享只在本机完全信任的网络中可用：主动发现对方服务，默认拒绝远程调用。
 /// </summary>
 internal sealed partial class McpShareApp
 {
@@ -100,7 +100,7 @@ internal sealed partial class McpShareApp
                     // 刷新紧跟在状态文字右边（主程序 3.0.4 起；旧主程序仍在右侧）
                     new UiItem { Key = "btn_refresh", Type = "icon_button", Label = Tr("刷新", "Refresh"), Icon = UiIconNames.Refresh, Column = "left" },
                     new UiItem { Key = "btn_settings", Type = "icon_button", Label = Tr("设置（端口段）", "Settings (port range)"), Icon = UiIconNames.Settings },
-                    .. UseTitleBar ? Array.Empty<UiItem>() : [new UiItem { Key = KeyDevicesButton, Type = "icon_button", Label = Tr("设备（接受哪些设备）", "Devices (which devices to accept)"), Icon = UiIconNames.Monitor }],
+                    .. UseTitleBar ? Array.Empty<UiItem>() : [new UiItem { Key = KeyDevicesButton, Type = "icon_button", Label = Tr("设备（接收调用）", "Devices (incoming calls)"), Icon = UiIconNames.Monitor }],
                     new UiItem { Key = "btn_add", Type = "icon_button", Label = Tr("添加", "Add"), Icon = UiIconNames.Plus, Style = UiItemStyles.Accent }
                 ]
             },
@@ -130,7 +130,7 @@ internal sealed partial class McpShareApp
     private static string TrustHint => Tr("MCP 共享只在完全信任的网络中可用：在主程序网络配置的“普通设置”里勾选“完全信任该网络”",
         "MCP Share only works on fully trusted networks: in Network Config > General, check \"Fully trust this network\".");
 
-    /// <summary>“设备”里的勾选列：接受（默认勾选）。</summary>
+    /// <summary>“设备”里的勾选列：接收调用（默认关闭）。</summary>
     private const string AcceptColumn = "accept";
 
     /// <summary>
@@ -343,13 +343,13 @@ internal sealed partial class McpShareApp
     }
 
     /// <summary>
-    /// “设备”：本机完全信任的网络里运行本插件的设备（及离线的不接受的设备），勾选接受哪些设备（默认全部接受，不需要对方同意）。
+    /// “设备”：本机完全信任的网络里运行本插件的设备（及离线的已授权设备），勾选允许调用的设备。
     /// 主程序不支持勾选列时为“接受 / 不接受”行操作。
     /// </summary>
     private UiSection DevicesSection() => new()
     {
         Id = "devices",
-        Title = Tr("设备", "Devices"),
+        Title = Tr("接收 MCP 调用（含命令行）", "Incoming MCP calls including shell access"),
         Icon = UiIconNames.Monitor,
         Overlay = KeyDevicesButton,
         Items =
@@ -367,11 +367,11 @@ internal sealed partial class McpShareApp
                         new() { Key = "network", Label = Tr("所属网络", "Network") },
                         new() { Key = "state", Label = Tr("状态", "Status"), TooltipKey = "state_detail" }
                     ]
-                    : UseChecks ? [new UiTableColumn { Key = AcceptColumn, Label = Tr("接受", "Accept"), Badge = Tr("接受", "Accept"), Color = "#22C55E" }] : null,
+                    : UseChecks ? [new UiTableColumn { Key = AcceptColumn, Label = Tr("接收", "Receive"), Badge = Tr("接收", "Receive"), Color = "#22C55E" }] : null,
                 RowActions = !UseTitleBar && UseChecks ? null :
                 [
-                    new() { Id = "accept", Label = Tr("接受", "Accept"), WhenKey = "accepted", WhenEquals = J(false) },
-                    new() { Id = "reject", Label = Tr("不接受", "Don't accept"), WhenKey = "accepted", WhenEquals = J(true) }
+                    new() { Id = "accept", Label = Tr("开启接收", "Allow calls"), WhenKey = "accepted", WhenEquals = J(false) },
+                    new() { Id = "reject", Label = Tr("关闭接收", "Block calls"), WhenKey = "accepted", WhenEquals = J(true) }
                 ]
             }
         ]
@@ -460,21 +460,22 @@ internal sealed partial class McpShareApp
     private object DeviceButtonValue()
     {
         string[] names;
+        bool receiving;
         lock (_lock)
         {
-            // 发现缓存保留本次运行中见过的设备。退出网络信任后，不再显示缓存中的设备。
-            var trustedNetworks = _networks.Where(n => n.Trusted).Select(n => n.NetworkId).ToHashSet(StringComparer.Ordinal);
-            names = _remotes.Values
-                .Where(d => trustedNetworks.Contains(d.NetworkId) && !_settings.Blocked.Any(b => b.DeviceId == d.Id))
+            var trusted = _networks.Where(n => n.Trusted).Select(n => n.NetworkId).ToHashSet(StringComparer.Ordinal);
+            receiving = _settings.Receiving.Count > 0;
+            names = _remotes.Values.Where(d => trusted.Contains(d.NetworkId))
                 .OrderByDescending(d => d.Online)
                 .ThenBy(d => d.Name, StringComparer.CurrentCulture)
                 .Select(d => d.Online ? d.Name : Tr($"{d.Name}（离线）", $"{d.Name} (offline)"))
                 .ToArray();
         }
-        string tooltip = names.Length == 0
-            ? Tr("尚未接受设备", "No accepted devices")
-            : Tr("已接受：", "Accepted: ") + string.Join(Tr("、", ", "), names);
-        return new { tooltip = $"{SummaryText()}\n{tooltip}" };
+        string hint = receiving
+            ? Tr("仅接收已授权设备的调用", "Only authorized devices may call this device")
+            : Tr("接收已关闭，仍可访问对方的 MCP", "Incoming calls off. Outgoing calls remain available.");
+        var devices = names.Length == 0 ? "" : "\n" + string.Join(Tr("、", ", "), names);
+        return new { tooltip = $"{SummaryText()}\n{hint}{devices}" };
     }
 
     private string SummaryText()
@@ -487,9 +488,9 @@ internal sealed partial class McpShareApp
             local += _clis.Count;
             remote = _remotes.Values.Where(d => d.Online && d.Catalog is { State: CatalogShareState.Shared })
                 .Sum(d => d.Catalog!.Services.Count);
-            shared = _remotes.Values.Count(d => d.Online && !_settings.Blocked.Any(b => b.DeviceId == d.Id));
+            shared = _remotes.Values.Count(d => d.Online && _settings.Receiving.Any(b => b.DeviceId == d.Id));
         }
-        return Tr($"本机 {local} · 组网 {remote} · 接受 {shared} 台",
+        return Tr($"本机 {local} · 组网 {remote} · 接收 {shared} 台",
             $"This device {local} · Network {remote} · Accepting {(shared == 1 ? "1 device" : $"{shared} devices")}");
     }
 
@@ -679,9 +680,9 @@ internal sealed partial class McpShareApp
             ["title"] = ShellAccess.DisplayName,
             ["subtitle"] = text,
             ["tip"] = admin
-                ? Tr("接受的设备可以在本机执行任意命令（支持管道与多条命令）；管理员权限时还可以修改系统。勾选应用列可把本机的 shell 写进本机的 AI 应用",
+                ? Tr("已开启接收的设备可以在本机执行任意命令（支持管道与多条命令）；管理员权限时还可以修改系统。勾选应用列可把本机的 shell 写进本机的 AI 应用",
                     "Accepted devices can run any command on this device (pipes and multiple commands are supported), and with admin rights they can also change the system. Check an app column to add this device's shell to that AI app.")
-                : Tr("接受的设备可以在本机执行任意命令（支持管道与多条命令）。勾选应用列可把本机的 shell 写进本机的 AI 应用",
+                : Tr("已开启接收的设备可以在本机执行任意命令（支持管道与多条命令）。勾选应用列可把本机的 shell 写进本机的 AI 应用",
                     "Accepted devices can run any command on this device (pipes and multiple commands are supported). Check an app column to add this device's shell to that AI app."),
             ["dot"] = dot,
             ["addr"] = AddressOf(s),
@@ -892,7 +893,6 @@ internal sealed partial class McpShareApp
         lock (_lock)
         {
             devices = _remotes.Values.Where(d => d.Online && d.Version == CatalogProtocol.Version)
-                .Where(d => !_settings.Blocked.Any(b => b.DeviceId == d.Id))
                 .Where(d => d.Catalog is { State: CatalogShareState.Shared } || d.Error is not null)
                 .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }
@@ -967,7 +967,7 @@ internal sealed partial class McpShareApp
         new { id = "copyurl", label = Tr("复制地址到搜索框", "Copy URL to search box") }
     ];
 
-    /// <summary>“设备”列表：本机完全信任的网络里运行本插件的设备，以及离线的不接受的设备（标题为设备名，说明为网络名与状态）。</summary>
+    /// <summary>“设备”列表：本机完全信任的网络里运行本插件的设备，以及离线的已授权设备（标题为设备名，说明为网络名与状态）。</summary>
     private List<Dictionary<string, object?>> DeviceRows()
     {
         var rows = new List<Dictionary<string, object?>>();
@@ -978,14 +978,14 @@ internal sealed partial class McpShareApp
             foreach (var d in _remotes.Values.Where(d => d.Online).OrderBy(d => d.Name, StringComparer.CurrentCulture))
             {
                 seen.Add(d.Id);
-                bool accepted = !_settings.Blocked.Any(b => b.DeviceId == d.Id);
-                string state = DeviceStateText(d, accepted);
+                bool accepted = _settings.Receiving.Any(b => b.DeviceId == d.Id);
+                string state = DeviceStateText(d);
                 rows.Add(DeviceRow(d.Id, d.Name, d.NetworkName, state, online: true, accepted,
-                    accepted && d.Catalog is { State: CatalogShareState.Shared } ? UiTones.Success : UiTones.Muted, checks));
+                    d.Catalog is { State: CatalogShareState.Shared } ? UiTones.Success : UiTones.Muted, checks));
             }
-            foreach (var b in _settings.Blocked.Where(b => !seen.Contains(b.DeviceId)).OrderBy(b => b.Name, StringComparer.CurrentCulture))
+            foreach (var b in _settings.Receiving.Where(b => !seen.Contains(b.DeviceId)).OrderBy(b => b.Name, StringComparer.CurrentCulture))
             {
-                rows.Add(DeviceRow(b.DeviceId, b.Name, "-", Tr("未接受", "Not accepted"), online: false, accepted: false, UiTones.Muted, checks));
+                rows.Add(DeviceRow(b.DeviceId, b.Name, "-", Tr("已开启接收", "Receiving enabled"), online: false, accepted: true, UiTones.Muted, checks));
             }
         }
         return rows;
@@ -1019,16 +1019,15 @@ internal sealed partial class McpShareApp
         return row;
     }
 
-    /// <summary>设备状态：本机不接受 / 插件版本不兼容 / 对方是否接受本机。</summary>
-    private static string DeviceStateText(RemoteDevice d, bool accepted)
+    /// <summary>设备状态：插件版本不兼容 / 对方是否接受本机。</summary>
+    private static string DeviceStateText(RemoteDevice d)
     {
-        if (!accepted) return Tr("未接受", "Not accepted");
         if (d.Version != CatalogProtocol.Version) return Tr("插件版本不兼容", "Incompatible plugin version");
         if (d.Error is not null) return Tr("读取失败：", "Read failed: ") + Shorten(d.Error, 20);
         return d.Catalog?.State switch
         {
             CatalogShareState.Shared => Tr("可以使用对方的 MCP", "Can use their MCP"),
-            CatalogShareState.Paused => Tr("对方没有接受本机", "They haven't accepted this device"),
+            CatalogShareState.Paused => Tr("对方未开启接收", "Incoming calls disabled on the other device"),
             CatalogShareState.None => Tr("对方没有信任该网络", "They don't trust this network"),
             _ => Tr("正在读取…", "Reading…")
         };

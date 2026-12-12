@@ -51,7 +51,7 @@ public static class Lang
         {
             "公用网络" => "Public network",
             "专用网络" => "Private network",
-            "无需内网" => "No LAN needed",
+            "无需内网" or "无需网络" => "No network required",
             "扩展工具" => "Extensions",
             "效率工具" => "Productivity",
             "远程协作" => "Collaboration",

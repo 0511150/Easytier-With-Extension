@@ -31,7 +31,7 @@
 | [剪贴板共享](plugins/ClipboardShare/README.md) | 跨设备实时同步文字/图片，点击历史卡片即复制 | 专用网络 |
 | [共享鼠标](plugins/MouseShare/README.md) | 一套键鼠跨多屏控制，移过边缘自动切换 | 专用网络 |
 | [MCP 共享](plugins/McpShare/README.md) | 统一管理 AI 客户端 MCP，跨设备共享 MCP/CLI/终端 | 专用网络 |
-| [服务器管理](plugins/RemoteEasyTier/README.md) | SSH 管理 Linux 服务器上的 EasyTier | 无需内网 |
+| [服务器管理](plugins/RemoteEasyTier/README.md) | SSH 管理 Linux 服务器上的 EasyTier | 无需网络 |
 
 > “专用网络”插件需在网络配置中勾选 **完全信任该网络**。
 

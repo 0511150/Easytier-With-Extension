@@ -464,7 +464,7 @@ public sealed class ChartAndLayoutHeadlessTests
             Assert.Equal(new Thickness(3), selected.BorderThickness);
             Assert.Equal(new Thickness(1.5), ((Border)h.View.GetTile("nb|D1")!).BorderThickness);
             var canvas = (Canvas)h.Host.Children[1];
-            Assert.Same(selected, canvas.Children.Last(c => !h.View.EdgeBars.Contains(c as Border)));
+            Assert.Same(selected, canvas.Children.OfType<Border>().Last(c => !h.View.EdgeBars.Contains(c)));
             Assert.NotNull(selected.Cursor);
             Assert.Contains("1", Texts(selected));
             Assert.Contains("主电脑", Texts(selected));

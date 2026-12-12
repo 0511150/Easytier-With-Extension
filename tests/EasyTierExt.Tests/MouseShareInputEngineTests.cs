@@ -315,6 +315,25 @@ public class MouseShareInputEngineTests
     }
 
     [Fact]
+    public void ReceiveOff_RejectsInputAndReleasesController()
+    {
+        var h = new Harness().Ready(SideBySide());
+        var policy = new EasyTierExt.PluginKit.ReceivePolicy();
+        h.Engine.CanReceive = policy.Allows;
+        var enter = Payload(Protocol.PointFrame(MsgType.Enter, 1, 1));
+        h.Engine.HandleRemote("R", MsgType.Enter, enter);
+        Assert.Null(h.Engine.Current.ControlledBy);
+        Assert.Equal(MsgType.TakeBack, h.Last.Type);
+        policy.Set("R", true);
+        h.Engine.HandleRemote("R", MsgType.Enter, enter);
+        Assert.Equal("R", h.Engine.Current.ControlledBy);
+        policy.Set("R", false);
+        h.Engine.RecheckReceiver();
+        Assert.Null(h.Engine.Current.ControlledBy);
+        Assert.Equal(MsgType.TakeBack, h.Last.Type);
+    }
+
+    [Fact]
     public void Controlled_LocalClickTakesBack()
     {
         var h = new Harness().Ready(SideBySide());

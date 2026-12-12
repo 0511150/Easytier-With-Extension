@@ -11,7 +11,7 @@
       category: '效率工具',
       icon: '📋',
       tags: ['专用网络'],
-      description: '复制后立即同步到选择的组网设备（首次需对方同意），支持文字与图片；内存中的剪贴板历史按时间分色显示，掉线重连后自动合并，到时自动清除',
+      description: '自动向完全信任的网络中的设备发送文字和图片，默认关闭接收；内存中的剪贴板历史按时间分色显示，掉线重连后自动合并，到时自动清除',
       platforms: ['win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64']
     },
     {
@@ -65,7 +65,7 @@
       version: '1.0.10',
       category: '网络工具',
       icon: '🖥️',
-      tags: ['无需内网'],
+      tags: ['无需网络'],
       description: '通过 SSH 管理 Linux 服务器上的 EasyTier：安装 / 更新核心，用与主程序相同的表单编辑网络配置，保存后重启服务（开机自启），查看状态与日志',
       platforms: ['win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64']
     },

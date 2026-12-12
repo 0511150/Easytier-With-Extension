@@ -130,7 +130,7 @@ internal static partial class Program
         _engine = new InputEngine(_platform.Capture, _platform.Injector, OperatingSystem.IsMacOS() ? _platform.Overlay : new HostIdentifyOverlay(() => _host, _platform.Overlay), (id, frame) => _hub.Send(id, frame));
         // 设备表里的“关系”（正在控制它 / 它正在控制本机）随控制状态变化
         _engine.StateChanged += () => MarkDirty(DirtyStatus | DirtyLayout | DirtyDevices);
-        _engine.SetEnabled(_settings.Enabled);
+        _engine.CanReceive = id => _settings.Receive.Allows(id);
         _platform.Displays.DisplaysChanged += OnDisplaysChanged;
         RebuildSnapshot();
 
@@ -232,11 +232,8 @@ internal static partial class Program
                 Identify();
                 break;
             case "btn_toggle":
-                lock (StateLock) _settings.Enabled = !_settings.Enabled;
-                _store.Save("settings.json", _settings);
-                _engine?.SetEnabled(_settings.Enabled);
-                UpdateHooks();
-                MarkDirty(DirtyStatus | DirtyLayout);
+                _settings.Receive = new ReceivePolicy { DefaultEnabled = !_settings.Receive.AnyEnabled };
+                ApplyReceivePolicy();
                 break;
             case DepsInstallKey:
                 _ = Task.Run(InstallDependenciesAsync);
@@ -253,44 +250,25 @@ internal static partial class Program
     /// <summary>本机有正在运行、完全信任的网络（没有时共享鼠标不可用）。</summary>
     private static bool AnyTrustedNetwork => _networks.Any(n => n.Running && n.Trusted);
 
-    private static bool IsBlocked(string id)
-    {
-        lock (StateLock) return _settings.Blocked.Any(b => b.Id == id);
-    }
-
-    /// <summary>连接 / 配对是否允许：来源在本机完全信任的网络中，且本机接受该设备。</summary>
-    private static bool IsAllowed(IPAddress remote, string id) => HostNetworks.IsTrustedAddress(_networks, remote) && !IsBlocked(id);
+    private static bool IsAllowed(IPAddress remote, string id) => HostNetworks.IsTrustedAddress(_networks, remote);
 
     /// <summary>信任的网络变化后：断开来源已不在信任网络中的连接。</summary>
     private static void EnforceTrust() =>
         _hub?.DisconnectWhere(s => s.Remote?.Address is not { } a || !IsAllowed(a, s.PeerId));
 
-    /// <summary>接受 / 不接受某台设备：不接受时移除它（通知对方），接受时立即自动添加；不需要对方同意。</summary>
     private static void SetAccepted(string id, bool accepted)
     {
-        string name;
-        lock (StateLock)
-        {
-            bool blocked = _settings.Blocked.Any(b => b.Id == id);
-            if (accepted != blocked) return;
-            name = _peers.FirstOrDefault(p => p.Id == id)?.Name ?? _servicePeers.FirstOrDefault(s => MetaId(s) == id)?.Hostname
-                ?? _settings.Blocked.FirstOrDefault(b => b.Id == id)?.Name ?? "设备";
-            if (accepted) _settings.Blocked.RemoveAll(b => b.Id == id);
-            else _settings.Blocked.Add(new BlockedPeer { Id = id, Name = name });
-            PairAttemptAt.Remove(id);
-            PairFailures.Remove(id);
-        }
-        _store.Save("settings.json", _settings);
-        if (accepted) AutoPairTrusted();
-        else RemovePeer(id, notify: true);
-        SetNotice(accepted ? Tr($"已接受 {name}", $"Accepted {name}") : Tr($"已不再接受 {name}", $"No longer accepting {name}"));
-        MarkDirty(DirtyDevices | DirtyStatus);
+        _settings.Receive.Set(id, accepted);
+        ApplyReceivePolicy();
     }
 
-    /// <summary>
-    /// 信任网络中尚未添加、本机接受的同插件设备：自动发起添加（对方信任该网络且接受本机时直接成功）；
-    /// 失败后隔 30 秒再试，原因显示在设备列表里。
-    /// </summary>
+    private static void ApplyReceivePolicy()
+    {
+        _engine?.RecheckReceiver();
+        _store.Save("settings.json", _settings);
+        MarkDirty(DirtyDevices | DirtyStatus | DirtyLayout);
+    }
+
     private static void AutoPairTrusted()
     {
         if (_hub is null) return;
@@ -331,7 +309,7 @@ internal static partial class Program
                 Pairing.Remove(deviceId);
                 if (outcome == PairOutcome.Accepted) PairFailures.Remove(deviceId);
                 else PairFailures[deviceId] = outcome == PairOutcome.Rejected
-                    ? Tr("对方没有信任该网络或没有接受本机", "The other device doesn't trust this network or doesn't accept this device")
+                    ? Tr("对方没有信任该网络", "The other device does not trust this network")
                     : Tr("无法连接", "Can't connect");
             }
             if (outcome == PairOutcome.Accepted)
@@ -426,7 +404,7 @@ internal static partial class Program
                 RemovePeer(session.PeerId, notify: false);
                 break;
             case MsgType.Identify:
-                if (Protocol.ParseJson<IdentifyMsg>(payload) is { } msg) _engine?.ShowIdentify(msg.Numbers);
+                if (_settings.Receive.Allows(session.PeerId) && Protocol.ParseJson<IdentifyMsg>(payload) is { } msg) _engine?.ShowIdentify(msg.Numbers);
                 break;
             default:
                 _engine?.HandleRemote(session.PeerId, type, payload);
@@ -551,8 +529,8 @@ internal static partial class Program
                 OnlineSince.Remove(peer.Id);
                 continue;
             }
-            // 只连接本机完全信任的网络中、本机接受的设备
-            var candidates = IsBlocked(peer.Id) ? [] : ServicePeersOf(peer.Id).Where(sp => HostNetworks.IsTrustedNetwork(_networks, sp.NetworkId)).ToList();
+            // 只连接本机完全信任的网络中的设备
+            var candidates = ServicePeersOf(peer.Id).Where(sp => HostNetworks.IsTrustedNetwork(_networks, sp.NetworkId)).ToList();
             if (candidates.Count == 0)
             {
                 OnlineSince.Remove(peer.Id);
@@ -577,7 +555,7 @@ internal static partial class Program
     {
         lock (ConnectLock)
         {
-            bool want = _settings.Enabled && (_hub?.ConnectedIds.Count ?? 0) > 0;
+            bool want = (_hub?.ConnectedIds.Count ?? 0) > 0;
             if (want == _hooksWanted) return;
             _hooksWanted = want;
             _engine?.SetListening(want);
@@ -850,9 +828,7 @@ internal static partial class Program
             if ((flags & DirtyStatus) != 0)
             {
                 if (!UseTitleBar) values["status"] = BuildStatusText();
-                values["btn_toggle"] = UseIcons
-                    ? new { label = ToggleTip, icon = ToggleIcon, severity = ToggleSeverity, disabled = false }
-                    : new { label = _settings.Enabled ? Tr("暂停共享", "Pause sharing") : Tr("恢复共享", "Resume sharing"), disabled = false, danger = false };
+                values["btn_toggle"] = new { label = ToggleLabel, disabled = false, danger = false };
             }
             if ((flags & DirtyLayout) != 0) values["layout"] = BuildLayoutValue();
             if ((flags & DirtyDevices) != 0) values["devices"] = BuildDeviceRows();
@@ -887,8 +863,7 @@ internal static partial class Program
         string text;
         var capability = _capability;
         // 状态行写清谁在控制谁（2.1.2 起）：本机 → 对方 / 对方 → 本机 / 互相控制
-        if (!_settings.Enabled) text = Tr("已暂停 · 本机不控制其他电脑，也不被控制", "Paused · This device neither controls nor is controlled");
-        else if (!capability.CanControlOthers && !capability.CanBeControlled) text = Tr("当前环境无法共享键鼠，见上方提示", "Keyboard and mouse can't be shared in this environment. See the notice above");
+        if (!capability.CanControlOthers && !capability.CanBeControlled) text = Tr("当前环境无法共享键鼠，见上方提示", "Keyboard and mouse can't be shared in this environment. See the notice above");
         else if (state is { Remote: true, TargetDevice: { } target }) text = Tr($"本机 → {DeviceName(target)} · 正在用本机键鼠控制它，光标移回相接的屏幕边缘即返回", $"This device → {DeviceName(target)} · Your keyboard and mouse control it. Move back across the shared edge to return");
         else if (state?.ControlledBy is { } by) text = Tr($"{DeviceName(by)} → 本机 · 它正在控制本机，动一下本机鼠标即可收回", $"{DeviceName(by)} → This device · It is controlling this device. Move your own mouse to take back control");
         else if (_hub?.LastBindError is { } err) text = Tr($"本机共享服务异常：{err}", $"Sharing service error on this device: {err}");
@@ -899,9 +874,7 @@ internal static partial class Program
             var online = _peers.Where(p => _hub?.IsConnected(p.Id) == true).Select(p => DeviceName(p.Id)).ToList();
             string who = online.Count == 1 ? online[0] : Tr($"{online.Count} 台设备", $"{online.Count} devices");
             text = online.Count == 0 ? Tr("已添加的设备都不在线", "None of the added devices are online")
-                : !capability.CanBeControlled ? Tr($"共享中 · 本机可控制 {who}（本机不能被控制）", $"Sharing · This device can control {who} (it can't be controlled)")
-                : !capability.CanControlOthers ? Tr($"共享中 · {who} 可控制本机（本机不能控制其他电脑）", $"Sharing · {who} can control this device (it can't control others)")
-                : Tr($"共享中 · 与 {who} 互相控制：哪边的光标移过相接的屏幕边缘，哪边就控制对方", $"Sharing · Mutual control with {who}: whichever side moves its cursor across the shared edge controls the other");
+                : Tr($"已连接 {who} · {ToggleTip}", $"Connected to {who} · {ToggleTip}");
         }
         if (_notice is { } n && Environment.TickCount64 <= n.Until) text += $" · {n.Text}";
         return text;
@@ -960,8 +933,8 @@ internal static partial class Program
         "Mouse Share only works on fully trusted networks: in the main app, open Network Config → General and check \"Fully trust this network\"");
 
     /// <summary>
-    /// 设备列表：本机完全信任的网络中运行本插件的设备、已添加的设备与不接受的设备；
-    /// 行操作“接受 / 不接受”（默认接受，不需要对方同意）。
+    /// 设备列表：本机完全信任的网络中运行本插件的设备、已添加的设备；
+    /// 行操作“开启接收 / 关闭接收”（默认关闭接收）。
     /// </summary>
     private static List<Dictionary<string, object?>> BuildDeviceRows()
     {
@@ -971,25 +944,19 @@ internal static partial class Program
         {
             if (MetaId(sp) is { } id && id != LocalId && !ids.Contains(id) && HostNetworks.IsTrustedNetwork(_networks, sp.NetworkId)) ids.Add(id);
         }
-        foreach (var b in _settings.Blocked)
-        {
-            if (!ids.Contains(b.Id)) ids.Add(b.Id);
-        }
-
         return ids.Select(id =>
         {
             var peer = _peers.FirstOrDefault(p => p.Id == id);
             var sp = ServicePeersOf(id).FirstOrDefault(s => HostNetworks.IsTrustedNetwork(_networks, s.NetworkId))
                      ?? _servicePeers.FirstOrDefault(s => MetaId(s) == id && HostNetworks.IsTrustedNetwork(_networks, s.NetworkId));
-            bool blocked = _settings.Blocked.Any(b => b.Id == id);
+            bool receive = _settings.Receive.Allows(id);
             bool connected = peer is not null && _hub?.IsConnected(id) == true;
             bool compatible = sp is null || MetaVersion(sp) == Protocol.Version;
             var current = _engine?.Current;
-            string state = blocked ? Tr("未接受", "Not accepted")
-                : !compatible ? Tr("版本不兼容", "Incompatible version")
+            string state = !compatible ? Tr("版本不兼容", "Incompatible version")
                 : connected && current is { Remote: true } && current.TargetDevice == id ? Tr("本机正在控制它", "This device is controlling it")
                 : connected && current?.ControlledBy == id ? Tr("它正在控制本机", "It is controlling this device")
-                : connected ? Tr("已连接 · 互相控制", "Connected · Mutual control")
+                : connected ? receive ? Tr("已连接 · 接收键鼠", "Connected · Receiving input") : Tr("已连接 · 接收关闭", "Connected · Input off")
                 : sp is null ? Tr("离线", "Offline")
                 : Pairing.Contains(id) ? Tr("正在连接…", "Connecting…")
                 : PairFailures.TryGetValue(id, out var failure) ? failure
@@ -997,11 +964,11 @@ internal static partial class Program
             return new Dictionary<string, object?>
             {
                 ["row_id"] = id,
-                ["name"] = peer is not null ? DeviceName(id) : sp?.Hostname ?? _settings.Blocked.FirstOrDefault(b => b.Id == id)?.Name ?? id,
+                ["name"] = peer is not null ? DeviceName(id) : sp?.Hostname ?? id,
                 ["network"] = sp?.NetworkName ?? "-",
                 ["state"] = UseTitleBar ? OnlineText(connected || sp is not null) : state,
                 ["state_detail"] = state,
-                ["accepted"] = !blocked
+                ["accepted"] = receive
             };
         })
         .OrderBy(r => (bool)r["accepted"]! ? 0 : 1)
@@ -1055,7 +1022,7 @@ internal static partial class Program
         }
 
         // 顶部一行状态；设备表默认收起（配对后长期使用，平时不需要），由“管理设备”展开。
-        // 主程序支持图标按钮时：共享开关为绿色 / 红色（带 X）的无线图标，管理设备为电脑图标，“识别”放在“屏幕排列”标题旁
+        // 主程序支持图标按钮时：管理设备为电脑图标，“识别”放在“屏幕排列”标题旁
         bool icons = UseIcons;
         sections.Add(new UiSection
         {
@@ -1065,10 +1032,8 @@ internal static partial class Program
             Items =
             [
                 .. UseTitleBar ? Array.Empty<UiItem>() : [new UiItem { Key = "status", Type = "status", Value = J(BuildStatusText()) }],
-                .. UseTitleBar || !icons ? [new UiItem { Key = "btn_identify", Type = "button", Label = Tr("识别", "Identify") }] : Array.Empty<UiItem>(),
-                icons
-                    ? new UiItem { Key = "btn_toggle", Type = "icon_button", Label = ToggleTip, Icon = ToggleIcon, Severity = ToggleSeverity }
-                    : new UiItem { Key = "btn_toggle", Type = "button", Label = _settings.Enabled ? Tr("暂停共享", "Pause sharing") : Tr("恢复共享", "Resume sharing") },
+                .. !icons ? [new UiItem { Key = "btn_identify", Type = "button", Label = Tr("识别", "Identify") }] : Array.Empty<UiItem>(),
+                new UiItem { Key = "btn_toggle", Type = "button", Label = ToggleLabel },
                 // 还没有配对设备时设备表是主要内容、常驻页面，不显示“管理设备”
                 .. !UseTitleBar && _peers.Count > 0
                     ? [icons ? DevicesPanel.ToggleIconButton(UiIconNames.Monitor, keepLabel: true) : DevicesPanel.ToggleButton(_host?.HasUiFeature(UiFeatures.Overlay) == true)]
@@ -1081,7 +1046,7 @@ internal static partial class Program
             sections.Add(new UiSection
             {
                 Id = "devices_section",
-                Title = Tr("设备", "Devices"),
+                Title = Tr("接收键鼠控制", "Incoming control"),
                 // 主程序 2.0.6 起：已有配对设备时弹出为浮层（锚在“管理设备”下方），不推动显示器布局；
                 // 还没有配对时设备表是主要内容，留在页面中。旧主程序忽略，照常显示在页面中
                 Overlay = UseTitleBar || _peers.Count > 0 ? DevicesPanel.ToggleKey : null,
@@ -1100,8 +1065,8 @@ internal static partial class Program
                         ],
                         RowActions =
                         [
-                            new() { Id = "accept", Label = Tr("接受", "Accept"), WhenKey = "accepted", WhenEquals = J(false) },
-                            new() { Id = "reject", Label = Tr("不接受", "Don't accept"), WhenKey = "accepted", WhenEquals = J(true) }
+                            new() { Id = "accept", Label = Tr("开启接收", "Allow input"), WhenKey = "accepted", WhenEquals = J(false) },
+                            new() { Id = "reject", Label = Tr("关闭接收", "Block input"), WhenKey = "accepted", WhenEquals = J(true) }
                         ],
                         Rows = []
                     }
@@ -1123,7 +1088,7 @@ internal static partial class Program
             Title = Tr("屏幕排列", "Screen layout"),
             // 排列画布占满剩余高度（主程序 2.0.9 起），页面不出现滚动条
             Fill = true,
-            HeaderItems = icons && !UseTitleBar ? [new UiItem { Key = "btn_identify", Type = "button", Label = Tr("识别", "Identify") }] : null,
+            HeaderItems = icons ? [new UiItem { Key = "btn_identify", Type = "button", Label = Tr("识别", "Identify") }] : null,
             Items = arrangeItems
         });
 
@@ -1167,7 +1132,7 @@ internal static partial class Program
 
     private static object DeviceButtonValue()
     {
-        var names = _peers.Where(p => !IsBlocked(p.Id)).Select(p => DeviceName(p.Id))
+        var names = _peers.Select(p => DeviceName(p.Id))
             .OrderBy(n => n, StringComparer.CurrentCulture).ToArray();
         string tooltip = names.Length == 0
             ? Tr("尚未配对设备", "No paired devices")
@@ -1178,9 +1143,11 @@ internal static partial class Program
     private static bool UseIcons => _host?.HasUiFeature(UiFeatures.SectionHeader) == true;
 
     /// <summary>共享开关图标：开启为绿色无线图标，暂停为红色带 X 的无线图标；悬停提示说明点击后的动作。</summary>
-    private static string ToggleIcon => _settings.Enabled ? UiIconNames.Wifi : UiIconNames.WifiOff;
-    private static string ToggleSeverity => _settings.Enabled ? "success" : "error";
-    private static string ToggleTip => _settings.Enabled ? Tr("共享已开启 · 点击暂停", "Sharing is on · Click to pause") : Tr("共享已暂停 · 点击恢复", "Sharing is paused · Click to resume");
+    private static string ToggleLabel => _settings.Receive.AnyEnabled
+        ? Tr("关闭全部接收", "Stop all input") : Tr("开启全部接收", "Allow all input");
+    private static string ToggleTip => _settings.Receive.AnyEnabled
+        ? Tr("已开启接收，仍可控制其他设备", "Incoming control enabled. Outgoing control stays available.")
+        : Tr("接收已关闭，仍可控制其他设备", "Incoming control off. Outgoing control stays available.");
 
     private static Task UpdateValuesAsync(Dictionary<string, object?> values) =>
         _host?.UpdateValuesAsync(MainMenuId, values) ?? Task.CompletedTask;
@@ -1198,14 +1165,14 @@ internal static partial class Program
     private static IEnumerable<ServicePeerInfo> ServicePeersOf(string id) =>
         ServicePeerMeta.OrderByRoute(_servicePeers.Where(p => MetaId(p) == id && MetaVersion(p) == Protocol.Version));
 
-    private static ServicePeerInfo? FindServicePeer(string id) => ServicePeersOf(id).FirstOrDefault();
+    private static ServicePeerInfo? FindServicePeer(string id) => ServicePeersOf(id).FirstOrDefault(p => HostNetworks.IsTrustedNetwork(_networks, p.NetworkId));
 
     // ---------------- 持久化 ----------------
 
     private static void LoadState()
     {
         _settings = _store.Load<ShareSettings>("settings.json") ?? new ShareSettings();
-        _settings.Blocked ??= [];
+        _settings.Receive ??= new();
         if (string.IsNullOrWhiteSpace(_settings.DeviceId) || _settings.DeviceId.Contains('|'))
         {
             _settings.DeviceId = Guid.NewGuid().ToString("N");
@@ -1227,16 +1194,7 @@ internal static partial class Program
 internal sealed class ShareSettings
 {
     [JsonPropertyName("device_id")] public string DeviceId { get; set; } = string.Empty;
-    [JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
-    /// <summary>不接受的设备（默认接受完全信任网络中的所有设备）。</summary>
-    [JsonPropertyName("blocked")] public List<BlockedPeer> Blocked { get; set; } = [];
-}
-
-/// <summary>本机不接受的设备：不添加、不连接（离线时仍在设备列表里显示，可重新接受）。</summary>
-internal sealed class BlockedPeer
-{
-    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
-    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("receive")] public ReceivePolicy Receive { get; set; } = new();
 }
 
 internal sealed class PairedPeer

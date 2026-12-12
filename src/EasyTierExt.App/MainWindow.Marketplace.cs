@@ -27,7 +27,7 @@ public sealed partial class MainWindow
     private const string MarketTabOfficial = "official";
     private const string MarketTabThirdParty = "third_party";
     private const string MarketAllCategories = "__all__";
-    private const string MarketDefaultCategory = "扩展工具";
+    private static readonly string[] NetworkCategories = ["公用网络", "专用网络", "无需网络"];
 
     private List<SourcedRegistryPlugin> _cachedOfficialItems = [];
     private List<SourcedRegistryPlugin> _cachedThirdPartyItems = [];
@@ -129,12 +129,7 @@ public sealed partial class MainWindow
             MarketRefreshCardsList();
         };
 
-        var activeItems = _activeMarketTab == MarketTabOfficial ? _cachedOfficialItems : CurrentThirdPartyItems();
-        var categories = activeItems
-            .Select(x => MarketCategoryOf(x.Entry.Category))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(c => c, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        var categories = NetworkCategories.ToList();
 
         var catCombo = new ComboBox { MinWidth = 150, VerticalAlignment = VerticalAlignment.Center };
         catCombo.Items.Add(new ComboBoxItem { Content = Term("全部分类"), Tag = MarketAllCategories });
@@ -260,7 +255,11 @@ public sealed partial class MainWindow
         var query = _marketSearchQuery.Trim();
 
         var filtered = activeItems
-            .Where(item => MarketMatchesFilter(item.Entry, _marketSelectedCategory, query))
+            .Select(item => (Item: item, Tags: MarketTagsOf(item.Entry, installed.FirstOrDefault(i =>
+                string.Equals(i.Manifest.Id, item.Entry.Id, StringComparison.OrdinalIgnoreCase)))))
+            .Where(x => MarketMatchesFilter(x.Item.Entry, _marketSelectedCategory, query, x.Tags))
+            .OrderBy(x => NetworkRank(x.Tags, x.Item.Entry.Category))
+            .Select(x => x.Item)
             .ToList();
 
         if (_activeMarketTab == MarketTabOfficial &&
@@ -373,7 +372,8 @@ public sealed partial class MainWindow
                 .Where(i => !storeIds.Contains(i.Manifest.Id))
                 .Where(i => string.IsNullOrEmpty(_marketSelectedCategory) ||
                             _marketSelectedCategory == MarketAllCategories ||
-                            string.Equals(MarketCategoryOf(i.Manifest.Category), _marketSelectedCategory, StringComparison.OrdinalIgnoreCase))
+                            NetworkCategory(i.Manifest.Tags, i.Manifest.Category) == _marketSelectedCategory)
+                .OrderBy(i => NetworkRank(i.Manifest.Tags, i.Manifest.Category))
                 .Where(i => string.IsNullOrEmpty(query) ||
                             (i.Manifest.Name ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
                             (i.Manifest.NameEn ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase) ||
@@ -711,7 +711,7 @@ public sealed partial class MainWindow
     /// <summary>卡片上显示的标签：插件源条目的，没有时用已安装清单的；去掉空白与重复，最多 4 个。</summary>
     internal static IReadOnlyList<string> MarketTagsOf(RegistryPluginEntry entry, InstalledPluginInfo? inst) =>
         ((entry.Tags is { Count: > 0 } ? entry.Tags : inst?.Manifest.Tags) ?? [])
-            .Select(t => t?.Trim() ?? string.Empty)
+            .Select(NormalizeTag)
             .Where(t => t.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Take(4)
@@ -722,7 +722,7 @@ public sealed partial class MainWindow
     {
         "公用网络" => (UiIconNames.Globe, Color.FromRgb(96, 165, 250)),
         "专用网络" => (UiIconNames.Lock, Color.FromRgb(192, 132, 252)),
-        "无需内网" => (UiIconNames.Cloud, Color.FromRgb(52, 211, 153)),
+        "无需网络" => (UiIconNames.Cloud, Color.FromRgb(52, 211, 153)),
         _ => (UiIconNames.Link, Color.FromRgb(156, 163, 175))
     };
 
@@ -1500,18 +1500,28 @@ public sealed partial class MainWindow
         button.Resources["ButtonForegroundPressed"] = Brushes.White;
     }
 
-    /// <summary>插件分类；未填写时归入“扩展工具”。</summary>
-    internal static string MarketCategoryOf(string? category) =>
-        string.IsNullOrWhiteSpace(category) ? MarketDefaultCategory : category.Trim();
-
-    /// <summary>插件源条目是否符合分类与搜索条件（搜索匹配中英文名称与说明、作者、ID，忽略大小写）。</summary>
-    internal static bool MarketMatchesFilter(RegistryPluginEntry entry, string selectedCategory, string query)
+    /// <summary>兼容旧插件源的网络标签。</summary>
+    private static string NormalizeTag(string? value) => value?.Trim() switch
     {
-        if (selectedCategory != MarketAllCategories &&
-            !string.Equals(MarketCategoryOf(entry.Category), selectedCategory, StringComparison.OrdinalIgnoreCase))
-        {
+        "无需内网" => "无需网络",
+        var label => label ?? string.Empty
+    };
+
+    internal static string? NetworkCategory(IEnumerable<string>? tags, string? category) =>
+        NetworkCategories.FirstOrDefault(c => tags?.Any(t => NormalizeTag(t) == c) == true)
+        ?? NetworkCategories.FirstOrDefault(c => NormalizeTag(category) == c);
+
+    private static int NetworkRank(IEnumerable<string>? tags, string? category)
+    {
+        int rank = Array.IndexOf(NetworkCategories, NetworkCategory(tags, category));
+        return rank >= 0 ? rank : NetworkCategories.Length;
+    }
+
+    internal static bool MarketMatchesFilter(RegistryPluginEntry entry, string selectedCategory, string query,
+        IReadOnlyList<string>? tags = null)
+    {
+        if (selectedCategory != MarketAllCategories && NetworkCategory(tags ?? entry.Tags, entry.Category) != selectedCategory)
             return false;
-        }
 
         if (string.IsNullOrEmpty(query))
         {

@@ -166,16 +166,25 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         b.Snapshot(ShotDir, "b-devices-untrusted");
         await b.UiAsync("devices", "dismiss");
 
-        // ---- 双方都信任该网络：不需要配对或同意，B 直接看到 A 的全部服务；“设备”里默认接受 ----
+        // ---- 双方都信任该网络：默认关闭接收，A 单向授权 B 后，B 可以访问 A ----
         await a.SetTrustedAsync(true);
         await b.SetTrustedAsync(true);
+        await a.UiAsync("btn_devices");
+        await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "False", "A 默认关闭接收", a);
+        await b.UiAsync("btn_devices");
+        await WaitAsync(() => Str(DeviceRow(b, aid), "state_detail") == "对方未开启接收", "未授权时 B 无法读取 A 的服务", b);
+        Assert.Null(b.Row($"r:{aid}/local-http"));
+        await b.UiAsync("devices", "dismiss");
+        await a.UiAsync("devices_table", "accept", null, bid);
+        await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "True", "A 允许 B 访问", a);
+        await a.UiAsync("devices", "dismiss");
         await b.UiAsync("btn_refresh");
         await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "ra") == "apps" && b.Row($"r:{aid}/node") is not null
                               && Str(b.Row($"r:{aid}/echo-stdio"), "subtitle") == "devA · 1 个工具", "B 看到 A 的全部服务与工具", b);
         Assert.False(a.HasSection("consent"));
         b.Snapshot(ShotDir, "b-network");
         await b.UiAsync("btn_devices");
-        await WaitAsync(() => DeviceRow(b, aid) is { } r && Str(r, "state_detail") == "可以使用对方的 MCP" && Str(r, "accepted") == "True", "B 的设备表默认接受 A", b);
+        await WaitAsync(() => DeviceRow(b, aid) is { } r && Str(r, "state_detail") == "可以使用对方的 MCP" && Str(r, "accepted") == "False", "B 关闭接收仍可访问 A", b);
         var devices = b.Schema!.Sections.Single(s => s.Id == "devices");
         Assert.Equal("btn_devices", devices.Overlay);
         var deviceTable = Assert.Single(devices.Items);
@@ -184,7 +193,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         Assert.Equal("state_detail", deviceTable.Columns![2].TooltipKey);
         Assert.Equal("e2e", Str(DeviceRow(b, aid), "network"));
         Assert.Equal("在线", Str(DeviceRow(b, aid), "state"));
-        Assert.Contains("devA", Str(b.Values["btn_devices"], "tooltip"));
+        Assert.Contains("接收已关闭", Str(b.Values["btn_devices"], "tooltip"));
         b.Snapshot(ShotDir, "b-devices");
         await b.UiAsync("devices", "dismiss");
         // 行右侧显示对方的组网地址（IP:端口），菜单里没有挂载
@@ -232,20 +241,28 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
 
         // ---- stdio 服务：直接调用对方的 IP:端口 ----
         Assert.Contains("echo:你好 hi", await CallEchoAsync($"http://127.0.0.2:{echoPort}/mcp"));
-        // 信任网络内没装插件的设备（127.0.0.4）同样可以访问
-        Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync($"http://127.0.0.2:{echoPort}/mcp", "127.0.0.4"));
+        // 信任网络内没装插件的设备（127.0.0.4）不能访问
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync($"http://127.0.0.2:{echoPort}/mcp", "127.0.0.4"));
 
-        // ---- A 不再接受 B：不需要对方同意，B 立即不能使用 A 的服务，双方的组网列表里都不再有对方；重新接受后恢复 ----
+        // B 也授权 A 后，A 关闭接收不影响其访问 B。
+        await b.UiAsync("btn_devices");
+        await b.UiAsync("devices_table", "accept", null, aid);
+        await WaitAsync(() => Str(DeviceRow(b, aid), "accepted") == "True", "B 允许 A 调用", b);
+        await b.UiAsync("devices", "dismiss");
+        await a.UiAsync("btn_refresh");
+        string remoteShell = $"r:{bid}/{ShellAccess.ServiceId}";
+        await WaitAsync(() => a.Row(remoteShell) is not null, "A 看到 B 的服务", a);
         await a.UiAsync("btn_devices");
-        await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "True", "A 的设备表默认接受 B", a);
+        await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "True", "A 仍允许 B 调用", a);
         await a.UiAsync("devices_table", "reject", null, bid);
-        await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "False" && Str(DeviceRow(a, bid), "state_detail") == "未接受", "A 不再接受 B", a);
+        await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "False", "A 不再接受 B", a);
         a.Snapshot(ShotDir, "a-devices");
         Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync(directUrl, "127.0.0.3"));
-        await WaitAsync(() => Rows(a).All(r => !Str(r, "id").StartsWith($"r:{bid}/", StringComparison.Ordinal)), "A 的组网列表不再有 B", a);
+        await a.UiAsync("btn_refresh");
+        await WaitAsync(() => a.Row(remoteShell) is not null && Str(DeviceRow(a, bid), "state_detail") == "可以使用对方的 MCP", "A 关闭接收后仍可调用 B", a);
         await b.UiAsync("btn_refresh");
         await b.UiAsync("btn_devices");
-        await WaitAsync(() => Str(DeviceRow(b, aid), "state_detail") == "对方没有接受本机" && b.Row($"r:{aid}/local-http") is null, "B 看到 A 没有接受本机", b);
+        await WaitAsync(() => Str(DeviceRow(b, aid), "state_detail") == "对方未开启接收" && b.Row($"r:{aid}/local-http") is null, "B 看到 A 没有接受本机", b);
         await b.UiAsync("devices", "dismiss");
         await a.UiAsync("devices_table", "accept", null, bid);
         await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "True", "A 重新接受 B", a);

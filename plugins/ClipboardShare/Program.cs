@@ -48,16 +48,11 @@ internal static partial class Program
     private static ClipHistory _history = new(TimeSpan.FromHours(1));
     private static volatile IClipboardBackend? _clipboard;
     private static readonly SemaphoreSlim ClipboardSwitchGate = new(1, 1);
-    private static List<HostNetworkStatus> _networks = [];
+    private static volatile List<HostNetworkStatus> _networks = [];
     private static List<ServicePeerInfo> _servicePeers = [];
 
     /// <summary>系统剪贴板当前内容的复制时间。插件启动前就在剪贴板里的内容按启动时刻算，重连合并时不会被更早的记录覆盖。</summary>
     private static DateTime _currentClipTimeUtc = DateTime.UtcNow;
-    /// <summary>
-    /// 系统剪贴板当前内容是本机复制的时为该记录（插件启动前就有的内容按启动时刻），写入了其他设备的内容后为 null。
-    /// 配对后第一次连接时把它补发给对方，使共享开始前复制的内容也能同步（受 StateLock 保护）。
-    /// </summary>
-    private static ClipEntry? _currentLocalClip;
     /// <summary>“共享设备”表：默认收起，只在顶部显示一行状态；还没有共享任何设备时默认展开。</summary>
     private static readonly CollapsiblePanel DevicesPanel = new("btn_devices");
 
@@ -68,18 +63,10 @@ internal static partial class Program
     private static PluginNotifier? _notices;
     /// <summary>系统支持 / 运行依赖的问题：弹出一次的浮层，不在页面上常驻。</summary>
     private static readonly NoticeOverlay Issues = new();
-    private static readonly ConsentPrompt<PairRequestInfo> Consent = new(
-        RebuildSchemaAsync,
-        // 主程序支持全局浮层时请求直接弹在当前页面上，不跳转
-        () => _host!.HasUiFeature(UiFeatures.GlobalOverlay) ? Task.CompletedTask : _host.NavigateToAsync(MenuId),
-        text => UpdateValuesAsync(new() { [ConsentPrompt<PairRequestInfo>.StatusKey] = text }),
-        (r, left) => Tr($"{r.Name} 请求与你共享剪贴板：同意后双方复制的文字和图片会互相同步 · {left} 秒后自动拒绝",
-            $"{r.Name} wants to share clipboards with you. If you accept, text and images copied on either device sync to the other · Declines automatically in {left}s"),
-        StateLock);
     private static string _lastHistoryJson = string.Empty;
     private static string _lastDevicesJson = string.Empty;
+    private static readonly Dictionary<string, long> PairRetryAt = new(StringComparer.Ordinal);
     /// <summary>上次页面结构对应的“是否有共享设备”（-1 未知）。</summary>
-    private static readonly HashSet<string> AutoPaired = new(StringComparer.Ordinal);
     private static int _lastPaired = -1;
     private static int _historyDirty;
     private static int _devicesDirty;
@@ -118,16 +105,19 @@ internal static partial class Program
 
         _history = new ClipHistory(_settings.Ttl);
         _history.Changed += ScheduleHistoryRefresh;
-        _node = new ClipSyncNode(_deviceId, LocalName, new PairingStore(_store.PathOf("pairs.json")), _history, AskConsentAsync)
+        _node = new ClipSyncNode(_deviceId, LocalName, new PairingStore(_store.PathOf("pairs.json")), _history, (_, _) => Task.FromResult(false))
         {
+            IsTrustedPeer = ip => HostNetworks.IsTrustedAddress(_networks, ip),
+            CanReceive = id => _settings.Receive.Allows(id),
             IncomingFilter = e => e.Kind != ClipKind.Image || _settings.SyncImages
         };
         _node.PairDecider = (remote, auto) => TrustedPairing.Decide(_networks, remote, auto);
         _node.StateChanged += ScheduleDevicesRefresh;
-        _node.CurrentClipboard = CurrentClipForSync;
         DevicesPanel.SetExpanded(false); // 没有共享设备时设备表照常显示在页面中，“管理设备”只用于打开浮层
         _node.ClipsReceived += e => _ = Quietly.RunAsync(() => OnClipsReceivedAsync(e));
-        _node.SetSyncEnabled(_settings.SyncEnabled);
+        // 旧版的暂停只影响发送。恢复时由配对存储重置补发起点，不补发暂停期间的内容。
+        foreach (var peer in _node.GetPeers().Where(p => p.Pairing is { Revoked: false, SendEnabled: false }))
+            _node.SetSendEnabled(peer.DeviceId, true);
         // 统一端口网关（TCP 65000）：先登记再注册发现；过渡期仍同时监听旧端口，宿主不支持网关或登记失败时只用旧端口
         bool gatewayReady = false;
         if (_host.SupportsGateway)
@@ -153,7 +143,6 @@ internal static partial class Program
 
         var clipboard = StartClipboard();
         if (!clipboard.IsRunning) SetActivity(Tr("无法监听系统剪贴板", "Can't watch the system clipboard"), UiNotifySeverities.Error);
-        else await Quietly.RunAsync(() => CaptureInitialClipboardAsync(clipboard));
 
         // 缺少剪贴板工具等问题在页面顶部的“系统支持”中说明（Windows 上没有这一节，页面与 1.0 一致）
         if (clipboard.Capabilities.HasAttention) await RebuildSchemaAsync();
@@ -168,6 +157,7 @@ internal static partial class Program
                 while (await timer.WaitForNextTickAsync())
                 {
                     _history.Expire();
+                    AutoPairTrusted();
                     await Quietly.RunAsync(RefreshHistoryAsync);
                 }
             }
@@ -179,7 +169,6 @@ internal static partial class Program
         await _host.Exited;
 
         timer.Dispose();
-        Consent.Cancel();
         StopClipboard(_clipboard);
         await _node.DisposeAsync();
         await _host.DisposeAsync();
@@ -187,7 +176,6 @@ internal static partial class Program
 
     private static async Task HandleUiActionAsync(EventUiActionParams ev)
     {
-        if (Consent.TryHandleAction(ev.Key, ev.Action)) return;
         if (Issues.TryHandleAction(ev.Key, ev.Action))
         {
             await RebuildSchemaAsync();
@@ -209,30 +197,11 @@ internal static partial class Program
 
         switch (ev.Key)
         {
-            case "devices_table" when !string.IsNullOrEmpty(ev.RowId):
-            {
-                var peer = node.GetPeers().FirstOrDefault(p => p.DeviceId == ev.RowId);
-                if (peer is null) break;
-                switch (ev.Action)
-                {
-                    case "share" when peer.Pairing is { Revoked: false, SendEnabled: false }:
-                        node.SetSendEnabled(peer.DeviceId, true);
-                        SetActivity(Tr($"已恢复向 {peer.Name} 发送", $"Resumed sending to {peer.Name}"), UiNotifySeverities.Success);
-                        break;
-                    case "share":
-                        StartPair(peer);
-                        break;
-                    case "pause":
-                        node.SetSendEnabled(peer.DeviceId, false);
-                        SetActivity(Tr($"已暂停向 {peer.Name} 发送", $"Paused sending to {peer.Name}"));
-                        break;
-                    case "unpair":
-                        node.Unpair(peer.DeviceId);
-                        SetActivity(Tr($"已取消与 {peer.Name} 共享", $"Stopped sharing with {peer.Name}"));
-                        break;
-                }
+            case "devices_table" when ev.Action is "accept" or "reject" && !string.IsNullOrEmpty(ev.RowId):
+                if (!node.GetPeers().Any(p => p.DeviceId == ev.RowId)) break;
+                _settings.Receive.Set(ev.RowId, ev.Action == "accept");
+                await SaveReceiveAsync();
                 break;
-            }
             case "history" when !string.IsNullOrEmpty(ev.RowId):
                 if (ev.Action == "copy") await CopyFromHistoryAsync(ev.RowId);
                 else if (ev.Action == "delete") _history.Delete(ev.RowId);
@@ -243,19 +212,12 @@ internal static partial class Program
                 SetActivity(Tr("已清空本机历史", "Cleared history on this device"), UiNotifySeverities.Success);
                 break;
             case "sync_enabled" when ev.Value is { ValueKind: JsonValueKind.True or JsonValueKind.False } v:
-                _settings.SyncEnabled = v.GetBoolean();
-                _store.Save("settings.json", _settings);
-                node.SetSyncEnabled(_settings.SyncEnabled);
-                AutoPairTrusted();
-                SetActivity(_settings.SyncEnabled ? Tr("已开启同步", "Sync is on") : Tr("已关闭同步", "Sync is off"));
+                _settings.Receive = new() { DefaultEnabled = v.GetBoolean() };
+                await SaveReceiveAsync();
                 break;
             case "btn_toggle":
-                _settings.SyncEnabled = !_settings.SyncEnabled;
-                _store.Save("settings.json", _settings);
-                node.SetSyncEnabled(_settings.SyncEnabled);
-                AutoPairTrusted();
-                await UpdateValuesAsync(new() { ["btn_toggle"] = ToggleValue(), ["sync_enabled"] = _settings.SyncEnabled });
-                SetActivity(_settings.SyncEnabled ? Tr("已开启同步", "Sync is on") : Tr("已关闭同步", "Sync is off"));
+                _settings.Receive = new() { DefaultEnabled = !_settings.Receive.AnyEnabled };
+                await SaveReceiveAsync();
                 break;
             case "ttl" when ev.Value is { ValueKind: JsonValueKind.Number } v:
                 _settings.TtlMinutes = v.GetInt32();
@@ -375,37 +337,11 @@ internal static partial class Program
         return null;
     }
 
-    /// <summary>
-    /// 记下插件启动时剪贴板里已有的内容（不写入历史、不立即发送），配对后第一次连接时补发给对方。
-    /// 时间取启动时刻；读取期间用户又复制了新内容时以新内容为准。
-    /// </summary>
-    private static async Task CaptureInitialClipboardAsync(IClipboardBackend clipboard)
-    {
-        DateTime since;
-        lock (StateLock) since = _currentClipTimeUtc;
-        var content = await clipboard.ReadAsync();
-        if (content is null || ToEntry(content, since, out _) is not { } entry) return;
-        bool localOnly = !_settings.SyncEnabled || (entry.Kind == ClipKind.Image && !_settings.SyncImages);
-        lock (StateLock)
-        {
-            if (_currentLocalClip is not null || _currentClipTimeUtc != since) return;
-            _currentLocalClip = entry with { LocalOnly = localOnly };
-        }
-    }
-
-    /// <summary>供连接补发使用的本机剪贴板当前内容；关闭图片同步时不发图片。</summary>
-    private static ClipEntry? CurrentClipForSync()
-    {
-        ClipEntry? current;
-        lock (StateLock) current = _currentLocalClip;
-        if (current is null || (current.Kind == ClipKind.Image && !_settings.SyncImages)) return null;
-        return current;
-    }
-
     /// <summary>本机复制（含从历史再次复制）：写入历史并发送给已连接的设备。</summary>
     private static void RecordAndPublishLocal(ClipEntry entry, DateTime nowUtc)
     {
-        bool localOnly = !_settings.SyncEnabled || (entry.Kind == ClipKind.Image && !_settings.SyncImages);
+        // 无信任网络时复制的内容只留在本机，不能在以后加入信任网络时补发。
+        bool localOnly = !_networks.Any(n => n.Running && n.Trusted);
         entry = entry with
         {
             TimeUtc = nowUtc,
@@ -417,7 +353,6 @@ internal static partial class Program
         lock (StateLock)
         {
             _currentClipTimeUtc = nowUtc;
-            _currentLocalClip = entry;
         }
         _history.RecordLocal(entry);
         _node?.Publish(entry);
@@ -431,6 +366,7 @@ internal static partial class Program
 
     private static async Task OnClipsReceivedAsync(ClipsReceivedEventArgs e)
     {
+        if (!_settings.Receive.Allows(e.DeviceId)) return;
         var newest = e.Entries.MaxBy(x => x.TimeUtc)!;
         if (e.Merge) SetActivity(Tr($"已与 {e.Name} 合并 {e.Entries.Count} 条记录", e.Entries.Count == 1 ? $"Merged 1 item with {e.Name}" : $"Merged {e.Entries.Count} items with {e.Name}"));
         else SetActivity(Tr($"收到 {e.Name} 复制的{KindText(newest)}", $"Received {KindWord(newest)} copied on {e.Name}"), quiet: true);
@@ -441,8 +377,6 @@ internal static partial class Program
             // 合并来的记录只有比本机剪贴板当前内容更新时才写入
             if (e.Merge && newest.TimeUtc <= _currentClipTimeUtc) return;
             _currentClipTimeUtc = newest.TimeUtc;
-            // 剪贴板换成了其他设备的内容：不再作为本机内容补发，避免两端来回覆盖
-            _currentLocalClip = null;
         }
         try
         {
@@ -488,30 +422,21 @@ internal static partial class Program
 
     // ---------------- 配对 ----------------
 
-    private static void StartPair(PeerStatus peer)
-    {
-        if (!peer.Online || peer.PairingInProgress) return;
-        _ = Task.Run(async () =>
-        {
-            SetActivity(Tr($"已向 {peer.Name} 发送共享请求", $"Sent a share request to {peer.Name}"));
-            var result = await _node!.RequestPairAsync(peer.DeviceId);
-            var (text, severity) = ClipNotices.PairResult(peer.Name, result);
-            SetActivity(text, severity);
-        });
-    }
-
-    /// <summary>信任网络中尚未配对的同插件设备：自动发起一次共享请求（每台设备每次运行最多一次，失败不提示）。</summary>
+    /// <summary>信任网络中的设备自动配对，暂时无法连接时限频重试。</summary>
     private static void AutoPairTrusted()
     {
         var node = _node;
-        if (node is null || !_settings.SyncEnabled) return;
+        if (node is null) return;
+        long now = Environment.TickCount64;
+        lock (StateLock)
+            foreach (var id in PairRetryAt.Where(p => p.Value <= now).Select(p => p.Key).ToList())
+                PairRetryAt.Remove(id);
         foreach (var peer in node.GetPeers())
         {
             var remote = peer.Endpoints.FirstOrDefault()?.Address;
-            bool attempted;
-            lock (StateLock) attempted = AutoPaired.Contains(peer.DeviceId);
-            if (!TrustedPairing.ShouldAutoPair(_networks, remote, peer.Online, peer.Pairing is not null, peer.PairingInProgress, attempted)) continue;
-            lock (StateLock) AutoPaired.Add(peer.DeviceId);
+            if (!TrustedPairing.ShouldAutoPair(_networks, remote, peer.Online, peer.Pairing is not null, peer.PairingInProgress, false)) continue;
+            lock (StateLock)
+                if (!PairRetryAt.TryAdd(peer.DeviceId, now + 30_000)) continue;
             var id = peer.DeviceId;
             _ = Task.Run(async () =>
             {
@@ -521,24 +446,21 @@ internal static partial class Program
         }
     }
 
-    private static Task<bool> AskConsentAsync(PairRequestInfo request, CancellationToken ct) =>
-        Consent.AskAsync(request, TimeSpan.FromMilliseconds(ClipProtocol.ConsentTimeoutMs), ct, answered: accepted => SetActivity(accepted
-                ? Tr($"已同意与 {request.Name} 共享", $"Accepted sharing with {request.Name}")
-                : ct.IsCancellationRequested ? Tr($"{request.Name} 的请求已超时", $"The request from {request.Name} timed out") : Tr($"已拒绝 {request.Name} 的请求", $"Declined the request from {request.Name}"),
-            accepted ? UiNotifySeverities.Success : UiNotifySeverities.Info));
-
     // ---------------- 网络与设备 ----------------
 
     private static void ApplyBindings()
     {
-        _node?.SetBindAddresses(HostNetworks.RunningAddresses(_networks));
+        _node?.SetBindAddresses(HostNetworks.RunningAddresses(_networks.Where(n => n.Trusted)));
     }
 
     private static List<PeerEndpoint> BuildEndpoints()
     {
         var networks = _networks;
         return ServicePeerMeta.OrderByRoute(
-                _servicePeers.Select(p => (Peer: p, Id: PeerDeviceId(p))).Where(x => x.Id is not null && x.Id != _deviceId && PeerVersion(x.Peer) == ClipProtocol.Version && IPAddress.TryParse(x.Peer.Ipv4, out _)),
+                _servicePeers.Select(p => (Peer: p, Id: PeerDeviceId(p)))
+                    .Where(x => x.Id is not null && x.Id != _deviceId && PeerVersion(x.Peer) == ClipProtocol.Version
+                        && HostNetworks.IsTrustedNetwork(networks, x.Peer.NetworkId)
+                        && IPAddress.TryParse(x.Peer.Ipv4, out var ip) && HostNetworks.IsTrustedAddress(networks, ip)),
                 x => x.Peer)
             .Select(x =>
             {
@@ -557,7 +479,7 @@ internal static partial class Program
 
     private static string LocalName() => HostNetworks.LocalName(_networks);
 
-    private static string StateText(PeerStatus p, bool syncEnabled)
+    private static string StateText(PeerStatus p)
     {
         if (p.PairingInProgress) return Tr("等待对方同意…", "Waiting for approval…");
         var pairing = p.Pairing;
@@ -568,18 +490,12 @@ internal static partial class Program
         }
         if (pairing.Revoked) return Tr("对方已取消共享", "The other device stopped sharing");
         if (!p.Online) return Tr("离线 · 上线后自动合并", "Offline · Merges when back online");
-        if (!syncEnabled) return Tr("本机已关闭同步", "Sync is off on this device");
-
-        string send = !pairing.SendEnabled
-            ? Tr("已暂停发送", "Sending paused")
-            : p.Link switch
+        return p.Link switch
             {
                 LinkState.Connected => Tr("发送中", "Sending"),
                 LinkState.Retrying => p.Error is { } err ? Tr($"{err}，正在重连", $"{err}, reconnecting") : Tr("正在重连", "Reconnecting"),
                 _ => Tr("连接中…", "Connecting…")
             };
-        if (pairing.SendEnabled && p.Link == LinkState.Connected && p.Receiving) return Tr("双向同步", "Syncing both ways");
-        return $"{send} · {(p.Receiving ? Tr("接收中", "Receiving") : Tr("对方未发送", "Not receiving"))}";
     }
 
     // ---------------- 界面 ----------------
@@ -688,44 +604,36 @@ internal static partial class Program
     private static string BuildStatusText(ClipSyncNode node)
     {
         var peers = node.GetPeers();
-        int shared = peers.Count(p => p.Pairing is { Revoked: false });
-        int syncing = peers.Count(p => p.Link == LinkState.Connected || p.Receiving);
-        var parts = new List<string> { LocalName() };
-        if (!node.SyncEnabled) parts.Add(Tr("同步已关闭", "Sync is off"));
-        else if (node.LastBindError is { } err) parts.Add(Tr($"接收服务异常：{err}", $"Receiving service error: {err}"));
-        else if (node.ListeningCount == 0) parts.Add(Tr("暂无在线虚拟网络", "No virtual network is online"));
-        parts.Add(shared == 0 ? Tr("尚未与任何设备共享", "Not sharing with any device yet")
-            : Tr($"已共享 {shared} 台 · 正在同步 {syncing} 台", (shared == 1 ? "Shared with 1 device" : $"Shared with {shared} devices") + $" · {syncing} syncing"));
+        int sending = peers.Count(p => p.Link == LinkState.Connected);
+        int allowed = peers.Count(p => p.Online && _settings.Receive.Allows(p.DeviceId));
+        var parts = new List<string> { LocalName(), Tr($"发送连接 {sending} 台 · 允许接收 {allowed} 台", $"Sending to {sending} · Receiving allowed from {allowed} online") };
+        if (node.LastBindError is { } err) parts.Add(Tr($"接收服务异常：{err}", $"Receiving service error: {err}"));
+        else if (!_networks.Any(n => n.Running && n.Trusted)) parts.Add(Tr("暂无在线的信任网络", "No trusted network online"));
         return string.Join(" · ", parts);
     }
 
     private static List<Dictionary<string, object?>> BuildDeviceRows(ClipSyncNode node)
     {
-        bool syncEnabled = node.SyncEnabled;
         var rows = node.GetPeers()
             .OrderBy(p => p.Online ? 0 : 1)
             .ThenBy(p => p.Name, StringComparer.CurrentCulture)
             .Select(p =>
             {
-                var pairing = p.Pairing;
-                bool canShare = p.Online && !p.PairingInProgress && syncEnabled &&
-                                (pairing is null || pairing.Revoked || !pairing.SendEnabled);
                 return new Dictionary<string, object?>
                 {
                     ["row_id"] = p.DeviceId,
                     ["name"] = p.Name,
                     ["network"] = p.Endpoints.Count == 0 ? "-" : string.Join(" / ", p.Endpoints.Select(e => e.NetworkName).Distinct()),
-                    ["state"] = UseTitleBar ? OnlineText(p.Online) : StateText(p, syncEnabled),
-                    ["state_detail"] = StateText(p, syncEnabled),
-                    ["can_share"] = canShare,
-                    ["can_pause"] = pairing is { Revoked: false, SendEnabled: true },
-                    ["can_unpair"] = pairing is not null && !p.PairingInProgress
+                    ["state"] = UseTitleBar ? OnlineText(p.Online) : StateText(p),
+                    ["state_detail"] = StateText(p),
+                    ["accepted"] = _settings.Receive.Allows(p.DeviceId)
                 };
             })
             .ToList();
 
         // 组网内运行旧版或不兼容版本的节点也列出来，便于排查
-        foreach (var p in _servicePeers.Where(p => PeerDeviceId(p) is null || PeerVersion(p) != ClipProtocol.Version))
+        foreach (var p in _servicePeers.Where(p => HostNetworks.IsTrustedNetwork(_networks, p.NetworkId)
+            && (PeerDeviceId(p) is null || PeerVersion(p) != ClipProtocol.Version)))
         {
             rows.Add(new Dictionary<string, object?>
             {
@@ -855,19 +763,25 @@ internal static partial class Program
         string tooltip = names.Length == 0
             ? Tr("尚未配对设备", "No paired devices")
             : Tr("已配对：", "Paired: ") + string.Join(Tr("、", ", "), names);
-        return new { tooltip = node is null ? tooltip : $"{BuildStatusText(node)}\n{tooltip}" };
+        return new { tooltip = node is null ? tooltip : $"{BuildStatusText(node)}\n{tooltip}\n{ReceiveHint}" };
     }
 
     private static bool UseIcons => _host?.HasUiFeature(UiFeatures.SectionHeader) == true;
     private static bool UseCardClick => _host?.HasUiFeature(UiFeatures.CardClick) == true;
 
-    /// <summary>同步开关图标：开启为绿色无线图标，关闭为红色带 X 的无线图标；悬停提示说明点击后的动作。</summary>
-    private static string ToggleIcon => _settings.SyncEnabled ? UiIconNames.Wifi : UiIconNames.WifiOff;
-    private static string ToggleSeverity => _settings.SyncEnabled ? "success" : "error";
-    private static string ToggleTip => _settings.SyncEnabled
-        ? Tr("同步已开启 · 点击关闭（关闭后不发送也不接收）", "Sync is on · Click to turn off (nothing is sent or received while off)")
-        : Tr("同步已关闭 · 点击开启", "Sync is off · Click to turn on");
-    private static object ToggleValue() => new { label = ToggleTip, icon = ToggleIcon, severity = ToggleSeverity, disabled = false };
+    private static async Task SaveReceiveAsync()
+    {
+        _store.Save("settings.json", _settings);
+        await UpdateValuesAsync(new() { ["btn_toggle"] = ToggleValue(), ["sync_enabled"] = _settings.Receive.AnyEnabled });
+        await RefreshDevicesAsync();
+    }
+
+    private static string ToggleLabel => _settings.Receive.AnyEnabled
+        ? Tr("关闭全部接收", "Stop receiving from all")
+        : Tr("开启全部接收", "Receive from all");
+    private static string ReceiveHint => Tr("本机自动向完全信任网络的设备发送文字和图片。接收默认关闭，可在管理设备中单独开启。",
+        "Text and images are sent automatically to devices on fully trusted networks. Receiving is off by default. Enable it per device in Manage devices.");
+    private static object ToggleValue() => new { label = ToggleLabel, disabled = false, danger = false };
 
     private static Task UpdateValuesAsync(Dictionary<string, object?> values) =>
         _host?.UpdateValuesAsync(MenuId, values) ?? Task.CompletedTask;
@@ -875,8 +789,6 @@ internal static partial class Program
     private static UiPageSchema BuildSchema()
     {
         var sections = new List<UiSection>();
-
-        if (Consent.BuildSection(Tr("共享请求", "Share request")) is { } consent) sections.Add(consent);
 
         // 缺少剪贴板工具、桌面不允许后台读取剪贴板、缺少运行依赖等问题（Windows 上通常没有）：
         // 弹出为页面中央的浮层，用户关闭后本次运行不再显示（内容变化时再弹出），页面上不常驻
@@ -917,8 +829,7 @@ internal static partial class Program
                 .. UseTitleBar ? Array.Empty<UiItem>() : [new UiItem { Key = "status", Type = "status", Value = J(string.Empty) }],
                 // 旧主程序的“最近动态”；支持通知时临时反馈改为顶栏通知，这里不再占位
                 .. NotifyMode ? Array.Empty<UiItem>() : [new UiItem { Key = "activity", Type = "status", Value = J(string.Empty) }],
-                // 主程序支持图标按钮时：同步开关为绿色 / 红色（带 X）的无线图标，与共享鼠标一致
-                .. UseIcons ? [new UiItem { Key = "btn_toggle", Type = "icon_button", Label = ToggleTip, Icon = ToggleIcon, Severity = ToggleSeverity }] : Array.Empty<UiItem>(),
+                .. UseIcons ? [new UiItem { Key = "btn_toggle", Type = "button", Label = ToggleLabel }] : Array.Empty<UiItem>(),
                 // 还没有共享设备时设备表是主要内容、常驻页面，不显示“管理设备”（不让按钮改变页面布局）
                 // 主程序支持图标按钮时“管理设备”显示为电脑图标
                 .. !UseTitleBar && HasActivePairs()
@@ -938,7 +849,7 @@ internal static partial class Program
             sections.Add(new UiSection
             {
                 Id = "devices",
-                Title = Tr("共享设备", "Shared devices"),
+                Title = Tr("接收剪贴板", "Receive clipboard content"),
                 // 已有共享设备时弹出为浮层；还没有共享任何设备时设备表是主要内容，留在页面中
                 Overlay = UseTitleBar || HasActivePairs() ? DevicesPanel.ToggleKey : null,
                 Items =
@@ -947,7 +858,7 @@ internal static partial class Program
                     {
                         Key = "devices_table",
                         Type = "table",
-                        Placeholder = Tr("暂无发现组网内运行剪贴板共享的设备（双方都需要安装并启用本插件）", "No devices on the network are running Clipboard Share yet (both devices need this plugin installed and enabled)"),
+                        Placeholder = Tr("完全信任的网络中暂未发现其他剪贴板共享设备", "No other Clipboard Share devices on fully trusted networks"),
                         Columns =
                         [
                             new() { Key = "name", Label = Tr("设备", "Device") },
@@ -956,9 +867,8 @@ internal static partial class Program
                         ],
                         RowActions =
                         [
-                            new() { Id = "share", Label = Tr("共享", "Share"), WhenKey = "can_share", WhenEquals = J(true) },
-                            new() { Id = "pause", Label = Tr("暂停", "Pause"), WhenKey = "can_pause", WhenEquals = J(true) },
-                            new() { Id = "unpair", Label = Tr("取消共享", "Stop sharing"), WhenKey = "can_unpair", WhenEquals = J(true) }
+                            new() { Id = "accept", Label = Tr("开启接收", "Allow receiving"), WhenKey = "accepted", WhenEquals = J(false) },
+                            new() { Id = "reject", Label = Tr("关闭接收", "Stop receiving"), WhenKey = "accepted", WhenEquals = J(true) }
                         ],
                         Rows = []
                     }
@@ -977,8 +887,8 @@ internal static partial class Program
                 },
                 new UiItem
                 {
-                    Key = "sync_images", Type = "switch", Label = Tr("同步图片", "Sync images"),
-                    Subtitle = Tr("单张图片不超过 20 MB；关闭后图片只记录在本机，也不接收其他设备的图片", "Up to 20 MB per image. When off, images stay on this device and images from other devices aren't received"),
+                    Key = "sync_images", Type = "switch", Label = Tr("接收图片", "Receive images"),
+                    Subtitle = Tr("只影响已允许接收的设备，单张上限 20 MB。关闭后仍会发送本机复制的图片。", "Applies to allowed devices only. Up to 20 MB per image. Images you copy are still sent."),
                     Value = J(_settings.SyncImages)
                 },
                 new UiItem
@@ -995,9 +905,9 @@ internal static partial class Program
             // 旧主程序没有图标按钮：同步开关仍放在同步设置里
             settingsItems.Insert(0, new UiItem
             {
-                Key = "sync_enabled", Type = "switch", Label = Tr("同步剪贴板", "Sync clipboard"),
-                Subtitle = Tr("关闭后不发送也不接收，期间复制的内容只记录在本机，重新开启后也不会补发", "When off, nothing is sent or received. What you copy meanwhile stays on this device and isn't sent later"),
-                Value = J(_settings.SyncEnabled)
+                Key = "sync_enabled", Type = "switch", Label = Tr("接收剪贴板", "Receive clipboard content"),
+                Subtitle = ReceiveHint,
+                Value = J(_settings.Receive.AnyEnabled)
             });
         }
         if (SettingsPanel.Expanded)
@@ -1065,7 +975,7 @@ internal static partial class Program
 
     private sealed class ClipSettings
     {
-        public bool SyncEnabled { get; set; } = true;
+        public ReceivePolicy Receive { get; set; } = new();
         /// <summary>复制后多少分钟清除，0 表示不清除。</summary>
         public int TtlMinutes { get; set; } = 60;
         public bool SyncImages { get; set; } = true;
@@ -1075,6 +985,7 @@ internal static partial class Program
 
         public void Normalize()
         {
+            Receive ??= new();
             if (!TtlOptions.Contains(TtlMinutes)) TtlMinutes = 60;
         }
     }

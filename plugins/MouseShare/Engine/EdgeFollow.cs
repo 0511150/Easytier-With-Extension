@@ -47,6 +47,7 @@ public sealed record EdgeFollow(string Device, string Monitor, Edge Side)
                 if (!seen.Add(id)) return false;
                 var next = device.Settings.Values.FirstOrDefault(s => s.Follow != null)?.Follow;
                 if (next is null) break;
+                if (string.IsNullOrEmpty(next.Device)) return false;
                 id = next.Device;
             }
         }
