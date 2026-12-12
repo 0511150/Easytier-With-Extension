@@ -60,15 +60,12 @@ public sealed class ScreenShareBitrateInputTests
         Assert.True(adapter.Auto);
         Assert.Equal((99, VideoBitrates.AutoStart), (adapter.Cap, adapter.Effective));
 
-        // 网络干净：每 30 秒升一档，超过起步值
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i <= 31; i++)
         {
-            now += BitrateAdapter.IncreaseCleanUs + 1;
+            now += 1_000_000;
             adapter.Report("v", 1000, 0, 0, 0);
             adapter.Evaluate();
-            now += BitrateAdapter.IncreaseCleanUs + 1;
-            adapter.Report("v", 1000, 0, 0, 0);
-            adapter.Evaluate();
+            if (i < 30) Assert.Equal(VideoBitrates.AutoStart, adapter.Effective);
         }
         Assert.True(adapter.Effective > VideoBitrates.AutoStart, $"实际 {adapter.Effective}");
         Assert.True(adapter.Effective <= 99);

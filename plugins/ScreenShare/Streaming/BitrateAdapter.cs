@@ -7,8 +7,8 @@ namespace ScreenShare.Streaming;
 /// 自动码率（插件 2.0.25 起，共享端）：观众选的码率（<see cref="Cap"/>）是上限，按观众每秒回报的接收统计（<c>rx_stats</c>）
 /// 与发送积压沿 <see cref="VideoBitrates.Ladder"/> 逐档调整实际编码码率（<see cref="Effective"/>）：
 /// <list type="bullet">
-///   <item>降：某位观众连续 2 次回报拥塞（丢包率 ≥ 15%，或积压 ≥ 400ms，或丢帧且丢包率 ≥ 3%；随机丢包靠纠错与重传补，不降码率），且距上次调整 ≥ 8 秒，降一档。</item>
-///   <item>升：全部观众连续 30 秒干净（丢包率 &lt; 2%、积压 &lt; 50ms、没有丢帧），且距上次调整 ≥ 30 秒，升一档，不超过上限。</item>
+///   <item>连续两次回报拥塞才降档，至少间隔 8 秒。分片不足时只判断发送积压。</item>
+///   <item>恢复到起步值前每连续健康 10 秒升一档，之后每连续健康 30 秒升一档。</item>
 ///   <item>观众改码率时上限与实际都改为新值；最后一位回报统计的观众离开时恢复到上限。</item>
 ///   <item>观众选“自动”（<see cref="VideoBitrates.Auto"/>，2.0.27 起）：上限为 <see cref="VideoBitrates.InputMax"/>，从 <see cref="VideoBitrates.AutoStart"/> 起步，
 ///   观众离开时也回到起步值（不会因为没有统计就直接用最高码率）。</item>
@@ -18,6 +18,7 @@ namespace ScreenShare.Streaming;
 public sealed class BitrateAdapter
 {
     public const long DecreaseHoldUs = 8_000_000;
+    public const long RecoveryUs = 10_000_000;
     public const long IncreaseCleanUs = 30_000_000;
     /// <summary>超过这么久没有回报的观众不参与判断。</summary>
     public const long StaleUs = 5_000_000;
@@ -25,7 +26,7 @@ public sealed class BitrateAdapter
     public const double LossWithFrameDrops = 0.03;
     public const double CleanLoss = 0.02;
     public const double CongestedBacklogMs = 400;
-    public const double CleanBacklogMs = 50;
+    public const double CleanBacklogMs = 100;
     /// <summary>一次回报的分片数少于它时不更新丢包率（画面静止时样本太少，不可信）。</summary>
     public const long MinSamples = 10;
     /// <summary>丢包率的平滑系数（新样本的权重）。</summary>
@@ -38,7 +39,7 @@ public sealed class BitrateAdapter
 
     public BitrateAdapter(int capMbps, Func<long>? nowUs = null)
     {
-        _nowUs = nowUs ?? (() => Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency);
+        _nowUs = nowUs ?? (() => Stopwatch.GetElapsedTime(0).Ticks / 10);
         _lastChangeUs = _nowUs();
         Cap = Limit = VideoBitrates.Default;
         SetCap(capMbps);
@@ -68,7 +69,7 @@ public sealed class BitrateAdapter
         Limit = Baseline;
         _lastChangeUs = _nowUs();
         _cleanSinceUs = -1;
-        foreach (var v in _viewers.Values) v.BadReports = 0;
+        _viewers.Clear();
     }
 
     /// <summary>该观众平滑后的丢包率（0~1；还没有可信样本时为 0）。</summary>
@@ -78,29 +79,34 @@ public sealed class BitrateAdapter
     /// 记录一次回报（区间内应收 <paramref name="expected"/> 片、首次传输丢 <paramref name="lost"/> 片、丢 <paramref name="lostFrames"/> 帧），
     /// <paramref name="backlogMs"/> 为此刻共享端给这位观众的发送积压。
     /// </summary>
-    public void Report(string id, long expected, long lost, long lostFrames, double backlogMs)
+    public void Report(string id, long expected, long lost, long lostFrames, double backlogMs, long fecRecovered = 0)
     {
         expected = Math.Max(0, expected);
         lost = Math.Clamp(lost, 0, expected);
         lostFrames = Math.Max(0, lostFrames);
         if (!double.IsFinite(backlogMs) || backlogMs < 0) backlogMs = 0;
-        if (!_viewers.TryGetValue(id, out var v))
+        long now = _nowUs();
+        if (!_viewers.TryGetValue(id, out var v) || now - v.LastReportUs > StaleUs)
         {
-            v = new Viewer();
-            _viewers[id] = v;
+            _viewers[id] = v = new Viewer();
+            _cleanSinceUs = -1;
         }
-        if (expected >= MinSamples)
+        v.LastReportUs = now;
+
+        // 平滑后的首次丢包率只用于确定校验比例，拥塞判断只看本次回报。
+        bool sampled = expected >= MinSamples;
+        double raw = sampled ? (double)lost / expected : 0;
+        double residual = sampled ? (double)(lost - Math.Clamp(fecRecovered, 0, lost)) / expected : 0;
+        if (sampled)
         {
-            double sample = (double)lost / expected;
-            v.Loss = v.HasLoss ? v.Loss * (1 - Alpha) + sample * Alpha : sample;
+            v.Loss = v.HasLoss ? v.Loss * (1 - Alpha) + raw * Alpha : raw;
             v.HasLoss = true;
         }
-        v.LastReportUs = _nowUs();
-        v.BacklogMs = backlogMs;
-        v.RecentLostFrames = v.LastLostFrames + lostFrames;
-        v.LastLostFrames = lostFrames;
-        bool congested = v.Loss >= CongestedLoss || backlogMs >= CongestedBacklogMs || (lostFrames > 0 && v.Loss >= LossWithFrameDrops);
-        v.BadReports = congested ? v.BadReports + 1 : 0;
+        bool congested = backlogMs >= CongestedBacklogMs ||
+            (raw >= CongestedLoss && residual >= LossWithFrameDrops) ||
+            (lostFrames > 0 && raw >= LossWithFrameDrops);
+        v.BadReports = congested ? Math.Min(2, v.BadReports + 1) : 0;
+        v.Healthy = sampled && residual < CleanLoss && backlogMs < CleanBacklogMs && lostFrames == 0;
     }
 
     /// <summary>观众离开。返回是否因此改变了 <see cref="Effective"/>（最后一位回报统计的观众离开时恢复到上限，自动时恢复到起步值）。</summary>
@@ -123,7 +129,7 @@ public sealed class BitrateAdapter
             if (now - v.LastReportUs > StaleUs) continue;
             any = true;
             if (v.BadReports >= 2) congested = true;
-            if (v.Loss >= CleanLoss || v.BacklogMs >= CleanBacklogMs || v.RecentLostFrames > 0) clean = false;
+            if (!v.Healthy) clean = false;
         }
         if (!any)
         {
@@ -146,7 +152,8 @@ public sealed class BitrateAdapter
             return false;
         }
         if (_cleanSinceUs < 0) _cleanSinceUs = now;
-        if (Limit >= Cap || now - _cleanSinceUs < IncreaseCleanUs || now - _lastChangeUs < IncreaseCleanUs) return false;
+        long interval = Limit < Baseline ? RecoveryUs : IncreaseCleanUs;
+        if (Limit >= Cap || now - _cleanSinceUs < interval || now - _lastChangeUs < interval) return false;
         Limit = Math.Min(Cap, StepUp(Limit));
         _lastChangeUs = now;
         _cleanSinceUs = now;
@@ -178,10 +185,8 @@ public sealed class BitrateAdapter
     {
         public double Loss;
         public bool HasLoss;
-        public double BacklogMs;
+        public bool Healthy;
         public long LastReportUs;
-        public long LastLostFrames;
-        public long RecentLostFrames;
         public int BadReports;
     }
 }

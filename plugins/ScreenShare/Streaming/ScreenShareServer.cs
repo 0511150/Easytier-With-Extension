@@ -1223,10 +1223,11 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         bool changed;
         lock (_bitrateLock)
         {
-            _adapter.Report(sessionId, expected, lost, lostFrames, _pacer.QueuedMs(sessionId));
+            double backlogMs = _pacer.QueuedMs(sessionId);
+            _adapter.Report(sessionId, expected, lost, lostFrames, backlogMs, msg.FecRecovered ?? 0);
             _pacer.SetViewerLoss(sessionId, _adapter.LossOf(sessionId));
             changed = _adapter.Evaluate() &&
-                      ApplyAdaptedBitrateLocked($"观众 {sessionId} 丢包 {_adapter.LossOf(sessionId):P1}、积压 {_pacer.QueuedMs(sessionId):F0}ms");
+                      ApplyAdaptedBitrateLocked($"观众 {sessionId} 丢包 {_adapter.LossOf(sessionId):P1}、积压 {backlogMs:F0}ms");
         }
         if (changed) StateChanged?.Invoke();
     }
@@ -1729,7 +1730,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
             return;
         }
         uint seq = Interlocked.Increment(ref _audioSeq);
-        long nowUs = Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency;
+        long nowUs = Stopwatch.GetElapsedTime(0).Ticks / 10;
         long timestampUs = NextAudioTimestampUs(nowUs, ref _lastAudioPtsUs, ref _hasLastAudioPts);
         var prev = _prevOpus;
         _prevOpus = opus;

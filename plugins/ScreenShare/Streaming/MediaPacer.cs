@@ -67,7 +67,7 @@ public sealed class MediaPacer : IDisposable
     {
         _send = send;
         _sendTo = sendTo;
-        _nowUs = nowUs ?? (() => Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency);
+        _nowUs = nowUs ?? (() => Stopwatch.GetElapsedTime(0).Ticks / 10);
         if (startThread)
         {
             _thread = new Thread(Run) { IsBackground = true, Name = "屏幕共享 · 媒体发送" };
