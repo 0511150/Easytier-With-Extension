@@ -142,7 +142,7 @@ internal static partial class NetworkConfigForms
         stack.Children.Add(OptionRow(Tr("节点名", "Hostname"), hostBox));
         stack.Children.Add(OptionRow(Tr("地址", "Address"), addressPanel));
         stack.Children.Add(OptionRow(Tr("协议", "Protocol"), protocolCombo));
-        stack.Children.Add(OptionRow("FEC", fecSwitch, Tr("前向纠错抗丢包，随所选协议自动映射 UDP / KCP / QUIC FEC", "Forward error correction mapped to UDP / KCP / QUIC FEC")));
+        stack.Children.Add(OptionRow(Tr("前向纠错", "FEC"), fecSwitch));
         stack.Children.Add(OptionRow(Tr("联机兼容", "Gaming compatibility"), compatSwitch));
 
         var tomlError = new TextBlock

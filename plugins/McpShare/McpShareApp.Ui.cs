@@ -93,10 +93,10 @@ internal sealed partial class McpShareApp
                     .. UseTitleBar ? Array.Empty<UiItem>() : [new UiItem { Key = KeySummary, Type = "status", Value = J(SummaryText()) }],
                     new UiItem
                     {
-                        Key = "tab", Type = "select", Value = J(_tab), Placeholder = Tr("全部 / 本机 / 组网", "All / This device / Network"), Width = IsEnglish ? 110 : 72,
-                        Options = [Opt(Tr("全部", "All"), TabAll), Opt(Tr("本机", "This device"), TabLocal, ToneLocal), Opt(Tr("组网", "Network"), TabNetwork, ToneNetwork)]
+                        Key = "tab", Type = "select", Value = J(_tab), Placeholder = Tr("全部 / 本机 / 组网", "All / Local / Network"), Width = IsEnglish ? 144 : 92,
+                        Options = [Opt(Tr("全部", "All"), TabAll), Opt(Tr("本机", "Local"), TabLocal, ToneLocal), Opt(Tr("组网", "Network"), TabNetwork, ToneNetwork)]
                     },
-                    new UiItem { Key = "search", Type = "input", Placeholder = Tr("搜索", "Search"), Value = J(_search), Width = 160 },
+                    new UiItem { Key = "search", Type = "input", Placeholder = Tr("搜索", "Search"), Value = J(_search), Width = IsEnglish ? 126 : 140 },
                     // 刷新紧跟在状态文字右边（主程序 3.0.4 起；旧主程序仍在右侧）
                     new UiItem { Key = "btn_refresh", Type = "icon_button", Label = Tr("刷新", "Refresh"), Icon = UiIconNames.Refresh, Column = "left" },
                     new UiItem { Key = "btn_settings", Type = "icon_button", Label = Tr("设置（端口段）", "Settings (port range)"), Icon = UiIconNames.Settings },
@@ -260,6 +260,7 @@ internal sealed partial class McpShareApp
         ["kimi"] = ("Ki", "#1783FF"),
         ["minimax"] = ("MM", "#E5374D"),
         ["grok"] = ("Gk", "#111111"),
+        ["deepseek"] = ("DS", "#4D6BFE"),
         ["opencode"] = ("OC", "#8B5CF6")
     };
 

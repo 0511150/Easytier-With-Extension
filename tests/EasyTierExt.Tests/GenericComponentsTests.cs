@@ -601,6 +601,48 @@ public class GenericComponentsTests
     }
 
     [AvaloniaFact]
+    public void McpFilter_FitsSelectedTextAndMenuItems()
+    {
+        foreach (var (width, labels) in new[] { (92, new[] { "全部", "本机", "组网" }), (144, new[] { "All", "Local", "Network" }) })
+        {
+            using var h = new Harness();
+            var renderer = new DeclarativePluginRenderer((_, _, _) => Task.CompletedTask, h.Viewport) { TitleBarSupported = true };
+            var filter = new UiItem
+            {
+                Key = "tab", Type = "select", Value = J(1), Width = width,
+                Options = labels.Select((label, i) => new UiSelectOption { Label = label, Value = J(i), Tone = "info" }).ToList()
+            };
+            renderer.Render("p", "m", new UiPageSchema
+            {
+                Sections = [new UiSection { Id = "toolbar", Layout = "title", Items = [filter] }]
+            }, null);
+            var bar = Assert.IsAssignableFrom<Control>(renderer.TitleBarContent);
+            h.Window.Content = bar;
+            h.Window.Show();
+            h.Pump();
+            var combo = Assert.Single(bar.GetVisualDescendants().OfType<ComboBox>());
+            Assert.Equal(width, combo.Bounds.Width);
+            foreach (var item in combo.Items.OfType<ComboBoxItem>())
+            {
+                var label = new TextBlock { Text = (string)item.Content!, FontSize = combo.FontSize };
+                label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Assert.True(label.DesiredSize.Width + combo.Padding.Left + combo.Padding.Right + 32 <= width, $"{label.Text}: {label.DesiredSize.Width} in {width}");
+                Assert.True(label.DesiredSize.Height <= combo.Bounds.Height);
+                Assert.True(label.DesiredSize.Width + item.Padding.Left + item.Padding.Right <= width);
+            }
+        }
+    }
+
+    [AvaloniaFact]
+    public void FecSetting_HasOnlyLocalizedTitleAndSwitch()
+    {
+        var form = NetworkConfigForms.BuildGeneralForm(() => "", _ => { }, "host");
+        var row = form.Children.OfType<Grid>().Single(g => g.Children.Any(c => Equals(c.Tag, NetworkConfigForms.FecSwitchTag)));
+        Assert.Equal("前向纠错", Assert.IsType<TextBlock>(row.Children[0]).Text);
+        Assert.Equal(2, row.Children.Count);
+    }
+
+    [AvaloniaFact]
     public void TitleControls_GoToTitleBarInOrder()
     {
         using var h = new Harness();

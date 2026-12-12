@@ -39,15 +39,74 @@ public sealed class McpShareAppAdapterTests : IDisposable
         return d;
     }
 
+    [Fact]
+    public void Harness_UsesHomePatchAndPreservesOtherPlugins()
+    {
+        var a = AppAdapters.CreateAll(_env with { DshHome = "~/custom" }).Single(x => x.Id == "deepseek");
+        Assert.Equal(Path.Combine(_env.Home, "custom", "cordis.patch.yml"), a.ConfigPath);
+        Assert.NotNull(AppIcons.Png(a.Id));
+        Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
+        const string other = "# keep\n- insert:\n    - id: other\n      name: other\n      config: {key: !!js process.env.KEY}\n";
+        File.WriteAllText(a.ConfigPath, other + """
+            - insert:
+                - id: old
+                  name: '@deepseek-ai/dsh-mcp-client'
+                  config:
+                    serverName: docs
+                    transport: stdio
+                    command: node
+                    args: [docs.js]
+            """);
+        Assert.Equal("node", Assert.Single(a.Read()).Definition.Command);
+        a.Upsert("docs", Http());
+        Assert.Equal(Http().Fingerprint(), Assert.Single(a.Read()).Definition.Fingerprint());
+        a.Upsert("local", Stdio(true));
+        Assert.True(a.Remove("docs"));
+        Assert.Equal("local", Assert.Single(a.Read()).Name);
+        Assert.True(a.Remove("local"));
+        Assert.False(a.Remove("local"));
+        Assert.StartsWith(other, File.ReadAllText(a.ConfigPath));
+    }
+
+    [Fact]
+    public void Harness_LongNetworkEntriesKeepDistinctBindings()
+    {
+        var a = Get("deepseek");
+        var prefix = new string('a', 32);
+        a.Upsert(prefix + "-one", Http());
+        a.Upsert(prefix + "-two", Http());
+        Assert.Equal([prefix + "-one", prefix + "-two"], a.Read().Select(x => x.Name));
+        Assert.True(a.Remove(prefix + "-one"));
+        Assert.Equal(prefix + "-two", Assert.Single(a.Read()).Name);
+    }
+
+    [Fact]
+    public void Harness_HandlesEmptyPatchAndRejectsInvalidUpdates()
+    {
+        var a = Get("deepseek");
+        Assert.Equal(Path.Combine(_env.Home, ".dsh", "cordis.patch.yml"), a.ConfigPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
+        File.WriteAllText(a.ConfigPath, "[]\n");
+        a.Upsert("demo", Stdio());
+        a.Upsert("demo", Http());
+        Assert.Equal(Http().Fingerprint(), Assert.Single(a.Read()).Definition.Fingerprint());
+        Assert.True(a.Remove("demo"));
+        Assert.Empty(a.Read());
+        Assert.Throws<InvalidDataException>(() => a.Upsert("bad name", Http()));
+        File.WriteAllText(a.ConfigPath, "- insert: [");
+        Assert.Throws<InvalidDataException>(() => a.Upsert("demo", Http()));
+        Assert.Equal("- insert: [", File.ReadAllText(a.ConfigPath));
+    }
+
     private static readonly string[] JsonIds = ["claude", "kimi", "minimax", "antigravity", "opencode"];
-    public static TheoryData<string> AllIds => new("claude", "codex", "kimi", "minimax", "grok", "antigravity", "opencode");
+    public static TheoryData<string> AllIds => new("claude", "codex", "kimi", "minimax", "grok", "antigravity", "opencode", "deepseek");
     public static TheoryData<string> Json => new(JsonIds);
 
     [Fact]
     public void CreateAllOrderAndFlags()
     {
         var all = AppAdapters.CreateAll(_env);
-        Assert.Equal(["claude", "codex", "kimi", "minimax", "grok", "antigravity", "opencode"], all.Select(a => a.Id));
+        Assert.Equal(["claude", "codex", "kimi", "minimax", "grok", "antigravity", "opencode", "deepseek"], all.Select(a => a.Id));
         Assert.All(all, a => Assert.True(a.SupportsRemote));
     }
 
@@ -135,6 +194,7 @@ public sealed class McpShareAppAdapterTests : IDisposable
     }
 
     [Theory]
+    [InlineData("deepseek")]
     [InlineData("kimi")]
     [InlineData("codex")]
     public void RoundTripCwd(string id)
@@ -225,7 +285,12 @@ public sealed class McpShareAppAdapterTests : IDisposable
     {
         var a = Get(id);
         Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
-        var original = id is "codex" or "grok" ? "model = \"x\"\n" : "{ \"keep\": 1 }";
+        var original = id switch
+        {
+            "deepseek" => "- id: keep\n  disabled: true # preserve\n",
+            "codex" or "grok" => "model = \"x\"\n",
+            _ => "{ \"keep\": 1 }"
+        };
         File.WriteAllText(a.ConfigPath, original);
         a.Upsert("one", Stdio());
         Assert.Equal(original, File.ReadAllText(a.ConfigPath + ".etbak"));

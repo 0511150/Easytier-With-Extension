@@ -14,7 +14,8 @@ public static class AppAdapters
         new MiniMaxCodeAdapter(env),
         new GrokBuildAdapter(env),
         new AntigravityAdapter(env),
-        new OpenCodeAdapter(env)
+        new OpenCodeAdapter(env),
+        new DeepSeekHarnessAdapter(env)
     ];
 }
 

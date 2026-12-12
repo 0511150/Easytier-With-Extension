@@ -871,7 +871,14 @@ public sealed partial class DeclarativePluginRenderer
         foreach (var opt in options)
         {
             // 选项带颜色（tone）时下拉项与选中后的文字都用该颜色，如“本机 / 组网”按颜色区分
-            if (toned) combo.Items.Add(new ComboBoxItem { Content = opt.Label, Foreground = string.IsNullOrEmpty(opt.Tone) ? Brush(TextTitle) : Brush(MetricTone(opt.Tone)) });
+            if (toned) combo.Items.Add(new ComboBoxItem
+            {
+                Content = opt.Label,
+                Padding = new Thickness(10, 5),
+                MinHeight = 32,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Foreground = string.IsNullOrEmpty(opt.Tone) ? Brush(TextTitle) : Brush(MetricTone(opt.Tone))
+            });
             else combo.Items.Add(opt.Label);
         }
         void ApplyTone()
