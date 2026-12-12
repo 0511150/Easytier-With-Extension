@@ -172,6 +172,21 @@ internal static partial class Program
         }
         switch (ev.Key)
         {
+            case "layout" when ev.Action == "edge_scale" && ev.Value is { ValueKind: JsonValueKind.Object } v:
+                if (v.TryGetProperty("follower", out var follower) && follower.ValueKind == JsonValueKind.String &&
+                    v.TryGetProperty("leader", out var leader) && leader.ValueKind == JsonValueKind.String &&
+                    v.TryGetProperty("axis", out var axis) && axis.ValueKind == JsonValueKind.String &&
+                    v.TryGetProperty("enabled", out var enabled) && enabled.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                {
+                    bool applied;
+                    lock (StateLock)
+                    {
+                        applied = EdgeFollow.Set(_doc, KnownIds(), follower.GetString()!, leader.GetString()!, axis.GetString()!, enabled.GetBoolean());
+                    }
+                    if (applied) CommitLayoutChange();
+                    else SetNotice(Tr("无法按此连接缩放，请检查屏幕是否相接或与其他屏幕重叠", "Cannot match this edge. Check the connection and other screens for overlap."));
+                }
+                break;
             case "layout" when ev.Action == "select" && ev.Value is { ValueKind: JsonValueKind.String } v:
                 _selected = v.GetString();
                 // 旧主程序不回传右键：左键选中即显示该显示器的设置
@@ -601,6 +616,7 @@ internal static partial class Program
                 self.Name = name;
                 self.Monitors = monitors;
                 self.MRev = _doc.NextRev();
+                EdgeFollow.Refresh(_doc, KnownIds(), LocalId);
             }
         }
         if (!changed) return;
@@ -633,6 +649,7 @@ internal static partial class Program
         lock (StateLock)
         {
             if (!_doc.Devices.TryGetValue(id, out var entry)) return;
+            EdgeFollow.Detach(_doc, id);
             entry.X = Math.Round(entry.X + dx, 2);
             entry.Y = Math.Round(entry.Y + dy, 2);
             entry.Rev = _doc.NextRev();
@@ -660,9 +677,11 @@ internal static partial class Program
             {
                 setting.Mode = MonitorSetting.ModeAuto;
             }
+            setting.Follow = null;
             entry.Settings[mon.Id] = setting;
             entry.Rev = _doc.NextRev();
             ResolvePosition(SelectedDevice()!);
+            EdgeFollow.Refresh(_doc, KnownIds(), SelectedDevice()!);
         }
         CommitLayoutChange();
     }
@@ -676,9 +695,11 @@ internal static partial class Program
             var setting = entry.SettingFor(mon.Id).Clone();
             setting.Mode = MonitorSetting.ModeSize;
             setting.Inches = Math.Round(Math.Clamp(inches, 5, 150), 1);
+            setting.Follow = null;
             entry.Settings[mon.Id] = setting;
             entry.Rev = _doc.NextRev();
             ResolvePosition(SelectedDevice()!);
+            EdgeFollow.Refresh(_doc, KnownIds(), SelectedDevice()!);
         }
         CommitLayoutChange();
     }
@@ -900,6 +921,9 @@ internal static partial class Program
             {
                 id = $"{m.DeviceId}|{m.MonitorId}",
                 group = m.DeviceId,
+                edge_scaling = true,
+                follows = _doc.Devices[m.DeviceId].SettingFor(mon.Id).Follow is { } link
+                    ? $"{link.Device}|{link.Monitor}" : null,
                 x = Math.Round(m.Layout.X, 2),
                 y = Math.Round(m.Layout.Y, 2),
                 w = Math.Round(m.Layout.W, 2),
