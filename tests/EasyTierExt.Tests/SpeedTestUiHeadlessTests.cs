@@ -664,6 +664,55 @@ public sealed class SpeedTestUiHeadlessTests
     }
 
     [AvaloniaFact]
+    public void SpeedTestChart_FitsViewportThroughoutTest()
+    {
+        // 1310 × 767 窗口扣除侧栏、标题和页边距。
+        var (window, viewport, renderer) = Create([], 1112, 680);
+        using var _ = viewport;
+        var machine = new SpeedTestStateMachine();
+        var peer = PeerSpeedTestUiTests.Peer();
+        machine.Configure(PeerSpeedTestUiTests.TargetOf(peer));
+        int run = machine.Start(1, DateTime.Now)!.Value;
+        machine.Accept(run);
+        SpeedPageModel Model() => PeerSpeedTestUiTests.Model(machine, peers: [peer]);
+        window.Content = renderer.Render(PluginId, MenuId, SpeedTestUi.BuildSchema(Model(), modern: true), null);
+        window.Show();
+        try
+        {
+            double CheckChart()
+            {
+                renderer.ApplyValues(Values(SpeedTestUi.BuildValues(Model(), modern: true)));
+                renderer.FinishAnimations();
+                Layout(window);
+                var host = renderer.RevealHosts[SpeedTestUi.KeyChart];
+                var scroll = host.GetVisualAncestors().OfType<ScrollViewer>().First();
+                Assert.True(scroll.Extent.Height <= scroll.Viewport.Height + 1,
+                    $"Chart {scroll.Extent.Height} exceeds viewport {scroll.Viewport.Height}");
+                var grid = Assert.IsType<Grid>(host.Child);
+                var plot = grid.Children[1];
+                Assert.True(plot.Bounds.Height >= 64);
+                var stats = grid.Children[4];
+                Assert.True(stats.IsVisible && stats.Bounds.Bottom <= host.Bounds.Height + 1);
+                Assert.True(stats.TranslatePoint(new Point(0, stats.Bounds.Height), window)!.Value.Y <= window.Bounds.Height + 1);
+                return plot.Bounds.Height;
+            }
+
+            CheckChart();
+            machine.SetPing(run, new PingResult(5, 5, 378, 70, 520, 266));
+            machine.Advance(run, SpeedTestStage.Upload);
+            machine.AddSample(run, SpeedTestStage.Upload, new SpeedSample(0.1, 24e6));
+            var compact = CheckChart();
+            window.Height = 900;
+            Assert.True(CheckChart() > compact);
+            window.Height = 680;
+            machine.Advance(run, SpeedTestStage.Download);
+            machine.AddSample(run, SpeedTestStage.Download, new SpeedSample(0.1, 32e6));
+            CheckChart();
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public void SpeedTestPage_StateTransitions_OnlyToggleRegions_AndKeepUserExpandedChart()
     {
         var actions = new List<EventUiActionParams>();

@@ -1700,7 +1700,7 @@ public sealed partial class DeclarativePluginRenderer
 
     private Control CreateChart(UiItem item, JsonElement? initial)
     {
-        var chart = new TrafficChartView(item, initial);
+        var chart = new TrafficChartView(item, initial, fill: InFillSlot);
         _updaters[item.Key] = v => chart.Update(v);
         return chart.Root;
     }
