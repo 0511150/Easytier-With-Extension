@@ -7,7 +7,7 @@
       id: 'clipboard-share',
       name: '剪贴板共享',
       menuTitle: '剪贴板共享 - 剪贴板',
-      version: '2.0.17',
+      version: '2.0.18',
       category: '效率工具',
       icon: '📋',
       tags: ['专用网络'],
@@ -29,7 +29,7 @@
       id: 'mcp-share',
       name: 'MCP 共享',
       menuTitle: 'MCP 共享 - MCP',
-      version: '1.8.7',
+      version: '1.8.8',
       category: '效率工具',
       icon: '🧩',
       tags: ['专用网络'],
@@ -40,7 +40,7 @@
       id: 'mouse-share',
       name: '共享鼠标',
       menuTitle: '共享鼠标 - 屏幕排列',
-      version: '2.1.4',
+      version: '2.1.5',
       category: '远程协作',
       icon: '🖱️',
       tags: ['专用网络'],
@@ -62,7 +62,7 @@
       id: 'remote-easytier',
       name: 'EasyTier 服务器管理',
       menuTitle: 'EasyTier 服务器管理 - 服务器',
-      version: '1.0.10',
+      version: '1.0.11',
       category: '网络工具',
       icon: '🖥️',
       tags: ['无需网络'],
@@ -73,7 +73,7 @@
       id: 'screen-share',
       name: '屏幕共享',
       menuTitle: '屏幕共享 - 桌面共享',
-      version: '2.0.33',
+      version: '2.0.36',
       category: '远程协作',
       icon: '🖥️',
       tags: ['公用网络'],
@@ -243,8 +243,8 @@
     net3.toml = buildToml(net3);
 
     return {
-      appVersion: 'v3.1.0',
-      latestReleaseVersion: 'v3.1.0',
+      appVersion: 'v3.1.2',
+      latestReleaseVersion: 'v3.1.2',
       activeRoute: 'core:overview',
       fullscreen: false,
       globalSettings: {
@@ -276,13 +276,13 @@
         { name: '社区插件源（示例）', url: 'https://example.github.io/et-community-registry/registry.json', enabled: false }
       ],
       installedPlugins: {
-        'clipboard-share': { enabled: true, version: '2.0.17' },
+        'clipboard-share': { enabled: true, version: '2.0.18' },
         'file-share': { enabled: true, version: '2.0.13' },
-        'mcp-share': { enabled: true, version: '1.8.7' },
-        'mouse-share': { enabled: true, version: '2.1.4' },
+        'mcp-share': { enabled: true, version: '1.8.8' },
+        'mouse-share': { enabled: true, version: '2.1.5' },
         'peer-speedtest': { enabled: true, version: '2.0.11' },
-        'remote-easytier': { enabled: true, version: '1.0.10' },
-        'screen-share': { enabled: true, version: '2.0.33' }
+        'remote-easytier': { enabled: true, version: '1.0.11' },
+        'screen-share': { enabled: true, version: '2.0.36' }
       },
       sidebarLayout: [
         { type: 'plugin', id: 'peer-speedtest' },
