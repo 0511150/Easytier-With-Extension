@@ -120,6 +120,9 @@ public sealed partial class DeclarativePluginRenderer
     internal const string ItemListChevronTag = "item-list-chevron";
     internal const string ItemListDetailTag = "item-list-detail";
 
+    private static bool HasPinnedListHeader(UiItem item) =>
+        item.Type == "item_list" && item.Columns?.Any(c => !string.IsNullOrWhiteSpace(c.Key)) == true;
+
     private static double _addressWidth;
 
     /// <summary>地址列宽度：按 <c>255.255.255.255:65535</c> 在 12.5 号字下的宽度预留。</summary>
@@ -164,9 +167,23 @@ public sealed partial class DeclarativePluginRenderer
         var countTexts = new Dictionary<string, TextBlock>(StringComparer.Ordinal);
         // 可展开的行（item_list_expand）：展开状态按行 id 保存，行数据更新、重建后保持
         var expandedIds = new HashSet<string>(StringComparer.Ordinal);
+        bool pinned = InFillSlot && HasPinnedListHeader(item);
+        Border? header = null;
+        TextBlock Caption(string text) => new()
+        {
+            Text = text, FontSize = 12, Foreground = Brush(TextSecondary), VerticalAlignment = VerticalAlignment.Center,
+            TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        var summary = Caption("");
+        summary.TextAlignment = TextAlignment.Left;
         var addrSpacer = new Border { Width = AddressWidth() + 10, IsVisible = false };
         if (checkColumns.Count > 0)
         {
+            if (pinned)
+            {
+                addrSpacer.Padding = new Thickness(10, 0, 0, 0);
+                addrSpacer.Child = Caption(Tr("地址", "Address"));
+            }
             var badges = new StackPanel { Orientation = Orientation.Horizontal };
             foreach (var col in checkColumns)
             {
@@ -207,31 +224,42 @@ public sealed partial class DeclarativePluginRenderer
                     badges.Children.Add(single);
                     continue;
                 }
-                var cell = new StackPanel { Width = CheckWidth, Spacing = 2, Background = Brushes.Transparent };
+                if (pinned)
+                {
+                    badge = new Viewbox { Width = 18, Height = 18, Child = badge };
+                    count.LineHeight = 13;
+                }
+                var cell = new StackPanel { Width = CheckWidth, Spacing = pinned ? 0 : 2, Background = Brushes.Transparent };
                 cell.Children.Add(badge);
                 cell.Children.Add(count);
                 ToolTip.SetTip(cell, col.Label);
                 badges.Children.Add(cell);
             }
             var headerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            if (!string.IsNullOrWhiteSpace(item.Label))
+            if (pinned) headerGrid.Children.Add(summary);
+            else if (!string.IsNullOrWhiteSpace(item.Label))
             {
                 headerGrid.Children.Add(new TextBlock { Text = item.Label, FontSize = 12.5, Foreground = Brush(TextSecondary), VerticalAlignment = VerticalAlignment.Center });
             }
             // 地址列在复选框右侧：有行带 addr 时列头留出同样宽度
             badges.Children.Add(addrSpacer);
             // 行的操作槽总有 6 的左边距（没有行操作时也有），列头留同样宽度才对齐
-            badges.Children.Add(new Border { Width = actionSlot + 6 });
+            badges.Children.Add(new Border
+            {
+                Width = actionSlot + 6,
+                Child = pinned && actionSlot > 0 ? Caption(Tr("操作", "More")) : null
+            });
             Grid.SetColumn(badges, 1);
             headerGrid.Children.Add(badges);
             // 与行的边框、内边距一致，列头才能与复选框对齐
-            root.Children.Insert(0, new Border
+            header = new Border
             {
                 BorderThickness = new Thickness(1), BorderBrush = Brushes.Transparent,
                 Padding = new Thickness(14, 0, 12, 0),
                 Child = headerGrid,
                 Tag = ItemListChecksHeaderTag
-            });
+            };
+            if (!pinned) root.Children.Insert(0, header);
         }
 
         Control BuildRow(JsonElement row, string id)
@@ -566,6 +594,12 @@ public sealed partial class DeclarativePluginRenderer
                 listPanel.Children.Clear();
                 foreach (var el in wanted) listPanel.Children.Add(el);
             }
+            if (pinned)
+            {
+                summary.Text = addrSpacer.IsVisible
+                    ? Tr($"服务名称 · {wanted.Count}", $"Services · {wanted.Count}")
+                    : Tr($"名称 · {wanted.Count}", $"Name · {wanted.Count}");
+            }
             listPanel.IsVisible = wanted.Count > 0;
             placeholder.IsVisible = wanted.Count == 0 && !string.IsNullOrWhiteSpace(item.Placeholder);
 
@@ -582,7 +616,24 @@ public sealed partial class DeclarativePluginRenderer
         placeholder.IsVisible = !string.IsNullOrWhiteSpace(item.Placeholder);
         Apply(initial ?? (item.Rows is { } r0 ? JsonSerializer.SerializeToElement(r0) : null));
         _updaters[item.Key] = v => Apply(v);
-        return WithOptionalHeader(item, root);
+        if (!pinned || header is null) return WithOptionalHeader(item, root);
+
+        var frame = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 5 };
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = root
+        };
+        // Keep the checks aligned even when the platform reserves space for a scrollbar.
+        void AlignHeader(object? sender, SizeChangedEventArgs args) =>
+            header.Margin = new Thickness(0, 0, Math.Max(0, scroll.Bounds.Width - root.Bounds.Width), 0);
+        scroll.SizeChanged += AlignHeader;
+        root.SizeChanged += AlignHeader;
+        Grid.SetRow(scroll, 1);
+        frame.Children.Add(header);
+        frame.Children.Add(scroll);
+        return WithOptionalHeader(item, frame);
     }
 
     // ---------------- 任务状态行（activity） ----------------

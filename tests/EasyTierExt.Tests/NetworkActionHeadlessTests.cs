@@ -1,4 +1,8 @@
 using System.Text.Json;
+using Avalonia;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Media;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
 using Avalonia.Interactivity;
@@ -17,6 +21,42 @@ public sealed class NetworkActionHeadlessTests
     private const string ActionKey = "manage_devices";
     private const string RowState = "在线";
     private const string RowDetail = "可以使用对方的 MCP";
+
+    [AvaloniaFact]
+    public void NetworkButton_HoverPressAndReleasePreserveLayout()
+    {
+        var button = new NetworkStatusButton();
+        int clicks = 0;
+        button.SetAction(() => { clicks++; return Task.CompletedTask; }, "Devices");
+        var window = new Window { Width = 420, Height = 160, Content = new Grid { Children = { button } } };
+        try
+        {
+            window.Show();
+            Settle(window);
+            var scale = Assert.IsType<ScaleTransform>(button.RenderTransform);
+            Assert.NotEmpty(button.Transitions!);
+            Assert.Equal(2, scale.Transitions!.Count);
+            button.Transitions = null;
+            scale.Transitions = null;
+            var original = button.Bounds;
+            var rest = button.Background;
+            var center = original.Center;
+            window.MouseMove(center);
+            Settle(window);
+            Assert.NotSame(rest, button.Background);
+            window.MouseDown(center, MouseButton.Left);
+            Settle(window);
+            Assert.InRange(scale.ScaleX, 0.9, 0.99);
+            Assert.Equal(original, button.Bounds);
+            window.MouseUp(center, MouseButton.Left);
+            window.MouseMove(new Point(1, 1));
+            Settle(window);
+            Assert.Equal(1, scale.ScaleX);
+            Assert.Same(rest, button.Background);
+            Assert.Equal(1, clicks);
+        }
+        finally { window.Close(); }
+    }
 
     [AvaloniaFact]
     public void NetworkAction_TracksTooltip_AnchorsDeviceTable_AndClearsOnNavigation()

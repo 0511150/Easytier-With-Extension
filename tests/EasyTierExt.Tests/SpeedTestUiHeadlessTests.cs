@@ -192,6 +192,106 @@ public sealed class SpeedTestUiHeadlessTests
     }
 
     [AvaloniaFact]
+    public void CardList_LegendSharesTitleRowWithClearButton()
+    {
+        var (window, viewport, renderer) = Create(new List<EventUiActionParams>(), 930, 480);
+        using var _ = viewport;
+        var schema = new UiPageSchema
+        {
+            Sections = [new UiSection
+            {
+                Id = "history", Fill = true, Title = "Clipboard history",
+                HeaderItems = [new UiItem { Key = "clear", Type = "button", Label = "Clear history" }],
+                Items = [new UiItem { Key = "history", Type = "card_list" }]
+            }]
+        };
+        var root = renderer.Render(PluginId, MenuId, schema, null);
+        window.Content = root;
+        window.Show();
+        try
+        {
+            renderer.ApplyValues(new() { ["history"] = J(new
+            {
+                legend = new[] { new { label = "1 min" }, new { label = "10 min" }, new { label = "1 hour" } },
+                cards = Array.Empty<object>()
+            }) });
+            Layout(window);
+            var title = Descendants<TextBlock>(root).Single(t => t.Text == "Clipboard history");
+            var clear = Descendants<Button>(root).Single(b => b.Content is TextBlock { Text: "Clear history" });
+            Point Center(Visual v) => v.TranslatePoint(new Point(v.Bounds.Width / 2, v.Bounds.Height / 2), root)!.Value;
+            foreach (var text in new[] { "1 min", "10 min", "1 hour" })
+            {
+                var label = Descendants<TextBlock>(root).Single(t => t.Text == text);
+                Assert.InRange(Math.Abs(Center(title).Y - Center(label).Y), 0, 3);
+                Assert.InRange(Center(label).X, Center(title).X, Center(clear).X);
+                Assert.Same(title.FindAncestorOfType<ScrollViewer>(), label.FindAncestorOfType<ScrollViewer>());
+            }
+            Assert.InRange(Math.Abs(Center(clear).Y - Center(title).Y), 0, 3);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void ItemList_FillPinsAppHeaderAndScrollsOnlyServices()
+    {
+        var (window, viewport, renderer) = Create(new List<EventUiActionParams>(), 940, 460);
+        using var _ = viewport;
+        var schema = new UiPageSchema
+        {
+            Sections = [new UiSection
+            {
+                Id = "list", Fill = true,
+                Items = [new UiItem
+                {
+                    Key = "rows", Type = "item_list", Style = UiItemStyles.Inline,
+                    Columns = [new() { Key = "a", Label = "Alpha" }, new() { Key = "b", Label = "Beta" }],
+                    RowActions = [new() { Id = "more", Label = "More", Icon = UiIconNames.More, Style = UiItemStyles.Icon }]
+                }]
+            }]
+        };
+        var root = renderer.Render(PluginId, MenuId, schema, null);
+        window.Content = root;
+        window.Show();
+        try
+        {
+            void Rows(int n)
+            {
+                renderer.ApplyValues(new()
+                {
+                    ["rows"] = J(Enumerable.Range(0, n).Select(i => new
+                    {
+                        id = $"row{i}", title = $"Service {i}", addr = "10.0.0.1:65001", checks = new { a = true, b = false }
+                    }).ToArray())
+                });
+                Layout(window);
+            }
+            Rows(30);
+            var header = Descendants<Border>(root).Single(b => Equals(b.Tag, DeclarativePluginRenderer.ItemListChecksHeaderTag));
+            var row = Descendants<Border>(root).Single(b => Equals(b.Tag, "row0"));
+            var scroll = row.FindAncestorOfType<ScrollViewer>()!;
+            Point Position(Visual v) => v.TranslatePoint(new Point(v.Bounds.Width / 2, 0), root)!.Value;
+            var top = Position(header).Y;
+            var first = Position(row).Y;
+            Assert.Contains("服务名称 · 30", Texts(header));
+            Assert.True(header.Bounds.Height <= 38);
+            scroll.Offset = new Vector(0, 140);
+            Layout(window);
+            Assert.True(Position(row).Y < first - 100);
+            Assert.Equal(top, Position(header).Y);
+            window.Width = 620;
+            Layout(window);
+            var count = Descendants<TextBlock>(header).Single(t => t.Text == "30");
+            var check = Descendants<CheckBox>(row).Single(c => Equals(c.Tag, "a"));
+            Assert.InRange(Math.Abs(Position(check).X - Position(count).X), 0, 1);
+            Rows(2);
+            Assert.Contains("服务名称 · 2", Texts(header));
+            Assert.Equal(0, scroll.Offset.Y);
+            Assert.InRange(Math.Abs(Position(check).X - Position(count).X), 0, 1);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public void ItemList_CheckColumns_HeaderCounts_AlignedChecks_AndIconActions()
     {
         var actions = new List<EventUiActionParams>();

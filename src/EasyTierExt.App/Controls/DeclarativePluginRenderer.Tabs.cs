@@ -232,7 +232,7 @@ public sealed partial class DeclarativePluginRenderer
                 var item = items[i];
                 _fillTableAllowed = i == star;
                 var control = CreateItem(pluginId, menuId, item, ResolveValue(item, cachedValues));
-                if (i == star && item.Type is not ("table" or "screen_layout" or "canvas"))
+                if (i == star && !HasPinnedListHeader(item) && item.Type is not ("table" or "screen_layout" or "canvas"))
                 {
                     control = new ScrollViewer
                     {
