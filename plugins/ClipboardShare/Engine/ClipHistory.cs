@@ -139,10 +139,11 @@ public sealed class ClipHistory
         lock (_lock) return _entries.Values.OrderByDescending(e => e.TimeUtc).ThenBy(e => e.Id, StringComparer.Ordinal).ToList();
     }
 
-    /// <summary>全部记录的 Id 与复制时间，握手时发给对方用于计算差集。</summary>
-    public Dictionary<string, DateTime> Inventory()
+    /// <summary>握手只返回对方曾发送的记录，避免暴露本地和第三方内容的摘要。</summary>
+    public Dictionary<string, DateTime> Inventory(string senderId)
     {
-        lock (_lock) return _entries.Values.ToDictionary(e => e.Id, e => e.TimeUtc, StringComparer.Ordinal);
+        lock (_lock) return _entries.Values.Where(e => !e.LocalOnly && e.OriginDeviceId == senderId)
+            .ToDictionary(e => e.Id, e => e.TimeUtc, StringComparer.Ordinal);
     }
 
     /// <summary>

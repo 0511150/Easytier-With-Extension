@@ -682,14 +682,14 @@ public sealed partial class DeclarativePluginRenderer
     // ---------------- 控件分发 ----------------
 
     /// <summary>设置了 <c>hidden</c> 的控件包一层可动画显示切换的容器（DeclarativePluginRenderer.Motion.cs）。</summary>
-    private Control CreateItem(string pluginId, string menuId, UiItem item, JsonElement? initial)
+    private Control CreateItem(string pluginId, string menuId, UiItem item, JsonElement? initial, FlowPanel? legend = null)
     {
-        var control = WrapItem(item, CreateItemCore(pluginId, menuId, item, initial));
+        var control = WrapItem(item, CreateItemCore(pluginId, menuId, item, initial, legend));
         RegisterAnchor(item.Key, control);
         return control;
     }
 
-    private Control CreateItemCore(string pluginId, string menuId, UiItem item, JsonElement? initial) => item.Type switch
+    private Control CreateItemCore(string pluginId, string menuId, UiItem item, JsonElement? initial, FlowPanel? legend = null) => item.Type switch
     {
         "table" when NeedsRichTable(item) => CreateRichTable(pluginId, menuId, item, initial),
         "table" => CreateTable(pluginId, menuId, item, initial),
@@ -711,7 +711,7 @@ public sealed partial class DeclarativePluginRenderer
         "tile_grid" => CreateTileGrid(pluginId, menuId, item, initial),
         "switch" or "checkbox" when IsIconToggle(item) => CreateIconToggle(pluginId, menuId, item, initial),
         "checkbox" => CreateCheckBox(pluginId, menuId, item, initial),
-        "card_list" => CreateCardList(pluginId, menuId, item, initial),
+        "card_list" => CreateCardList(pluginId, menuId, item, initial, legend),
         "file_list" => CreateFileList(pluginId, menuId, item, initial),
         "drop_zone" => CreateDropZone(pluginId, menuId, item, initial),
         "path" => CreatePathBar(pluginId, menuId, item, initial),
@@ -871,7 +871,14 @@ public sealed partial class DeclarativePluginRenderer
         foreach (var opt in options)
         {
             // 选项带颜色（tone）时下拉项与选中后的文字都用该颜色，如“本机 / 组网”按颜色区分
-            if (toned) combo.Items.Add(new ComboBoxItem { Content = opt.Label, Foreground = string.IsNullOrEmpty(opt.Tone) ? Brush(TextTitle) : Brush(MetricTone(opt.Tone)) });
+            if (toned) combo.Items.Add(new ComboBoxItem
+            {
+                Content = opt.Label,
+                Padding = new Thickness(10, 5),
+                MinHeight = 32,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Foreground = string.IsNullOrEmpty(opt.Tone) ? Brush(TextTitle) : Brush(MetricTone(opt.Tone))
+            });
             else combo.Items.Add(opt.Label);
         }
         void ApplyTone()
@@ -1671,6 +1678,11 @@ public sealed partial class DeclarativePluginRenderer
         return WithOptionalHeader(item, panel);
     }
 
+    private static FlowPanel NewCardLegend() => new()
+    {
+        ColumnSpacing = 14, RowSpacing = 6, IsVisible = false, VerticalAlignment = VerticalAlignment.Center
+    };
+
     private static Control WithOptionalHeader(UiItem item, Control content)
     {
         if (string.IsNullOrWhiteSpace(item.Label) && string.IsNullOrWhiteSpace(item.Subtitle)) return content;
@@ -1693,7 +1705,7 @@ public sealed partial class DeclarativePluginRenderer
 
     private Control CreateChart(UiItem item, JsonElement? initial)
     {
-        var chart = new TrafficChartView(item, initial);
+        var chart = new TrafficChartView(item, initial, fill: InFillSlot);
         _updaters[item.Key] = v => chart.Update(v);
         return chart.Root;
     }
@@ -1934,11 +1946,11 @@ public sealed partial class DeclarativePluginRenderer
     /// 刷新时按卡片 id 复用未变化的卡片；一次显示 50 张，其余点击“显示更多”展开，数量再多也不卡顿。
     /// value 为卡片数组，或 { cards: [...], legend: [{ label, color }] }。
     /// </summary>
-    private Control CreateCardList(string pluginId, string menuId, UiItem item, JsonElement? initial)
+    private Control CreateCardList(string pluginId, string menuId, UiItem item, JsonElement? initial, FlowPanel? headerLegend)
     {
         var actions = item.RowActions ?? [];
         var root = new StackPanel { Spacing = 10 };
-        var legendPanel = new FlowPanel { ColumnSpacing = 16, RowSpacing = 6, IsVisible = false };
+        var legendPanel = headerLegend ?? NewCardLegend();
         var placeholder = WrapText(string.IsNullOrWhiteSpace(item.Placeholder) ? Tr("暂无内容", "Nothing here yet") : item.Placeholder!, 13, TextMuted);
         placeholder.Margin = new Thickness(4, 4, 4, 4);
         var listPanel = new StackPanel { Spacing = 8 };
@@ -1950,7 +1962,7 @@ public sealed partial class DeclarativePluginRenderer
             HorizontalContentAlignment = HorizontalAlignment.Center,
             IsVisible = false
         };
-        root.Children.Add(legendPanel);
+        if (headerLegend is null) root.Children.Add(legendPanel);
         root.Children.Add(placeholder);
         root.Children.Add(listPanel);
         root.Children.Add(moreButton);

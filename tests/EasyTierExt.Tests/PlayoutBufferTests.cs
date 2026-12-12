@@ -24,6 +24,32 @@ public sealed class PlayoutBufferTests
     }
 
     [Fact]
+    public void ReducingDelay_SkipsStaleAudioButKeepsVideoReferences()
+    {
+        var (video, frames, clock) = Create(1000);
+        using var videoBuffer = video;
+        var packets = new List<int>();
+        using var audio = new PlayoutBuffer<int>(packets.Add, "audio", () => clock.NowUs, startThread: false)
+        {
+            Delay = TimeSpan.FromMilliseconds(960),
+            MaxLatenessUs = 40_000
+        };
+        for (int i = 0; i < 50; i++)
+        {
+            audio.Enqueue(i, i * 20_000);
+            video.Enqueue(i, i * 20_000);
+            clock.Advance(20_000);
+        }
+        audio.Delay = video.Delay = TimeSpan.Zero;
+        audio.Pump();
+        video.Pump();
+        Assert.Equal([48, 49], packets);
+        Assert.Equal(50, frames.Count);
+        audio.Enqueue(50, 1_000_000);
+        Assert.Equal([48, 49, 50], packets);
+    }
+
+    [Fact]
     public void ZeroDelay_OutputsImmediatelyOnCallingThread()
     {
         var (buffer, output, _) = Create(0);

@@ -1,4 +1,3 @@
-using EasyTierExt.PluginKit;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
@@ -157,6 +156,12 @@ public sealed class ClipSyncNode : IAsyncDisposable
 
     /// <summary>收到的内容是否接受（例如关闭图片同步时拒收图片）；为 null 时全部接受。</summary>
     public Func<ClipEntry, bool>? IncomingFilter { get; set; }
+
+    /// <summary>在配对和传输期间检查网络信任。保留已配对密钥不代表网络仍可信。</summary>
+    public Func<IPAddress, bool>? IsTrustedPeer { get; set; }
+
+    /// <summary>只限制写入本机历史与剪贴板，不影响建立连接或向对方发送。</summary>
+    public Func<string, bool>? CanReceive { get; set; }
 
     /// <summary>
     /// 本机剪贴板当前内容（本机复制的才返回，时间为实际复制时间；插件启动前就有的内容按启动时刻），
@@ -411,7 +416,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
 
             foreach (var (id, link) in _links.ToList())
             {
-                if (wanted.Contains(id)) continue;
+                if (wanted.Contains(id) && (link.ActiveEndpoint is null || _endpoints[id].Contains(link.ActiveEndpoint))) continue;
                 _links.Remove(id);
                 toStop.Add(link);
             }
@@ -443,6 +448,11 @@ public sealed class ClipSyncNode : IAsyncDisposable
                 if (ct.IsCancellationRequested) return;
                 try
                 {
+                    lock (_lock)
+                    {
+                        if (_endpoints.GetValueOrDefault(link.DeviceId)?.Contains(ep) != true) continue;
+                        link.ActiveEndpoint = ep;
+                    }
                     SetLinkState(link, LinkState.Connecting);
                     await RunSessionAsync(link, ep, ct);
                     failures = 0;
@@ -518,6 +528,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
         var current = CurrentClipboard?.Invoke();
         foreach (var entry in _history.SelectForPeer(_deviceId, pairing.SendEnabledSinceUtc, remoteHas, current, pairing.PairedAtUtc))
         {
+            if (IsTrustedPeer?.Invoke(ep.Address) == false) return;
             await ClipProtocol.WriteAsync(stream, ClipMessageFor(entry, merge: true), ct);
         }
         await ClipProtocol.WriteAsync(stream, new ClipMessage { Type = ClipProtocol.TypeSyncDone }, ct);
@@ -552,6 +563,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
                 queueReady = null;
                 while (link.Queue.Reader.TryRead(out var entry))
                 {
+                    if (IsTrustedPeer?.Invoke(ep.Address) == false) return;
                     await ClipProtocol.WriteAsync(stream, ClipMessageFor(entry, merge: false), ct);
                 }
             }
@@ -633,15 +645,17 @@ public sealed class ClipSyncNode : IAsyncDisposable
         return new HandshakeResult(challenge, reply, serverOffset);
     }
 
-    private static async Task<Socket> ConnectAsync(PeerEndpoint ep, CancellationToken ct)
+    private async Task<Socket> ConnectAsync(PeerEndpoint ep, CancellationToken ct)
     {
+        if (IsTrustedPeer?.Invoke(ep.Address) == false)
+            throw new ClipSyncException(Tr("网络未受信任", "Network is not trusted"));
         var socket = new Socket(ep.Address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
         {
             if (ep.LocalAddress is not null)
             {
-                // 从对应虚拟网卡发出；绑定失败（地址刚变化）时交给系统选路
-                try { socket.Bind(new IPEndPoint(ep.LocalAddress, 0)); } catch (SocketException) { }
+                // 不能在绑定失败时改走其他网络。
+                socket.Bind(new IPEndPoint(ep.LocalAddress, 0));
             }
             using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             connectCts.CancelAfter(ClipProtocol.ConnectTimeoutMs);
@@ -764,8 +778,9 @@ public sealed class ClipSyncNode : IAsyncDisposable
         }
         try
         {
-            socket.NoDelay = true;
             await using var stream = new NetworkStream(socket, ownsSocket: true);
+            if (IsTrustedPeer?.Invoke(remoteIp) == false) return;
+            socket.NoDelay = true;
             using var reg = connCts.Token.Register(() => { try { socket.Dispose(); } catch { } });
 
             connCts.CancelAfter(ClipProtocol.HandshakeTimeoutMs);
@@ -783,7 +798,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
 
             // 鉴权前只接受小帧
             var hello = await ClipProtocol.ReadAsync(stream, ClipProtocol.MaxHandshakeFrameBytes, connCts.Token);
-            if (hello is null || hello.Type != ClipProtocol.TypeHello || hello.Magic != ClipProtocol.Magic) return;
+            if (IsTrustedPeer?.Invoke(remoteIp) == false || hello is null || hello.Type != ClipProtocol.TypeHello || hello.Magic != ClipProtocol.Magic) return;
             if (hello.Version != ClipProtocol.Version)
             {
                 await ReplyErrorAsync(stream, ClipProtocol.ErrorVersion, connCts.Token);
@@ -841,6 +856,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
                 if (pendingRead.IsCompleted) return; // 对方在同意前就断开了，或违反协议提前发送
             }
 
+            if (IsTrustedPeer?.Invoke(remoteIp) == false) return;
             sessionDevice = senderId;
             ReleasePending(); // 已鉴权（或用户已同意配对）：不再占用未鉴权连接的名额
             RegisterInbound(senderId, connCts);
@@ -849,7 +865,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
             {
                 Type = ClipProtocol.TypeWelcome,
                 Time = ClipProtocol.NowMs(),
-                Inventory = _history.Inventory().Select(kv => new InventoryItem { Id = kv.Key, Time = ClipProtocol.ToUnixMs(kv.Value) }).ToList()
+                Inventory = CanReceive?.Invoke(senderId) == false ? null : _history.Inventory(senderId).Select(kv => new InventoryItem { Id = kv.Key, Time = ClipProtocol.ToUnixMs(kv.Value) }).ToList()
             }, connCts.Token);
 
             var batch = new List<ClipEntry>();
@@ -859,13 +875,14 @@ public sealed class ClipSyncNode : IAsyncDisposable
                 {
                     var msg = pendingRead is not null ? await pendingRead : await ClipProtocol.ReadAsync(stream, connCts.Token);
                     pendingRead = null;
-                    if (msg is null) break;
+                    if (msg is null || IsTrustedPeer?.Invoke(remoteIp) == false) break;
                     connCts.CancelAfter(ClipProtocol.IdleTimeoutMs);
 
                     switch (msg.Type)
                     {
                         case ClipProtocol.TypeClip:
                         {
+                            if (CanReceive?.Invoke(senderId) == false) break;
                             bool merge = msg.Merge == true;
                             var now = DateTime.UtcNow;
                             // 实时内容按收到的时间记录；补发的内容按对方的复制时间（换算成本机时钟）参与排序
@@ -899,6 +916,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
                 if (batch.Count == 0) return;
                 var applied = batch;
                 batch = [];
+                if (IsTrustedPeer?.Invoke(remoteIp) == false || CanReceive?.Invoke(senderId) == false) return;
                 RaiseClipsReceived(new ClipsReceivedEventArgs(senderId, name, applied, true));
             }
         }
@@ -1167,6 +1185,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
         public string DeviceId { get; } = deviceId;
         public Channel<ClipEntry> Queue { get; } = Channel.CreateUnbounded<ClipEntry>();
         public CancellationTokenSource Cts { get; } = new();
+        public PeerEndpoint? ActiveEndpoint { get; set; }
         public volatile LinkState State = LinkState.Connecting;
         public Task? Task { get; set; }
     }

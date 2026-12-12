@@ -698,7 +698,9 @@
     page.appendChild(top);
 
     // Search + Category + Refresh
-    const cats = [...new Set(State.registry.map(p => p.category))];
+    const cats = ['公用网络', '专用网络', '无需网络'];
+    const category = p => cats.find(c => p.tags?.includes(c)) || p.category;
+    const rank = p => cats.includes(category(p)) ? cats.indexOf(category(p)) : cats.length;
     const filterRow = document.createElement('div');
     filterRow.className = 'row';
     filterRow.innerHTML = `
@@ -723,10 +725,10 @@
       }
       const q = State.marketSearch.trim().toLowerCase();
       const filtered = State.registry.filter(p => {
-        if (State.marketCategory !== '__all__' && p.category !== State.marketCategory) return false;
+        if (State.marketCategory !== '__all__' && category(p) !== State.marketCategory) return false;
         if (q && !(p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q) || p.id.toLowerCase().includes(q))) return false;
         return true;
-      });
+      }).sort((a, b) => rank(a) - rank(b));
       cardsWrap.innerHTML = '';
       for (const p of filtered) {
         const inst = State.installedPlugins[p.id];

@@ -131,8 +131,8 @@ public sealed class LocalService
         : "/mcp";
 }
 
-/// <summary>本机在“设备”中不接受的设备：它不能使用本机的服务，本机也不列出、使用它的服务。</summary>
-public sealed class BlockedDevice
+/// <summary>本机允许调用已共享服务的设备。</summary>
+public sealed class ReceivingDevice
 {
     public string DeviceId { get; set; } = string.Empty;
     /// <summary>设备名（离线时在“设备”中显示）。</summary>
@@ -166,8 +166,8 @@ public sealed class AppBinding
 public sealed class Settings
 {
     public List<LocalService> Services { get; set; } = [];
-    /// <summary>不接受的设备（默认接受完全信任网络中的所有设备）。</summary>
-    public List<BlockedDevice> Blocked { get; set; } = [];
+    /// <summary>仅显式授权的设备可调用本机服务，旧版拒绝列表不转换为授权。</summary>
+    public List<ReceivingDevice> Receiving { get; set; } = [];
     public List<AppBinding> Bindings { get; set; } = [];
     /// <summary>用户手动添加的命令行工具（完整路径）。</summary>
     public List<string> CustomClis { get; set; } = [];
@@ -196,7 +196,7 @@ public sealed class Settings
     public void Normalize()
     {
         Services ??= [];
-        Blocked ??= [];
+        Receiving ??= [];
         Bindings ??= [];
         CustomClis ??= [];
         HiddenClis ??= [];
@@ -214,7 +214,7 @@ public sealed class Settings
             s.Definition.Env ??= new(StringComparer.Ordinal);
             s.Definition.Headers ??= new(StringComparer.OrdinalIgnoreCase);
         }
-        Blocked = Blocked.Where(b => b.DeviceId.Length > 0).GroupBy(b => b.DeviceId).Select(g => g.Last()).ToList();
+        Receiving = Receiving.Where(b => b.DeviceId.Length > 0).GroupBy(b => b.DeviceId).Select(g => g.Last()).ToList();
         Services = Services.Where(s => ServiceIds.IsValid(s.Id)).GroupBy(s => s.Id).Select(g => g.First()).ToList();
     }
 }

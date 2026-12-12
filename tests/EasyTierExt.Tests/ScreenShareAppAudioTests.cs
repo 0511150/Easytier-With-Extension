@@ -114,6 +114,45 @@ public sealed class ScreenShareAppAudioTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void AudioPlayoutRing_DeviceStillPlaying_DoesNotRebufferBetweenPackets()
+    {
+        var ring = new AudioPlayoutRing();
+        var frame = new short[AudioPlayoutRing.FrameSamples];
+        for (int i = 0; i < 3; i++) ring.Enqueue(frame);
+        for (int i = 0; i < 3; i++) Assert.True(ring.TryDequeue(frame, out _));
+        for (int i = 0; i < 500; i++)
+        {
+            for (uint padding = 1920; padding > 960; padding -= 240)
+                Assert.False(ring.TryDequeue(frame, out _, padding));
+            ring.Enqueue(frame);
+            Assert.True(ring.TryDequeue(frame, out _, 960));
+        }
+        for (int i = 0; i < AudioPlayoutRing.UnderrunGraceReads; i++)
+            Assert.False(ring.TryDequeue(frame, out _, 0));
+        Assert.False(ring.IsPrimed);
+    }
+
+    [Fact]
+    public void AudioPlayoutRing_BurstKeepsNewestFramesAndAccountsForDevicePadding()
+    {
+        var ring = new AudioPlayoutRing();
+        var frame = new short[AudioPlayoutRing.FrameSamples];
+        for (short i = 1; i <= 5; i++)
+        {
+            frame[0] = i;
+            ring.Enqueue(frame);
+        }
+        ring.TrimBacklog(0);
+        Assert.Equal(5, ring.Count);
+        ring.TrimBacklog(960);
+        Assert.Equal(2, ring.Count);
+        Assert.True(ring.TryDequeue(frame, out _));
+        Assert.Equal(4, frame[0]);
+        Assert.True(ring.TryDequeue(frame, out _));
+        Assert.Equal(5, frame[0]);
+    }
+
+    [Fact]
     public void AudioPlayoutRing_Prebuffers_HandlesGraceAndOverflow()
     {
         var ring = new AudioPlayoutRing();

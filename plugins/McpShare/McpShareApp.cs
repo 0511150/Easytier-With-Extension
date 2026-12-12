@@ -679,14 +679,8 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 
     private static IPAddress Normalize(IPAddress ip) => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
 
-    private bool IsSelf(IPAddress ip)
-    {
-        ip = Normalize(ip);
-        // 发现服务说这个地址属于另一台设备时不是本机（同一台电脑上运行多个实例测试时也成立）
-        if (DeviceIdForIp(ip.ToString()) is { } other && other != _deviceId) return false;
-        if (ip.Equals(IPAddress.Loopback) || ip.Equals(IPAddress.IPv6Loopback)) return true;
-        lock (_lock) return _networks.Any(n => HostNetworks.ParseAddress(n.Ipv4)?.Equals(ip) == true);
-    }
+    private static bool IsLocalEndpoint(IPAddress ip) =>
+        ip.Equals(IPAddress.Loopback) || ip.Equals(IPAddress.IPv6Loopback);
 
     /// <summary>对方主程序有统一端口网关（发现里带网关端口）时，目录经它的网关访问；否则直连对方插件的 65000。</summary>
     private bool CatalogViaGateway(string ip)
@@ -702,7 +696,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     {
         lock (_lock)
         {
-            return _servicePeers.Where(p => HostNetworks.StripPrefix(p.Ipv4) == ip)
+            return _servicePeers.Where(p => HostNetworks.StripPrefix(p.Ipv4) == ip && HostNetworks.IsTrustedNetwork(_networks, p.NetworkId))
                 .Select(p => ServicePeerMeta.DeviceId(p, CatalogProtocol.IsValidDeviceId)).FirstOrDefault(id => id is not null);
         }
     }
@@ -730,26 +724,17 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         lock (_lock) return _networks.Any(n => n.Running && n.Trusted);
     }
 
-    /// <summary>本机在“设备”中取消了接受该设备。</summary>
-    private bool IsBlocked(string? deviceId)
-    {
-        if (deviceId is null) return false;
-        lock (_lock) return _settings.Blocked.Any(b => b.DeviceId == deviceId);
-    }
-
-    /// <summary>
-    /// 本机与请求方的共享状态：本机始终共享；来源不在本机完全信任的网络中为 <see cref="CatalogShareState.None"/>；
-    /// 本机没有接受该设备（发现服务按来源地址认出的设备）为 <see cref="CatalogShareState.Paused"/>；其余为共享。
-    /// 旧版本发来的配对密钥不再使用。
-    /// </summary>
+    // 未发现的设备不能通过信任网络直接调用本机服务。
     private string ShareStateFor(IPEndPoint remote, string? key, out bool trusted)
     {
         _ = key;
         trusted = false;
-        if (IsSelf(remote.Address)) return CatalogShareState.Shared;
+        if (IsLocalEndpoint(Normalize(remote.Address))) return CatalogShareState.Shared;
         trusted = IsTrustedIp(remote.Address);
         if (!trusted) return CatalogShareState.None;
-        return IsBlocked(DeviceIdForIp(Normalize(remote.Address).ToString())) ? CatalogShareState.Paused : CatalogShareState.Shared;
+        var id = DeviceIdForIp(Normalize(remote.Address).ToString());
+        lock (_lock) return id is not null && _settings.Receiving.Any(d => d.DeviceId == id)
+            ? CatalogShareState.Shared : CatalogShareState.Paused;
     }
 
     public McpCaller DescribeCaller(IPEndPoint remote)
@@ -772,19 +757,11 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 validLocalKey = CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(expected));
             }
             // 本机经 127.0.0.1 / ::1 访问本机 shell：必须带本机密钥（本插件写进本机应用的条目带着它），本机其他程序不能借用
-            if (IPAddress.IsLoopback(ip))
+            if (IsLocalEndpoint(ip))
             {
                 return Task.FromResult(validLocalKey
                     ? AccessDecision.Allow
                     : AccessDecision.Deny(Tr("本机的 shell 只接受 MCP 共享写进本机应用的条目", "This device's shell only accepts entries that MCP Share wrote to apps on this device")));
-            }
-            // EasyTier 开启 KCP/QUIC 代理时，对端连到本机虚拟 IP 的 TCP 来源地址可能是本机自己的虚拟 IP：
-            // 只要该虚拟 IP 属于完全信任的网络（或带有本机密钥）就放行，避免误拒合法对端
-            if (IsSelf(ip))
-            {
-                return Task.FromResult(validLocalKey || IsTrustedIp(ip)
-                    ? AccessDecision.Allow
-                    : AccessDecision.Deny(Tr($"{SelfName} 只与完全信任的网络中的设备共享 MCP", $"{SelfName} only shares MCP with devices on fully trusted networks")));
             }
         }
         return Task.FromResult(ShareStateFor(remote, key, out _) switch
@@ -867,37 +844,30 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     // ---------------- 接受哪些设备 ----------------
 
     /// <summary>
-    /// 接受 / 不接受某台设备：不接受的设备不能使用本机的服务，本机也不再列出、使用它的服务（删除写入应用的条目）；
-    /// 不需要对方同意。
+    /// 只更新入站授权，保留本机访问对方的目录和应用配置。
     /// </summary>
     private async Task SetAcceptedAsync(string deviceId, bool accepted)
     {
         string name;
-        List<AppBinding> bindings = [];
         lock (_lock)
         {
             _remotes.TryGetValue(deviceId, out var device);
-            var blocked = _settings.Blocked.FirstOrDefault(b => b.DeviceId == deviceId);
-            if (accepted == (blocked is null)) return;
-            name = device?.Name ?? blocked?.Name ?? deviceId;
+            var grant = _settings.Receiving.FirstOrDefault(b => b.DeviceId == deviceId);
+            if (accepted == (grant is not null)) return;
+            name = device?.Name ?? grant?.Name ?? deviceId;
             if (accepted)
             {
-                _settings.Blocked.RemoveAll(b => b.DeviceId == deviceId);
+                if (device is not { Online: true } || !HostNetworks.IsTrustedNetwork(_networks, device.NetworkId)) return;
+                _settings.Receiving.Add(new ReceivingDevice { DeviceId = deviceId, Name = name });
             }
-            else
-            {
-                _settings.Blocked.Add(new BlockedDevice { DeviceId = deviceId, Name = name });
-                bindings = _settings.Bindings.Where(b => b.Source.StartsWith($"remote:{deviceId}/", StringComparison.Ordinal)).ToList();
-                if (device is not null) device.Catalog = null;
-            }
+            else _settings.Receiving.RemoveAll(b => b.DeviceId == deviceId);
         }
-        foreach (var b in bindings) RemoveFromApp(b.AppId, b.EntryName);
         SaveSettings();
         await SyncGatewayAsync();
         await NotifyAsync(accepted
-            ? Tr($"已接受 {name}：双方可以使用对方的 MCP", $"Accepted {name}: you can now use each other's MCP")
-            : Tr($"已不再接受 {name}：双方都不能再使用对方的 MCP", $"No longer accepting {name}: neither of you can use the other's MCP"));
-        await RefreshRemotesAsync(onlyChanged: false);
+            ? Tr($"已允许 {name} 调用本机共享的 MCP", $"Allowed {name} to call shared MCP services")
+            : Tr($"已停止接收 {name} 的调用", $"Stopped receiving calls from {name}"));
+        await RefreshRemotesAsync(onlyChanged: true);
     }
 
     // ---------------- 组网内其他设备 ----------------
@@ -944,13 +914,6 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                     {
                         d.Catalog = null;
                         d.Error = Tr("插件版本不兼容", "Incompatible plugin version");
-                        continue;
-                    }
-                    // 本机不接受的设备：不读取它的目录
-                    if (_settings.Blocked.Any(b => b.DeviceId == id))
-                    {
-                        d.Catalog = null;
-                        d.Error = null;
                         continue;
                     }
                     if (!onlyChanged || changed) fetch.Add((d, ip));

@@ -35,6 +35,9 @@ public sealed class PlayoutBuffer<T> : IDisposable
     /// <summary>队列上限：超出时最早的项立即交出（不丢弃，视频帧丢了要等下一个关键帧）。</summary>
     public const int MaxQueued = 1000;
 
+    // 音频可以跳过过期包追上画面，视频必须保留参考帧。
+    internal long MaxLatenessUs { get; init; } = long.MaxValue;
+
     private readonly Action<T> _output;
     private readonly Func<long> _nowUs;
     private readonly object _lock = new();
@@ -141,6 +144,7 @@ public sealed class PlayoutBuffer<T> : IDisposable
                 long wait = head.DueLocalUs + Interlocked.Read(ref _delayUs) - _nowUs();
                 if (wait > 0 && _queue.Count <= MaxQueued) return wait;
                 item = _queue.Dequeue().Item;
+                if (wait < -MaxLatenessUs) continue;
             }
             Output(item);
         }

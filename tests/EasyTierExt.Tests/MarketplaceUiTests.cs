@@ -85,9 +85,10 @@ public sealed class MarketplaceUiTests : IDisposable
             Category = "  "
         };
 
-        Assert.Equal("扩展工具", MainWindow.MarketCategoryOf(entry.Category));
+        Assert.Null(MainWindow.NetworkCategory(entry.Tags, entry.Category));
+        entry.Tags = ["专用网络"];
         Assert.True(MainWindow.MarketMatchesFilter(entry, "__all__", string.Empty));
-        Assert.True(MainWindow.MarketMatchesFilter(entry, "扩展工具", "community"));
+        Assert.True(MainWindow.MarketMatchesFilter(entry, "专用网络", "community"));
         Assert.True(MainWindow.MarketMatchesFilter(entry, "__all__", "VENDOR.TOOL"));
         Assert.True(MainWindow.MarketMatchesFilter(entry, "__all__", "peer"));
         Assert.False(MainWindow.MarketMatchesFilter(entry, "媒体", string.Empty));
@@ -138,12 +139,13 @@ public sealed class MarketplaceUiTests : IDisposable
     [AvaloniaFact]
     public async Task MarketplacePage_FiltersBySearchAndCategory()
     {
-        PrepareEnvironment(
-        [
-            CrossPlatformEntry("test.alpha", "Alpha 插件", "网络工具"),
-            CrossPlatformEntry("test.beta", "Beta 插件", "媒体"),
-            CrossPlatformEntry("test.gamma", "Gamma 插件", category: "", author: "社区作者")
-        ]);
+        var alpha = CrossPlatformEntry("test.alpha", "Alpha 插件", "网络工具");
+        var beta = CrossPlatformEntry("test.beta", "Beta 插件", "媒体");
+        var gamma = CrossPlatformEntry("test.gamma", "Gamma 插件", category: "", author: "社区作者");
+        alpha.Tags = ["公用网络"];
+        beta.Tags = ["专用网络"];
+        gamma.Tags = ["无需内网"];
+        PrepareEnvironment([gamma, beta, alpha]);
 
         var window = CreateWindow();
         window.Show();
@@ -154,6 +156,8 @@ public sealed class MarketplaceUiTests : IDisposable
             Assert.Contains("Alpha 插件", texts);
             Assert.Contains("Beta 插件", texts);
             Assert.Contains("Gamma 插件", texts);
+            Assert.True(texts.IndexOf("Alpha 插件") < texts.IndexOf("Beta 插件"));
+            Assert.True(texts.IndexOf("Beta 插件") < texts.IndexOf("Gamma 插件"));
 
             var search = window.ContentHost.GetLogicalDescendants().OfType<TextBox>().Single(t => t.Watermark as string == "搜索插件...");
             search.Text = "beta";
@@ -178,9 +182,9 @@ public sealed class MarketplaceUiTests : IDisposable
             var combo = window.ContentHost.GetLogicalDescendants().OfType<ComboBox>().Single();
             var categories = combo.Items.OfType<ComboBoxItem>().Select(i => i.Content as string).ToList();
             Assert.Equal("全部分类", categories[0]);
-            Assert.Equal(new[] { "媒体", "扩展工具", "网络工具" }, categories.Skip(1).Order(StringComparer.Ordinal));
+            Assert.Equal(["公用网络", "专用网络", "无需网络"], categories.Skip(1));
 
-            combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().Single(i => i.Content as string == "网络工具");
+            combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().Single(i => i.Content as string == "公用网络");
             Dispatcher.UIThread.RunJobs();
             texts = Texts(window.ContentHost);
             Assert.Contains("Alpha 插件", texts);
@@ -561,8 +565,8 @@ public sealed class MarketplaceUiTests : IDisposable
             var rowPub = rows.Single(r => NameOf(r) == "屏幕分享");
             var rowMany = rows.Single(r => NameOf(r) == "名字比较长的插件名称");
             Assert.Equal(["公用网络"], TagsOf(rowPub));
-            Assert.Equal(["专用网络", "无需内网", "其他标签"], TagsOf(rowMany));
-            Assert.Equal(["无需内网"], TagsOf(rows.Single(r => NameOf(r) == "远程管理")));
+            Assert.Equal(["专用网络", "无需网络", "其他标签"], TagsOf(rowMany));
+            Assert.Equal(["无需网络"], TagsOf(rows.Single(r => NameOf(r) == "远程管理")));
             Assert.All(rows, r => Assert.Equal(r.Children.Count, r.ShownCount));
             if (AvaloniaTestApp.ShotDirectory is { } shots)
             {

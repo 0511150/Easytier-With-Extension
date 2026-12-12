@@ -3,8 +3,10 @@
 ## 如何使用
 
 1. 在 **插件中心 → 官方商店** 安装并启用，并在网络配置中勾选 **完全信任该网络**。
-2. 在页面中勾选要暴露给其他设备的本地 MCP、CLI 工具或终端（Full Shell Access）。
-3. 在另一台设备的列表中，勾选要挂载到对应 AI 客户端（Claude Code、Codex、Cursor 等）的远端工具，即自动写入配置。
+2. 本机会主动发现信任网络中的服务，默认关闭接收。要允许其他设备调用本机服务，在“设备”中只为可信的设备开启接收。**授权包含 Full Shell Access，对方可在本机执行命令。** 关闭接收不会移除本机使用的远程服务。
+3. 在另一台设备的列表中，勾选要挂载到对应 AI 客户端（Claude Code、Codex、DeepSeek Harness 等）的远端工具，即自动写入配置。
+
+DeepSeek Harness 使用用户级 `~/.dsh/cordis.patch.yml`，设置 `DSH_HOME` 后使用该目录。支持 stdio 和 Streamable HTTP。服务名支持 1–40 个英文字母、数字、下划线或连字符，超过 32 字符时自动缩短 Harness 工具前缀。修改后重启 Harness 以加载配置。
 
 ## 功能
 

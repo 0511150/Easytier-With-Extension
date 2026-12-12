@@ -13,6 +13,67 @@ public class MouseShareGeometryTests
     private static MonitorInfo Mon(string id, int x, int y, int w, int h, double scale = 1, bool primary = false) =>
         new() { Id = id, X = x, Y = y, W = w, H = h, Scale = scale, Primary = primary };
 
+    [Theory]
+    [InlineData(-2560, 0, "height")]
+    [InlineData(1920, 80, "height")]
+    [InlineData(100, -1440, "width")]
+    [InlineData(100, 1200, "width")]
+    public void EdgeScale_AlignsFullSeamAndFollowsResize(int x, int y, string axis)
+    {
+        var doc = new LayoutDoc();
+        var a = doc.Devices["a"] = Device(x, y, Mon("2", 0, 0, 2560, 1440));
+        var b = doc.Devices["b"] = Device(0, 0, Mon("1", 0, 0, 1920, 1200));
+        List<string> known = ["a", "b"];
+        Assert.True(EdgeFollow.Set(doc, known, "a|2", "b|1", axis, true));
+        void Check()
+        {
+            var left = Geometry.PlaceDevice("a", a).Single().Layout;
+            var right = Geometry.PlaceDevice("b", b).Single().Layout;
+            Assert.Equal(2560d / 1440, left.W / left.H, 7);
+            if (axis == "height")
+            {
+                Assert.Equal(right.Y, left.Y, 6);
+                Assert.Equal(right.H, left.H, 6);
+                Assert.Equal(x < 0 ? right.X : right.Right, x < 0 ? left.Right : left.X, 6);
+            }
+            else
+            {
+                Assert.Equal(right.X, left.X, 6);
+                Assert.Equal(right.W, left.W, 6);
+                Assert.Equal(y < 0 ? right.Y : right.Bottom, y < 0 ? left.Bottom : left.Y, 6);
+            }
+        }
+        Check();
+        b.Monitors[0].Scale = 1.5;
+        EdgeFollow.Refresh(doc, known, "b");
+        Check();
+        Assert.True(EdgeFollow.Set(doc, known, "b|1", "a|2", axis, true));
+        Assert.Null(a.SettingFor("2").Follow);
+        Assert.Equal("a", b.SettingFor("1").Follow?.Device);
+        Check();
+        Assert.True(EdgeFollow.Set(doc, known, "b|1", "a|2", axis, false));
+        Assert.Null(b.SettingFor("1").Follow);
+        Check();
+    }
+
+    [Fact]
+    public void EdgeScale_RejectsInvalidAxisGapsAndOverlap()
+    {
+        var doc = new LayoutDoc();
+        var a = doc.Devices["a"] = Device(0, 0, Mon("1", 0, 0, 100, 100));
+        doc.Devices["b"] = Device(100, 0, Mon("2", 0, 0, 100, 200));
+        doc.Devices["c"] = Device(-150, 0, Mon("3", 0, 0, 100, 100));
+        List<string> known = ["a", "b", "c"];
+        Assert.False(EdgeFollow.Set(doc, known, "a|1", "b|2", "width", true));
+        Assert.False(EdgeFollow.Set(doc, known, "a|1", "c|3", "height", true));
+        Assert.False(EdgeFollow.Set(doc, known, "a|1", "b|2", "height", true));
+        Assert.Empty(a.Settings);
+        Assert.Equal(0, a.X);
+        Assert.True(EdgeFollow.Set(doc, known, "b|2", "a|1", "height", true));
+        EdgeFollow.Detach(doc, "a");
+        Assert.Null(doc.Devices["b"].SettingFor("2").Follow);
+    }
+
     [Fact]
     public void PlaceDevice_MixedDpi_KeepsTopAlignmentAndUsesLogicalSize()
     {

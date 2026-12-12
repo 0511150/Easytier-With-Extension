@@ -42,11 +42,11 @@ internal sealed class TrafficChartView
 
     public Control Root { get; }
 
-    public TrafficChartView(UiItem item, JsonElement? initial)
+    public TrafficChartView(UiItem item, JsonElement? initial, bool fill = false)
     {
         _fallbackSubtitle = item.Subtitle ?? string.Empty;
 
-        var root = new Grid { RowSpacing = 10 };
+        var root = new Grid { RowSpacing = fill ? 6 : 10 };
         for (int i = 0; i < 5; i++) root.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
 
         // 标题与图例
@@ -60,7 +60,14 @@ internal sealed class TrafficChartView
         root.Children.Add(new LabeledRow(titles, _legend) { LabelMinWidth = 160, MinRowHeight = 0, StackSpacing = 8 });
 
         // 绘图区：透明背景接收整块区域的指针事件；折线本身不参与命中测试，悬停时无需逐条计算曲线几何
-        var plotHost = new Grid { Height = PlotHeight, Background = Brushes.Transparent };
+        // 填充卡片先为图例、横轴和统计留足空间，绘图区随剩余高度伸缩。记录详情仍按固定高度排版。
+        if (fill) root.RowDefinitions[1].Height = new GridLength(1, GridUnitType.Star);
+        var plotHost = new Grid
+        {
+            Height = fill ? double.NaN : PlotHeight,
+            MinHeight = fill ? 64 : 0,
+            Background = Brushes.Transparent
+        };
         _plot = new Canvas { IsHitTestVisible = false };
         _overlay = new Canvas { IsHitTestVisible = false };
         _tooltipStack = new StackPanel { Spacing = 4 };
@@ -206,7 +213,7 @@ internal sealed class TrafficChartView
             yMax = _data.Series.SelectMany(s => s.Points.Select(p => p.Y).Append(s.Mark ?? 0)).DefaultIfEmpty(0).Max();
             yMax = yMax <= 0 ? 1 : yMax * 1.15;
         }
-        return (w, PlotHeight - 6, xMax, yMax);
+        return (w, Math.Max(0, _plot.Bounds.Height - 6), xMax, yMax);
     }
 
     /// <summary>数据 x 对应的横坐标：分类图（柱状 / x_labels）取分类中心，否则按 0 ~ x_max 线性映射。</summary>
@@ -428,7 +435,7 @@ internal sealed class TrafficChartView
         _overlay.Children.Insert(0, new Line
         {
             StartPoint = new Point(lineX, 0),
-            EndPoint = new Point(lineX, PlotHeight),
+            EndPoint = new Point(lineX, _plot.Bounds.Height),
             Stroke = Brush(Color.FromArgb(120, 156, 163, 175)),
             StrokeThickness = 1
         });
@@ -438,7 +445,7 @@ internal sealed class TrafficChartView
         double tw = _tooltip.DesiredSize.Width;
         double left = lineX + 14 + tw > w ? lineX - 14 - tw : lineX + 14;
         Canvas.SetLeft(_tooltip, Math.Max(0, left));
-        Canvas.SetTop(_tooltip, 8);
+        Canvas.SetTop(_tooltip, Math.Clamp(_plot.Bounds.Height - _tooltip.DesiredSize.Height, 0, 8));
     }
 
     private void HideHover()

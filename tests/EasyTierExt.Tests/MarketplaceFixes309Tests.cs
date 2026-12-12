@@ -557,9 +557,12 @@ public sealed class MarketplaceFixes309Tests : IDisposable
         var localManifest = Manifest("local.only", "纯本地插件", [CurrentRid], "1.0.0");
         localManifest.Category = "媒体";
         localManifest.Author = "LocalMaker";
+        localManifest.Tags = ["专用网络"];
+        var alpha = CrossPlatformEntry("test.alpha", "Alpha 插件", "网络工具");
+        alpha.Tags = ["公用网络"];
 
         PrepareEnvironment(
-            [CrossPlatformEntry("test.alpha", "Alpha 插件", "网络工具")],
+            [alpha],
             installed: [tpManifest, localManifest]);
 
         var window = CreateWindow();
@@ -592,11 +595,11 @@ public sealed class MarketplaceFixes309Tests : IDisposable
             Dispatcher.UIThread.RunJobs();
             Assert.DoesNotContain("第三方已装插件", Texts(window.ContentHost));
 
-            // 选定分类“网络工具”时，“媒体”分类的纯本地插件应被过滤掉
+            // 选定公用网络时，专用网络的纯本地插件应被过滤掉
             search.Text = string.Empty;
             Dispatcher.UIThread.RunJobs();
             var combo = window.ContentHost.GetLogicalDescendants().OfType<ComboBox>().Single();
-            combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().Single(i => i.Content as string == "网络工具");
+            combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().Single(i => i.Content as string == "公用网络");
             Dispatcher.UIThread.RunJobs();
             texts = Texts(window.ContentHost);
             Assert.Contains("Alpha 插件", texts);

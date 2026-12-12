@@ -464,7 +464,7 @@ public sealed class ChartAndLayoutHeadlessTests
             Assert.Equal(new Thickness(3), selected.BorderThickness);
             Assert.Equal(new Thickness(1.5), ((Border)h.View.GetTile("nb|D1")!).BorderThickness);
             var canvas = (Canvas)h.Host.Children[1];
-            Assert.Same(selected, canvas.Children[^1]);
+            Assert.Same(selected, canvas.Children.OfType<Border>().Last(c => !h.View.EdgeBars.Contains(c)));
             Assert.NotNull(selected.Cursor);
             Assert.Contains("1", Texts(selected));
             Assert.Contains("主电脑", Texts(selected));
@@ -727,22 +727,58 @@ public sealed class ChartAndLayoutHeadlessTests
     [Fact]
     public void LayoutMath_SharedEdges_AreTheTouchingParts()
     {
-        var mine = new[] { B(0, 0, 100, 100) };
-        // 右侧相接：竖边，长度为重叠的 30..100
-        Assert.Equal([new ScreenLayoutEdge(100, 30, 100, 100)], ScreenLayoutMath.SharedEdges(mine, [B(100, 30, 50, 200)], 0, 0));
-        // 位移后在上方相接：横边
-        Assert.Equal([new ScreenLayoutEdge(20, -10, 100, -10)], ScreenLayoutMath.SharedEdges(mine, [B(20, -60, 200, 50)], 0, -10));
-        // 只碰到角、或隔开一段：没有连接
-        Assert.Empty(ScreenLayoutMath.SharedEdges(mine, [B(100, 100, 50, 50)], 0, 0));
-        Assert.Empty(ScreenLayoutMath.SharedEdges(mine, [B(110, 0, 50, 50)], 0, 0));
+        var mine = B(0, 0, 100, 100);
+        Assert.Equal(new ScreenLayoutEdge(100, 30, 100, 100), ScreenLayoutMath.SharedEdge(mine, B(100, 30, 50, 200)));
+        Assert.Equal(new ScreenLayoutEdge(20, -10, 100, -10), ScreenLayoutMath.SharedEdge(mine with { Y = -10 }, B(20, -60, 200, 50)));
+        Assert.Null(ScreenLayoutMath.SharedEdge(mine, B(100, 100, 50, 50)));
+        Assert.Null(ScreenLayoutMath.SharedEdge(mine, B(110, 0, 50, 50)));
     }
 
     [AvaloniaFact]
-    public void ScreenLayout_Drag_ShowsGreenBarOnTouchingEdge_ThenFadesAfterRelease()
+    public void ScreenLayout_EdgeMenuUsesActualPairAndAxis()
+    {
+        object Screen(int n, int x, int y) => new { id = $"dev{n}|D", number = n.ToString(), x, y, w = 100, h = 100, edge_scaling = true };
+        var h = ShowLayout(new { screens = new[] { Screen(1, 0, 0), Screen(2, -100, 0), Screen(3, 0, 100) } });
+        try
+        {
+            Assert.Equal(2, h.View.EdgeBars.Count);
+            foreach (var bar in h.View.EdgeBars)
+            {
+                bool vertical = bar.Width < bar.Height;
+                Assert.Equal(6.25, Math.Min(bar.Width, bar.Height));
+                Assert.True(bar.IsHitTestVisible);
+                var point = bar.TranslatePoint(new Point(bar.Bounds.Width / 2, bar.Bounds.Height / 2), h.Window)!.Value;
+                h.Window.MouseDown(point, MouseButton.Right);
+                h.Window.MouseUp(point, MouseButton.Right);
+                Layout(h.Window);
+                var menu = bar.ContextMenu!;
+                Assert.True(menu.IsOpen);
+                var items = menu.Items.Cast<MenuItem>().ToArray();
+                Assert.Equal(2, items.Length);
+                string other = vertical ? "2" : "3";
+                string dimension = vertical ? "高度" : "宽度";
+                Assert.Equal($"{other} 跟随 1 的{dimension}缩放", items[0].Header);
+                Assert.Equal($"1 跟随 {other} 的{dimension}缩放", items[1].Header);
+                items[0].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+                menu.Close();
+                var ev = h.Raised.Last();
+                Assert.Equal("edge_scale", ev.Action);
+                using var msg = JsonDocument.Parse(ev.Value);
+                Assert.Equal($"dev{other}|D", msg.RootElement.GetProperty("follower").GetString());
+                Assert.Equal("dev1|D", msg.RootElement.GetProperty("leader").GetString());
+                Assert.Equal(vertical ? "height" : "width", msg.RootElement.GetProperty("axis").GetString());
+            }
+        }
+        finally { h.Window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void ScreenLayout_Drag_KeepsGreenBarWhenConnected()
     {
         var h = ShowLayout(ScreenValue("pc|D1"));
         try
         {
+            Assert.Equal(6.25, Assert.Single(h.View.EdgeBars).Width);
             // 笔记本（-1920, 360）的右边贴着台式机（0, 0, 2560x1440）的左边：拖动中连接处显示绿色竖条
             var p = h.Center("nb|D1");
             h.Window.MouseDown(p, MouseButton.Left);
@@ -769,18 +805,14 @@ public sealed class ChartAndLayoutHeadlessTests
             Layout(h.Window);
             Assert.Empty(h.View.EdgeBars);
 
-            // 拖回贴住并松手：连接条仍在，片刻后淡出移除
+            // 拖回贴住并松手：连接条仍在，调整窗口后仍常驻
             h.Window.MouseMove(p + new Point(0, 20));
             h.Window.MouseUp(p + new Point(0, 20), MouseButton.Left);
             Layout(h.Window);
             Assert.Single(h.View.EdgeBars);
-            var until = DateTime.UtcNow.AddSeconds(5);
-            while (h.View.EdgeBars.Count > 0 && DateTime.UtcNow < until)
-            {
-                Dispatcher.UIThread.RunJobs();
-                Thread.Sleep(20);
-            }
-            Assert.Empty(h.View.EdgeBars);
+            h.Window.Width = 950;
+            Layout(h.Window);
+            Assert.Equal(6.25, Assert.Single(h.View.EdgeBars).Width);
         }
         finally
         {

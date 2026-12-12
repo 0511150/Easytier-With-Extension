@@ -134,7 +134,7 @@ public sealed partial class DeclarativePluginRenderer
         UiIcons.IsKnown(section.Icon) || section.HeaderItems is { Count: > 0 };
 
     /// <summary>卡片标题行：图标 + 标题 + 徽标 / 状态，右侧按钮与图标按钮；宽度不足时按钮换到标题下方。</summary>
-    private Control CreateSectionTitle(string pluginId, string menuId, UiSection section, Dictionary<string, JsonElement>? cachedValues)
+    private Control CreateSectionTitle(string pluginId, string menuId, UiSection section, Dictionary<string, JsonElement>? cachedValues, FlowPanel? legend = null)
     {
         var left = new FlowPanel { ColumnSpacing = 10, RowSpacing = 6 };
         var right = new FlowPanel { ColumnSpacing = 8, RowSpacing = 8, AlignRight = true };
@@ -152,6 +152,7 @@ public sealed partial class DeclarativePluginRenderer
             });
         }
 
+        if (legend is not null) left.Children.Add(legend);
         foreach (var item in section.HeaderItems ?? [])
         {
             var initial = ResolveValue(item, cachedValues);

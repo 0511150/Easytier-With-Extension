@@ -57,6 +57,9 @@ public sealed class MonitorSetting
     [JsonPropertyName("scale")] public double ScalePercent { get; set; } = 100;
     [JsonPropertyName("inches")] public double Inches { get; set; }
 
+    [JsonPropertyName("follow"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EdgeFollow? Follow { get; set; }
+
     public MonitorSetting Clone() => (MonitorSetting)MemberwiseClone();
 }
 

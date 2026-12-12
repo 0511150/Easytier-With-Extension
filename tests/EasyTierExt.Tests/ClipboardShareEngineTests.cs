@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
 using ClipboardShare.Engine;
+using EasyTierExt.PluginKit;
 #if WINDOWS
 using ClipboardShare.Platform.Windows;
 #endif
@@ -242,6 +243,61 @@ public class ClipboardShareNodeTests
         // 只在第一次询问；之后的连接（包括 B 连回 A）都不再询问
         Assert.Equal(2, b.Asked.Count);
         Assert.Empty(a.Asked);
+    }
+
+    [Fact]
+    public async Task ReceivePolicy_ChangesLiveWithoutStoppingOutgoingCopies()
+    {
+        await using var a = new TestNode("PC-A");
+        await using var b = new TestNode("PC-B");
+        var policy = new ReceivePolicy();
+        int checks = 0;
+        a.Node.CanReceive = id =>
+        {
+            bool allowed = policy.Allows(id);
+            Interlocked.Increment(ref checks);
+            return allowed;
+        };
+        SeeEachOther(a, b);
+        await PairAsync(a, b);
+
+        int before = Volatile.Read(ref checks);
+        var dropped = b.Copy("ignore while off");
+        await WaitUntil(() => Volatile.Read(ref checks) > before, "A checked its receive policy");
+        var outgoing = a.Copy("A still sends");
+        await WaitUntil(() => b.History.Get(outgoing.Id) is not null, "B receives while A has receiving off");
+
+        policy.Set(b.Id, true);
+        var allowed = b.Copy("enabled");
+        await WaitUntil(() => a.History.Get(allowed.Id) is not null, "A receives after enabling B");
+        Assert.Null(a.History.Get(dropped.Id));
+
+        policy.Set(b.Id, false);
+        before = Volatile.Read(ref checks);
+        var rejected = b.Copy("disabled again");
+        await WaitUntil(() => Volatile.Read(ref checks) > before, "A rechecked its receive policy");
+        var stillOutgoing = a.Copy("A keeps sending");
+        await WaitUntil(() => b.History.Get(stillOutgoing.Id) is not null, "B still receives");
+        Assert.Null(a.History.Get(rejected.Id));
+        Assert.Equal(allowed.Id, Assert.Single(a.History.Inventory(b.Id)).Key);
+    }
+
+    [Fact]
+    public async Task TrustRevocation_StopsBothDirectionsOnExistingPair()
+    {
+        await using var a = new TestNode("PC-A");
+        await using var b = new TestNode("PC-B");
+        bool trusted = true;
+        a.Node.IsTrustedPeer = _ => Volatile.Read(ref trusted);
+        SeeEachOther(a, b);
+        await PairAsync(a, b);
+        Volatile.Write(ref trusted, false);
+        a.Node.UpdateEndpoints([]);
+        var incoming = b.Copy("blocked after revocation");
+        var outgoing = a.Copy("no longer connected");
+        await WaitUntil(() => a.Peer(b) is { Link: LinkState.Idle, Receiving: false }, "A dropped untrusted links");
+        Assert.Null(a.History.Get(incoming.Id));
+        Assert.Null(b.History.Get(outgoing.Id));
     }
 
     [Fact]

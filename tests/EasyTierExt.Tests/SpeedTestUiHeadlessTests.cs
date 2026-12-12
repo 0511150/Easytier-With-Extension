@@ -192,6 +192,106 @@ public sealed class SpeedTestUiHeadlessTests
     }
 
     [AvaloniaFact]
+    public void CardList_LegendSharesTitleRowWithClearButton()
+    {
+        var (window, viewport, renderer) = Create(new List<EventUiActionParams>(), 930, 480);
+        using var _ = viewport;
+        var schema = new UiPageSchema
+        {
+            Sections = [new UiSection
+            {
+                Id = "history", Fill = true, Title = "Clipboard history",
+                HeaderItems = [new UiItem { Key = "clear", Type = "button", Label = "Clear history" }],
+                Items = [new UiItem { Key = "history", Type = "card_list" }]
+            }]
+        };
+        var root = renderer.Render(PluginId, MenuId, schema, null);
+        window.Content = root;
+        window.Show();
+        try
+        {
+            renderer.ApplyValues(new() { ["history"] = J(new
+            {
+                legend = new[] { new { label = "1 min" }, new { label = "10 min" }, new { label = "1 hour" } },
+                cards = Array.Empty<object>()
+            }) });
+            Layout(window);
+            var title = Descendants<TextBlock>(root).Single(t => t.Text == "Clipboard history");
+            var clear = Descendants<Button>(root).Single(b => b.Content is TextBlock { Text: "Clear history" });
+            Point Center(Visual v) => v.TranslatePoint(new Point(v.Bounds.Width / 2, v.Bounds.Height / 2), root)!.Value;
+            foreach (var text in new[] { "1 min", "10 min", "1 hour" })
+            {
+                var label = Descendants<TextBlock>(root).Single(t => t.Text == text);
+                Assert.InRange(Math.Abs(Center(title).Y - Center(label).Y), 0, 3);
+                Assert.InRange(Center(label).X, Center(title).X, Center(clear).X);
+                Assert.Same(title.FindAncestorOfType<ScrollViewer>(), label.FindAncestorOfType<ScrollViewer>());
+            }
+            Assert.InRange(Math.Abs(Center(clear).Y - Center(title).Y), 0, 3);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public void ItemList_FillPinsAppHeaderAndScrollsOnlyServices()
+    {
+        var (window, viewport, renderer) = Create(new List<EventUiActionParams>(), 940, 460);
+        using var _ = viewport;
+        var schema = new UiPageSchema
+        {
+            Sections = [new UiSection
+            {
+                Id = "list", Fill = true,
+                Items = [new UiItem
+                {
+                    Key = "rows", Type = "item_list", Style = UiItemStyles.Inline,
+                    Columns = [new() { Key = "a", Label = "Alpha" }, new() { Key = "b", Label = "Beta" }],
+                    RowActions = [new() { Id = "more", Label = "More", Icon = UiIconNames.More, Style = UiItemStyles.Icon }]
+                }]
+            }]
+        };
+        var root = renderer.Render(PluginId, MenuId, schema, null);
+        window.Content = root;
+        window.Show();
+        try
+        {
+            void Rows(int n)
+            {
+                renderer.ApplyValues(new()
+                {
+                    ["rows"] = J(Enumerable.Range(0, n).Select(i => new
+                    {
+                        id = $"row{i}", title = $"Service {i}", addr = "10.0.0.1:65001", checks = new { a = true, b = false }
+                    }).ToArray())
+                });
+                Layout(window);
+            }
+            Rows(30);
+            var header = Descendants<Border>(root).Single(b => Equals(b.Tag, DeclarativePluginRenderer.ItemListChecksHeaderTag));
+            var row = Descendants<Border>(root).Single(b => Equals(b.Tag, "row0"));
+            var scroll = row.FindAncestorOfType<ScrollViewer>()!;
+            Point Position(Visual v) => v.TranslatePoint(new Point(v.Bounds.Width / 2, 0), root)!.Value;
+            var top = Position(header).Y;
+            var first = Position(row).Y;
+            Assert.Contains("服务名称 · 30", Texts(header));
+            Assert.True(header.Bounds.Height <= 38);
+            scroll.Offset = new Vector(0, 140);
+            Layout(window);
+            Assert.True(Position(row).Y < first - 100);
+            Assert.Equal(top, Position(header).Y);
+            window.Width = 620;
+            Layout(window);
+            var count = Descendants<TextBlock>(header).Single(t => t.Text == "30");
+            var check = Descendants<CheckBox>(row).Single(c => Equals(c.Tag, "a"));
+            Assert.InRange(Math.Abs(Position(check).X - Position(count).X), 0, 1);
+            Rows(2);
+            Assert.Contains("服务名称 · 2", Texts(header));
+            Assert.Equal(0, scroll.Offset.Y);
+            Assert.InRange(Math.Abs(Position(check).X - Position(count).X), 0, 1);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public void ItemList_CheckColumns_HeaderCounts_AlignedChecks_AndIconActions()
     {
         var actions = new List<EventUiActionParams>();
@@ -661,6 +761,55 @@ public sealed class SpeedTestUiHeadlessTests
         {
             window.Close();
         }
+    }
+
+    [AvaloniaFact]
+    public void SpeedTestChart_FitsViewportThroughoutTest()
+    {
+        // 1310 × 767 窗口扣除侧栏、标题和页边距。
+        var (window, viewport, renderer) = Create([], 1112, 680);
+        using var _ = viewport;
+        var machine = new SpeedTestStateMachine();
+        var peer = PeerSpeedTestUiTests.Peer();
+        machine.Configure(PeerSpeedTestUiTests.TargetOf(peer));
+        int run = machine.Start(1, DateTime.Now)!.Value;
+        machine.Accept(run);
+        SpeedPageModel Model() => PeerSpeedTestUiTests.Model(machine, peers: [peer]);
+        window.Content = renderer.Render(PluginId, MenuId, SpeedTestUi.BuildSchema(Model(), modern: true), null);
+        window.Show();
+        try
+        {
+            double CheckChart()
+            {
+                renderer.ApplyValues(Values(SpeedTestUi.BuildValues(Model(), modern: true)));
+                renderer.FinishAnimations();
+                Layout(window);
+                var host = renderer.RevealHosts[SpeedTestUi.KeyChart];
+                var scroll = host.GetVisualAncestors().OfType<ScrollViewer>().First();
+                Assert.True(scroll.Extent.Height <= scroll.Viewport.Height + 1,
+                    $"Chart {scroll.Extent.Height} exceeds viewport {scroll.Viewport.Height}");
+                var grid = Assert.IsType<Grid>(host.Child);
+                var plot = grid.Children[1];
+                Assert.True(plot.Bounds.Height >= 64);
+                var stats = grid.Children[4];
+                Assert.True(stats.IsVisible && stats.Bounds.Bottom <= host.Bounds.Height + 1);
+                Assert.True(stats.TranslatePoint(new Point(0, stats.Bounds.Height), window)!.Value.Y <= window.Bounds.Height + 1);
+                return plot.Bounds.Height;
+            }
+
+            CheckChart();
+            machine.SetPing(run, new PingResult(5, 5, 378, 70, 520, 266));
+            machine.Advance(run, SpeedTestStage.Upload);
+            machine.AddSample(run, SpeedTestStage.Upload, new SpeedSample(0.1, 24e6));
+            var compact = CheckChart();
+            window.Height = 900;
+            Assert.True(CheckChart() > compact);
+            window.Height = 680;
+            machine.Advance(run, SpeedTestStage.Download);
+            machine.AddSample(run, SpeedTestStage.Download, new SpeedSample(0.1, 32e6));
+            CheckChart();
+        }
+        finally { window.Close(); }
     }
 
     [AvaloniaFact]

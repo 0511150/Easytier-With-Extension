@@ -285,7 +285,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
         {
             if (opus is null) _audioPlayer.PlayPacketLoss();
             else _audioPlayer.PlayOpusPacket(opus);
-        }, "ScreenShare audio buffer");
+        }, "ScreenShare audio buffer") { MaxLatenessUs = 2 * OpusFrameUs };
         ApplyBufferDelay();
         _viewer.MouseEvent += (x, y, flags, data) => _ = SendControlMsgAsync(new ControlMsg
         {
@@ -716,7 +716,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
         if (_videoBuffer is null || _audioBuffer is null) return;
         var delay = EffectiveBufferDelay;
         _videoBuffer.Delay = delay;
-        _audioBuffer.Delay = delay;
+        _audioBuffer.Delay = delay > _audioPlayer.StartupDelay ? delay - _audioPlayer.StartupDelay : TimeSpan.Zero;
     }
 
     private static IPAddress NormalizeAddress(IPAddress ip) => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;

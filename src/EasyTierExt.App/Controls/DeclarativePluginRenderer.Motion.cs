@@ -128,9 +128,12 @@ public sealed partial class DeclarativePluginRenderer
             grid.Children.Add(c);
         }
 
+        FlowPanel? legend = null;
         if (HasRichTitle(section))
         {
-            Add(CreateSectionTitle(pluginId, menuId, section, cachedValues), false);
+            if (section.Items is [{ Type: "card_list" }] && !HasTabs(section) && section.Layout != "split")
+                legend = NewCardLegend();
+            Add(CreateSectionTitle(pluginId, menuId, section, cachedValues, legend), false);
         }
         else if (!string.IsNullOrWhiteSpace(section.Title))
         {
@@ -176,8 +179,8 @@ public sealed partial class DeclarativePluginRenderer
                 {
                     var item = section.Items[i];
                     _fillTableAllowed = i == star;
-                    var control = CreateItem(pluginId, menuId, item, ResolveValue(item, cachedValues));
-                    if (i == star && item.Type is not ("table" or "screen_layout" or "canvas" or "network_config"))
+                    var control = CreateItem(pluginId, menuId, item, ResolveValue(item, cachedValues), legend);
+                    if (i == star && !HasPinnedListHeader(item) && item.Type is not ("table" or "screen_layout" or "canvas" or "network_config"))
                     {
                         // 表格自己虚拟化滚动；其他列表在分组内滚动，页面不随之变长
                         control = new ScrollViewer
@@ -197,13 +200,14 @@ public sealed partial class DeclarativePluginRenderer
             _fillTableAllowed = false;
         }
 
+        bool compactHeader = section.Items.Count == 1 && HasPinnedListHeader(section.Items[0]) && !HasRichTitle(section);
         return new Border
         {
             Background = Brush(CardBackground),
             BorderBrush = Brush(CardBorder),
             BorderThickness = FillSectionBorderThickness(section),
             CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(18, 16, 18, 16),
+            Padding = new Thickness(18, compactHeader ? 8 : 16, 18, 16),
             Child = grid
         };
     }

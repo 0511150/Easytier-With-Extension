@@ -171,8 +171,23 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
 
     // ---------------- 被控方：处理对方发来的键鼠 ----------------
 
+    public Func<string, bool> CanReceive { get; set; } = _ => true;
+
+    public void RecheckReceiver()
+    {
+        if (_controlledBy is { } id && !CanReceive(id)) ReleaseController(id, notify: true);
+    }
+
     public void HandleRemote(string from, MsgType type, byte[] payload)
     {
+        // TakeBack 和 Leave 属于连接管理，即使关闭接收也必须允许对方归还控制。
+        if (type is MsgType.Enter or MsgType.MouseMove or MsgType.MouseButton or MsgType.MouseWheel or MsgType.Key
+            && !CanReceive(from))
+        {
+            if (_controlledBy == from) ReleaseController(from, notify: true);
+            else if (type == MsgType.Enter) _send(from, Protocol.Frame(MsgType.TakeBack));
+            return;
+        }
         switch (type)
         {
             case MsgType.Enter:
