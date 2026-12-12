@@ -19,6 +19,9 @@ public interface IAudioPlayer : IDisposable
 {
     bool Muted { get; set; }
 
+    /// <summary>从首包到攒够起播数据的等待时间，直播缓存提前交付以补偿。</summary>
+    TimeSpan StartupDelay => TimeSpan.Zero;
+
     /// <summary>在网络接收线程上调用，不得长时间阻塞。</summary>
     void PlayOpusPacket(byte[] opus);
 
@@ -267,8 +270,22 @@ public sealed class AudioPlayoutRing
         }
     }
 
+    /// <summary>设备和软件队列合计超过 100 ms 时追到约 60 ms，保留最新音频。</summary>
+    public void TrimBacklog(uint devicePadding)
+    {
+        const int samples = OpusAudioFormat.FrameSamplesPerChannel;
+        lock (_lock)
+        {
+            if (devicePadding + _count * samples <= 5 * samples) return;
+            int keep = Math.Max(1, PrebufferFrames - (int)(devicePadding / samples));
+            if (_count <= keep) return;
+            _head = (_head + _count - keep) % MaxQueuedFrames;
+            _count = keep;
+        }
+    }
+
     /// <summary>取出一帧到 <paramref name="destination"/>；未达到预缓冲或队列空时返回 false。</summary>
-    public bool TryDequeue(short[] destination, out int sampleCount)
+    public bool TryDequeue(short[] destination, out int sampleCount, uint devicePadding = 0)
     {
         lock (_lock)
         {
@@ -279,7 +296,9 @@ public sealed class AudioPlayoutRing
             }
             if (_count == 0)
             {
-                if (++_emptyReads >= UnderrunGraceReads) _primed = false;
+                // 软件队列读空时，声卡中仍可能有几十毫秒的音频。
+                if (devicePadding > 0) _emptyReads = 0;
+                else if (++_emptyReads >= UnderrunGraceReads) _primed = false;
                 sampleCount = 0;
                 return false;
             }

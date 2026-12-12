@@ -187,15 +187,18 @@ public sealed class WasapiLoopbackOpusCapturer : ISystemAudioCapturer
 
 /// <summary>
 /// Windows 观看端音频播放：Opus 解码写入 <see cref="AudioPlayoutRing"/>，独立播放线程以 1 ms 定时器精度
-/// 将 PCM 稳定喂给 200 ms WASAPI 渲染缓冲（目标水位 100 ms），消除 15.6 ms 系统时钟抖动与小突发引起的卡顿和电音。
+/// 将 PCM 稳定喂给 200 ms WASAPI 渲染缓冲（目标水位 60 ms），消除 15.6 ms 系统时钟抖动与小突发引起的卡顿和电音。
 /// </summary>
 public sealed class WasapiOpusPlayer : IAudioPlayer
 {
     private const int FrameSamplesPerChannel = OpusAudioFormat.FrameSamplesPerChannel;
     /// <summary>WASAPI 硬件缓冲时长：200 ms（100ns 单位）。</summary>
     private const long BufferDurationHns = 2_000_000;
-    /// <summary>向 WASAPI 喂数据的目标水位：100 ms（4800 帧），留出 100 ms 抗突发余量。</summary>
-    private const uint TargetPaddingFrames = 4800;
+    /// <summary>向 WASAPI 喂数据的目标水位：60 ms（2880 帧）。</summary>
+    private const uint TargetPaddingFrames = AudioPlayoutRing.PrebufferFrames * FrameSamplesPerChannel;
+
+    public TimeSpan StartupDelay => TimeSpan.FromSeconds(
+        (AudioPlayoutRing.PrebufferFrames - 1) * FrameSamplesPerChannel / (double)OpusAudioFormat.SampleRate);
 
     private readonly OpusPcmDecoder _decoder = new();
     private readonly AudioPlayoutRing _ring = new();
@@ -299,9 +302,10 @@ public sealed class WasapiOpusPlayer : IAudioPlayer
                 }
 
                 uint target = Math.Min(bufferFrames, TargetPaddingFrames);
+                _ring.TrimBacklog(padding);
                 bool wroteAny = false;
                 while (!_disposed && !_muted && padding + FrameSamplesPerChannel <= target &&
-                       _ring.TryDequeue(framePcm, out int samples))
+                       _ring.TryDequeue(framePcm, out int samples, padding))
                 {
                     uint frames = (uint)(samples / OpusAudioFormat.Channels);
                     if (frames == 0 || bufferFrames - padding < frames) break;
