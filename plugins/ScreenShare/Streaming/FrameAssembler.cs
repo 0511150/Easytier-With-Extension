@@ -31,7 +31,7 @@ public sealed class FrameAssembler
 
     public FrameAssembler(Func<long>? nowUs = null)
     {
-        _nowUs = nowUs ?? (() => Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency);
+        _nowUs = nowUs ?? (() => Stopwatch.GetElapsedTime(0).Ticks / 10);
     }
 
     /// <summary>一帧最后一个分片之后这么久没有新分片，就请求重传缺的分片。</summary>
@@ -76,7 +76,7 @@ public sealed class FrameAssembler
     /// </summary>
     public long LostSlices { get; private set; }
 
-    /// <summary>靠校验包还原的分片累计数。</summary>
+    /// <summary>已交出或判丢的帧中靠校验包还原的分片累计数。</summary>
     public long FecRecoveredSlices { get; private set; }
 
     /// <summary>收到一个分片（<paramref name="payload"/> 归本对象所有）。</summary>
@@ -163,13 +163,13 @@ public sealed class FrameAssembler
             _resyncLost = true;
         }
 
-        for (uint id = _next; id < frameId; id++)
-        {
-            if (!_frames.ContainsKey(id)) _frames[id] = new Pending(now);
-        }
-
+        // 只在首次遇到新帧时检查缺口，同一帧的后续分片直接复用已有记录。
         if (!_frames.TryGetValue(frameId, out var frame))
         {
+            for (uint id = _next; id < frameId; id++)
+            {
+                if (!_frames.ContainsKey(id)) _frames[id] = new Pending(now);
+            }
             frame = new Pending(now);
             _frames[frameId] = frame;
         }
@@ -202,7 +202,6 @@ public sealed class FrameAssembler
         if (n <= 0) return;
         frame.Received += n;
         frame.FecRecoveredTotal += n;
-        FecRecoveredSlices += n;
         if (frame.Nacks == 0) frame.FecBeforeNack += n;
     }
 
@@ -228,16 +227,26 @@ public sealed class FrameAssembler
         {
             _frames.Remove(_next);
             var slices = pending.Slices!;
-            int total = 0;
-            foreach (var s in slices) total += s!.Length;
-            var data = new byte[total];
-            int pos = 0;
-            foreach (var s in slices)
+            byte[] data;
+            if (slices.Length == 1)
             {
-                Buffer.BlockCopy(s!, 0, data, pos, s!.Length);
-                pos += s.Length;
+                data = slices[0]!;
+            }
+            else
+            {
+                int total = 0;
+                foreach (var s in slices) total += s!.Length;
+                data = new byte[total];
+                int pos = 0;
+                foreach (var s in slices)
+                {
+                    Buffer.BlockCopy(s!, 0, data, pos, s!.Length);
+                    pos += s.Length;
+                }
             }
             frame = new AssembledFrame(_next, data, pending.PtsUs, pending.Codec);
+            // 与应收、丢失计数同时结算，避免校验恢复计入前一个统计周期。
+            FecRecoveredSlices += pending.FecRecoveredTotal;
             ExpectedSlices += slices.Length;
             LostSlices += pending.Nacks == 0 ? pending.FecBeforeNack
                 : pending.FirstNackWhole ? slices.Length
@@ -257,6 +266,7 @@ public sealed class FrameAssembler
         LostFrames++;
         if (pending.Slices is { } known)
         {
+            FecRecoveredSlices += pending.FecRecoveredTotal;
             ExpectedSlices += known.Length;
             LostSlices += known.Length - (pending.Received - pending.FecRecoveredTotal);
         }

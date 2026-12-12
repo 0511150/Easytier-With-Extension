@@ -200,6 +200,7 @@ public class ScreenShareLossResilienceTests
         Deliver(assembler, parity[2]);
         Assert.False(assembler.TryTake(out _)); // 缺 3 片、才 2 个校验包
         Deliver(assembler, parity[1]);
+        Assert.Equal(0, assembler.FecRecoveredSlices);
         Assert.True(assembler.TryTake(out var frame));
         Assert.Equal(Frame(12 * 1160 - 300, 1), frame.Data);
         clock.Us += 1_000_000;
@@ -399,6 +400,88 @@ public class ScreenShareLossResilienceTests
     }
 
     // ---------------- 自动码率 ----------------
+
+    [Fact]
+    public void Assembler_ReusesOwnedSingleSliceAndPreservesOrderAcrossGap()
+    {
+        var assembler = new FrameAssembler(() => 0);
+        byte[] first = [1, 2];
+        assembler.Add(1, 0, 1, 100, VideoCodec.Hevc, first);
+        assembler.Add(3, 1, 2, 300, VideoCodec.Hevc, [4]);
+        assembler.Add(3, 0, 2, 300, VideoCodec.Hevc, [3]);
+        Assert.True(assembler.TryTake(out var frame));
+        Assert.Same(first, frame.Data);
+        Assert.False(assembler.TryTake(out _));
+        assembler.Add(2, 0, 1, 200, VideoCodec.Hevc, [2]);
+        Assert.True(assembler.TryTake(out frame));
+        Assert.Equal(2u, frame.FrameId);
+        Assert.True(assembler.TryTake(out frame));
+        Assert.Equal(new byte[] { 3, 4 }, frame.Data);
+    }
+
+    [Fact]
+    public void BitrateAdapter_RejectsStaleCleanTimeButRespondsToIdleQueuePressure()
+    {
+        var clock = new Clock();
+        var adapter = new BitrateAdapter(VideoBitrates.Auto, clock.Now);
+        adapter.Report("v", 1000, 0, 0, 0);
+        Assert.False(adapter.Evaluate());
+        clock.Us += BitrateAdapter.IncreaseCleanUs;
+        adapter.Report("v", 1000, 0, 0, 0);
+        Assert.False(adapter.Evaluate());
+        adapter.Report("v", 0, 0, 0, 500);
+        Assert.False(adapter.Evaluate());
+        clock.Us += 1_000_000;
+        adapter.Report("v", 0, 0, 0, 500);
+        Assert.True(adapter.Evaluate());
+        Assert.Equal(16, adapter.Effective);
+    }
+
+    [Fact]
+    public void BitrateAdapter_DoesNotReplayLossDuringIdleOrAfterGaps()
+    {
+        var clock = new Clock();
+        var adapter = new BitrateAdapter(VideoBitrates.Auto, clock.Now);
+        clock.Us += BitrateAdapter.DecreaseHoldUs;
+        adapter.Report("v", 1000, 500, 1, 0);
+        for (int i = 0; i < 150; i++)
+        {
+            clock.Us += 1_000_000;
+            adapter.Report("v", 2, 0, 0, 0);
+            Assert.False(adapter.Evaluate());
+        }
+        Assert.Equal(VideoBitrates.AutoStart, adapter.Effective);
+        for (int i = 0; i < 3; i++)
+        {
+            clock.Us += BitrateAdapter.StaleUs + 1;
+            adapter.Report("v", 1000, 500, 1, 0);
+            Assert.False(adapter.Evaluate());
+        }
+    }
+
+    [Fact]
+    public void BitrateAdapter_RequiresFreshLossAndRecoversWithRepairedPackets()
+    {
+        var clock = new Clock();
+        var adapter = new BitrateAdapter(16, clock.Now);
+        clock.Us += BitrateAdapter.DecreaseHoldUs;
+        adapter.Report("v", 1000, 500, 0, 0);
+        adapter.Report("v", 1000, 0, 0, 0);
+        Assert.False(adapter.Evaluate());
+        for (int i = 0; i < 2; i++) adapter.Report("v", 1000, 200, 2, 0);
+        Assert.True(adapter.Evaluate());
+        Assert.Equal(12, adapter.Effective);
+
+        for (int i = 0; i <= 10; i++)
+        {
+            clock.Us += 1_000_000;
+            adapter.Report("v", 1000, 180, 0, 75, fecRecovered: 175);
+            adapter.Report("other", 1000, 0, 0, 0);
+            Assert.Equal(i == 10, adapter.Evaluate());
+        }
+        Assert.Equal(16, adapter.Effective);
+        Assert.True(adapter.LossOf("v") > 0.15);
+    }
 
     [Fact]
     public void BitrateAdapter_StepsDownOnSustainedCongestion_WithHoldTime()

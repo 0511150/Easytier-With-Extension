@@ -54,7 +54,7 @@ public sealed class PlayoutBuffer<T> : IDisposable
     public PlayoutBuffer(Action<T> output, string name, Func<long>? nowUs = null, bool startThread = true)
     {
         _output = output;
-        _nowUs = nowUs ?? (() => Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency);
+        _nowUs = nowUs ?? (() => Stopwatch.GetElapsedTime(0).Ticks / 10);
         if (startThread)
         {
             _thread = new Thread(Run) { IsBackground = true, Name = name };
