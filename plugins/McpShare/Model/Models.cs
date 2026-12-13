@@ -189,6 +189,10 @@ public sealed class Settings
     /// <summary>发布端口段（含两端）：所有发布的服务都在这一段里分配端口；HTTP 服务的原端口在段内时沿用原端口。</summary>
     public int PortStart { get; set; } = Net.CatalogProtocol.DefaultFirstServicePort;
     public int PortEnd { get; set; } = Net.CatalogProtocol.DefaultLastServicePort;
+    /// <summary>Antigravity 本地 MCP Gateway 监听的回环端口（0 表示尚未分配）。</summary>
+    public int AntigravityGatewayPort { get; set; }
+    /// <summary>通过 Antigravity 本地 MCP Gateway 托管的后端 MCP 定义（重启后自动恢复）。</summary>
+    public Dictionary<string, McpDefinition> AntigravityBackends { get; set; } = new(StringComparer.Ordinal);
 
     /// <summary>端口是否在发布端口段内（目录端口 CatalogProtocol.Port 除外）。</summary>
     public bool InPortRange(int port) => port >= PortStart && port <= PortEnd && port != Net.CatalogProtocol.Port;
@@ -200,6 +204,9 @@ public sealed class Settings
         Bindings ??= [];
         CustomClis ??= [];
         HiddenClis ??= [];
+        AntigravityBackends = AntigravityBackends is null
+            ? new(StringComparer.Ordinal)
+            : new Dictionary<string, McpDefinition>(AntigravityBackends, StringComparer.Ordinal);
         ShellEnabled = true;
         if (!PairedDevice.IsValidKey(ShellLocalKey)) ShellLocalKey = PairedDevice.NewKey();
         if (PortStart is < 1024 or > 65535 || PortEnd is < 1024 or > 65535 || PortStart > PortEnd)
@@ -207,12 +214,21 @@ public sealed class Settings
             PortStart = Net.CatalogProtocol.DefaultFirstServicePort;
             PortEnd = Net.CatalogProtocol.DefaultLastServicePort;
         }
+        if (AntigravityGatewayPort is < 1024 or > 65535) AntigravityGatewayPort = 0;
         foreach (var s in Services)
         {
             s.Definition ??= new McpDefinition();
             s.Definition.Args ??= [];
             s.Definition.Env ??= new(StringComparer.Ordinal);
             s.Definition.Headers ??= new(StringComparer.OrdinalIgnoreCase);
+        }
+        foreach (var key in AntigravityBackends.Keys.ToList())
+        {
+            var d = AntigravityBackends[key];
+            if (string.IsNullOrWhiteSpace(key) || d is null) { AntigravityBackends.Remove(key); continue; }
+            d.Args ??= [];
+            d.Env ??= new(StringComparer.Ordinal);
+            d.Headers ??= new(StringComparer.OrdinalIgnoreCase);
         }
         Receiving = Receiving.Where(b => b.DeviceId.Length > 0).GroupBy(b => b.DeviceId).Select(g => g.Last()).ToList();
         Services = Services.Where(s => ServiceIds.IsValid(s.Id)).GroupBy(s => s.Id).Select(g => g.First()).ToList();
