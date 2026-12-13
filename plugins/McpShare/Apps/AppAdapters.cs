@@ -95,11 +95,15 @@ internal sealed class ClaudeCodeAdapter(AppEnvironment env)
 /// <summary>
 /// Google Antigravity：2.0 起全局配置位于 ~/.gemini/config/mcp_config.json（远程服务用 url）；
 /// 仅存在旧版 ~/.gemini/antigravity 目录时兼容旧路径与 serverUrl。
+/// 支持通过官方 CLI（<c>agy mcp add --type http</c>）注册本地 MCP Gateway，不可用时回退直接写配置文件。
 /// </summary>
 internal sealed class AntigravityAdapter(AppEnvironment env)
     : JsonAppAdapter("antigravity", "Antigravity", ResolveConfigPath(env), "mcpServers")
 {
+    private readonly AppEnvironment _env = env;
     private readonly bool _legacy = IsLegacyOnly(env);
+
+    public bool IsLegacy => _legacy;
 
     private static bool IsLegacyOnly(AppEnvironment env)
     {
@@ -111,6 +115,81 @@ internal sealed class AntigravityAdapter(AppEnvironment env)
     private static string ResolveConfigPath(AppEnvironment env) => IsLegacyOnly(env)
         ? Path.Combine(env.Home, ".gemini", "antigravity", "mcp_config.json")
         : Path.Combine(env.Home, ".gemini", "config", "mcp_config.json");
+
+    public override bool IsInstalled() => base.IsInstalled() || (IsRealUserHome(_env) && McpShare.Mcp.ProcessLauncher.Resolve("agy") is not null);
+
+    /// <summary>
+    /// 确保 Antigravity 已注册本地 MCP Gateway：已指向相同 URL 时直接跳过；
+    /// 否则优先调用官方 <c>agy mcp add --type http &lt;serverName&gt; &lt;url&gt;</c>，失败或不可用时回退写 <see cref="JsonAppAdapter.ConfigPath"/>。
+    /// </summary>
+    public bool EnsureGatewayRegistered(string serverName, string url, Func<string, string, bool>? cliRegister = null)
+    {
+        try
+        {
+            if (Read().FirstOrDefault(e => e.Name == serverName) is { Definition.IsRemote: true } existing
+                && string.Equals(existing.Definition.Url, url, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        catch (InvalidDataException)
+        {
+            // 配置文件损坏时继续尝试注册或让后续 Upsert 抛出可读错误
+        }
+
+        if (!_legacy)
+        {
+            bool registeredByCli = cliRegister is not null
+                ? cliRegister(serverName, url)
+                : IsRealUserHome(_env) && TryRegisterViaAgyCli(serverName, url);
+            if (registeredByCli)
+            {
+                try
+                {
+                    if (Read().Any(e => e.Name == serverName && e.Definition.IsRemote && string.Equals(e.Definition.Url, url, StringComparison.Ordinal)))
+                        return true;
+                }
+                catch (InvalidDataException)
+                {
+                }
+            }
+        }
+
+        Upsert(serverName, McpDefinition.ForUrl(url));
+        return true;
+    }
+
+    private static bool IsRealUserHome(AppEnvironment env)
+    {
+        if (Environment.GetEnvironmentVariable("MCP_SHARE_APP_HOME") is { Length: > 0 }) return false;
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrEmpty(profile)) return false;
+        return string.Equals(
+            Path.GetFullPath(env.Home).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            Path.GetFullPath(profile).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
+
+    private static bool TryRegisterViaAgyCli(string serverName, string url)
+    {
+        if (McpShare.Mcp.ProcessLauncher.Resolve("agy") is null) return false;
+        try
+        {
+            var psi = McpShare.Mcp.ProcessLauncher.Create("agy", ["mcp", "add", "--type", "http", serverName, url], null, null);
+            using var proc = System.Diagnostics.Process.Start(psi);
+            if (proc is null) return false;
+            if (!proc.WaitForExit(8000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            return proc.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     protected override McpDefinition? Parse(JsonObject o) =>
         ParseStdio(o) ?? ParseRemote(o, "url", McpTransport.Http) ?? ParseRemote(o, "serverUrl", McpTransport.Http) ?? ParseRemote(o, "httpUrl", McpTransport.Http);

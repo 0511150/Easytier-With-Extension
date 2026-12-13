@@ -66,6 +66,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private readonly SemaphoreSlim _probeGate = new(3, 3);
     private int _metaDirty;
     private readonly Gateway _gateway;
+    private readonly AntigravityMcpGateway _antigravityGateway = new();
     private readonly CancellationTokenSource _cts = new();
     private AppConfigWatcher? _watcher;
     private List<CliInfo> _clis = [];
@@ -131,6 +132,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         List<HostNetworkStatus> networks = await _host.GetNetworksAsync();
         lock (_lock) _networks = networks;
 
+        InitializeAntigravityGateway();
         foreach (var a in _adapters) ReloadApp(a.Id);
         ApplyAutoApproveOnce();
         _watcher = new AppConfigWatcher(_adapters, id =>
@@ -255,9 +257,10 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         foreach (var b in bindings)
         {
             var adapter = _adapters.FirstOrDefault(a => a.Id == b.AppId);
+            if (adapter is null or AntigravityAdapter) continue;
             AppState? st;
             lock (_lock) _apps.TryGetValue(b.AppId, out st);
-            if (adapter is null || st?.Entries.FirstOrDefault(e => e.Name == b.EntryName) is not { } entry) continue;
+            if (st?.Entries.FirstOrDefault(e => e.Name == b.EntryName) is not { } entry) continue;
             try
             {
                 adapter.Upsert(b.EntryName, entry.Definition);
@@ -272,6 +275,62 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         foreach (var a in _adapters) ReloadApp(a.Id);
     }
 
+    private void InitializeAntigravityGateway()
+    {
+        Dictionary<string, McpDefinition> backends;
+        int preferredPort;
+        lock (_lock)
+        {
+            backends = new Dictionary<string, McpDefinition>(_settings.AntigravityBackends, StringComparer.Ordinal);
+            preferredPort = _settings.AntigravityGatewayPort;
+        }
+        _antigravityGateway.LoadBackends(backends);
+
+        var agy = _adapters.OfType<AntigravityAdapter>().FirstOrDefault();
+        if (agy is null) return;
+
+        bool alreadyConfigured = false;
+        try
+        {
+            alreadyConfigured = agy.Read().Any(e => e.Name == AntigravityMcpGateway.ServerName);
+        }
+        catch (InvalidDataException)
+        {
+        }
+
+        if (backends.Count == 0 && !alreadyConfigured) return;
+
+        if (EnsureAntigravityGatewayStarted(preferredPort))
+        {
+            try { agy.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _antigravityGateway.Url); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
+        }
+    }
+
+    private bool EnsureAntigravityGatewayStarted(int preferredPort = 0)
+    {
+        if (preferredPort <= 0)
+        {
+            lock (_lock) preferredPort = _settings.AntigravityGatewayPort;
+        }
+        bool started = _antigravityGateway.EnsureStarted(preferredPort, p =>
+        {
+            lock (_lock) return !_settings.InPortRange(p);
+        });
+        if (!started) return false;
+        bool portChanged = false;
+        lock (_lock)
+        {
+            if (_settings.AntigravityGatewayPort != _antigravityGateway.Port)
+            {
+                _settings.AntigravityGatewayPort = _antigravityGateway.Port;
+                portChanged = true;
+            }
+        }
+        if (portChanged) SaveSettings();
+        return true;
+    }
+
     private void ReloadApp(string appId)
     {
         var adapter = _adapters.FirstOrDefault(a => a.Id == appId);
@@ -279,7 +338,19 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         AppState state;
         try
         {
-            state = new AppState(adapter.Read(), null, adapter.IsInstalled());
+            var entries = adapter.Read();
+            if (appId == "antigravity")
+            {
+                var merged = new Dictionary<string, AppMcpEntry>(StringComparer.Ordinal);
+                foreach (var e in entries)
+                {
+                    if (e.Name == AntigravityMcpGateway.ServerName) continue;
+                    merged[e.Name] = e;
+                }
+                foreach (var e in _antigravityGateway.ReadEntries()) merged[e.Name] = e;
+                entries = merged.Values.ToList();
+            }
+            state = new AppState(entries, null, adapter.IsInstalled());
         }
         catch (Exception ex)
         {
@@ -416,6 +487,27 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         try
         {
             var written = DefinitionForApp(adapter, def);
+            if (adapter is AntigravityAdapter agy)
+            {
+                if (!EnsureAntigravityGatewayStarted())
+                    throw new IOException(Tr("无法启动 Antigravity 本地 MCP Gateway", "Failed to start the local Antigravity MCP Gateway"));
+                _antigravityGateway.UpsertBackend(name, written);
+                agy.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _antigravityGateway.Url);
+                // 若此前曾直接写入 mcp_config.json，迁移到 Gateway 后删除旧直连条目，避免重复工具
+                if (name != AntigravityMcpGateway.ServerName)
+                {
+                    try { agy.Remove(name); } catch (InvalidDataException) { }
+                }
+                lock (_lock)
+                {
+                    _settings.AntigravityBackends[name] = written.Clone();
+                    _settings.Bindings.RemoveAll(b => b.AppId == appId && b.EntryName == name);
+                    _settings.Bindings.Add(new AppBinding { AppId = appId, EntryName = name, Fingerprint = written.Fingerprint(), Source = source });
+                }
+                SaveSettings();
+                ReloadApp(appId);
+                return true;
+            }
             adapter.Upsert(name, written);
             lock (_lock)
             {
@@ -438,6 +530,20 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         if (adapter is null) return false;
         try
         {
+            if (adapter is AntigravityAdapter agy)
+            {
+                bool removedFromGateway = _antigravityGateway.RemoveBackend(name);
+                bool removedFromFile = false;
+                try { removedFromFile = agy.Remove(name); } catch (InvalidDataException) { }
+                lock (_lock)
+                {
+                    _settings.AntigravityBackends.Remove(name);
+                    _settings.Bindings.RemoveAll(b => b.AppId == appId && b.EntryName == name);
+                }
+                if (removedFromGateway || removedFromFile) SaveSettings();
+                ReloadApp(appId);
+                return true;
+            }
             adapter.Remove(name);
             lock (_lock) _settings.Bindings.RemoveAll(b => b.AppId == appId && b.EntryName == name);
             ReloadApp(appId);
@@ -1029,6 +1135,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     {
         _cts.Cancel();
         _watcher?.Dispose();
+        await _antigravityGateway.DisposeAsync();
         await _gateway.DisposeAsync();
         if (ElevatedShell is { } elevated) await elevated.DisposeAsync();
         await _host.DisposeAsync();

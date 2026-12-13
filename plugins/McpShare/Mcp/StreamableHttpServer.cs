@@ -143,6 +143,15 @@ public sealed class StreamableHttpServer : IAsyncDisposable
         {
             if (!isInitialize)
             {
+                // Antigravity 2.0+ 在 initialize 之前会先发不带 Mcp-Session-Id 的 server/discover 探测；
+                // 返回标准 JSON-RPC -32601（Method not found）即可让客户端平滑回退到 initialize。
+                if (messages.All(m => JsonRpc.Method(m) == "server/discover" && JsonRpc.IsRequest(m)))
+                {
+                    var errors = messages.Select(m => (JsonNode)JsonRpc.Error(m["id"], JsonRpc.MethodNotFound, "Method not found: server/discover")).ToArray();
+                    var json = isBatch ? new JsonArray(errors).ToJsonString() : errors[0].ToJsonString();
+                    await HttpResponses.WriteJsonAsync(stream, 200, json, ct).ConfigureAwait(false);
+                    return true;
+                }
                 await WriteRpcErrorAsync(stream, 400, -32000, Tr("缺少 Mcp-Session-Id：请先发送 initialize", "Missing Mcp-Session-Id: send initialize first"), ct).ConfigureAwait(false);
                 return true;
             }
