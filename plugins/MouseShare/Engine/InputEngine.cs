@@ -32,7 +32,13 @@ public sealed record PointerPosition(string DeviceId, string MonitorId, double X
 /// </summary>
 public sealed class InputEngine : IInputCaptureSink, IDisposable
 {
-    private const double TakeBackPixels = 12;
+    public const double TakeBackPixels = 40;
+    private const long TakeBackWindowMs = 300;
+    public const int DefaultEdgePushPixels = 18;
+    private const long EdgePushWindowMs = 300;
+    private const long ReturnCooldownMs = 150;
+    private const long QuickRejectWindowMs = 500;
+    private const long RejectCooldownMs = 1000;
 
     private readonly IInputCapture _capture;
     private readonly IInputInjector _injector;
@@ -63,6 +69,17 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
     private readonly HashSet<KeyStroke> _localKeys = [];
     private double _takeBackDistance;
     private long _lastPhysicalMove;
+    private readonly Dictionary<string, bool> _remoteCanReceive = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _rejectCooldownUntil = new(StringComparer.Ordinal);
+    private long _enteredAt;
+    private long _returnedAt = long.MinValue / 2;
+    private string? _edgeMonitorId;
+    private Edge? _edgeSide;
+    private int _edgePush;
+    private long _lastEdgePushAt;
+
+    /// <summary>贴边后需向外继续推动的像素阈值（0 表示触边即切，便于测试或关闭防误触）。</summary>
+    public int EdgePushPixels { get; set; } = DefaultEdgePushPixels;
 
     public InputEngine(IInputCapture capture, IInputInjector injector, IIdentifyOverlay overlay, Func<string, byte[], bool> send)
     {
@@ -149,6 +166,8 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
     {
         Post(() =>
         {
+            _remoteCanReceive.Remove(deviceId);
+            _rejectCooldownUntil.Remove(deviceId);
             if (_remote && _target?.DeviceId == deviceId) ReturnLocal(_returnPoint.X, _returnPoint.Y);
         });
         if (_controlledBy == deviceId) ReleaseController(deviceId, notify: false);
@@ -239,9 +258,27 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
             case MsgType.TakeBack:
                 Post(() =>
                 {
-                    if (_remote && _target?.DeviceId == from) ReturnLocal(_returnPoint.X, _returnPoint.Y);
+                    if (_remote && _target?.DeviceId == from)
+                    {
+                        long now = Environment.TickCount64;
+                        if (now - _enteredAt <= QuickRejectWindowMs)
+                        {
+                            _rejectCooldownUntil[from] = now + RejectCooldownMs;
+                        }
+                        ReturnLocal(_returnPoint.X, _returnPoint.Y);
+                    }
                 });
                 break;
+            case MsgType.ReceiveState:
+            {
+                bool canReceive = Protocol.ReadReceiveState(payload);
+                Post(() =>
+                {
+                    _remoteCanReceive[from] = canReceive;
+                    if (!canReceive && _remote && _target?.DeviceId == from) ReturnLocal(_returnPoint.X, _returnPoint.Y);
+                });
+                break;
+            }
         }
     }
 
@@ -268,7 +305,7 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
         {
             ConsumeTakeBackReset();
             long now = Environment.TickCount64;
-            if (now - _lastPhysicalMove > 500) _takeBackDistance = 0;
+            if (now - _lastPhysicalMove > TakeBackWindowMs) _takeBackDistance = 0;
             _lastPhysicalMove = now;
             _takeBackDistance += Math.Abs(dx) + Math.Abs(dy);
             if (_takeBackDistance > TakeBackPixels) ReleaseController(controller, notify: true);
@@ -276,11 +313,19 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
 
         var snap = _snapshot;
         var m = snap?.LocalAtOrNearest(x, y);
-        if (snap is null || m is null) return;
+        if (snap is null || m is null)
+        {
+            ResetEdgePush();
+            return;
+        }
         SetActive(m);
         _pointer = PointerPosition.FromPixel(m, x, y);
-        if (!_enabled || _localButtons != 0 || _controlledBy is not null || !snap.HasRemote) return;
-        TryLeaveLocal(snap, m, x, y);
+        if (!_enabled || _localButtons != 0 || _controlledBy is not null || !snap.HasRemote)
+        {
+            ResetEdgePush();
+            return;
+        }
+        TryLeaveLocal(snap, m, x, y, dx, dy);
     }
 
     void IInputCaptureSink.OnRelativeMove(int dx, int dy)
@@ -347,16 +392,96 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
 
     // ---------------- 控制方：跨屏状态机（输入线程） ----------------
 
-    /// <summary>光标碰到本机桌面的外边缘且该处紧挨着其他设备时，切换为控制该设备。</summary>
-    private bool TryLeaveLocal(LayoutSnapshot snap, PlacedMonitor m, int x, int y)
+    /// <summary>光标碰到本机桌面的外边缘且向外推动达到阈值、该处紧挨着其他设备时，切换为控制该设备。</summary>
+    private bool TryLeaveLocal(LayoutSnapshot snap, PlacedMonitor m, int x, int y, int dx, int dy)
     {
         var p = m.Pixel;
         int cx = Math.Clamp(x, p.X, p.Right - 1), cy = Math.Clamp(y, p.Y, p.Bottom - 1);
-        if (x <= p.X && !snap.LocalContains(p.X - 1, cy) && TryEnter(snap, m, Edge.Left, cy, (p.X + 1, cy))) return true;
-        if (x >= p.Right - 1 && !snap.LocalContains(p.Right, cy) && TryEnter(snap, m, Edge.Right, cy, (p.Right - 2, cy))) return true;
-        if (y <= p.Y && !snap.LocalContains(cx, p.Y - 1) && TryEnter(snap, m, Edge.Up, cx, (cx, p.Y + 1))) return true;
-        if (y >= p.Bottom - 1 && !snap.LocalContains(cx, p.Bottom) && TryEnter(snap, m, Edge.Down, cx, (cx, p.Bottom - 2))) return true;
-        return false;
+
+        Edge edge;
+        int alongPx;
+        (int X, int Y) returnPoint;
+        int overshoot;
+        int outward;
+
+        if (x <= p.X && !snap.LocalContains(p.X - 1, cy))
+        {
+            edge = Edge.Left;
+            alongPx = cy;
+            returnPoint = (p.X + 1, cy);
+            overshoot = p.X - x;
+            outward = -dx;
+        }
+        else if (x >= p.Right - 1 && !snap.LocalContains(p.Right, cy))
+        {
+            edge = Edge.Right;
+            alongPx = cy;
+            returnPoint = (p.Right - 2, cy);
+            overshoot = x - (p.Right - 1);
+            outward = dx;
+        }
+        else if (y <= p.Y && !snap.LocalContains(cx, p.Y - 1))
+        {
+            edge = Edge.Up;
+            alongPx = cx;
+            returnPoint = (cx, p.Y + 1);
+            overshoot = p.Y - y;
+            outward = -dy;
+        }
+        else if (y >= p.Bottom - 1 && !snap.LocalContains(cx, p.Bottom))
+        {
+            edge = Edge.Down;
+            alongPx = cx;
+            returnPoint = (cx, p.Bottom - 2);
+            overshoot = y - (p.Bottom - 1);
+            outward = dy;
+        }
+        else
+        {
+            ResetEdgePush();
+            return false;
+        }
+
+        int threshold = EdgePushPixels;
+        if (threshold > 0)
+        {
+            long now = Environment.TickCount64;
+            if (now - _returnedAt < ReturnCooldownMs)
+            {
+                ResetEdgePush();
+                return false;
+            }
+            bool sameEdge = _edgeMonitorId == m.MonitorId && _edgeSide == edge && now - _lastEdgePushAt <= EdgePushWindowMs;
+            if (!sameEdge)
+            {
+                _edgeMonitorId = m.MonitorId;
+                _edgeSide = edge;
+                _edgePush = Math.Max(0, overshoot);
+                _lastEdgePushAt = now;
+            }
+            else
+            {
+                int push = Math.Max(Math.Max(0, overshoot), Math.Max(0, outward));
+                if (push > 0)
+                {
+                    _edgePush += push;
+                    _lastEdgePushAt = now;
+                }
+            }
+            if (_edgePush < threshold) return false;
+        }
+
+        bool entered = TryEnter(snap, m, edge, alongPx, returnPoint);
+        if (entered) ResetEdgePush();
+        return entered;
+    }
+
+    private void ResetEdgePush()
+    {
+        _edgeMonitorId = null;
+        _edgeSide = null;
+        _edgePush = 0;
+        _lastEdgePushAt = 0;
     }
 
     private bool TryEnter(LayoutSnapshot snap, PlacedMonitor from, Edge edge, int pixelAlong, (int X, int Y) returnPoint)
@@ -364,12 +489,15 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
         double along = Geometry.AlongFromPixel(from, edge, pixelAlong);
         var to = Geometry.FindNeighbor(snap.All, from, edge, along);
         if (to is null || to.DeviceId == snap.LocalId) return false;
+        if (_remoteCanReceive.TryGetValue(to.DeviceId, out bool canReceive) && !canReceive) return false;
+        if (_rejectCooldownUntil.TryGetValue(to.DeviceId, out long until) && Environment.TickCount64 < until) return false;
 
         var (ex, ey) = Geometry.EntryPixel(to, edge, along);
         if (!_send(to.DeviceId, Protocol.PointFrame(MsgType.Enter, ex, ey))) return false;
 
         _remote = true;
         _remoteFlag = true;
+        _enteredAt = Environment.TickCount64;
         _target = to;
         _stateTarget = to.DeviceId;
         _vx = ex + 0.5;
@@ -491,6 +619,8 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
         _target = null;
         _stateTarget = null;
         _remoteButtons = 0;
+        _returnedAt = Environment.TickCount64;
+        ResetEdgePush();
         _capture.ExitRemote(x, y);
         if (old is not null) _send(old.DeviceId, Protocol.Frame(MsgType.Leave));
         if (_snapshot?.LocalAtOrNearest(x, y) is { } m)

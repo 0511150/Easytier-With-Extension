@@ -264,8 +264,24 @@ internal static partial class Program
     private static void ApplyReceivePolicy()
     {
         _engine?.RecheckReceiver();
+        BroadcastReceiveState();
         _store.Save("settings.json", _settings);
         MarkDirty(DirtyDevices | DirtyStatus | DirtyLayout);
+    }
+
+    private static bool CanAcceptFrom(string peerId) =>
+        _settings.Receive.Allows(peerId) && _platform.Injector.IsAvailable;
+
+    private static void SendReceiveState(PeerSession session) =>
+        session.Send(Protocol.ReceiveStateFrame(CanAcceptFrom(session.PeerId)));
+
+    private static void BroadcastReceiveState()
+    {
+        if (_hub is null) return;
+        foreach (var id in _hub.ConnectedIds)
+        {
+            _hub.Send(id, Protocol.ReceiveStateFrame(CanAcceptFrom(id)));
+        }
     }
 
     private static void AutoPairTrusted()
@@ -378,6 +394,7 @@ internal static partial class Program
     private static void OnSessionOpened(PeerSession session)
     {
         session.Send(DocFrame());
+        SendReceiveState(session);
         lock (ConnectLock) DialAttempts.Remove(session.PeerId);
         RebuildSnapshot();
         UpdateHooks();

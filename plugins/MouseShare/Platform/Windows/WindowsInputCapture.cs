@@ -18,6 +18,10 @@ public sealed class WindowsInputCapture : IInputCapture, IIdentifyOverlay
     private const uint WM_INVOKE = Win32.WM_APP + 1;
     private const int IdentifyTimerId = 1;
     private const int IdentifyMs = 2500;
+    private const int RemoteWatchTimerId = 2;
+    private const int RemoteWatchMs = 250;
+    private const int RemoteEscapePixels = 4;
+    private const int HiderSize = 5;
     private const string HiderClass = "EasyTierMouseShareHider";
     private const string OverlayClass = "EasyTierMouseShareIdentify";
 
@@ -40,6 +44,8 @@ public sealed class WindowsInputCapture : IInputCapture, IIdentifyOverlay
     // 仅消息线程访问
     private bool _remote;
     private Win32.POINT _park;
+    private long _lastHookTick;
+    private bool _captureLostByEscape;
 
     public WindowsInputCapture()
     {
@@ -82,17 +88,33 @@ public sealed class WindowsInputCapture : IInputCapture, IIdentifyOverlay
     public void EnterRemote(int parkX, int parkY)
     {
         _remote = true;
+        _captureLostByEscape = false;
         _park = new Win32.POINT { X = parkX, Y = parkY };
-        Win32.SetCursorPos(_park.X, _park.Y);
-        Win32.SetWindowPos(_hwnd, Win32.HWND_TOPMOST, _park.X, _park.Y, 1, 1, Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
+        _lastHookTick = Environment.TickCount64;
+        if (!Win32.SetCursorPos(_park.X, _park.Y))
+        {
+            // UAC / 安全桌面等场景下无法移动光标：立即放弃进入远程模式，避免半截状态把光标丢在中心或边框
+            _remote = false;
+            _captureLostByEscape = true;
+            Win32.ShowWindow(_hwnd, Win32.SW_HIDE);
+            Post(() => _sink?.OnCaptureLost());
+            return;
+        }
+        int half = HiderSize / 2;
+        Win32.SetWindowPos(_hwnd, Win32.HWND_TOPMOST, _park.X - half, _park.Y - half, HiderSize, HiderSize, Win32.SWP_NOACTIVATE | Win32.SWP_SHOWWINDOW);
         Win32.SetCursor(_blankCursor);
+        Win32.SetTimer(_hwnd, (UIntPtr)RemoteWatchTimerId, RemoteWatchMs, IntPtr.Zero);
     }
 
     public void ExitRemote(int x, int y)
     {
         _remote = false;
+        bool escaped = _captureLostByEscape;
+        _captureLostByEscape = false;
+        Win32.KillTimer(_hwnd, (UIntPtr)RemoteWatchTimerId);
         Win32.ShowWindow(_hwnd, Win32.SW_HIDE);
-        Win32.SetCursorPos(x, y);
+        // 若是因为钩子丢失/光标已逃逸才退出，不再强行把用户正在移动的光标瞬移回边框
+        if (!escaped) Win32.SetCursorPos(x, y);
     }
 
     /// <summary>在本机各显示器中央短暂显示编号。</summary>
@@ -128,6 +150,7 @@ public sealed class WindowsInputCapture : IInputCapture, IIdentifyOverlay
     {
         if (nCode >= 0 && _sink is { } sink)
         {
+            _lastHookTick = Environment.TickCount64;
             var info = *(Win32.MSLLHOOKSTRUCT*)lParam;
             if (info.dwExtraInfo != WindowsInputInjector.Signature)
             {
@@ -214,7 +237,15 @@ public sealed class WindowsInputCapture : IInputCapture, IIdentifyOverlay
                 // 回调时系统尚未移动光标，当前位置即停放点；两者之差就是本次移动量（已含本机指针加速）
                 if (!Win32.GetCursorPos(out var cur)) cur = _park;
                 int dx = info.pt.X - cur.X, dy = info.pt.Y - cur.Y;
-                if (cur.X != _park.X || cur.Y != _park.Y) Win32.SetCursorPos(_park.X, _park.Y);
+                if (cur.X != _park.X || cur.Y != _park.Y)
+                {
+                    if (!Win32.SetCursorPos(_park.X, _park.Y))
+                    {
+                        _captureLostByEscape = true;
+                        sink.OnCaptureLost();
+                        break;
+                    }
+                }
                 if (dx != 0 || dy != 0) sink.OnRelativeMove(dx, dy);
                 break;
             }
@@ -295,6 +326,9 @@ public sealed class WindowsInputCapture : IInputCapture, IIdentifyOverlay
                 Win32.KillTimer(_hwnd, (UIntPtr)IdentifyTimerId);
                 CloseOverlays();
                 return IntPtr.Zero;
+            case Win32.WM_TIMER when hwnd == _hwnd && wParam == RemoteWatchTimerId:
+                CheckRemoteCaptureHealth();
+                return IntPtr.Zero;
             case Win32.WM_PAINT when _overlays.TryGetValue(hwnd, out var text):
                 PaintOverlay(hwnd, text);
                 return IntPtr.Zero;
@@ -335,6 +369,26 @@ public sealed class WindowsInputCapture : IInputCapture, IIdentifyOverlay
         Win32.SelectObject(hdc, old);
         Win32.DeleteObject(font);
         Win32.EndPaint(hwnd, ref ps);
+    }
+
+    private void CheckRemoteCaptureHealth()
+    {
+        if (!_remote)
+        {
+            Win32.KillTimer(_hwnd, (UIntPtr)RemoteWatchTimerId);
+            return;
+        }
+        // 光标明显离开停放点且最近没有收到鼠标钩子事件：说明低级钩子被系统超时摘掉或被安全桌面绕过
+        if (Win32.GetCursorPos(out var cur)
+            && (Math.Abs(cur.X - _park.X) > RemoteEscapePixels || Math.Abs(cur.Y - _park.Y) > RemoteEscapePixels)
+            && Environment.TickCount64 - _lastHookTick > RemoteWatchMs)
+        {
+            _captureLostByEscape = true;
+            _sink?.OnCaptureLost();
+            // 尝试重新挂回低级钩子，避免之后整段会话失去监听
+            StopListening();
+            StartListening();
+        }
     }
 
     private void CloseOverlays()

@@ -25,6 +25,8 @@ public enum MsgType : byte
     Layout = 20,
     Unpair = 21,
     Identify = 22,
+    /// <summary>通告对方本机当前是否允许其控制（1 字节：1 允许，0 拒绝）；旧版本忽略。</summary>
+    ReceiveState = 23,
 
     // 键鼠（控制方 -> 被控方，TakeBack 反向）
     Enter = 30,
@@ -131,6 +133,10 @@ public static class Protocol
         p.Length >= 5
             ? (BinaryPrimitives.ReadUInt16LittleEndian(p), BinaryPrimitives.ReadUInt16LittleEndian(p.AsSpan(2)), (p[4] & 1) != 0, (p[4] & 2) != 0)
             : ((ushort)0, (ushort)0, false, false);
+
+    public static byte[] ReceiveStateFrame(bool accepted) => Frame(MsgType.ReceiveState, [(byte)(accepted ? 1 : 0)]);
+
+    public static bool ReadReceiveState(byte[] p) => p.Length == 0 || p[0] != 0;
 
     // ---------------- 认证 ----------------
 
