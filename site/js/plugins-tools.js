@@ -318,70 +318,21 @@
     if (rm.tab === 'logs') {
       body.innerHTML = `<pre style="margin:0;padding:14px;background:#111114;border:1px solid #2A2A32;border-radius:8px;font-family:var(--font-mono);font-size:12px;line-height:1.6;color:#D1D5DB">${esc(srv.logs.join('\n'))}</pre>`;
     } else {
-      body.innerHTML = `
-        <div style="font-size:13px;font-weight:600;color:#E5E7EB;margin-bottom:10px">${esc(t('Feature Flags', '功能开关'))}</div>
-        <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 16px;margin-bottom:18px" id="srvFlagsGrid"></div>
-        <div class="stack" style="gap:14px">
-          <div class="row-between">
-            <div>
-              <div style="color:#E5E7EB;font-size:13px">${esc(t('Subnet Proxy CIDR', '子网代理 CIDR'))}</div>
-              <div style="color:#6B7280;font-size:11.5px">${esc(t('Share the server LAN subnet with virtual network peers', '把服务器所在的局域网共享给虚拟网络中的其他节点'))}</div>
-            </div>
-            <div class="row" style="gap:8px;width:360px">
-              <input class="input" placeholder="${esc(t('e.g. 192.168.1.0/24', '如 192.168.1.0/24'))}" style="flex:1" />
-              <button class="btn btn-sm">${esc(t('Add', '添加'))}</button>
-            </div>
-          </div>
-          <div class="row-between" style="align-items:flex-start">
-            <div>
-              <div style="color:#E5E7EB;font-size:13px">${esc(t('Listeners', '监听地址'))}</div>
-              <div style="color:#6B7280;font-size:11.5px">${esc(t('Addresses other peers can connect to', '其他节点可以连接的地址'))}</div>
-            </div>
-            <div style="width:360px">
-              <div class="row" style="gap:8px;margin-bottom:8px">
-                <input class="input" id="srvInpListen" placeholder="tcp://0.0.0.0:11010" style="flex:1" />
-                <button class="btn btn-sm" id="srvBtnAddListen">${esc(t('Add', '添加'))}</button>
-              </div>
-              <div class="row" style="gap:6px;flex-wrap:wrap" id="srvListenersChips"></div>
-            </div>
-          </div>
-        </div>
-        <div class="row-between" style="margin-top:18px;padding-top:14px;border-top:1px solid #2A2A32">
-          <button class="btn btn-accent" id="srvBtnSave">${esc(t('Save Config', '保存配置'))}</button>
-          <button class="btn" id="srvBtnToml">${esc(t('Edit TOML', '文件编辑'))}</button>
-        </div>
+      window.ETCorePages.renderAdvancedForm(body, srv, () => renderRemoteEasyTier(host, opts));
+      const footer = document.createElement('div');
+      footer.className = 'row-between';
+      footer.style.cssText = 'margin-top:16px;padding-top:14px;border-top:1px solid #2A2A32';
+      footer.innerHTML = `
+        <button class="btn btn-accent" id="srvBtnSave">${esc(t('Save Config', '保存配置'))}</button>
+        <button class="btn" id="srvBtnToml">${esc(t('Edit TOML', '文件编辑'))}</button>
       `;
-      const fg = body.querySelector('#srvFlagsGrid');
-      for (const [key, en, zh] of SRV_FLAGS) {
-        const lbl = document.createElement('label');
-        lbl.className = 'row';
-        lbl.style.cssText = 'gap:7px;cursor:pointer;font-size:12.5px;color:#D1D5DB';
-        lbl.innerHTML = `<input type="checkbox" ${srv.flags[key] ? 'checked' : ''} style="accent-color:#C026D3" /><span>${esc(t(en, zh))}</span>`;
-        lbl.querySelector('input').onchange = (e) => { srv.flags[key] = e.target.checked; saveState(); };
-        fg.appendChild(lbl);
-      }
-      const chips = body.querySelector('#srvListenersChips');
-      srv.listeners.forEach((l, idx) => {
-        const c = document.createElement('span');
-        c.className = 'chip';
-        c.style.cssText = 'font-family:var(--font-mono);font-size:11.5px;cursor:pointer';
-        c.innerHTML = `${esc(l)} <span style="margin-left:4px;color:#9CA3AF">×</span>`;
-        c.onclick = () => { srv.listeners.splice(idx, 1); saveState(); renderRemoteEasyTier(host, opts); };
-        chips.appendChild(c);
-      });
-      body.querySelector('#srvBtnAddListen').onclick = () => {
-        const v = body.querySelector('#srvInpListen').value.trim();
-        if (!v) return;
-        srv.listeners.push(v);
-        saveState();
-        renderRemoteEasyTier(host, opts);
-      };
-      body.querySelector('#srvBtnSave').onclick = () => notify(t(`Saved config and restarted ${srv.name}`, `已保存配置并重启 ${srv.name}`), 'success');
-      body.querySelector('#srvBtnToml').onclick = () => showModal({
+      footer.querySelector('#srvBtnSave').onclick = () => notify(t(`Saved config and restarted ${srv.name}`, `已保存配置并重启 ${srv.name}`), 'success');
+      footer.querySelector('#srvBtnToml').onclick = () => showModal({
         title: `${srv.name} · easytier.toml`,
         bodyHtml: `<pre style="margin:0;font-family:var(--font-mono);font-size:12px;color:#D1D5DB">listeners = [\n${srv.listeners.map(l => `  "${l}"`).join(',\n')}\n]</pre>`,
         footerButtons: [{ label: t('Close', '关闭'), className: 'btn-accent' }]
       });
+      body.appendChild(footer);
     }
 
     host.appendChild(card);
