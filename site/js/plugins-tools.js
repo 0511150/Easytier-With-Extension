@@ -49,7 +49,7 @@
 
     if (!opts.detached) {
       setTitleBar(
-        `<button class="btn btn-sm" id="tbMcpDevices" style="border-radius:999px;padding:3px 12px">${esc(t('Paired devices', '配对设备'))}</button>`,
+        '',
         `<select class="select" id="tbMcpFilter" style="height:28px;padding:0 8px">
            <option value="all" ${mcp.filter === 'all' ? 'selected' : ''}>${esc(t('All', '全部'))}</option>
            <option value="mcp" ${mcp.filter === 'mcp' ? 'selected' : ''}>MCP</option>
@@ -59,18 +59,7 @@
          <button class="btn btn-icon" id="tbMcpRefresh" title="${esc(t('Refresh', '刷新'))}">${icon('refresh')}</button>
          <button class="btn btn-icon" id="tbMcpCfg" title="${esc(t('Settings', '设置'))}">${icon('settings')}</button>
          <button class="btn btn-icon" id="tbMcpAdd" style="background:#3B82F6;border-color:#3B82F6;color:#FFF" title="${esc(t('Add MCP server', '添加 MCP 服务'))}">${icon('plus')}</button>`,
-        (st, ct) => {
-          st.querySelector('#tbMcpDevices').onclick = (e) => showPopover(e.currentTarget, {
-            width: 380,
-            align: 'left',
-            bodyHtml: `
-              <div style="font-size:14px;font-weight:600;color:#F3F4F6;margin-bottom:10px">${esc(t('Paired Devices', '配对设备'))}</div>
-              <div class="row-between" style="padding:10px 12px;background:#17171B;border:1px solid #2A2A32;border-radius:8px;font-size:13px">
-                <div><strong>MacBook-Pro</strong> <span style="color:#8E929F">· Private</span></div>
-                <span style="color:#22C55E">${esc(t('Online', '在线'))}</span>
-              </div>
-            `
-          });
+        (_st, ct) => {
           ct.querySelector('#tbMcpFilter').onchange = (e) => { mcp.filter = e.target.value; renderMcpShare(host, opts); };
           ct.querySelector('#tbMcpSearch').oninput = (e) => { mcp.search = e.target.value; renderBody(); };
           ct.querySelector('#tbMcpRefresh').onclick = () => notify(t('Refreshed MCP servers & AI client configs', '已刷新 MCP 服务与 AI 客户端配置'), 'info');

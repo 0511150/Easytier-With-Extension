@@ -952,17 +952,14 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         lock (_lock) return _networks.Any(n => n.Running && n.Trusted);
     }
 
-    // 未发现的设备不能通过信任网络直接调用本机服务。
+    /// <summary>信任网络中的设备自动共享整个网络的 MCP，无需配对或逐台接受。</summary>
     private string ShareStateFor(IPEndPoint remote, string? key, out bool trusted)
     {
         _ = key;
         trusted = false;
         if (IsLocalEndpoint(Normalize(remote.Address))) return CatalogShareState.Shared;
         trusted = IsTrustedIp(remote.Address);
-        if (!trusted) return CatalogShareState.None;
-        var id = DeviceIdForIp(Normalize(remote.Address).ToString());
-        lock (_lock) return id is not null && _settings.Receiving.Any(d => d.DeviceId == id)
-            ? CatalogShareState.Shared : CatalogShareState.Paused;
+        return trusted ? CatalogShareState.Shared : CatalogShareState.None;
     }
 
     public McpCaller DescribeCaller(IPEndPoint remote)
@@ -992,12 +989,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                     : AccessDecision.Deny(Tr("本机的 shell 只接受 MCP 共享写进本机应用的条目", "This device's shell only accepts entries that MCP Share wrote to apps on this device")));
             }
         }
-        return Task.FromResult(ShareStateFor(remote, key, out _) switch
-        {
-            CatalogShareState.Shared => AccessDecision.Allow,
-            CatalogShareState.Paused => AccessDecision.Deny(Tr($"{SelfName} 没有接受这台设备", $"{SelfName} hasn't accepted this device")),
-            _ => AccessDecision.Deny(Tr($"{SelfName} 只与完全信任的网络中的设备共享 MCP", $"{SelfName} only shares MCP with devices on fully trusted networks"))
-        });
+        return Task.FromResult(ShareStateFor(remote, key, out _) == CatalogShareState.Shared
+            ? AccessDecision.Allow
+            : AccessDecision.Deny(Tr($"{SelfName} 只与完全信任的网络中的设备共享 MCP", $"{SelfName} only shares MCP with devices on fully trusted networks")));
     }
 
     // ---------------- 目录（本机作为服务端） ----------------
@@ -1060,43 +1054,14 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         return doc;
     }
 
-    /// <summary>旧版本（1.5 及之前）发来的配对请求：不再询问本机用户，来源在本机完全信任的网络中且本机接受该设备时直接同意（不保存密钥）。</summary>
+    /// <summary>旧版本（1.5 及之前）发来的配对请求：不再配对，来源在本机完全信任的网络中时直接同意。</summary>
     public Task<CatalogReply> PairAsync(IPEndPoint remote, string? claimedId, string claimedName, CatalogPairBody body, CancellationToken ct) =>
         Task.FromResult(ShareStateFor(remote, null, out _) == CatalogShareState.Shared
             ? new CatalogReply { Ok = true }
-            : new CatalogReply { Ok = false, Message = Tr("对方只与完全信任的网络中、已接受的设备共享 MCP", "The other device only shares MCP with accepted devices on fully trusted networks") });
+            : new CatalogReply { Ok = false, Message = Tr("对方只与完全信任的网络中的设备共享 MCP", "The other device only shares MCP with devices on fully trusted networks") });
 
     /// <summary>旧版本的取消配对：没有配对记录，直接回复成功。</summary>
     public CatalogReply Unpair(IPEndPoint remote, string? claimedId, string? key) => new() { Ok = true };
-
-    // ---------------- 接受哪些设备 ----------------
-
-    /// <summary>
-    /// 只更新入站授权，保留本机访问对方的目录和应用配置。
-    /// </summary>
-    private async Task SetAcceptedAsync(string deviceId, bool accepted)
-    {
-        string name;
-        lock (_lock)
-        {
-            _remotes.TryGetValue(deviceId, out var device);
-            var grant = _settings.Receiving.FirstOrDefault(b => b.DeviceId == deviceId);
-            if (accepted == (grant is not null)) return;
-            name = device?.Name ?? grant?.Name ?? deviceId;
-            if (accepted)
-            {
-                if (device is not { Online: true } || !HostNetworks.IsTrustedNetwork(_networks, device.NetworkId)) return;
-                _settings.Receiving.Add(new ReceivingDevice { DeviceId = deviceId, Name = name });
-            }
-            else _settings.Receiving.RemoveAll(b => b.DeviceId == deviceId);
-        }
-        SaveSettings();
-        await SyncGatewayAsync();
-        await NotifyAsync(accepted
-            ? Tr($"已允许 {name} 调用本机共享的 MCP", $"Allowed {name} to call shared MCP services")
-            : Tr($"已停止接收 {name} 的调用", $"Stopped receiving calls from {name}"));
-        await RefreshRemotesAsync(onlyChanged: true);
-    }
 
     // ---------------- 组网内其他设备 ----------------
 
