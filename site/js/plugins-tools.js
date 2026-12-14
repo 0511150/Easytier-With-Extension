@@ -1,7 +1,7 @@
 // Tool Plugins: MCP Share, Peer Speed Test, EasyTier Server Manager
 (function () {
   const { State, saveState } = window.ETState;
-  const { icon, esc, notify, showModal, setTitleBar } = window.ETUI;
+  const { icon, esc, notify, showModal, setTitleBar, showPopover } = window.ETUI;
   const t = (en, zh) => window.ETI18n.t(en, zh);
 
   const SRV_FLAGS = [
@@ -31,9 +31,22 @@
     ['prefer_peer_relay', 'Prefer peer relay', '优先节点中转']
   ];
 
-  // ===================== 1. MCP SHARE (Screenshot 14) =====================
+  // ===================== 1. MCP SHARE (Screenshot 14 + Settings Popover) =====================
   function renderMcpShare(host, opts = {}) {
     const mcp = State.plugins.mcpShare;
+    mcp.portRange = mcp.portRange || '65001-65535';
+    mcp.visibleApps = mcp.visibleApps || { claude: true, codex: true, agy: true, opencode: true };
+    const ALL_APPS = [
+      { id: 'claude', label: 'Claude Code', installed: true },
+      { id: 'codex', label: 'Codex', installed: true },
+      { id: 'kimi', label: 'Kimi Code', installed: false },
+      { id: 'minimax', label: 'MiniMax Code', installed: false },
+      { id: 'grok', label: 'Grok Build', installed: false },
+      { id: 'agy', label: 'Antigravity', installed: true },
+      { id: 'opencode', label: 'OpenCode', installed: true },
+      { id: 'deepseek', label: 'DeepSeek Harness', installed: true }
+    ];
+
     if (!opts.detached) {
       setTitleBar(
         `<button class="btn btn-sm" id="tbMcpDevices" style="border-radius:999px;padding:3px 12px">${esc(t('Paired devices', '配对设备'))}</button>`,
@@ -47,15 +60,55 @@
          <button class="btn btn-icon" id="tbMcpCfg" title="${esc(t('Settings', '设置'))}">${icon('settings')}</button>
          <button class="btn btn-icon" id="tbMcpAdd" style="background:#3B82F6;border-color:#3B82F6;color:#FFF" title="${esc(t('Add MCP server', '添加 MCP 服务'))}">${icon('plus')}</button>`,
         (st, ct) => {
-          st.querySelector('#tbMcpDevices').onclick = () => showModal({
-            title: t('Paired MCP Devices', '已配对的 MCP 设备'),
-            bodyHtml: `<div style="color:#D1D5DB;font-size:13px">MacBook-Pro · Private · <span style="color:#22C55E">${esc(t('Connected', '已连接'))}</span></div>`,
-            footerButtons: [{ label: t('Close', '关闭'), className: 'btn-accent' }]
+          st.querySelector('#tbMcpDevices').onclick = (e) => showPopover(e.currentTarget, {
+            width: 380,
+            align: 'left',
+            bodyHtml: `
+              <div style="font-size:14px;font-weight:600;color:#F3F4F6;margin-bottom:10px">${esc(t('Paired Devices', '配对设备'))}</div>
+              <div class="row-between" style="padding:10px 12px;background:#17171B;border:1px solid #2A2A32;border-radius:8px;font-size:13px">
+                <div><strong>MacBook-Pro</strong> <span style="color:#8E929F">· Private</span></div>
+                <span style="color:#22C55E">${esc(t('Online', '在线'))}</span>
+              </div>
+            `
           });
           ct.querySelector('#tbMcpFilter').onchange = (e) => { mcp.filter = e.target.value; renderMcpShare(host, opts); };
           ct.querySelector('#tbMcpSearch').oninput = (e) => { mcp.search = e.target.value; renderBody(); };
           ct.querySelector('#tbMcpRefresh').onclick = () => notify(t('Refreshed MCP servers & AI client configs', '已刷新 MCP 服务与 AI 客户端配置'), 'info');
-          ct.querySelector('#tbMcpCfg').onclick = () => notify(t('MCP Gateway running on 127.0.0.1 (hot-reload enabled)', 'MCP 网关运行中（支持热加载）'), 'info');
+          ct.querySelector('#tbMcpCfg').onclick = (e) => {
+            showPopover(e.currentTarget, {
+              width: 520,
+              bodyHtml: `
+                <div class="row-between" style="margin-bottom:14px">
+                  <span style="font-size:14.5px;font-weight:600;color:#F3F4F6">${esc(t('Settings', '设置'))}</span>
+                  <button class="icon-mini-btn" id="popMcpClose" title="${esc(t('Close', '关闭'))}">✕</button>
+                </div>
+                <div class="row-between" style="margin-bottom:16px">
+                  <span style="font-size:13px;color:#D1D5DB">${esc(t('Virtual Network Port Range', '组网端口段'))}</span>
+                  <input class="input" id="popMcpPorts" value="${esc(mcp.portRange)}" style="width:140px;font-family:var(--font-mono)" />
+                </div>
+                <div style="font-size:12.5px;color:#9CA3AF;margin-bottom:10px">${esc(t('Visible Apps in List', '列表中显示的应用'))}</div>
+                <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 12px" id="popMcpAppsGrid">
+                  ${ALL_APPS.map(a => `
+                    <label class="row" style="gap:7px;cursor:pointer;font-size:12.5px;color:${a.installed ? '#E5E7EB' : '#8E929F'}">
+                      <input type="checkbox" data-app="${a.id}" ${mcp.visibleApps[a.id] ? 'checked' : ''} style="accent-color:#C026D3" />
+                      <span>${esc(a.label)}${a.installed ? '' : esc(t(' (not installed)', '（未安装）'))}</span>
+                    </label>
+                  `).join('')}
+                </div>
+              `,
+              onMount: (pop, close) => {
+                pop.querySelector('#popMcpClose').onclick = close;
+                pop.querySelector('#popMcpPorts').oninput = (ev) => { mcp.portRange = ev.target.value; saveState(); };
+                pop.querySelectorAll('[data-app]').forEach(chk => {
+                  chk.onchange = () => {
+                    mcp.visibleApps[chk.dataset.app] = chk.checked;
+                    saveState();
+                    renderBody();
+                  };
+                });
+              }
+            });
+          };
           ct.querySelector('#tbMcpAdd').onclick = () => {
             const port = 65001 + mcp.services.length;
             mcp.services.push({
@@ -77,7 +130,7 @@
 
     host.innerHTML = '';
     const card = document.createElement('div');
-    card.className = 'card';
+    card.className = 'card fill-card';
     card.style.padding = '14px 16px';
     host.appendChild(card);
 
@@ -89,15 +142,18 @@
         return `${s.name} ${s.meta} ${s.addr}`.toLowerCase().includes(q);
       });
 
+      const visibleClients = mcp.clients.filter(c => mcp.visibleApps[c.id] !== false);
+      const gridCols = `minmax(210px, 1.8fr) repeat(${visibleClients.length}, 38px) 150px 56px`;
+
       const counts = {};
-      for (const c of mcp.clients) {
+      for (const c of visibleClients) {
         counts[c.id] = mcp.services.filter(s => s.checks && s.checks[c.id]).length;
       }
 
       card.innerHTML = `
-        <div class="mcp-table-grid" style="padding:4px 10px 10px;border-bottom:1px solid #2A2A32;font-size:12px;color:#9CA3AF">
+        <div class="mcp-table-grid" style="grid-template-columns:${gridCols};padding:4px 10px 10px;border-bottom:1px solid #2A2A32;font-size:12px;color:#9CA3AF;flex-shrink:0">
           <div>${esc(t(`Service · ${rows.length}`, `服务名称 · ${rows.length}`))}</div>
-          ${mcp.clients.map(c => `
+          ${visibleClients.map(c => `
             <div class="mcp-client-head" title="${esc(c.label)}">
               <span class="mcp-client-badge" style="color:${c.color}">${c.glyph}</span>
               <span>${counts[c.id]}</span>
@@ -106,21 +162,21 @@
           <div style="text-align:right">${esc(t('Address', '地址'))}</div>
           <div style="text-align:center">${esc(t('Actions', '操作'))}</div>
         </div>
-        <div class="stack" style="gap:8px;margin-top:10px" id="mcpRows"></div>
+        <div class="stack scroll-area" style="gap:8px;margin-top:10px;padding-right:4px" id="mcpRows"></div>
       `;
 
       const list = card.querySelector('#mcpRows');
       for (const s of rows) {
         const el = document.createElement('div');
         el.className = 'mcp-table-grid';
-        el.style.cssText = 'padding:12px 10px;background:#1A1A1E;border:1px solid #2A2A32;border-radius:8px';
+        el.style.cssText = `grid-template-columns:${gridCols};padding:12px 10px;background:#1A1A1E;border:1px solid #2A2A32;border-radius:8px;flex-shrink:0`;
         el.innerHTML = `
           <div class="row" style="gap:8px;min-width:0">
             <span style="width:7px;height:7px;border-radius:50%;background:#22C55E;flex-shrink:0"></span>
             <span style="font-weight:600;color:#F3F4F6;white-space:nowrap">${esc(s.name)}</span>
             <span style="font-size:12px;color:#8E929F;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t(s.meta, s.metaZh || s.meta))}</span>
           </div>
-          ${mcp.clients.map(c => {
+          ${visibleClients.map(c => {
             if (!s.checks) return '<div></div>';
             const on = !!s.checks[c.id];
             return `<div class="mcp-check-cell"><button class="mcp-checkbox ${on ? 'checked' : ''}" data-sid="${s.id}" data-cid="${c.id}" title="${esc(c.label)}">${on ? '✓' : ''}</button></div>`;
@@ -149,20 +205,19 @@
     renderBody();
   }
 
-  // ===================== 2. PEER SPEED TEST (Screenshot 7) =====================
+  // ===================== 2. PEER SPEED TEST (Screenshot 7 + History Popover) =====================
   function renderPeerSpeedTest(host, opts = {}) {
     const st = State.plugins.speedTest;
     if (!opts.detached) setTitleBar('', '');
 
     host.innerHTML = '';
     const wrap = document.createElement('div');
-    wrap.className = 'stack';
-    wrap.style.gap = '12px';
+    wrap.className = 'fill-page';
 
-    // Top Peer Card
+    // Top Peer Card (fixed)
     const peerCard = document.createElement('div');
     peerCard.className = 'card';
-    peerCard.style.padding = '14px 18px';
+    peerCard.style.cssText = 'padding:14px 18px;flex-shrink:0';
     peerCard.innerHTML = `
       <div class="row-between" style="margin-bottom:12px">
         <span style="font-size:14.5px;font-weight:600;color:#F3F4F6">${esc(t('Network Speed Test', '网络测速'))}</span>
@@ -185,18 +240,41 @@
       </div>
     `;
     peerCard.querySelector('#btnStRefresh').onclick = () => notify(t('Refreshed available peers', '已刷新可测速节点'), 'info');
-    peerCard.querySelector('#btnStHistory').onclick = () => {
-      showModal({
-        title: t('Speed Test History', '测速记录'),
-        bodyHtml: `<div class="stack" style="gap:8px">${st.history.map(h => `
-          <div class="row-between" style="padding:10px 12px;background:#1A1A1E;border:1px solid #2A2A32;border-radius:8px;font-size:12.5px">
-            <span><strong>${esc(h.peer)}</strong> · ${esc(h.time)}</span>
-            <span style="color:#60A5FA">↑ ${esc(h.up)}</span>
-            <span style="color:#22C55E">↓ ${esc(h.down)}</span>
-            <span style="color:#9CA3AF">${esc(h.rtt)}</span>
+    peerCard.querySelector('#btnStHistory').onclick = (e) => {
+      showPopover(e.currentTarget, {
+        width: 520,
+        bodyHtml: `
+          <div class="row-between" style="margin-bottom:12px;flex-shrink:0">
+            <span style="font-size:14.5px;font-weight:600;color:#F3F4F6">${esc(t('History', '测速记录'))}</span>
+            <button class="btn btn-sm" id="popStClear">${esc(t('Clear', '清空'))}</button>
           </div>
-        `).join('')}</div>`,
-        footerButtons: [{ label: t('Close', '关闭'), className: 'btn-accent' }]
+          <div style="display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr 22px;padding:6px 8px;font-size:12px;color:#9CA3AF;border-bottom:1px solid #2A2A32;flex-shrink:0">
+            <div>${esc(t('Peer', '节点'))}</div>
+            <div>↑ ${esc(t('Upload', '上行'))}</div>
+            <div>↓ ${esc(t('Download', '下行'))}</div>
+            <div>${esc(t('Time', '时间'))}</div>
+            <div></div>
+          </div>
+          <div class="stack scroll-area" style="gap:2px;max-height:300px;margin-top:4px" id="popStRows">
+            ${st.history.length ? st.history.map(h => `
+              <div style="display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr 22px;padding:9px 8px;font-size:12.5px;border-bottom:1px solid #24242C;align-items:center">
+                <div style="color:#E5E7EB">${esc(h.peer)}</div>
+                <div style="color:#60A5FA">↑ ${esc(h.up)}</div>
+                <div style="color:#34D399">↓ ${esc(h.down)}</div>
+                <div style="color:#9CA3AF">${esc(h.time)}</div>
+                <div style="color:#6B7280;text-align:right">⌄</div>
+              </div>
+            `).join('') : `<div style="padding:24px;text-align:center;color:#6B7280">${esc(t('No speed test records', '暂无测速记录'))}</div>`}
+          </div>
+        `,
+        onMount: (pop, close) => {
+          pop.querySelector('#popStClear').onclick = () => {
+            st.history = [];
+            saveState();
+            close();
+            notify(t('Speed test history cleared', '已清空测速记录'), 'info');
+          };
+        }
       });
     };
     peerCard.querySelector('#btnToggleTest').onclick = () => {
@@ -207,13 +285,13 @@
     };
     wrap.appendChild(peerCard);
 
-    // Live Test Card
+    // Live Test Card (fills remaining height; scrolls internally if needed)
     const curUp = st.upSamples[st.upSamples.length - 1] || 248;
     const pct = Math.min(100, Math.round((st.sec / 15) * 100));
     const chartPts = st.upSamples.map((v, i) => `${Math.round((i / 14) * 560)},${Math.round(85 - (v / 320) * 70)}`).join(' ');
 
     const testCard = document.createElement('div');
-    testCard.className = 'card';
+    testCard.className = 'card fill-card';
     testCard.style.padding = '16px 18px';
     testCard.innerHTML = `
       <div class="row-between" style="margin-bottom:10px">
@@ -301,14 +379,14 @@
 
     host.innerHTML = '';
     const card = document.createElement('div');
-    card.className = 'card';
+    card.className = 'card fill-card';
     card.style.padding = '0';
     card.innerHTML = `
-      <div class="tabs-bar" style="padding:0 18px;border-bottom:1px solid #2A2A32">
+      <div class="tabs-bar" style="padding:0 18px;border-bottom:1px solid #2A2A32;flex-shrink:0">
         <button class="tab-btn ${rm.tab === 'advanced' ? 'active' : ''}" data-stab="advanced">${esc(t('Advanced', '高级设置'))}</button>
         <button class="tab-btn ${rm.tab === 'logs' ? 'active' : ''}" data-stab="logs">${esc(t('Logs', '运行日志'))}</button>
       </div>
-      <div id="srvTabBody" style="padding:18px 20px"></div>
+      <div id="srvTabBody" class="fill-card" style="padding:16px 20px"></div>
     `;
     card.querySelectorAll('[data-stab]').forEach(b => {
       b.onclick = () => { rm.tab = b.dataset.stab; renderRemoteEasyTier(host, opts); };
@@ -316,12 +394,12 @@
 
     const body = card.querySelector('#srvTabBody');
     if (rm.tab === 'logs') {
-      body.innerHTML = `<pre style="margin:0;padding:14px;background:#111114;border:1px solid #2A2A32;border-radius:8px;font-family:var(--font-mono);font-size:12px;line-height:1.6;color:#D1D5DB">${esc(srv.logs.join('\n'))}</pre>`;
+      body.innerHTML = `<pre class="scroll-area" style="margin:0;padding:14px;background:#111114;border:1px solid #2A2A32;border-radius:8px;font-family:var(--font-mono);font-size:12px;line-height:1.6;color:#D1D5DB">${esc(srv.logs.join('\n'))}</pre>`;
     } else {
       window.ETCorePages.renderAdvancedForm(body, srv, () => renderRemoteEasyTier(host, opts));
       const footer = document.createElement('div');
       footer.className = 'row-between';
-      footer.style.cssText = 'margin-top:16px;padding-top:14px;border-top:1px solid #2A2A32';
+      footer.style.cssText = 'margin-top:14px;padding-top:14px;border-top:1px solid #2A2A32;flex-shrink:0';
       footer.innerHTML = `
         <button class="btn btn-accent" id="srvBtnSave">${esc(t('Save Config', '保存配置'))}</button>
         <button class="btn" id="srvBtnToml">${esc(t('Edit TOML', '文件编辑'))}</button>

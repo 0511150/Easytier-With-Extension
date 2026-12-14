@@ -1,7 +1,7 @@
 // Core Pages: Overview, Settings (General / Advanced / Client Settings / Logs), Plugin Center
 (function () {
   const { State, saveState, buildToml, syncFromGitHub, netLabel } = window.ETState;
-  const { icon, esc, notify, showModal, confirmDialog, makeToggle } = window.ETUI;
+  const { icon, esc, notify, showModal, confirmDialog, makeToggle, showPopover } = window.ETUI;
   const t = (en, zh) => window.ETI18n.t(en, zh);
 
   const ADV_FLAGS = [
@@ -35,14 +35,16 @@
   function renderOverview(host) {
     host.innerHTML = '';
     const wrap = document.createElement('div');
-    wrap.className = 'stack';
-    wrap.style.gap = '12px';
+    wrap.className = 'fill-page';
 
-    // Network cards
+    // Network cards (fixed at top)
+    const netStack = document.createElement('div');
+    netStack.className = 'stack';
+    netStack.style.cssText = 'gap:10px;flex-shrink:0';
     for (const net of State.networks) {
       const card = document.createElement('div');
       card.className = 'card';
-      card.style.padding = '14px 18px';
+      card.style.padding = '12px 18px';
       card.innerHTML = `
         <div class="row-between">
           <div style="font-size:14.5px;font-weight:600;color:#F3F4F6">${esc(netLabel(net))}</div>
@@ -60,8 +62,8 @@
           window.ETApp.updateStatusPill();
           renderOverview(host);
           notify(on
-            ? t(`Connected to ${net.displayName}`, `已连接网络 ${net.displayName}`)
-            : t(`Disconnected ${net.displayName}`, `已断开网络 ${net.displayName}`),
+            ? t(`Connected to ${netLabel(net)}`, `已连接网络 ${netLabel(net)}`)
+            : t(`Disconnected ${netLabel(net)}`, `已断开网络 ${netLabel(net)}`),
           on ? 'success' : 'info');
         }
       ));
@@ -76,7 +78,7 @@
         }
         confirmDialog({
           title: t('Delete Network', '删除网络'),
-          message: t(`Remove network "${net.displayName}"?`, `确定删除网络“${net.displayName}”吗？`),
+          message: t(`Remove network "${netLabel(net)}"?`, `确定删除网络“${netLabel(net)}”吗？`),
           primaryText: t('Delete', '删除'),
           danger: true,
           onConfirm: () => {
@@ -89,15 +91,16 @@
         });
       };
       actions.appendChild(delBtn);
-      wrap.appendChild(card);
+      netStack.appendChild(card);
     }
+    wrap.appendChild(netStack);
 
-    // Peer List Card
+    // Peer List Card (fills remaining height; only inner peer groups scroll)
     const peerCard = document.createElement('div');
-    peerCard.className = 'card';
+    peerCard.className = 'card fill-card';
     peerCard.style.padding = '16px 18px';
     peerCard.innerHTML = `
-      <div class="row-between" style="margin-bottom:14px">
+      <div class="row-between" style="margin-bottom:12px;flex-shrink:0">
         <div class="row" style="gap:10px">
           <span style="font-size:14.5px;font-weight:600;color:#F3F4F6">${esc(t('Peer List', '组网 Peer 节点列表'))}</span>
           <button class="btn btn-sm" id="btnNewNet">+ ${esc(t('New Network', '新建网络实例'))}</button>
@@ -110,7 +113,7 @@
           <button class="btn btn-icon" id="btnRefreshPeers" title="${esc(t('Refresh', '刷新'))}">${icon('refresh')}</button>
         </div>
       </div>
-      <div class="peer-table-head">
+      <div class="peer-table-head" style="flex-shrink:0">
         <div>${esc(t('Network', '所属网络'))}</div>
         <div>${esc(t('Hostname', '主机名'))}</div>
         <div>${esc(t('Virtual IP', '虚拟 IP'))}</div>
@@ -119,7 +122,7 @@
         <div>${esc(t('Loss', '丢包率'))}</div>
         <div>${esc(t('NAT Type', 'NAT 类型'))}</div>
       </div>
-      <div class="peer-groups-wrap" id="peerGroupsWrap"></div>
+      <div class="peer-groups-wrap scroll-area" id="peerGroupsWrap"></div>
     `;
 
     peerCard.querySelector('#btnNewNet').onclick = () => {
@@ -210,13 +213,12 @@
     if (!net) return;
 
     const wrap = document.createElement('div');
-    wrap.className = 'stack';
-    wrap.style.gap = '12px';
+    wrap.className = 'fill-page';
 
-    // Network selector row
+    // Network selector row (fixed)
     const topRow = document.createElement('div');
     topRow.className = 'row';
-    topRow.style.gap = '10px';
+    topRow.style.cssText = 'gap:10px;flex-shrink:0';
     topRow.innerHTML = `
       <span style="color:#D1D5DB;font-size:13px">${esc(t('Editing network:', '当前编辑网络:'))}</span>
       <select class="select" id="editNetSel" style="min-width:190px">
@@ -230,18 +232,18 @@
     };
     wrap.appendChild(topRow);
 
-    // Main Card with 4 tabs
+    // Main Card fills remaining height; only inner body scrolls; footer stays pinned!
     const card = document.createElement('div');
-    card.className = 'card';
+    card.className = 'card fill-card';
     card.style.padding = '0';
     card.innerHTML = `
-      <div class="tabs-bar" style="padding:0 18px;border-bottom:1px solid #2A2A32">
+      <div class="tabs-bar" style="padding:0 18px;border-bottom:1px solid #2A2A32;flex-shrink:0">
         <button class="tab-btn ${State.configTab === 'general' ? 'active' : ''}" data-tab="general">${esc(t('General', '普通设置'))}</button>
         <button class="tab-btn ${State.configTab === 'advanced' ? 'active' : ''}" data-tab="advanced">${esc(t('Advanced', '高级设置'))}</button>
         <button class="tab-btn ${State.configTab === 'client' ? 'active' : ''}" data-tab="client">${esc(t('Client Settings', '客户端设置'))}</button>
         <button class="tab-btn ${State.configTab === 'logs' ? 'active' : ''}" data-tab="logs">${esc(t('Logs', '运行日志'))}</button>
       </div>
-      <div id="settingsTabBody" style="padding:18px 20px"></div>
+      <div id="settingsTabBody" class="fill-card" style="padding:16px 20px"></div>
     `;
     card.querySelectorAll('.tab-btn').forEach(btn => {
       btn.onclick = () => {
@@ -264,9 +266,7 @@
   function renderFooterBar(net, host) {
     const bar = document.createElement('div');
     bar.className = 'row-between';
-    bar.style.marginTop = '18px';
-    bar.style.paddingTop = '14px';
-    bar.style.borderTop = '1px solid #2A2A32';
+    bar.style.cssText = 'margin-top:14px;padding-top:14px;border-top:1px solid #2A2A32;flex-shrink:0';
     bar.innerHTML = `
       <div class="row" style="gap:10px">
         <button class="btn" id="btnSaveCfg">${esc(t('Save', '保存配置'))}</button>
@@ -306,7 +306,7 @@
 
   function renderGeneralTab(body, net, host) {
     body.innerHTML = `
-      <div class="stack" style="gap:12px">
+      <div class="stack scroll-area" style="gap:12px;padding-right:4px">
         <div class="row-between">
           <label style="color:#D1D5DB">${esc(t('Profile Name', '配置名称'))}</label>
           <input class="input" id="fDisplayName" value="${esc(netLabel(net))}" style="width:320px" />
@@ -396,8 +396,8 @@
     target.portForwards = target.portForwards || [];
 
     const scroll = document.createElement('div');
-    scroll.className = 'stack';
-    scroll.style.cssText = 'gap:16px;max-height:460px;overflow-y:auto;padding-right:6px';
+    scroll.className = 'stack scroll-area';
+    scroll.style.cssText = 'gap:16px;padding-right:6px';
 
     // 1. Feature Flags (24 checkboxes, 3 columns)
     const flagsWrap = document.createElement('div');
@@ -629,7 +629,7 @@
   function renderClientSettingsTab(body) {
     const lang = window.ETI18n.getLang();
     body.innerHTML = `
-      <div class="stack" style="gap:18px">
+      <div class="stack scroll-area" style="gap:18px;padding-right:4px">
         <div>
           <div style="font-size:13px;font-weight:600;color:#E5E7EB;margin-bottom:10px">${esc(t('Interface', '界面'))}</div>
           <div class="row-between">
@@ -682,11 +682,11 @@
 
   function renderLogsTab(body, net, host) {
     body.innerHTML = `
-      <div class="row-between" style="margin-bottom:10px">
-        <span style="font-size:12.5px;color:#9CA3AF">${esc(net.displayName)} · ${esc(t('Runtime Logs', '运行日志'))}</span>
+      <div class="row-between" style="margin-bottom:10px;flex-shrink:0">
+        <span style="font-size:12.5px;color:#9CA3AF">${esc(netLabel(net))} · ${esc(t('Runtime Logs', '运行日志'))}</span>
         <button class="btn btn-sm" id="btnClearLogs">${esc(t('Clear Logs', '清空日志'))}</button>
       </div>
-      <pre style="margin:0;padding:14px;background:#111114;border:1px solid #2A2A32;border-radius:8px;font-family:var(--font-mono);font-size:12px;line-height:1.6;color:#D1D5DB;max-height:420px;overflow:auto">${esc((net.logs || []).join('\n'))}</pre>
+      <pre class="scroll-area" style="margin:0;padding:14px;background:#111114;border:1px solid #2A2A32;border-radius:8px;font-family:var(--font-mono);font-size:12px;line-height:1.6;color:#D1D5DB">${esc((net.logs || []).join('\n'))}</pre>
     `;
     body.querySelector('#btnClearLogs').onclick = () => {
       net.logs = [`[now] ${t('Logs cleared', '日志已清空')}`];
@@ -695,55 +695,73 @@
     };
   }
 
-  // ===================== 3. PLUGIN CENTER (Screenshot 6) =====================
+  // ===================== 3. PLUGIN CENTER (Screenshot 6 + Source Management Popover) =====================
   function renderMarketplace(host) {
     host.innerHTML = '';
     const wrap = document.createElement('div');
-    wrap.className = 'stack';
-    wrap.style.gap = '14px';
+    wrap.className = 'fill-page';
 
-    // Top tabs + Update All + settings
+    // Top tabs + settings (fixed)
     const topBar = document.createElement('div');
     topBar.className = 'row-between';
-    topBar.style.borderBottom = '1px solid #28282E';
-    topBar.style.paddingBottom = '8px';
+    topBar.style.cssText = 'border-bottom:1px solid #28282E;padding-bottom:8px;flex-shrink:0';
     topBar.innerHTML = `
       <div class="row" style="gap:16px">
         <button class="tab-btn ${State.marketTab === 'official' ? 'active' : ''}" data-mtab="official">${esc(t('Official Store', '官方商店'))}</button>
         <button class="tab-btn ${State.marketTab === 'custom' ? 'active' : ''}" data-mtab="custom">${esc(t('Third-party Stores', '第三方商店'))}</button>
       </div>
       <div class="row" style="gap:8px">
-        <button class="btn btn-icon" id="btnMarketCfg" title="${esc(t('Store settings', '商店设置'))}">${icon('settings')}</button>
+        <button class="btn btn-icon" id="btnMarketCfg" title="${esc(t('Source Management', '来源管理'))}">${icon('settings')}</button>
       </div>
     `;
     topBar.querySelectorAll('[data-mtab]').forEach(b => {
       b.onclick = () => { State.marketTab = b.dataset.mtab; renderMarketplace(host); };
     });
-    topBar.querySelector('#btnMarketCfg').onclick = () => {
-      showModal({
-        title: t('Store Settings', '插件商店设置'),
-        bodyHtml: `<div style="color:#9CA3AF;font-size:13px;line-height:1.6">${esc(t('Official registry: https://0511150.github.io/Easytier_Extension_v2_Registry/registry.json', '官方插件源：https://0511150.github.io/Easytier_Extension_v2_Registry/registry.json'))}</div>`,
-        footerButtons: [{ label: t('Close', '关闭'), className: 'btn-accent' }]
+    topBar.querySelector('#btnMarketCfg').onclick = (e) => {
+      showPopover(e.currentTarget, {
+        width: 440,
+        bodyHtml: `
+          <div style="font-size:14.5px;font-weight:600;color:#F3F4F6;margin-bottom:14px">${esc(t('Source Management', '来源管理'))}</div>
+          <div class="row-between" style="margin-bottom:8px">
+            <span style="font-size:13px;font-weight:500;color:#E5E7EB">${esc(t('Third-party Sources', '第三方来源'))}</span>
+            <button class="btn btn-sm" id="popAddSource">+ ${esc(t('Add Source', '添加来源'))}</button>
+          </div>
+          <div style="font-size:12px;color:#6B7280;margin-bottom:16px">${esc(t('No third-party sources yet. Click "+ Add Source" above to add one.', '暂无第三方订阅来源，点击右上角「+ 添加来源」新增。'))}</div>
+          <div style="background:#17171B;border:1px solid #2A2A32;border-radius:8px;padding:12px;margin-bottom:14px">
+            <div class="row-between" style="margin-bottom:10px">
+              <span style="font-size:13px;font-weight:500;color:#E5E7EB">${esc(t('GitHub Download Mirror (Optional)', 'GitHub 下载加速（可选）'))}</span>
+              <span style="color:#9CA3AF;font-size:12px">^</span>
+            </div>
+            <input class="input" id="popMirrorInp" value="${esc(State.githubMirror || '')}" placeholder="${esc(t('Optional, e.g. https://ghfast.top/ (leave empty for direct)', '可选，如 https://ghfast.top/（留空直连，仅作用于 GitHub 直链）'))}" style="width:100%" />
+          </div>
+          <div class="row-between">
+            <span style="font-size:13px;font-weight:500;color:#E5E7EB">${esc(t('Local Plugin', '本地插件'))}</span>
+            <button class="btn btn-sm" id="popImportZip">${esc(t('Import .zip', '导入 .zip'))}</button>
+          </div>
+        `,
+        onMount: (pop) => {
+          pop.querySelector('#popMirrorInp').oninput = (ev) => { State.githubMirror = ev.target.value; saveState(); };
+          pop.querySelector('#popAddSource').onclick = () => notify(t('Add third-party registry URL (demo)', '添加第三方插件源地址（演示）'), 'info');
+          pop.querySelector('#popImportZip').onclick = () => notify(t('Import local plugin .zip package (demo)', '导入本地插件 .zip 包（演示）'), 'info');
+        }
       });
     };
     wrap.appendChild(topBar);
 
     if (State.marketTab === 'custom') {
       const empty = document.createElement('div');
-      empty.className = 'card';
-      empty.style.padding = '36px';
-      empty.style.textAlign = 'center';
-      empty.style.color = '#9CA3AF';
-      empty.innerHTML = esc(t('No third-party plugin sources added yet. Add a custom registry URL or import a local .zip package.', '尚未添加第三方插件源，可添加自定义仓库地址或导入本地 .zip 插件包。'));
+      empty.className = 'card fill-card';
+      empty.style.cssText = 'align-items:center;justify-content:center;color:#9CA3AF;padding:36px;text-align:center';
+      empty.innerHTML = esc(t('No third-party plugin sources added yet. Click Source Management above to add a URL or import a local .zip.', '尚未添加第三方插件源，可点击右上角「来源管理」添加地址或导入本地 .zip 插件包。'));
       wrap.appendChild(empty);
       host.appendChild(wrap);
       return;
     }
 
-    // Search + Category + Refresh bar
+    // Search + Category + Refresh bar (fixed)
     const filterBar = document.createElement('div');
     filterBar.className = 'row';
-    filterBar.style.gap = '10px';
+    filterBar.style.cssText = 'gap:10px;flex-shrink:0';
     filterBar.innerHTML = `
       <span style="font-size:14px;font-weight:600;color:#F3F4F6;white-space:nowrap">${esc(t('Official Store', '官方商店'))}</span>
       <input class="input" id="mktSearch" value="${esc(State.marketSearch)}" placeholder="${esc(t('Search plugins...', '搜索插件...'))}" style="flex:1" />
@@ -764,9 +782,10 @@
     };
     wrap.appendChild(filterBar);
 
+    // Only plugin cards list scrolls!
     const listEl = document.createElement('div');
-    listEl.className = 'stack';
-    listEl.style.gap = '10px';
+    listEl.className = 'stack scroll-area';
+    listEl.style.cssText = 'gap:10px;padding-right:4px';
     wrap.appendChild(listEl);
 
     function netBadge(tag) {

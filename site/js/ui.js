@@ -15,6 +15,7 @@
     download: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 4v11 M7 10l5 5 5-5 M5 20h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     doc: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z M14 3v5h5 M9 13h6 M9 17h4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     file: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z M14 3v5h5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    filePlus: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M13 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5 M13 3l6 6 M13 3v6h6 M19 13v8 M15 17h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     monitor: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M8 20h8 M12 16v4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     mouse: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6z M12 7v4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
     volume: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4 9h4l5-4v14l-5-4H4z M16.5 9a4 4 0 0 1 0 6 M19 6.5a7.5 7.5 0 0 1 0 11" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -249,9 +250,61 @@
     return wrap;
   }
 
+  // Anchored Popover (matches Avalonia DeclarativePluginRenderer.Overlay)
+  let activePopover = null;
+  let activeAnchor = null;
+
+  function closePopover() {
+    if (activePopover) {
+      activePopover.remove();
+      activePopover = null;
+      activeAnchor = null;
+    }
+  }
+
+  function showPopover(anchorEl, { width = 440, align = 'right', bodyHtml = '', onMount } = {}) {
+    if (activePopover && activeAnchor === anchorEl) {
+      closePopover();
+      return null;
+    }
+    closePopover();
+    const pop = document.createElement('div');
+    pop.className = 'anchored-popover';
+    pop.style.width = width + 'px';
+    pop.innerHTML = bodyHtml;
+    document.body.appendChild(pop);
+
+    const rect = anchorEl ? anchorEl.getBoundingClientRect() : { left: window.innerWidth / 2, right: window.innerWidth / 2, bottom: 80 };
+    const popRect = pop.getBoundingClientRect();
+    let left = align === 'left' ? rect.left : rect.right - popRect.width;
+    left = Math.max(12, Math.min(window.innerWidth - popRect.width - 12, left));
+    let top = rect.bottom + 8;
+    if (top + popRect.height > window.innerHeight - 12) {
+      top = Math.max(12, window.innerHeight - popRect.height - 12);
+    }
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+
+    activePopover = pop;
+    activeAnchor = anchorEl;
+    if (onMount) onMount(pop, closePopover);
+    return closePopover;
+  }
+
+  document.addEventListener('mousedown', (e) => {
+    if (!activePopover) return;
+    if (activePopover.contains(e.target)) return;
+    if (activeAnchor && activeAnchor.contains(e.target)) return;
+    closePopover();
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closePopover();
+  });
+
   window.ETUI = {
     icon, esc, notify, setTitleBar, showModal, confirmDialog,
     showContextMenu, hideContextMenu, showGlobalConsent,
-    openDetachedWindow, makeToggle
+    openDetachedWindow, makeToggle, showPopover, closePopover
   };
 })();

@@ -1,7 +1,7 @@
 // Collaboration Plugins: Clipboard Share, File Share, Mouse Share, Screen Share
 (function () {
   const { State, saveState } = window.ETState;
-  const { icon, esc, notify, showModal, setTitleBar } = window.ETUI;
+  const { icon, esc, notify, setTitleBar, showPopover } = window.ETUI;
   const t = (en, zh) => window.ETI18n.t(en, zh);
 
   function ideMockHtml(compact = false) {
@@ -39,13 +39,15 @@
     `;
   }
 
-  function showPairedModal(title, devices, onUpdate) {
-    showModal({
-      title,
+  function showPairedPopover(anchorEl, title, devices, onUpdate) {
+    showPopover(anchorEl, {
+      width: 420,
+      align: 'left',
       bodyHtml: `
+        <div style="font-size:14px;font-weight:600;color:#F3F4F6;margin-bottom:12px">${esc(title)}</div>
         <div class="stack" style="gap:8px" id="pairedList">
           ${devices.map((d, i) => `
-            <div class="row-between" style="padding:10px 12px;background:#1A1A1E;border:1px solid #2A2A32;border-radius:8px">
+            <div class="row-between" style="padding:10px 12px;background:#17171B;border:1px solid #2A2A32;border-radius:8px">
               <div>
                 <div style="font-weight:600;color:#F3F4F6">${esc(d.name)}</div>
                 <div style="font-size:12px;color:#9CA3AF">${esc(d.network)} · <span style="color:#22C55E">${esc(t('Online', '在线'))}</span></div>
@@ -57,9 +59,8 @@
           `).join('')}
         </div>
       `,
-      footerButtons: [{ label: t('Close', '关闭') }],
-      onMount: (card, close) => {
-        card.querySelectorAll('[data-idx]').forEach(btn => {
+      onMount: (pop, close) => {
+        pop.querySelectorAll('[data-idx]').forEach(btn => {
           btn.onclick = () => {
             const d = devices[Number(btn.dataset.idx)];
             d.accepted = !d.accepted;
@@ -84,7 +85,7 @@
         `<button class="btn-power-icon ${cb.receiveAll ? 'on' : ''}" id="tbClipPower" title="${esc(tip)}" aria-label="${esc(tip)}">${icon('power')}</button>
          <button class="btn btn-icon" id="tbClipSettings" title="${esc(t('Sync settings', '同步设置'))}">${icon('settings')}</button>`,
         (st, ct) => {
-          st.querySelector('#tbClipDevices').onclick = () => showPairedModal(t('Receive clipboard content', '接收剪贴板'), cb.pairedDevices, () => {
+          st.querySelector('#tbClipDevices').onclick = (e) => showPairedPopover(e.currentTarget, t('Receive clipboard content', '接收剪贴板'), cb.pairedDevices, () => {
             cb.receiveAll = cb.pairedDevices.some(d => d.accepted);
             renderClipboardShare(host, opts);
           });
@@ -95,11 +96,13 @@
             renderClipboardShare(host, opts);
             notify(cb.receiveAll ? t('Clipboard receiving enabled', '已开启接收剪贴板') : t('Clipboard receiving turned off', '已关闭接收剪贴板'), cb.receiveAll ? 'success' : 'info');
           };
-          ct.querySelector('#tbClipSettings').onclick = () => {
-            showModal({
-              title: t('Clipboard Sync Settings', '剪贴板同步设置'),
-              bodyHtml: `<div style="color:#D1D5DB;font-size:13px;line-height:1.6">${esc(t('Copied text and images are sent automatically to devices on fully trusted networks. History is stored in memory only and expires automatically.', '本机复制的文字与图片会自动发送到完全信任网络的设备。历史仅保存在内存中并定时清理。'))}</div>`,
-              footerButtons: [{ label: t('Done', '完成'), className: 'btn-accent' }]
+          ct.querySelector('#tbClipSettings').onclick = (e) => {
+            showPopover(e.currentTarget, {
+              width: 380,
+              bodyHtml: `
+                <div style="font-size:14px;font-weight:600;color:#F3F4F6;margin-bottom:8px">${esc(t('Sync Settings', '同步设置'))}</div>
+                <div style="color:#9CA3AF;font-size:12.5px;line-height:1.6">${esc(t('Copied text and images are sent automatically to devices on fully trusted networks. History is stored in memory only and expires automatically.', '本机复制的文字与图片会自动发送到完全信任网络的设备。历史仅保存在内存中并定时清理。'))}</div>
+              `
             });
           };
         }
@@ -108,10 +111,10 @@
 
     host.innerHTML = '';
     const card = document.createElement('div');
-    card.className = 'card';
+    card.className = 'card fill-card';
     card.style.padding = '16px 18px';
     card.innerHTML = `
-      <div class="row-between" style="margin-bottom:14px">
+      <div class="row-between" style="margin-bottom:14px;flex-shrink:0">
         <div class="row" style="flex-wrap:wrap">
           <span style="font-size:14.5px;font-weight:600;color:#F3F4F6">${esc(t('Clipboard History', '剪贴板历史'))}</span>
           <span class="clip-legend">
@@ -122,7 +125,7 @@
         </div>
         <button class="btn btn-sm" id="btnClearClip">${icon('trash')} ${esc(t('Clear History', '清空历史'))}</button>
       </div>
-      <div class="stack" style="gap:10px" id="clipList"></div>
+      <div class="stack scroll-area" style="gap:10px;padding-right:4px" id="clipList"></div>
     `;
 
     card.querySelector('#btnClearClip').onclick = () => {
@@ -187,12 +190,26 @@
         (_st, ct) => {
           ct.querySelector('#tbFsRefresh').onclick = () => notify(t('File list refreshed', '已刷新文件列表'), 'info');
           ct.querySelector('#tbFsDlAll').onclick = () => notify(t('Downloading all shared files...', '正在下载全部共享文件...'), 'success');
-          ct.querySelector('#tbFsAdd').onclick = () => {
-            const id = 'f-' + Date.now();
-            fs.files.unshift({ id, name: `demo-asset-${fs.files.length + 1}.zip`, size: '8.6 MB', owner: 'local', audience: 'Everyone', audienceZh: '所有人', status: 'online' });
-            saveState();
-            renderFileShare(host, opts);
-            notify(t(`File Share · ${fs.files.length} files shared`, `文件分享 · 已分享 ${fs.files.length} 个文件`), 'success');
+          ct.querySelector('#tbFsAdd').onclick = (e) => {
+            showPopover(e.currentTarget, {
+              width: 440,
+              bodyHtml: `
+                <div class="dropzone-box" id="fsDropzone">
+                  <span style="color:#E5E7EB">${icon('filePlus')}</span>
+                  <div style="font-size:13.5px;font-weight:500">${esc(t('Drag files here, or click to select files', '将文件拖到这里，或点击选择文件'))}</div>
+                </div>
+              `,
+              onMount: (pop, close) => {
+                pop.querySelector('#fsDropzone').onclick = () => {
+                  const id = 'f-' + Date.now();
+                  fs.files.unshift({ id, name: `demo-asset-${fs.files.length + 1}.zip`, size: '8.6 MB', owner: 'local', audience: 'Everyone', audienceZh: '所有人', status: 'online' });
+                  saveState();
+                  close();
+                  renderFileShare(host, opts);
+                  notify(t(`File Share · ${fs.files.length} files shared`, `文件分享 · 已分享 ${fs.files.length} 个文件`), 'success');
+                };
+              }
+            });
           };
         }
       );
@@ -200,14 +217,11 @@
 
     host.innerHTML = '';
     const card = document.createElement('div');
-    card.className = 'card';
+    card.className = 'card fill-card';
     card.style.padding = '16px 18px';
-    card.style.display = 'flex';
-    card.style.flexDirection = 'column';
-    card.style.minHeight = '480px';
     card.innerHTML = `
-      <div class="stack" style="gap:10px;flex:1" id="fsList"></div>
-      <div class="row-between" style="margin-top:16px;padding-top:12px;border-top:1px solid #2A2A32;font-size:12.5px;color:#9CA3AF">
+      <div class="stack scroll-area" style="gap:10px;padding-right:4px" id="fsList"></div>
+      <div class="row-between" style="margin-top:14px;padding-top:12px;border-top:1px solid #2A2A32;font-size:12.5px;color:#9CA3AF;flex-shrink:0">
         <div class="row" style="gap:8px">
           ${icon('folder')}
           <span>${esc(t('Save to:', '保存至:'))}</span>
@@ -271,7 +285,7 @@
         `<button class="btn btn-sm" id="tbMsDevices" style="border-radius:999px;padding:3px 12px">${esc(t('Paired devices', '配对设备'))}</button>`,
         `<button class="btn-power-icon ${ms.receiveAll ? 'on' : ''}" id="tbMsPower" title="${esc(tip)}" aria-label="${esc(tip)}">${icon('power')}</button>`,
         (st, ct) => {
-          st.querySelector('#tbMsDevices').onclick = () => showPairedModal(t('Incoming control', '接收键鼠控制'), ms.pairedDevices, () => {
+          st.querySelector('#tbMsDevices').onclick = (e) => showPairedPopover(e.currentTarget, t('Incoming control', '接收键鼠控制'), ms.pairedDevices, () => {
             ms.receiveAll = ms.pairedDevices.some(d => d.accepted);
             renderMouseShare(host, opts);
           });
@@ -288,14 +302,14 @@
 
     host.innerHTML = '';
     const card = document.createElement('div');
-    card.className = 'card';
+    card.className = 'card fill-card';
     card.style.padding = '16px 18px';
     card.innerHTML = `
-      <div class="row-between" style="margin-bottom:12px">
+      <div class="row-between" style="margin-bottom:12px;flex-shrink:0">
         <span style="font-size:14.5px;font-weight:600;color:#F3F4F6">${esc(t('Screen Layout', '屏幕排列'))}</span>
         <button class="btn btn-sm" id="btnIdentify">${esc(t('Identify', '识别'))}</button>
       </div>
-      <div class="mouse-canvas-dotted" id="mouseCanvas" style="position:relative;height:390px;border:1px solid #2A2A32;border-radius:8px;overflow:hidden;user-select:none"></div>
+      <div class="mouse-canvas-dotted" id="mouseCanvas" style="position:relative;flex:1;min-height:0;border:1px solid #2A2A32;border-radius:8px;overflow:hidden;user-select:none"></div>
     `;
     card.querySelector('#btnIdentify').onclick = () => notify(t('Flashed display numbers on all paired screens', '已在所有配对显示器上闪烁编号'), 'info');
 
@@ -357,6 +371,7 @@
     const peer = ss.peers[0];
 
     if (ss.viewerOpen) {
+      if (!opts.detached) host.classList.add('viewer-mode');
       if (!opts.detached) {
         setTitleBar(
           '',
@@ -380,7 +395,7 @@
       }
 
       host.innerHTML = `
-        <div style="position:relative;height:520px;border-radius:8px;overflow:hidden;border:1px solid #2A2A32;background:#0F1014">
+        <div style="position:relative;flex:1;min-height:0;height:100%;overflow:hidden;background:#0F1014">
           ${ideMockHtml(false)}
           <div style="position:absolute;top:10px;left:14px;background:rgba(15,16,20,0.78);backdrop-filter:blur(6px);padding:4px 10px;border-radius:6px;font-size:12px;color:#E5E7EB;border:1px solid #2E2E38">
             ${esc(peer.name)} · ${esc(peer.res)} · <span style="color:#F59E0B">${esc(t('Auto 25 Mbps', '自动 25 Mbps'))}</span> · ${esc(peer.codec)}
@@ -389,6 +404,8 @@
       `;
       return;
     }
+
+    if (!opts.detached) host.classList.remove('viewer-mode');
 
     if (!opts.detached) {
       setTitleBar(
@@ -408,10 +425,10 @@
 
     host.innerHTML = '';
     const card = document.createElement('div');
-    card.className = 'card';
+    card.className = 'card fill-card';
     card.style.padding = '16px 18px';
     card.innerHTML = `
-      <div style="font-size:14.5px;font-weight:600;color:#F3F4F6;margin-bottom:14px">${esc(t('Sharing Peers', '正在共享的节点'))}</div>
+      <div style="font-size:14.5px;font-weight:600;color:#F3F4F6;margin-bottom:14px;flex-shrink:0">${esc(t('Sharing Peers', '正在共享的节点'))}</div>
       <div style="width:360px;max-width:100%;background:#1A1A1E;border:1px solid #2A2A32;border-radius:10px;padding:12px">
         <div style="height:190px;border-radius:6px;overflow:hidden;border:1px solid #2A2A32;margin-bottom:10px">${ideMockHtml(true)}</div>
         <div class="row" style="gap:8px;margin-bottom:10px">

@@ -1,7 +1,7 @@
 // Main Application Controller: 3-tier sidebar, bilingual UI, folder drag/drop, routing
 (function () {
   const { State, saveState, resetState, syncFromGitHub, netLabel } = window.ETState;
-  const { icon, esc, notify, showModal, showContextMenu, showGlobalConsent, openDetachedWindow, setTitleBar } = window.ETUI;
+  const { icon, esc, notify, showModal, showContextMenu, showGlobalConsent, openDetachedWindow, setTitleBar, closePopover } = window.ETUI;
   const t = (en, zh) => window.ETI18n.t(en, zh);
 
   const PLUGIN_RENDERERS = {
@@ -226,6 +226,8 @@
   function renderCurrent() {
     const host = document.getElementById('contentHost');
     const titleEl = document.getElementById('pageTitle');
+    closePopover();
+    host.classList.remove('viewer-mode');
     setTitleBar('', '');
 
     if (State.activeRoute === 'core:overview') {
