@@ -31,10 +31,10 @@ public class MouseShareInputEngineTests
         private readonly object _lock = new();
         private readonly List<(string Peer, MsgType Type, byte[] Payload)> _sent = [];
 
-        public Harness(bool injectorAvailable = true)
+        public Harness(bool injectorAvailable = true, int edgePushPixels = 0)
         {
             Injector = new RecordingInjector(injectorAvailable);
-            Engine = new InputEngine(Capture, Injector, Capture, Send);
+            Engine = new InputEngine(Capture, Injector, Capture, Send) { EdgePushPixels = edgePushPixels };
         }
 
         public FakeCapture Capture { get; } = new();
@@ -233,6 +233,85 @@ public class MouseShareInputEngineTests
     }
 
     [Fact]
+    public void EdgeResistance_BlocksAccidentalTouchAndVerticalSlide_RequiresOutwardPush()
+    {
+        var h = new Harness(edgePushPixels: InputEngine.DefaultEdgePushPixels).Ready(SideBySide());
+
+        // 仅贴边（如点击右上角关闭按钮）或沿边上下滑动滚动条，不触发跨屏，也不把光标瞬移到中心
+        h.Capture.Move(1919, 500, dx: 10, dy: 0);
+        h.Capture.Move(1919, 540, dx: 0, dy: 40);
+        h.Capture.Move(1919, 580, dx: 0, dy: 40);
+        Assert.False(h.Capture.Remote);
+        Assert.Null(h.Capture.Park);
+        Assert.Empty(h.Sent);
+
+        // 轻微向外推未达阈值（10 < 18）仍不跨屏；离开边缘后累计清零
+        h.Capture.Move(1919, 580, dx: 10, dy: 0);
+        Assert.False(h.Capture.Remote);
+        h.Capture.Move(1900, 580, dx: -19, dy: 0);
+        h.Capture.Move(1919, 580, dx: 19, dy: 0);
+        h.Capture.Move(1919, 580, dx: 10, dy: 0);
+        Assert.False(h.Capture.Remote);
+
+        // 连续向外推达到阈值（10 + 10 >= 18）顺利跨屏
+        h.Capture.Move(1919, 580, dx: 10, dy: 0);
+        Assert.True(h.Capture.Remote);
+        Assert.Equal(("R", MsgType.Enter), (h.Last.Peer, h.Last.Type));
+    }
+
+    [Fact]
+    public void EdgeResistance_FastOvershoot_CrossesImmediately()
+    {
+        var h = new Harness(edgePushPixels: InputEngine.DefaultEdgePushPixels).Ready(SideBySide());
+
+        // Windows 低级钩子快速甩过边界（未截断目标坐标超出边界 >= 18px）直接跨屏
+        h.Capture.Move(1919 + InputEngine.DefaultEdgePushPixels, 500, dx: 30, dy: 0);
+        Assert.True(h.Capture.Remote);
+        Assert.Equal(("R", MsgType.Enter), (h.Last.Peer, h.Last.Type));
+    }
+
+    [Fact]
+    public void RemoteReceiveStateFalse_PreventsWarpingToCenter_AndExitsIfControlling()
+    {
+        var h = new Harness().Ready(SideBySide());
+
+        // 对方通告关闭接收：本地触边既不发 Enter，也不调用 EnterRemote 把光标瞬移到中心
+        h.Engine.HandleRemote("R", MsgType.ReceiveState, Payload(Protocol.ReceiveStateFrame(false)));
+        h.Capture.Pump();
+        h.Capture.Move(1919, 500, dx: 30, dy: 0);
+        Assert.False(h.Capture.Remote);
+        Assert.Null(h.Capture.Park);
+        Assert.Empty(h.Sent);
+
+        // 对方重新开启接收：恢复可跨屏
+        h.Engine.HandleRemote("R", MsgType.ReceiveState, Payload(Protocol.ReceiveStateFrame(true)));
+        h.Capture.Pump();
+        h.EnterRight();
+        Assert.True(h.Capture.Remote);
+
+        // 控制中途对方关闭接收：立刻回到本机
+        h.Engine.HandleRemote("R", MsgType.ReceiveState, Payload(Protocol.ReceiveStateFrame(false)));
+        h.Capture.Pump();
+        Assert.False(h.Capture.Remote);
+    }
+
+    [Fact]
+    public void QuickTakeBack_TriggersRejectCooldown_PreventingCenterBorderPingPong()
+    {
+        var h = new Harness().Ready(SideBySide());
+        h.EnterRight();
+        h.Engine.HandleRemote("R", MsgType.TakeBack, []);
+        h.Capture.Pump();
+        Assert.False(h.Capture.Remote);
+        h.ClearSent();
+
+        // 刚被立即退回后短时间内不再反复触发 Enter/停放中心
+        h.Capture.Move(1919, 500, dx: 30, dy: 0);
+        Assert.False(h.Capture.Remote);
+        Assert.Empty(h.Sent);
+    }
+
+    [Fact]
     public void TakeBackAndPeerLost_ReturnLocal()
     {
         var h = new Harness().Ready(SideBySide());
@@ -241,6 +320,9 @@ public class MouseShareInputEngineTests
         h.Capture.Pump();
         Assert.False(h.Capture.Remote);
 
+        // PeerLost 清除拒绝冷却后可再次测试 PeerLost 退回
+        h.Engine.PeerLost("R");
+        h.Capture.Pump();
         h.EnterRight();
         h.Engine.PeerLost("R");
         h.Capture.Pump();
@@ -304,11 +386,11 @@ public class MouseShareInputEngineTests
         Assert.Equal(new[] { "move 100,200", "move 110,210", $"key {new KeyStroke(0x41, 0x1E, false)} down", "button 2 down", "wheel 120 v" },
             h.Injector.Events.ToArray());
 
-        // 小幅抖动不收回；累计超过 12 像素收回控制权并通知对方
-        h.Capture.Move(500, 500, dx: 5);
-        h.Capture.Move(505, 500, dx: 5);
+        // 小幅抖动（<= 40 像素）不收回；累计超过 40 像素收回控制权并通知对方
+        h.Capture.Move(500, 500, dx: 15);
+        h.Capture.Move(515, 500, dx: 15);
         Assert.Equal("R", h.Engine.Current.ControlledBy);
-        h.Capture.Move(510, 500, dx: 5);
+        h.Capture.Move(530, 500, dx: 15);
         Assert.Null(h.Engine.Current.ControlledBy);
         Assert.Equal(("R", MsgType.TakeBack), (h.Last.Peer, h.Last.Type));
         Assert.True(RecordingInjector.WaitUntil(() => h.Injector.PressedKeys.Count == 0 && h.Injector.PressedButtons.Count == 0), "收回控制权时应松开注入的键");
