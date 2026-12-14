@@ -10,7 +10,6 @@ public sealed class JsonRpcPipeConnection : IAsyncDisposable
 
     private readonly Stream _stream;
     private readonly StreamReader _reader;
-    private readonly StreamWriter _writer;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement?>> _pending = new();
     private readonly CancellationTokenSource _cts = new();
@@ -29,13 +28,12 @@ public sealed class JsonRpcPipeConnection : IAsyncDisposable
 
     public event Action? Disconnected;
 
-    public TimeSpan WriteTimeout { get; set; } = TimeSpan.FromSeconds(5);
+    public TimeSpan WriteTimeout { get; set; } = TimeSpan.FromSeconds(15);
 
     public JsonRpcPipeConnection(Stream stream)
     {
         _stream = stream;
         _reader = new StreamReader(_stream, Utf8NoBom, detectEncodingFromByteOrderMarks: true, bufferSize: 16384, leaveOpen: true);
-        _writer = new StreamWriter(_stream, Utf8NoBom, bufferSize: 16384, leaveOpen: true) { AutoFlush = true };
     }
 
     /// <summary>
@@ -108,26 +106,46 @@ public sealed class JsonRpcPipeConnection : IAsyncDisposable
 
     private async Task WriteLineAsync(string json, CancellationToken ct)
     {
-        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        writeCts.CancelAfter(WriteTimeout);
-        var writeToken = writeCts.Token;
+        using var lockCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
+        lockCts.CancelAfter(WriteTimeout);
 
         try
         {
-            await _writeLock.WaitAsync(writeToken).ConfigureAwait(false);
+            await _writeLock.WaitAsync(lockCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && !_cts.IsCancellationRequested)
         {
             throw new TimeoutException("IPC pipe write timed out.");
         }
 
+        // 拿到写锁后直接写完整 UTF-8 行，不再把调用方的短 ct（例如广播 2 秒超时）传进底层写流，
+        // 避免中途取消破坏管道帧边界；并将 WriteTimeout 拆成两段等待，防止系统休眠/睡眠唤醒时
+        // 跨越休眠期的单次计时器瞬间到期而误杀健康的命名管道。
+        var bytes = Utf8NoBom.GetBytes(json + "\n");
+        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
         try
         {
-            await _writer.WriteLineAsync(json.AsMemory(), writeToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            // 写挂死时底层缓冲区可能只写了半截，关闭流以打断死管道并触发读循环结束
+            var writeTask = _stream.WriteAsync(bytes, writeCts.Token).AsTask();
+            var half = TimeSpan.FromTicks(Math.Max(TimeSpan.FromMilliseconds(20).Ticks, WriteTimeout.Ticks / 2));
+
+            if (!writeTask.IsCompleted)
+            {
+                await Task.WhenAny(writeTask, Task.Delay(half, _cts.Token)).ConfigureAwait(false);
+            }
+            if (!writeTask.IsCompleted && !_cts.IsCancellationRequested)
+            {
+                await Task.WhenAny(writeTask, Task.Delay(half, _cts.Token)).ConfigureAwait(false);
+            }
+
+            if (writeTask.IsCompleted)
+            {
+                await writeTask.ConfigureAwait(false);
+                await _stream.FlushAsync(writeCts.Token).ConfigureAwait(false);
+                return;
+            }
+
+            // 两段等待均未完成（确认不是休眠唤醒瞬间的单次超时误触发）：关闭死管道并触发读循环结束
+            try { writeCts.Cancel(); } catch { }
             try { _stream.Dispose(); } catch { }
             throw new TimeoutException("IPC pipe write timed out.");
         }
@@ -319,7 +337,6 @@ public sealed class JsonRpcPipeConnection : IAsyncDisposable
             }
         }
         try { _reader.Dispose(); } catch { }
-        try { _writer.Dispose(); } catch { }
         _writeLock.Dispose();
         _cts.Dispose();
     }
