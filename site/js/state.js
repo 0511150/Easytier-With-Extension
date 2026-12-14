@@ -49,7 +49,7 @@
       id: 'clipboard-share',
       name: 'Clipboard Share',
       nameZh: '剪贴板共享',
-      version: '2.0.20',
+      version: '2.0.21',
       category: 'Productivity',
       categoryZh: '效率工具',
       icon: '📋',
@@ -63,7 +63,7 @@
       id: 'mouse-share',
       name: 'Mouse Share',
       nameZh: '共享鼠标',
-      version: '2.1.8',
+      version: '2.1.9',
       category: 'Collaboration',
       categoryZh: '远程协作',
       icon: '🖱️',
@@ -77,7 +77,7 @@
       id: 'mcp-share',
       name: 'MCP Share',
       nameZh: 'MCP 共享',
-      version: '1.8.10',
+      version: '1.8.11',
       category: 'Productivity',
       categoryZh: '效率工具',
       icon: '🧩',
@@ -267,8 +267,8 @@
     };
 
     return {
-      appVersion: 'v3.1.4',
-      latestAppVersion: 'v3.1.4',
+      appVersion: 'v3.1.5',
+      latestAppVersion: 'v3.1.5',
       coreVersion: 'v2.7.1',
       activeRoute: 'core:overview',
       selectedNetworkId: 'net-private',
@@ -285,9 +285,9 @@
         'file-share': { enabled: true, version: '2.0.15' },
         'peer-speedtest': { enabled: true, version: '2.0.13' },
         'screen-share': { enabled: true, version: '2.0.37' },
-        'clipboard-share': { enabled: true, version: '2.0.20' },
-        'mouse-share': { enabled: true, version: '2.1.8' },
-        'mcp-share': { enabled: true, version: '1.8.10' },
+        'clipboard-share': { enabled: true, version: '2.0.21' },
+        'mouse-share': { enabled: true, version: '2.1.9' },
+        'mcp-share': { enabled: true, version: '1.8.11' },
         'remote-easytier': { enabled: true, version: '1.0.12' }
       },
       sidebarLayout: [
