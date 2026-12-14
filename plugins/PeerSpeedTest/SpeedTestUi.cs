@@ -649,6 +649,7 @@ public static class SpeedTestUi
                     {
                         TargetLine(t),
                         ping is null ? null : Tr($"抖动 {SpeedFormat.Number(ping.JitterMs)} ms", $"Jitter {SpeedFormat.Number(ping.JitterMs)} ms"),
+                        ping is null ? null : Tr($"TCP 回显 {ping.Received}/{ping.Sent}", $"TCP replies {ping.Received}/{ping.Sent}"),
                         Tr("结果取每个方向最后 5 秒均值", "Results are the average of the last 5 seconds in each direction")
                     }.Where(s => !string.IsNullOrEmpty(s)))
                 };
@@ -767,6 +768,8 @@ public static class SpeedTestUi
             new { label = Tr("已发送 / 已接收", "Sent / Received"), value = $"{(h.SentBytes is { } s ? SpeedFormat.Bytes(s) : "-")} / {(h.ReceivedBytes is { } r ? SpeedFormat.Bytes(r) : "-")}" },
             new { label = Tr("结果", "Result"), value = h.Error ?? Tr("完成", "Completed") }
         };
+        if (h.PingSent is { } sent && h.PingReceived is { } received)
+            items.Add(new { label = Tr("TCP 回显 / 已发送", "TCP replies / sent"), value = $"{received} / {sent}" });
         if (!h.HasCurve)
         {
             return new { items, note = Tr("无曲线数据（该记录未保存采样）", "No chart data (samples weren't saved for this test)") };

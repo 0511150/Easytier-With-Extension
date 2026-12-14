@@ -6,6 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="EasyTierExt.Tests" />
     <ProjectReference Include="..\EasyTierExt.Contracts\EasyTierExt.Contracts.csproj" />
   </ItemGroup>
 </Project>

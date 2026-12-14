@@ -164,6 +164,7 @@ public sealed class TomlEditorWindow : Window
     /// <summary>保存：交给调用方校验并保存，成功后关闭窗口。</summary>
     internal async Task SaveAsync()
     {
+        if (!_saveButton.IsEnabled) return;
         _saveButton.IsEnabled = false;
         try
         {

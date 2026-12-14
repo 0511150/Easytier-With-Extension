@@ -68,6 +68,25 @@ public class FileShareLogicTests
     }
 
     [Fact]
+    public void PartialDownloadKeepsOriginalDirectoryUntilDiscarded()
+    {
+        var original = Directory.CreateTempSubdirectory("et-part-");
+        try
+        {
+            var current = Path.Combine(original.FullName, "new");
+            string name = SafeFileNames.PartFileName("a.iso", DevA, "f1f1f1f1f1", new string('1', 64));
+            var partials = new Dictionary<string, string> { [name] = original.FullName };
+            string path = Path.Combine(original.FullName, name);
+            File.WriteAllText(path, "part");
+            Assert.Equal(original.FullName, SafeFileNames.DownloadDirectoryFor(current, partials, name));
+            Assert.Equal(current, SafeFileNames.DownloadDirectoryFor(current, partials, "different.part"));
+            File.Delete(path);
+            Assert.Equal(current, SafeFileNames.DownloadDirectoryFor(current, partials, name));
+        }
+        finally { original.Delete(true); }
+    }
+
+    [Fact]
     public void PartFileName_IsStablePerVersion()
     {
         string sha1 = new('1', 64), sha2 = new('2', 64);

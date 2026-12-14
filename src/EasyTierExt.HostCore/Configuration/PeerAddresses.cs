@@ -43,9 +43,13 @@ public static class PeerAddresses
     {
         scheme = string.IsNullOrWhiteSpace(scheme) ? Tcp : scheme.Trim().ToLowerInvariant();
         var result = new List<string>();
+        // 协议和主机不区分大小写；WebSocket 路径必须按原文区分。
+        var seen = new HashSet<(string Authority, string Path)>();
         void Add(string uri)
         {
-            if (!result.Contains(uri, StringComparer.OrdinalIgnoreCase)) result.Add(uri);
+            int slash = uri.IndexOf('/', uri.IndexOf("://", StringComparison.Ordinal) + 3);
+            int end = slash < 0 ? uri.Length : slash;
+            if (seen.Add((uri[..end].ToUpperInvariant(), uri[end..]))) result.Add(uri);
         }
 
         foreach (var raw in entries)

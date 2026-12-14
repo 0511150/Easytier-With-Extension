@@ -378,6 +378,8 @@ internal static class Program
             RequestRender();
 
             var ping = await client.PingAsync(PingCount, PingIntervalMs, ct);
+            entry.PingSent = ping.Sent;
+            entry.PingReceived = ping.Received;
             if (ping.Received == 0) throw new SpeedTestException(Tr("延迟测试无响应", "No response to the latency test"));
             lock (StateLock) Machine.SetPing(runId, ping);
             entry.PingMs = ping.AvgMs;

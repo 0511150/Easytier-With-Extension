@@ -80,6 +80,14 @@ public static class SafeFileNames
         return $"{stem}.{tag}.part";
     }
 
+    /// <summary>已有断点继续写原目录，删除断点后新任务改用当前目录。</summary>
+    public static string DownloadDirectoryFor(string current, IReadOnlyDictionary<string, string> partials, string partName)
+    {
+        if (!partials.TryGetValue(partName, out var original) || string.IsNullOrWhiteSpace(original) ||
+            !Path.IsPathFullyQualified(original)) return current;
+        return File.Exists(Combine(original, partName)) ? original : current;
+    }
+
     /// <summary>拼出下载目录内的路径；结果不在目录内（理论上不会发生，名字已清洗）时抛出异常。</summary>
     public static string Combine(string directory, string safeName)
     {

@@ -283,6 +283,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         {
             // 无界面测试：只加载已安装插件的菜单，不启动管道、发现服务、插件与网络
             _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
+            ObserveVersions();
             RebuildPluginMenus();
             NavigateTo("core:overview");
             return;
@@ -326,6 +327,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
         var installed = _marketplace.ScanInstalledPlugins(_pluginStates);
         _pluginManager.SetInstalledPlugins(installed);
+        ObserveVersions();
         RebuildPluginMenus();
 
         var autoStartErrors = new List<string>();

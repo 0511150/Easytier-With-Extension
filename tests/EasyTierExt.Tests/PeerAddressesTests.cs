@@ -18,6 +18,14 @@ public class PeerAddressesTests
         Assert.Equal(port, PeerAddresses.DefaultPort(scheme));
 
     [Fact]
+    public void WebSocketPathsAreCaseSensitiveAndWssKeepsCdnFallback()
+    {
+        var (scheme, entries) = PeerAddresses.Compact(["wss://host:11012/Alpha", "wss://host:11012/alpha"]);
+        Assert.Equal(["wss://host:11012/Alpha", "wss://host:443/Alpha", "wss://host:11012/alpha", "wss://host:443/alpha"],
+            PeerAddresses.Expand(scheme, entries));
+    }
+
+    [Fact]
     public void Expand_FillsDefaultPorts_AndWssAlsoUses443()
     {
         Assert.Equal(["tcp://a.example.com:11010", "tcp://b:12345"], PeerAddresses.Expand("tcp", ["a.example.com", "b:12345"]));

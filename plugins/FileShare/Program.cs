@@ -494,8 +494,11 @@ internal static class Program
             SetActivity(Tr("下载目录无效", "Invalid download folder"), "error", ex.Message);
             return;
         }
-        _settings.DownloadDirectory = path;
-        SaveSettings();
+        lock (Lock)
+        {
+            _settings.DownloadDirectory = path;
+            SaveSettings();
+        }
         SetActivity(Tr("下载目录已更改", "Download folder changed"), "success");
         _ = Quietly.RunAsync(RebuildSchemaAsync);
     }
@@ -626,11 +629,18 @@ internal static class Program
                 lock (Lock)
                 {
                     if (Downloads.TryGetValue(rowId, out var job) && job.Running) return;
-                    Downloads.Remove(rowId);
-                }
-                if (PartPath(peer.Id, file) is { } part)
-                {
-                    try { File.Delete(part); } catch { }
+                    if (PartPath(peer.Id, file) is not { } part) return;
+                    try
+                    {
+                        File.Delete(part);
+                        if (_settings.PartialDirectories.Remove(PartName(peer.Id, file))) SaveSettings();
+                        Downloads.Remove(rowId);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        SetActivity(Tr("未能删除下载进度", "Could not delete partial download"), "error", ex.Message);
+                        return;
+                    }
                 }
                 SetActivity(Tr($"已删除下载进度 {file.Name}", $"Deleted partial download of {file.Name}"));
                 break;
@@ -640,11 +650,16 @@ internal static class Program
     private static void StartDownload(RemotePeer peer, RemoteFileInfo file)
     {
         string key = $"{peer.Id}|{file.Id}";
-        string directory = _settings.DownloadDirectory;
+        if (file.Sha256 is null) return;
+        var partName = PartName(peer.Id, file);
+        string directory;
         var job = new DownloadJob { Name = file.Name, Total = file.Size, Cts = new CancellationTokenSource(), Status = Tr("等待中", "Queued") };
         lock (Lock)
         {
             if (Downloads.TryGetValue(key, out var existing) && existing.Running) return;
+            directory = ResolveDirectory(partName);
+            _settings.PartialDirectories[partName] = directory;
+            SaveSettings();
             Downloads[key] = job;
         }
         MarkDirty();
@@ -690,20 +705,35 @@ internal static class Program
             }
             finally
             {
-                job.Running = false;
                 if (slot) DownloadSlots.Release();
+                lock (Lock)
+                {
+                    job.Running = false;
+                    if (!Downloads.TryGetValue(key, out var next) || ReferenceEquals(next, job))
+                    {
+                        if (!File.Exists(SafeFileNames.Combine(directory, partName)) &&
+                            _settings.PartialDirectories.Remove(partName)) SaveSettings();
+                    }
+                }
                 MarkDirty();
             }
         });
     }
+
+    private static string PartName(string sharer, RemoteFileInfo file) =>
+        SafeFileNames.PartFileName(SafeFileNames.Sanitize(file.Name), sharer, file.Id, file.Sha256!);
+
+    // 已有进度始终跟随创建它的目录，即使默认目录已变更或插件重启。
+    private static string ResolveDirectory(string partName) =>
+        SafeFileNames.DownloadDirectoryFor(_settings.DownloadDirectory, _settings.PartialDirectories, partName);
 
     private static string? PartPath(string sharerId, RemoteFileInfo file)
     {
         if (file.Sha256 is null) return null;
         try
         {
-            return SafeFileNames.Combine(_settings.DownloadDirectory,
-                SafeFileNames.PartFileName(SafeFileNames.Sanitize(file.Name), sharerId, file.Id, file.Sha256));
+            string partName = PartName(sharerId, file);
+            return SafeFileNames.Combine(ResolveDirectory(partName), partName);
         }
         catch
         {
@@ -1205,7 +1235,10 @@ internal static class Program
         array.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
             .Where(FileShareProtocol.IsValidDeviceId).Distinct(StringComparer.Ordinal).ToList();
 
-    private static void SaveSettings() => _files.Save("settings.json", _settings);
+    private static void SaveSettings()
+    {
+        lock (Lock) _files.Save("settings.json", _settings);
+    }
 
     private static string LoadOrCreateDeviceId()
     {
@@ -1224,11 +1257,13 @@ internal static class Program
     private sealed class Settings
     {
         public string DownloadDirectory { get; set; } = string.Empty;
+        public Dictionary<string, string> PartialDirectories { get; set; } = new();
         public bool NewAllDevices { get; set; } = true;
         public List<string> NewDeviceIds { get; set; } = [];
 
         public void Normalize()
         {
+            PartialDirectories ??= new();
             // 旧版本默认直接下载到“下载”文件夹：改为其中的 Easytier_FileShare
             if (string.IsNullOrWhiteSpace(DownloadDirectory) || !Path.IsPathFullyQualified(DownloadDirectory) ||
                 SafeFileNames.IsBareSystemDownloads(DownloadDirectory))
