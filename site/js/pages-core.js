@@ -1,6 +1,6 @@
 // Core Pages: Overview, Settings (General / Advanced / Client Settings / Logs), Plugin Center
 (function () {
-  const { State, saveState, buildToml, syncFromGitHub } = window.ETState;
+  const { State, saveState, buildToml, syncFromGitHub, netLabel } = window.ETState;
   const { icon, esc, notify, showModal, confirmDialog, makeToggle } = window.ETUI;
   const t = (en, zh) => window.ETI18n.t(en, zh);
 
@@ -45,7 +45,7 @@
       card.style.padding = '14px 18px';
       card.innerHTML = `
         <div class="row-between">
-          <div style="font-size:14.5px;font-weight:600;color:#F3F4F6">${esc(net.displayName)}</div>
+          <div style="font-size:14.5px;font-weight:600;color:#F3F4F6">${esc(netLabel(net))}</div>
           <div class="row" style="gap:10px" data-actions></div>
         </div>
       `;
@@ -105,7 +105,7 @@
         <div class="row" style="gap:8px">
           <select class="select" id="peerFilterSel" style="min-width:170px">
             <option value="all">${esc(t('All online networks', '全部在线网络'))}</option>
-            ${State.networks.map(n => `<option value="${esc(n.id)}" ${State.peerFilter === n.id ? 'selected' : ''}>${esc(n.displayName)}</option>`).join('')}
+            ${State.networks.map(n => `<option value="${esc(n.id)}" ${State.peerFilter === n.id ? 'selected' : ''}>${esc(netLabel(n))}</option>`).join('')}
           </select>
           <button class="btn btn-icon" id="btnRefreshPeers" title="${esc(t('Refresh', '刷新'))}">${icon('refresh')}</button>
         </div>
@@ -189,7 +189,7 @@
         const row = document.createElement('div');
         row.className = 'peer-net-row';
         row.innerHTML = `
-          <div>${esc(net.displayName)}</div>
+          <div>${esc(netLabel(net))}</div>
           <div class="${p.local ? 'peer-host-local' : ''}">${esc(p.host)}</div>
           <div class="${p.local ? 'peer-ip-local' : 'peer-ip-remote'}">${esc(p.ip)}</div>
           <div class="${p.local ? 'peer-mode-local' : ''}">${esc(p.mode)}</div>
@@ -220,7 +220,7 @@
     topRow.innerHTML = `
       <span style="color:#D1D5DB;font-size:13px">${esc(t('Editing network:', '当前编辑网络:'))}</span>
       <select class="select" id="editNetSel" style="min-width:190px">
-        ${State.networks.map(n => `<option value="${esc(n.id)}" ${n.id === net.id ? 'selected' : ''}>${esc(n.displayName)}</option>`).join('')}
+        ${State.networks.map(n => `<option value="${esc(n.id)}" ${n.id === net.id ? 'selected' : ''}>${esc(netLabel(n))}</option>`).join('')}
       </select>
     `;
     topRow.querySelector('#editNetSel').onchange = (e) => {
@@ -309,7 +309,7 @@
       <div class="stack" style="gap:12px">
         <div class="row-between">
           <label style="color:#D1D5DB">${esc(t('Profile Name', '配置名称'))}</label>
-          <input class="input" id="fDisplayName" value="${esc(net.displayName)}" style="width:320px" />
+          <input class="input" id="fDisplayName" value="${esc(netLabel(net))}" style="width:320px" />
         </div>
         <div class="row-between">
           <label style="color:#D1D5DB">${esc(t('Peer Address', 'Peer 地址'))}</label>
@@ -368,7 +368,7 @@
       </div>
     `;
 
-    body.querySelector('#fDisplayName').oninput = (e) => { net.displayName = e.target.value; };
+    body.querySelector('#fDisplayName').oninput = (e) => { net.displayName = e.target.value; net.customName = true; };
     body.querySelector('#fNetName').oninput = (e) => { net.networkName = e.target.value; };
     body.querySelector('#fNetSecret').oninput = (e) => { net.networkSecret = e.target.value; };
     body.querySelector('#fHostname').oninput = (e) => { net.hostname = e.target.value; };
