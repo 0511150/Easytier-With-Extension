@@ -550,6 +550,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
         }, CancellationToken.None);
 
         long lastPing = Environment.TickCount64;
+        long lastLoop = lastPing;
         Task<bool>? queueReady = null;
         while (true)
         {
@@ -569,6 +570,13 @@ public sealed class ClipSyncNode : IAsyncDisposable
             }
 
             long now = Environment.TickCount64;
+            if (now - lastLoop > 10_000)
+            {
+                // 系统刚从休眠/睡眠唤醒：刷新最后收包时间并立即补发心跳，避免唤醒瞬间误判超时断连
+                Volatile.Write(ref lastHeard, now);
+                lastPing = 0;
+            }
+            lastLoop = now;
             if (now - lastPing >= ClipProtocol.PingIntervalMs)
             {
                 lastPing = now;

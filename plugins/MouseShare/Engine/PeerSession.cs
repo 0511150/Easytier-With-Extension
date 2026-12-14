@@ -30,6 +30,9 @@ public sealed class PeerSession
     public bool IsClosed => Volatile.Read(ref _closed) != 0;
     public long IdleMs => Environment.TickCount64 - Interlocked.Read(ref _lastReceived);
 
+    /// <summary>系统从休眠/睡眠唤醒时刷新最近收包时间，给对端一个心跳窗口再判断断连。</summary>
+    public void Touch() => Interlocked.Exchange(ref _lastReceived, Environment.TickCount64);
+
     internal void Start(Action<PeerSession, MsgType, byte[]> onMessage, Action<PeerSession> onClosed)
     {
         _ = Task.Run(() => ReadLoopAsync(onMessage, onClosed));

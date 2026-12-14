@@ -510,6 +510,7 @@ public sealed class PeerHub : IAsyncDisposable
     private async Task HeartbeatLoopAsync()
     {
         var ping = Protocol.Frame(MsgType.Ping);
+        long lastTick = Environment.TickCount64;
         while (!_cts.IsCancellationRequested)
         {
             try
@@ -520,9 +521,18 @@ public sealed class PeerHub : IAsyncDisposable
             {
                 return;
             }
+            long now = Environment.TickCount64;
+            bool resumedFromSleep = now - lastTick > Protocol.PingIntervalMs * 5L;
+            lastTick = now;
             foreach (var s in _sessions.Values)
             {
-                if (s.IdleMs > Protocol.DeadAfterMs) s.Close();
+                if (resumedFromSleep)
+                {
+                    // 系统刚从休眠/睡眠唤醒：先重置空闲计时并补发心跳，避免 TickCount64 跨休眠跳变瞬间误杀健康连接
+                    s.Touch();
+                    s.Send(ping);
+                }
+                else if (s.IdleMs > Protocol.DeadAfterMs) s.Close();
                 else s.Send(ping);
             }
         }
