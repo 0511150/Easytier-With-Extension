@@ -940,10 +940,16 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }
     }
 
-    /// <summary>本机完全信任该地址所在的网络（主程序网络设置“完全信任该网络”）：只有这些网络里的设备可以使用本机的服务。</summary>
+    /// <summary>本机完全信任该地址所在的网络（主程序网络设置“完全信任该网络”）：只要属于信任网段或已发现的信任网络节点即放行。</summary>
     private bool IsTrustedIp(IPAddress ip)
     {
-        lock (_lock) return HostNetworks.IsTrustedAddress(_networks, Normalize(ip));
+        var norm = Normalize(ip);
+        var text = norm.ToString();
+        lock (_lock)
+        {
+            if (HostNetworks.IsTrustedAddress(_networks, norm)) return true;
+            return _servicePeers.Any(p => HostNetworks.StripPrefix(p.Ipv4) == text && HostNetworks.IsTrustedNetwork(_networks, p.NetworkId));
+        }
     }
 
     /// <summary>本机有正在运行、完全信任的网络（没有时组网共享不可用）。</summary>
