@@ -1,43 +1,49 @@
 # EasyTier with Extension
 
-简体中文 | [English](README.en.md) | [在线 UI 动态体验](https://0511150.github.io/Easytier-With-Extension/)
+<p align="left">
+  <a href="README.md"><img src="https://img.shields.io/badge/Language-English-7C5CFF?style=for-the-badge" alt="English" /></a>
+  <a href="README.zh-CN.md"><img src="https://img.shields.io/badge/语言-简体中文-2B2B33?style=for-the-badge" alt="简体中文" /></a>
+  <a href="https://0511150.github.io/Easytier-With-Extension/"><img src="https://img.shields.io/badge/Live_UI_Demo-Try_Online-22C55E?style=for-the-badge" alt="Live Interactive UI Demo" /></a>
+</p>
 
-跨平台 **EasyTier** 图形客户端（Windows / Linux / macOS），内置插件生态。
+> **Language / 语言**: **English** | [**简体中文**](README.zh-CN.md) · [**Live Interactive UI Demo**](https://0511150.github.io/Easytier-With-Extension/)
 
-## 如何使用
+Cross-platform **EasyTier** desktop client (Windows / Linux / macOS) with a built-in plugin ecosystem.
 
-1. **下载运行**（[GitHub Releases](https://github.com/0511150/Easytier-With-Extension/releases)）：
-   - **Windows**：解压后双击 `EasyTier.exe`（首次请求管理员权限，之后免 UAC）。
-   - **Linux**：解压后运行 `./install.sh`，从应用菜单启动。
-   - **macOS**：拖入“应用程序”，首次右键选择“打开”。
-2. **连接网络**：进入 **网络配置** → 新建网络 → 填名称、密钥与节点地址 → 打开开关。
-3. **安装插件**：进入 **插件中心**，一键安装与更新（无需手动装依赖）。
+## How to Use
 
-## 功能
+1. **Download & Run** ([GitHub Releases](https://github.com/0511150/Easytier-With-Extension/releases)):
+   - **Windows**: Unzip and run `EasyTier.exe` (prompts for admin once, then runs UAC-free).
+   - **Linux**: Unzip, run `./install.sh`, launch from the app menu.
+   - **macOS**: Drag to Applications; right-click → Open on first launch.
+2. **Connect**: Open **Settings** → create a network → enter name, secret, and peer → toggle on.
+3. **Install Plugins**: Open **Plugin Center** to install or update in one click (dependencies bundled).
 
-### 主程序界面
-- **网络概览**：多网络卡片独立开关、拖拽排序、在线设备列表与实时日志。
-- **网络配置**：基础项（名称、密钥、节点、DHCP/静态 IP）与高级设置/TOML 编辑，支持“完全信任该网络”。
-- **日常体验**：系统托盘、开机自启、不断网在线更新、EasyTier 核心版本切换、插件独立窗口、中英双语。
-- **插件中心**：官方/第三方商店、搜索筛选、一键更新、历史版本回退、本地 `.zip` 导入与镜像加速。
+## Features
 
-### 官方插件（商店安装，全平台）
+### Client UI
+- **Overview**: Multi-network cards with individual switches, drag reorder, peer list, and live logs.
+- **Settings**: General network form, Advanced settings / TOML editor, Client settings (English / 简体中文 switcher, EasyTier core version manager, auto-start), and Runtime logs, plus "Fully trust this network" toggle.
+- **Experience**: System tray, auto-start, zero-downtime updates, EasyTier core version switcher, pop-out plugin windows, prominent EN / 中文 language switcher.
+- **Plugin Center**: Official & custom stores, search/filter, one-click updates, version rollback, local `.zip` import, GitHub mirror.
 
-| 插件 | 说明 | 网络要求 |
+### Official Plugins (Cross-platform)
+
+| Plugin | What it does | Network |
 | --- | --- | --- |
-| [屏幕共享](plugins/ScreenShare/README.md) | 低延迟多人看屏、声音同步、远程键鼠控制 | 公用网络 |
-| [文件分享](plugins/FileShare/README.md) | 指定设备或全网分享文件，断点续传 | 公用网络 |
-| [对端测速](plugins/PeerSpeedTest/README.md) | 延迟、抖动与上下行带宽实时曲线 | 公用网络 |
-| [剪贴板共享](plugins/ClipboardShare/README.md) | 跨设备实时同步文字/图片，点击历史卡片即复制 | 专用网络 |
-| [共享鼠标](plugins/MouseShare/README.md) | 一套键鼠跨多屏控制，移过边缘自动切换 | 专用网络 |
-| [MCP 共享](plugins/McpShare/README.md) | 统一管理 AI 客户端 MCP，跨设备共享 MCP/CLI/终端 | 专用网络 |
-| [服务器管理](plugins/RemoteEasyTier/README.md) | SSH 管理 Linux 服务器上的 EasyTier | 无需网络 |
+| [Screen Share](plugins/ScreenShare/README.md) | Low-latency multi-viewer screen, audio & remote control | Public |
+| [File Share](plugins/FileShare/README.md) | Share files with chosen peers or everyone, resumable | Public |
+| [Peer Speed Test](plugins/PeerSpeedTest/README.md) | Latency, jitter & bandwidth with live charts | Public |
+| [Clipboard Share](plugins/ClipboardShare/README.md) | Real-time text/image sync; click any history card to copy | Private |
+| [Mouse Share](plugins/MouseShare/README.md) | One keyboard & mouse across computers via screen edges | Private |
+| [MCP Share](plugins/McpShare/README.md) | Unified AI MCP manager; share MCP, CLI & shell across devices | Private |
+| [Server Manager](plugins/RemoteEasyTier/README.md) | Manage EasyTier on Linux servers over SSH | No LAN |
 
-> “专用网络”插件需在网络配置中勾选 **完全信任该网络**。
+> "Private" plugins require **Fully trust this network** in **Settings → General**.
 
-## 运行说明
+## Notes
 
-- **插件依赖已内置**：FFmpeg（macOS/Linux）、剪贴板工具与 X11 客户端库均随插件包分发，装完即用。
-- **Windows 屏幕共享**：使用系统硬件编解码，缺 HEVC 时自动切换 H.264。
-- **Linux**：推荐 X11（Wayland 下屏幕共享/共享鼠标受限）；显卡硬编解码需对应 VA-API/NVENC 驱动。
-- **macOS**：首次使用屏幕共享或共享鼠标时，按提示授予“屏幕录制 / 辅助功能 / 输入监控”权限即可。
+- **Zero-setup plugins**: FFmpeg (macOS/Linux), clipboard tools, and X11 client libraries are bundled inside plugin packages.
+- **Windows Screen Share**: Uses system hardware codecs; automatically falls back to H.264 if HEVC is unavailable.
+- **Linux**: X11 recommended (Screen/Mouse Share are limited on Wayland); GPU hardware encoding needs VA-API/NVENC drivers.
+- **macOS**: Grant Screen Recording / Accessibility / Input Monitoring when prompted on first use.

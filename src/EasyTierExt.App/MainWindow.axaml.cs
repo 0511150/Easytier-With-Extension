@@ -95,6 +95,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
 
         InitializeUpdateLink();
         InitializeWindowChrome();
+        InitializeSidebarLanguageSwitcher();
 
         var appDataDir = options.DataRootDirectory ?? ClientConfigStore.GetDefaultAppDataRoot();
         _dataRootDir = appDataDir;

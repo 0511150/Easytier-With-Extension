@@ -91,8 +91,8 @@ public sealed class ClientConfig
     public bool CoreIncludeBeta { get; set; }
 
     /// <summary>
-    /// 界面语言（3.0.3 起）：<c>auto</c>（跟随系统）/ <c>zh</c> / <c>en</c>。新建的配置为 <c>auto</c>；
-    /// 之前版本的配置没有该字段（null），按简体中文，避免升级后界面突然换成 English。
+    /// 界面语言（3.0.3 起）：<c>en</c> / <c>zh</c> / <c>auto</c>（跟随系统）。新建的配置默认为 <c>en</c>（English）；
+    /// 之前版本的配置没有该字段（null），按简体中文，避免升级后界面突然切换。
     /// </summary>
     [JsonPropertyName("language")]
     public string? Language { get; set; }
@@ -266,15 +266,15 @@ public sealed class ClientConfigStore
             windowsAppData, xdgConfigHome, homeDirectory);
 
     /// <summary>
-    /// 启动时读取界面语言设置（不创建、不迁移任何文件）：没有配置文件（第一次运行）为 <c>auto</c>，
-    /// 配置里没有该字段（旧版本的配置）为 <c>zh</c>，读取失败按 <c>zh</c>。
+    /// 启动时读取界面语言设置（不创建、不迁移任何文件）：没有配置文件（第一次运行）默认为 <c>en</c>（English），
+    /// 配置里没有该字段（旧版本的配置）为 <c>zh</c>，读取失败按 <c>en</c>。
     /// </summary>
     public static string ReadLanguageSetting(string dataRootDirectory)
     {
         var path = Path.Combine(dataRootDirectory, "config", "client.json");
         try
         {
-            if (!File.Exists(path)) return EasyTierExt.Contracts.Localization.Lang.Auto;
+            if (!File.Exists(path)) return EasyTierExt.Contracts.Localization.Lang.En;
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
             return doc.RootElement.TryGetProperty("language", out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } s
                 ? s
@@ -415,7 +415,7 @@ public sealed class ClientConfigStore
     private static ClientConfig CreateDefaultConfig() => new()
     {
         ConfigVersion = ClientConfig.CurrentConfigVersion,
-        Language = EasyTierExt.Contracts.Localization.Lang.Auto,
+        Language = EasyTierExt.Contracts.Localization.Lang.En,
         Networks = [NetworkProfile.CreateNew()]
     };
 

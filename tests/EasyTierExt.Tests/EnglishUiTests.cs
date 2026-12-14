@@ -34,7 +34,7 @@ public sealed class EnglishUiTests(ITestOutputHelper output) : IDisposable
     }
 
     /// <summary>允许出现的中文：语言选择项本身，以及用户数据（网络名等）。</summary>
-    private static readonly string[] AllowedChinese = ["简体中文", "跟随系统 / System", "语言 / Language"];
+    private static readonly string[] AllowedChinese = ["简体中文", "中文", "Follow System / 跟随系统", "跟随系统 / System", "语言 / Language", "Switch language / 切换语言"];
 
     private static bool HasCjk(string s) => s.Any(c => c is >= '一' and <= '鿿');
 
@@ -176,14 +176,14 @@ public sealed class EnglishUiTests(ITestOutputHelper output) : IDisposable
     }
 
     [Fact]
-    public void LanguageSetting_NewConfigFollowsSystem_OldConfigStaysChinese()
+    public void LanguageSetting_NewConfigDefaultsToEnglish_OldConfigStaysChinese()
     {
         var root = Path.Combine(_root, "cfg");
-        Assert.Equal(Lang.Auto, EasyTierExt.HostCore.Configuration.ClientConfigStore.ReadLanguageSetting(root));
+        Assert.Equal(Lang.En, EasyTierExt.HostCore.Configuration.ClientConfigStore.ReadLanguageSetting(root));
         var store = new EasyTierExt.HostCore.Configuration.ClientConfigStore(root);
         var cfg = store.Load();
-        Assert.Equal(Lang.Auto, cfg.Language);
-        Assert.Equal(Lang.Auto, EasyTierExt.HostCore.Configuration.ClientConfigStore.ReadLanguageSetting(root));
+        Assert.Equal(Lang.En, cfg.Language);
+        Assert.Equal(Lang.En, EasyTierExt.HostCore.Configuration.ClientConfigStore.ReadLanguageSetting(root));
         cfg.Language = null; // 旧版本的配置没有该字段
         store.Save(cfg);
         Assert.Equal(Lang.Zh, EasyTierExt.HostCore.Configuration.ClientConfigStore.ReadLanguageSetting(root));

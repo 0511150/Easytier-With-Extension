@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>EasyTier with Extension — 在线 UI 动态体验</title>
-  <meta name="description" content="EasyTier with Extension 跨平台桌面客户端及 7 款官方扩展插件的纯前端交互体验站（GitHub Pages）" />
+  <title>EasyTier with Extension — Live Interactive UI Demo</title>
+  <meta name="description" content="Interactive live UI demo of EasyTier with Extension cross-platform desktop client and all 7 official plugins." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23141416'/%3E%3Cpath d='M16 20h32v6H23v7h22v6H23v7h25v6H16V20z' fill='%237C5CFF'/%3E%3Ccircle cx='48' cy='23' r='4' fill='%2322C55E'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -13,31 +13,38 @@
   <header class="demo-ribbon" id="demoRibbon">
     <div class="demo-ribbon-left">
       <span class="demo-badge">LIVE DEMO</span>
-      <span class="demo-ribbon-title">EasyTier with Extension · 纯 GitHub Pages 动态 UI 体验</span>
+      <span class="demo-ribbon-title" id="ribbonTitle">EasyTier with Extension · Interactive Web Preview</span>
     </div>
     <div class="demo-ribbon-right">
-      <button class="ribbon-btn" id="btnTriggerConsent" title="模拟对端发来共享授权请求（全局浮层）">模拟对端请求</button>
-      <button class="ribbon-btn" id="btnToggleFrame" title="切换桌面窗口模式 / 全屏铺满模式">全屏视图</button>
-      <button class="ribbon-btn" id="btnResetDemo" title="恢复所有初始演示数据">重置演示</button>
-      <a class="ribbon-btn ribbon-link" href="https://github.com/0511150/Easytier-With-Extension" target="_blank" rel="noopener">GitHub 仓库</a>
-      <a class="ribbon-btn ribbon-primary" href="https://github.com/0511150/Easytier-With-Extension/releases/latest" target="_blank" rel="noopener">下载客户端</a>
+      <div class="lang-switcher ribbon-lang" id="ribbonLangSwitcher" title="Switch Language / 切换语言">
+        <span class="lang-globe" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg>
+        </span>
+        <button class="lang-pill active" data-lang="en">EN</button>
+        <button class="lang-pill" data-lang="zh">中文</button>
+      </div>
+      <button class="ribbon-btn" id="btnTriggerConsent">Simulate Peer Request</button>
+      <button class="ribbon-btn" id="btnToggleFrame">Fullscreen</button>
+      <button class="ribbon-btn" id="btnResetDemo">Reset</button>
+      <a class="ribbon-btn ribbon-link" id="btnGithubLink" href="https://github.com/0511150/Easytier-With-Extension" target="_blank" rel="noopener">GitHub</a>
+      <a class="ribbon-btn ribbon-primary" id="btnDownloadLink" href="https://github.com/0511150/Easytier-With-Extension/releases/latest" target="_blank" rel="noopener">Download</a>
     </div>
   </header>
 
   <!-- Desktop App Frame -->
   <main class="stage" id="appStage">
     <div class="app-window" id="appWindow">
-      <!-- Left 3-Tier Navigation Sidebar (236px) -->
+      <!-- Left 3-Tier Navigation Sidebar -->
       <aside class="sidebar" id="sidebar">
-        <!-- Branding Header (56px) -->
+        <!-- Branding Header -->
         <div class="sidebar-header">
           <div class="brand-title-row">
             <span class="brand-title">EasyTier</span>
-            <span class="brand-dots" id="brandNetworkDots" title="每个绿点代表一个在线网络"></span>
+            <span class="brand-dots" id="brandNetworkDots" title="Online networks"></span>
           </div>
           <div class="brand-version-row">
             <span class="brand-sub">with Extension · </span>
-            <button class="version-link" id="appVersionLink" title="点击检查更新">v3.1.0</button>
+            <button class="version-link" id="appVersionLink" title="Click to check for updates">v3.1.4</button>
             <button class="update-link hidden" id="appUpdateLink">Update</button>
           </div>
         </div>
@@ -45,12 +52,12 @@
 
         <!-- Tier 1: EasyTier Core Menus -->
         <div class="sidebar-section">
-          <div class="sidebar-section-label">EASYTIER 核心</div>
+          <div class="sidebar-section-label" id="coreMenuLabel">EASYTIER CORE</div>
           <div id="coreMenuPanel" class="nav-list"></div>
         </div>
         <div class="sidebar-divider"></div>
 
-        <!-- Tier 2: Plugin Marketplace -->
+        <!-- Tier 2: Plugin Center -->
         <div class="sidebar-section compact">
           <div id="marketMenuPanel" class="nav-list"></div>
         </div>
@@ -59,14 +66,25 @@
         <!-- Tier 3: Dynamic Plugin Menus -->
         <div class="sidebar-plugins-scroll">
           <div class="sidebar-plugins-header">
-            <span class="sidebar-section-label">扩展插件</span>
-            <button class="icon-mini-btn" id="btnNewFolder" title="新建文件夹">
+            <span class="sidebar-section-label" id="pluginMenuLabel">PLUGINS</span>
+            <button class="icon-mini-btn" id="btnNewFolder" title="New folder">
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
                 <path d="M1.5 3.5Q1.5 2.5 2.5 2.5L5.2 2.5L6.6 4L11.5 4Q12.5 4 12.5 5L12.5 11Q12.5 12 11.5 12L2.5 12Q1.5 12 1.5 11Z M7 6L7 10 M5 8L9 8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </button>
           </div>
           <div id="pluginMenuPanel" class="nav-list plugin-nav-list"></div>
+        </div>
+
+        <!-- Prominent Language Switcher Footer (matches real desktop app) -->
+        <div class="sidebar-lang-footer">
+          <div class="lang-switcher sidebar-lang" id="sidebarLangSwitcher" title="Switch Language / 切换语言">
+            <span class="lang-globe" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg>
+            </span>
+            <button class="lang-pill active" data-lang="en">EN</button>
+            <button class="lang-pill" data-lang="zh">中文</button>
+          </div>
         </div>
       </aside>
 
@@ -76,10 +94,10 @@
       <!-- Right Area: TopBar (46px) + Dynamic ContentHost -->
       <section class="main-area">
         <div class="top-bar" id="topBar">
-          <button class="mobile-menu-btn" id="btnMobileMenu" title="打开导航栏">
+          <button class="mobile-menu-btn" id="btnMobileMenu" title="Toggle navigation">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           </button>
-          <h1 class="page-title" id="pageTitle">网络概览</h1>
+          <h1 class="page-title" id="pageTitle">Overview</h1>
           <div class="titlebar-status" id="titleBarStatus"></div>
           <div class="top-bar-spacer">
             <div class="top-notification hidden" id="topNotification">
@@ -93,9 +111,9 @@
           <!-- Decorative Windows-like Window Chrome -->
           <div class="window-chrome" id="windowChrome">
             <span class="titlebar-sep chrome-sep" aria-hidden="true"></span>
-            <button class="chrome-btn" id="chromeMin" title="最小化（切换演示模式）">─</button>
-            <button class="chrome-btn" id="chromeMax" title="最大化 / 还原">☐</button>
-            <button class="chrome-btn chrome-close" id="chromeClose" title="返回网络概览">✕</button>
+            <button class="chrome-btn" id="chromeMin" title="Minimize">─</button>
+            <button class="chrome-btn" id="chromeMax" title="Maximize / Restore">☐</button>
+            <button class="chrome-btn chrome-close" id="chromeClose" title="Back to Overview">✕</button>
           </div>
         </div>
 
@@ -109,6 +127,7 @@
   <div class="context-menu hidden" id="contextMenu"></div>
   <div class="detached-windows-layer" id="detachedLayer"></div>
 
+  <script src="js/i18n.js"></script>
   <script src="js/state.js"></script>
   <script src="js/ui.js"></script>
   <script src="js/pages-core.js"></script>

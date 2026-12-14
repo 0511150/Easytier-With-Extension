@@ -1,20 +1,28 @@
 // Reusable UI primitives matching Avalonia EasyTierExt controls
 (function () {
+  const t = (en, zh) => window.ETI18n.t(en, zh);
+
   const ICONS = {
-    refresh: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-    settings: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.3" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
-    plus: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
-    trash: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-    more: '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg>',
-    folder: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.4 1.5h4.6A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
-    chevron: '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-    upload: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 11V3.5M5 6l3-3 3 3M3 12.5h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-    download: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 3v7.5M5 8l3 3 3-3M3 12.5h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-    doc: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5v-11zM9.5 2.5v3h3M6 8.5h4M6 11h3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-    monitor: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.5" width="12" height="8.5" rx="1.2" stroke="currentColor" stroke-width="1.3"/><path d="M6 13.5h4M8 11v2.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
-    wireless: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 6.2a8 8 0 0 1 11 0M4.8 8.6a4.8 4.8 0 0 1 6.4 0M7.2 11.2a1.4 1.4 0 0 1 1.6 0" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="12.6" r="1" fill="currentColor"/></svg>',
-    wirelessOff: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 6.2a8 8 0 0 1 11 0M5.2 8.9a4.5 4.5 0 0 1 5.6 0M2.5 2.5l11 11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
-    external: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12 9.5v3.5a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1H7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    refresh: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M20 12a8 8 0 1 1-2.34-5.66 M20 4v5h-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    settings: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4 7h9 M17 7h3 M15 5v4 M4 17h3 M11 17h9 M9 15v4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    power: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 3v8 M6.34 6.34a8 8 0 1 0 11.32 0" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    plus: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 5v14 M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+    trash: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v5 M14 11v5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    more: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="18" cy="12" r="1.8"/></svg>',
+    folder: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
+    chevron: '<svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    upload: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 16V5 M7 10l5-5 5 5 M5 20h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    download: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 4v11 M7 10l5 5 5-5 M5 20h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    doc: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z M14 3v5h5 M9 13h6 M9 17h4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    file: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z M14 3v5h5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    monitor: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4 4h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M8 20h8 M12 16v4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    mouse: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6z M12 7v4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
+    volume: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4 9h4l5-4v14l-5-4H4z M16.5 9a4 4 0 0 1 0 6 M19 6.5a7.5 7.5 0 0 1 0 11" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    globe: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none"><path d="M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z M3 12h18 M12 3a13.5 13.5 0 0 1 0 18 M12 3a13.5 13.5 0 0 0 0 18" stroke="currentColor" stroke-width="2"/></svg>',
+    lock: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none"><path d="M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z M8 11V7a4 4 0 0 1 8 0v4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    cloud: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none"><path d="M17.5 19H8a6 6 0 1 1 5.7-7.9h1.3a4 4 0 0 1 2.5 7.9z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    checkCircle: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z M8 12l3 3 5-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    external: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M14 4h6v6 M20 4l-9 9 M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>'
   };
 
   function icon(name) {
@@ -42,13 +50,21 @@
     notifTimer = setTimeout(() => el.classList.add('hidden'), 3200);
   }
 
+  function setTitleBar(statusHtml, controlsHtml, onBind) {
+    const status = document.getElementById('titleBarStatus');
+    const controls = document.getElementById('titleBarControls');
+    if (status) status.innerHTML = statusHtml || '';
+    if (controls) controls.innerHTML = controlsHtml || '';
+    if (onBind) onBind(status, controls);
+  }
+
   function showModal({ title, bodyHtml, footerButtons = [], wide = false, onMount }) {
     const backdrop = document.getElementById('modalBackdrop');
     backdrop.innerHTML = `
       <div class="modal-card ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
         <div class="modal-header">
           <span>${esc(title)}</span>
-          <button class="icon-mini-btn" data-close-modal title="关闭">✕</button>
+          <button class="icon-mini-btn" data-close-modal title="${esc(t('Close', '关闭'))}">✕</button>
         </div>
         <div class="modal-body">${bodyHtml}</div>
         ${footerButtons.length ? `<div class="modal-footer"></div>` : ''}
@@ -80,13 +96,13 @@
     return close;
   }
 
-  function confirmDialog({ title, message, primaryText = '确认', danger = false, onConfirm }) {
+  function confirmDialog({ title, message, primaryText, danger = false, onConfirm }) {
     showModal({
       title,
       bodyHtml: `<div style="color:#D1D5DB;line-height:1.6">${esc(message)}</div>`,
       footerButtons: [
-        { label: '取消' },
-        { label: primaryText, className: danger ? 'btn-danger' : 'btn-accent', onClick: () => { if (onConfirm) onConfirm(); } }
+        { label: t('Cancel', '取消') },
+        { label: primaryText || t('Confirm', '确认'), className: danger ? 'btn-danger' : 'btn-accent', onClick: () => { if (onConfirm) onConfirm(); } }
       ]
     });
   }
@@ -130,7 +146,6 @@
     }
   });
 
-  // Global Consent Overlay (MainWindow.GlobalOverlay.cs replica)
   let consentTimer = null;
   function showGlobalConsent({ title, text, onAllow, onDeny }) {
     const host = document.getElementById('globalOverlayHost');
@@ -141,12 +156,12 @@
         <div class="global-consent-card">
           <div class="row-between" style="margin-bottom:6px">
             <span style="font-weight:600;color:#F3F4F6">${esc(title)}</span>
-            <span class="chip accent">${left}s 后自动拒绝</span>
+            <span class="chip accent">${t(`Auto-deny in ${left}s`, `${left}s 后自动拒绝`)}</span>
           </div>
           <div style="font-size:12.5px;color:#D1D5DB;margin-bottom:12px;line-height:1.5">${esc(text)}</div>
           <div class="row" style="justify-content:flex-end">
-            <button class="btn btn-sm" id="consentDeny">拒绝</button>
-            <button class="btn btn-sm btn-accent" id="consentAllow">同意</button>
+            <button class="btn btn-sm" id="consentDeny">${esc(t('Deny', '拒绝'))}</button>
+            <button class="btn btn-sm btn-accent" id="consentAllow">${esc(t('Allow', '同意'))}</button>
           </div>
         </div>
       `;
@@ -167,14 +182,13 @@
       if (left <= 0) {
         clearInterval(consentTimer);
         host.innerHTML = '';
-        notify('对端授权请求已超时自动拒绝', 'warning');
+        notify(t('Peer request timed out and was denied', '对端授权请求已超时自动拒绝'), 'warning');
       } else {
         render();
       }
     }, 1000);
   }
 
-  // Detached Plugin Window (MainWindow.PluginWindows.cs replica)
   let zSeed = 91;
   function openDetachedWindow(pluginId, title, renderFn) {
     const layer = document.getElementById('detachedLayer');
@@ -191,15 +205,14 @@
     win.style.zIndex = ++zSeed;
     win.innerHTML = `
       <div class="detached-titlebar">
-        <span style="font-size:13px;font-weight:600">${esc(title)} <span style="color:#8E929F;font-weight:400">· 独立窗口</span></span>
-        <button class="icon-mini-btn" data-close title="关闭独立窗口">✕</button>
+        <span style="font-size:13px;font-weight:600">${esc(title)} <span style="color:#8E929F;font-weight:400">· ${esc(t('Pop-out window', '独立窗口'))}</span></span>
+        <button class="icon-mini-btn" data-close title="${esc(t('Close window', '关闭独立窗口'))}">✕</button>
       </div>
       <div class="detached-body"></div>
     `;
     win.addEventListener('mousedown', () => { win.style.zIndex = ++zSeed; });
     win.querySelector('[data-close]').onclick = () => win.remove();
 
-    // Dragging
     const bar = win.querySelector('.detached-titlebar');
     bar.addEventListener('mousedown', (e) => {
       if (e.target.closest('button')) return;
@@ -237,7 +250,7 @@
   }
 
   window.ETUI = {
-    icon, esc, notify, showModal, confirmDialog,
+    icon, esc, notify, setTitleBar, showModal, confirmDialog,
     showContextMenu, hideContextMenu, showGlobalConsent,
     openDetachedWindow, makeToggle
   };

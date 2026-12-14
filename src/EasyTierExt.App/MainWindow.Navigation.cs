@@ -20,7 +20,7 @@ public sealed partial class MainWindow
     private void BuildStaticMenus()
     {
         AddNavButton(CoreMenuPanel, "core:overview", Tr("网络概览", "Overview"));
-        AddNavButton(CoreMenuPanel, "core:quick", Tr("网络配置", "Network Config"));
+        AddNavButton(CoreMenuPanel, "core:quick", Tr("设置", "Settings"));
         AddNavButton(MarketMenuPanel, "market:main", Tr("插件中心", "Plugin Center"));
     }
 
@@ -188,7 +188,7 @@ public sealed partial class MainWindow
             }
             else if (_activeRoute == "core:quick")
             {
-                PageTitleText.Text = Tr("网络配置", "Network Config");
+                PageTitleText.Text = Tr("设置", "Settings");
                 RenderNetworkConfigPage();
             }
             else if (_activeRoute == "market:main")
