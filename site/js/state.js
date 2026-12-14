@@ -7,7 +7,7 @@
       id: 'file-share',
       name: 'File Share',
       nameZh: '文件分享',
-      version: '2.0.15',
+      version: '2.0.16',
       category: 'Productivity',
       categoryZh: '效率工具',
       icon: '📁',
@@ -21,7 +21,7 @@
       id: 'peer-speedtest',
       name: 'Peer Speed Test',
       nameZh: '对端测速',
-      version: '2.0.13',
+      version: '2.0.14',
       category: 'Network tools',
       categoryZh: '网络工具',
       icon: '⚡',
@@ -77,7 +77,7 @@
       id: 'mcp-share',
       name: 'MCP Share',
       nameZh: 'MCP 共享',
-      version: '1.8.11',
+      version: '1.8.12',
       category: 'Productivity',
       categoryZh: '效率工具',
       icon: '🧩',
@@ -267,8 +267,8 @@
     };
 
     return {
-      appVersion: 'v3.1.5',
-      latestAppVersion: 'v3.1.5',
+      appVersion: 'v3.1.6',
+      latestAppVersion: 'v3.1.6',
       coreVersion: 'v2.7.1',
       activeRoute: 'core:overview',
       selectedNetworkId: 'net-private',
@@ -282,12 +282,12 @@
       networks: [net1, net2, net3],
       registry: DEFAULT_REGISTRY.map(p => ({ ...p })),
       installedPlugins: {
-        'file-share': { enabled: true, version: '2.0.15' },
-        'peer-speedtest': { enabled: true, version: '2.0.13' },
+        'file-share': { enabled: true, version: '2.0.16' },
+        'peer-speedtest': { enabled: true, version: '2.0.14' },
         'screen-share': { enabled: true, version: '2.0.37' },
         'clipboard-share': { enabled: true, version: '2.0.21' },
         'mouse-share': { enabled: true, version: '2.1.9' },
-        'mcp-share': { enabled: true, version: '1.8.11' },
+        'mcp-share': { enabled: true, version: '1.8.12' },
         'remote-easytier': { enabled: true, version: '1.0.12' }
       },
       sidebarLayout: [

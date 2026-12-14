@@ -332,10 +332,10 @@ public sealed class McpShareAntigravityGatewayTests : IDisposable
             new MockBackend(toolName, description),
             "/mcp",
             (_, _, _) => Task.FromResult((AccessDecision.Allow, new McpCaller("local", "test", "127.0.0.1"))));
-        int port = 20100;
-        while (!McpShare.Net.Gateway.IsPortFree(port)) port++;
-        var listener = new TcpListenerSet(port, server.HandleAsync);
+        var listener = new TcpListenerSet(0, server.HandleAsync);
         listener.SetAddresses([IPAddress.Loopback]);
+        int port = listener.Port;
+        Assert.True(port > 0, listener.LastError);
         return new MockBackendHost($"http://127.0.0.1:{port}/mcp", listener, server);
     }
 

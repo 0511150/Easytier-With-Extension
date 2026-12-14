@@ -189,7 +189,7 @@ public class MouseShareInputEngineTests
     }
 
     [Fact]
-    public void KeysAndWheel_ForwardedWhileRemote_AndHeldLocalKeysReleasedOnEnter()
+    public async Task KeysAndWheel_ForwardedWhileRemote_AndHeldLocalKeysReleasedOnEnter()
     {
         var h = new Harness().Ready(SideBySide());
         var shift = new KeyStroke(0xA0, 0x2A, false);
@@ -198,7 +198,7 @@ public class MouseShareInputEngineTests
         Assert.Empty(h.Sent);
 
         h.EnterRight();
-        Assert.True(RecordingInjector.WaitUntil(() => h.Injector.Events.Contains($"key {shift} up")), "进入远程前应松开本机仍按着的键");
+        Assert.True(await RecordingInjector.WaitUntilAsync(() => h.Injector.Events.Contains($"key {shift} up")), "进入远程前应松开本机仍按着的键");
 
         var a = new KeyStroke(0x41, 0x1E, false);
         h.Capture.Key(a, down: true);
@@ -373,7 +373,7 @@ public class MouseShareInputEngineTests
     }
 
     [Fact]
-    public void Controlled_InjectsFromController_AndLocalMovementTakesBack()
+    public async Task Controlled_InjectsFromController_AndLocalMovementTakesBack()
     {
         var h = new Harness().Ready(SideBySide());
         h.Engine.HandleRemote("R", MsgType.Enter, Payload(Protocol.PointFrame(MsgType.Enter, 100, 200)));
@@ -393,7 +393,7 @@ public class MouseShareInputEngineTests
         h.Capture.Move(530, 500, dx: 15);
         Assert.Null(h.Engine.Current.ControlledBy);
         Assert.Equal(("R", MsgType.TakeBack), (h.Last.Peer, h.Last.Type));
-        Assert.True(RecordingInjector.WaitUntil(() => h.Injector.PressedKeys.Count == 0 && h.Injector.PressedButtons.Count == 0), "收回控制权时应松开注入的键");
+        Assert.True(await RecordingInjector.WaitUntilAsync(() => h.Injector.PressedKeys.Count == 0 && h.Injector.PressedButtons.Count == 0), "收回控制权时应松开注入的键");
     }
 
     [Fact]
@@ -676,13 +676,13 @@ public class MouseShareInputEngineTests
         protected override void InjectKey(KeyStroke key, bool down) => Events.Enqueue($"key {key} {(down ? "down" : "up")}");
 
         /// <summary>等待线程池上的注入完成（最多 3 秒）。</summary>
-        public static bool WaitUntil(Func<bool> condition)
+        public static async Task<bool> WaitUntilAsync(Func<bool> condition)
         {
             var deadline = DateTime.UtcNow.AddSeconds(3);
             while (DateTime.UtcNow < deadline)
             {
                 if (condition()) return true;
-                Thread.Sleep(10);
+                await Task.Delay(10);
             }
             return condition();
         }

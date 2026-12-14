@@ -206,6 +206,7 @@ public sealed class McpShareGatewayTests
                         _requests.Add(req);
                         _bodies.Add(body);
                     }
+                    if (req.Path == "/drop-once" && Requests.Count == 2) return;
                     if (req.Path == "/sse")
                     {
                         var head = HttpHead.Response(200, "OK");
@@ -739,6 +740,22 @@ public sealed class McpShareGatewayTests
         Assert.Equal("/json?x=1", reply.GetProperty("path").GetString());
         Assert.Equal(authority, reply.GetProperty("host").GetString());
         Assert.Equal(1, h.Proxy.Requests);
+    }
+
+    [Theory]
+    [InlineData("POST", 502, 2)]
+    [InlineData("GET", 200, 3)]
+    public async Task Proxy_ResponseLost_RetriesOnlyReads(string method, int status, int total)
+    {
+        using var cts = Timeout();
+        await using var up = new FakeUpstream();
+        await using var h = new ProxyHarness(() => ("127.0.0.1", up.Port));
+        using var client = await RawClient.ConnectAsync(h.Port, cts.Token);
+        await client.SendAsync("GET /json HTTP/1.1\r\nHost: x\r\n\r\n", cts.Token);
+        Assert.Equal(200, (await client.ReadResponseAsync(cts.Token)).Head.Status);
+        await client.SendAsync($"{method} /drop-once HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n1", cts.Token);
+        Assert.Equal(status, (await client.ReadResponseAsync(cts.Token, method)).Head.Status);
+        Assert.Equal(total, up.Requests.Count);
     }
 
     [Fact]

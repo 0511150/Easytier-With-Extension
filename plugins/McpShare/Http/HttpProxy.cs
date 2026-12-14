@@ -115,7 +115,8 @@ public sealed class HttpProxy
                 }
 
                 // 复用旧上游连接时，若请求体不大则先缓冲，万一上游刚在空闲期关闭连接可无感重连重发一次
-                bool canBuffer = !upgrade && !request.IsChunked && (request.ContentLength is null or <= 1024 * 1024);
+                // 读响应失败时，上游可能已经执行了 POST。只允许自动重发只读请求。
+                bool canBuffer = request.Method is "GET" or "HEAD" or "OPTIONS" && !upgrade && !request.IsChunked && (request.ContentLength is null or <= 1024 * 1024);
                 byte[]? bufferedBody = null;
                 if (upstream is not null && canBuffer)
                 {
@@ -192,6 +193,12 @@ public sealed class HttpProxy
                         upstream = null;
                         upstreamReader = null;
                         if (reused && bufferedBody is not null && attempt == 0) continue;
+                        if (request.Method == "POST")
+                        {
+                            LastError = Tr("上游连接中断，操作可能已执行。请先确认结果再重试。", "Upstream disconnected. The operation may have completed. Check the result before retrying.");
+                            await HttpResponses.WriteErrorAsync(clientStream, 502, LastError, ct, close: true).ConfigureAwait(false);
+                            return;
+                        }
                         LastError = ex.Message;
                         await HttpResponses.WriteErrorAsync(clientStream, 502, Tr($"上游连接中断（{authority}，对端设备可能已掉线或组网断开，请提醒用户检查对端在线状态）：{ex.Message}", $"Upstream connection closed ({authority}; the peer device may have gone offline — please remind the user to check peer connectivity): {ex.Message}"), ct, close: true).ConfigureAwait(false);
                         return;

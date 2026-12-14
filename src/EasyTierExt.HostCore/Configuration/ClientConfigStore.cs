@@ -232,7 +232,7 @@ public sealed class NetworkProfile
     public Dictionary<string, JsonElement>? LegacyFields { get; set; }
 }
 
-public sealed class ClientConfigStore
+public sealed partial class ClientConfigStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -476,6 +476,22 @@ public sealed class ClientConfigStore
             Save(cfg);
         }
         return cfg;
+    }
+
+    // 不替换运行中网络持有的 profile 引用。磁盘提交成功前不修改原对象或其缓存。
+    public void SaveNetwork(ClientConfig config, NetworkProfile profile, string toml, string name, bool autoStart)
+    {
+        int index = config.Networks.IndexOf(profile);
+        if (index < 0) throw new InvalidOperationException("Network no longer exists.");
+        var draft = JsonSerializer.Deserialize<ClientConfig>(JsonSerializer.Serialize(config, JsonOptions), JsonOptions)!;
+        var candidate = draft.Networks[index];
+        NetworkConfigToml.Store(candidate, toml);
+        candidate.DisplayName = name;
+        candidate.AutoStart = autoStart;
+        Save(draft);
+        NetworkConfigToml.Store(profile, candidate.ConfigToml);
+        profile.DisplayName = name;
+        profile.AutoStart = autoStart;
     }
 
     public void Save(ClientConfig config)

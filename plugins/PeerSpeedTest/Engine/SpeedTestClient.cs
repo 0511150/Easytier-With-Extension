@@ -73,6 +73,7 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
         var frame = new byte[SpeedProtocol.PingFrameSize];
         var echo = new byte[SpeedProtocol.PingFrameSize];
         var rtts = new List<double>(count);
+        int sent = 0;
         for (int i = 0; i < count; i++)
         {
             if (i > 0) await Task.Delay(intervalMs, ct);
@@ -85,11 +86,12 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
             try
             {
                 await stream.WriteAsync(frame, timeout.Token);
+                sent++;
                 await stream.ReadExactlyAsync(echo, timeout.Token);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                break; // TCP 上超时说明链路已中断，后续都记为丢失
+                break; // 未发出的探测不算丢失
             }
             catch (IOException)
             {
@@ -101,11 +103,11 @@ public sealed class SpeedTestClient(IPAddress target, int port, IPAddress? local
             rtts.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
         }
 
-        if (rtts.Count == 0) return new PingResult(count, 0, 0, 0, 0, 0);
+        if (rtts.Count == 0) return new PingResult(sent, 0, 0, 0, 0, 0);
         double jitter = 0;
         for (int i = 1; i < rtts.Count; i++) jitter += Math.Abs(rtts[i] - rtts[i - 1]);
         if (rtts.Count > 1) jitter /= rtts.Count - 1;
-        return new PingResult(count, rtts.Count, rtts.Average(), rtts.Min(), rtts.Max(), jitter);
+        return new PingResult(sent, rtts.Count, rtts.Average(), rtts.Min(), rtts.Max(), jitter);
     }
 
     /// <summary>上传：本机持续发送 durationMs 毫秒，每 100ms 采样一次。</summary>

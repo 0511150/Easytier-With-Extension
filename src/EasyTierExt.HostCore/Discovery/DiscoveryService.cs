@@ -196,21 +196,21 @@ public sealed class DiscoveryService : IAsyncDisposable
         while (!_cts.IsCancellationRequested)
         {
             var nowUtc = DateTime.UtcNow;
-            bool resumedFromSleep = nowUtc - lastTickUtc > TimeSpan.FromSeconds(15);
+            // 正常每 3 秒广播。错过两轮后先给对端应答时间，避免先触发 12 秒过期。
+            bool resumedFromSleep = NeedsResumeGrace(nowUtc - lastTickUtc);
             lastTickUtc = nowUtc;
 
             try
             {
                 if (resumedFromSleep)
                 {
-                    // 系统刚从休眠/睡眠唤醒：先刷新已有对端时间戳并广播，跳过本轮过期清理，避免在回复到达前误清空全部对端
+                    // 系统刚从休眠/睡眠唤醒：每个对端只宽限一次，收到新广播后才恢复宽限资格
                     RefreshLastSeenOnResume(nowUtc);
                 }
                 await BroadcastOnceAsync();
-                if (!resumedFromSleep)
-                {
-                    PruneExpired();
-                }
+                var afterBroadcast = DateTime.UtcNow;
+                if (NeedsResumeGrace(afterBroadcast - nowUtc)) RefreshLastSeenOnResume(afterBroadcast);
+                PruneExpired();
             }
             catch
             {
@@ -227,15 +227,17 @@ public sealed class DiscoveryService : IAsyncDisposable
         }
     }
 
+    internal static bool NeedsResumeGrace(TimeSpan gap) => gap >= TimeSpan.FromSeconds(9);
+
     private void RefreshLastSeenOnResume(DateTime nowUtc)
     {
         foreach (var (key, entry) in _remoteEntries)
         {
-            _remoteEntries.TryUpdate(key, entry with { LastSeenUtc = nowUtc }, entry);
+            if (!entry.GraceUsed) _remoteEntries.TryUpdate(key, entry with { LastSeenUtc = nowUtc, GraceUsed = true }, entry);
         }
         foreach (var (ip, gp) in _gatewayPeers)
         {
-            _gatewayPeers.TryUpdate(ip, gp with { LastSeenUtc = nowUtc }, gp);
+            if (!gp.GraceUsed) _gatewayPeers.TryUpdate(ip, gp with { LastSeenUtc = nowUtc, GraceUsed = true }, gp);
         }
     }
 
@@ -417,7 +419,7 @@ public sealed class DiscoveryService : IAsyncDisposable
         var affected = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (key, entry) in _remoteEntries)
         {
-            if (entry.LastSeenUtc < cutoff && _remoteEntries.TryRemove(key, out _))
+            if (entry.LastSeenUtc < cutoff && _remoteEntries.TryRemove(new KeyValuePair<string, RemotePluginEntry>(key, entry)))
             {
                 affected.Add(entry.PluginId);
             }
@@ -494,8 +496,8 @@ public sealed class DiscoveryService : IAsyncDisposable
     }
 
     private sealed record RegisteredPluginService(string PluginId, int Port, string Proto, JsonElement Meta, List<string>? NetworkIds);
-    private sealed record RemotePluginEntry(string NetworkId, string Ipv4, string Hostname, string PluginId, int Port, string Proto, JsonElement Meta, DateTime LastSeenUtc, int GatewayPort);
-    private sealed record GatewayPeer(int Port, DateTime LastSeenUtc);
+    private sealed record RemotePluginEntry(string NetworkId, string Ipv4, string Hostname, string PluginId, int Port, string Proto, JsonElement Meta, DateTime LastSeenUtc, int GatewayPort, bool GraceUsed = false);
+    private sealed record GatewayPeer(int Port, DateTime LastSeenUtc, bool GraceUsed = false);
 
     private sealed class NetworkUdpListener(string networkId, string boundIp, UdpClient client) : IDisposable
     {

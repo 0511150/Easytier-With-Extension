@@ -27,6 +27,8 @@ public sealed class HistoryEntry
     public string RouteType { get; set; } = string.Empty;
     public int Streams { get; set; }
     public double? PingMs { get; set; }
+    public int? PingSent { get; set; }
+    public int? PingReceived { get; set; }
     public double? JitterMs { get; set; }
     /// <summary>上传最后 5 秒均值（Mbps）。</summary>
     public double? UpMbps { get; set; }

@@ -21,6 +21,7 @@ public sealed partial class MainWindow
 
     /// <summary>客户端设置里“启动与授权”一节（3.0.4 起排在 EasyTier 核心下面）。</summary>
     private Border? _startupSettingsHost;
+    private Func<(string Toml, string Name, bool Auto)>? _readNetworkDraft;
     /// <summary>各网络打开着的“文件编辑”窗口（按网络 ID；每个窗口只保存到自己的网络）。</summary>
     private readonly Dictionary<string, TomlEditorWindow> _tomlEditorWindows = new(StringComparer.Ordinal);
 
@@ -55,31 +56,31 @@ public sealed partial class MainWindow
         var autoCheck = new CheckBox { Content = Tr("软件启动后自动开启该网络", "Connect this network when the app starts"), IsChecked = profile.AutoStart, MinWidth = 0 };
 
         // 校验并保存一份配置文件；成功返回 null，否则返回原因
-        async Task<string?> SaveTomlAsync(string toml)
+        _readNetworkDraft = () => (GetToml(), displayBox.Text ?? string.Empty, autoCheck.IsChecked == true);
+        string baseline = profile.ConfigToml;
+        string Conflict() => Tr("配置已在其他窗口修改。请保留你的修改，重新打开最新配置后再保存。",
+            "The config changed in another window. Keep a copy of your edits and reopen the latest config before saving.");
+        async Task<string?> SaveTomlAsync(string toml, string expected, Func<bool> stillCurrent, bool fileOnly = false)
         {
+            var name = (displayBox.Text ?? string.Empty).Trim();
+            bool start = autoCheck.IsChecked == true;
+            bool Valid() => _config.Networks.Contains(profile) && profile.ConfigToml == expected && stillCurrent();
+            if (!Valid()) return Conflict();
             try
             {
                 NetworkConfigToml.Read(toml);
                 if (await _etManager.CheckConfigErrorAsync(toml) is { } coreError)
-                {
                     return Tr($"EasyTier 核心无法解析该配置。{coreError}", $"The EasyTier core can't parse this config. {coreError}");
-                }
-                NetworkConfigToml.Store(profile, toml);
+                if (!Valid()) return Conflict();
+                _configStore.SaveNetwork(_config, profile, toml, fileOnly ? profile.DisplayName : name, fileOnly ? profile.AutoStart : start);
+                currentToml = baseline = profile.ConfigToml;
+                return null;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                return ex.Message;
+                return Tr($"配置没能写入磁盘：{ex.Message}", $"Couldn't write the config to disk: {ex.Message}");
             }
-
-            profile.DisplayName = (displayBox.Text ?? string.Empty).Trim();
-            profile.AutoStart = autoCheck.IsChecked == true;
-            if (TrySaveConfig() is { } saveError)
-            {
-                return Tr($"配置没能写入磁盘：{saveError}", $"Couldn't write the config to disk: {saveError}");
-            }
-            // 保存时可能补全了网卡名称等默认项
-            currentToml = profile.ConfigToml;
-            return null;
+            catch (Exception ex) { return ex.Message; }
         }
 
         async Task<bool> SaveAsync()
@@ -92,7 +93,8 @@ public sealed partial class MainWindow
                         $"{NetworkConfigForms.InvalidFieldCount} input(s) are invalid (red border). Fix them, then save."));
                 return false;
             }
-            if (await SaveTomlAsync(GetToml()) is { } error)
+            var draft = GetToml();
+            if (await SaveTomlAsync(draft, baseline, () => GetToml() == draft) is { } error)
             {
                 await ShowMessageAsync(Tr("配置有误，未保存", "Config has errors and wasn't saved"), error);
                 return false;
@@ -131,14 +133,26 @@ public sealed partial class MainWindow
                 open.Activate();
                 return;
             }
-            var window = new TomlEditorWindow(profile.DisplayName, GetToml(), async toml =>
+            var opened = baseline;
+            var formAtOpen = GetToml();
+            bool ShowingProfile() => _activeRoute == "core:quick" && _selectedNetworkId == profile.NetworkId;
+            TomlEditorWindow? window = null;
+            bool CanSave()
             {
-                var error = await SaveTomlAsync(toml);
+                if (!_tomlEditorWindows.TryGetValue(profile.NetworkId, out var active) || active != window) return false;
+                if (!ShowingProfile() || _readNetworkDraft is null) return true;
+                var draft = _readNetworkDraft();
+                return (draft.Toml == formAtOpen || draft.Toml == opened) && draft.Name == profile.DisplayName &&
+                    draft.Auto == profile.AutoStart && NetworkConfigForms.InvalidFieldCount == 0;
+            }
+            window = new TomlEditorWindow(profile.DisplayName, formAtOpen, async toml =>
+            {
+                var error = await SaveTomlAsync(toml, opened, CanSave, fileOnly: true);
                 if (error is null)
                 {
                     ShowNotification(Tr("配置文件已保存", "Config file saved"), UiNotifySeverities.Success);
                     // 只在页面显示的正是这个网络时刷新（否则会丢掉另一个网络页面上还没保存的修改）
-                    if (_activeRoute == "core:quick" && _selectedNetworkId == profile.NetworkId) RenderActiveRoute();
+                    if (ShowingProfile()) RenderActiveRoute();
                 }
                 return error;
             });
@@ -189,6 +203,10 @@ public sealed partial class MainWindow
         clientStack.Children.Add(BuildCoreManagementSection());
         clientStack.Children.Add(Divider());
         clientStack.Children.Add(_startupSettingsHost);
+        clientStack.Children.Add(Divider());
+        _versionPanel = new StackPanel { Spacing = 8 };
+        clientStack.Children.Add(_versionPanel);
+        RenderVersions();
         var clientPanel = new ScrollViewer { Content = new Border { Padding = new Thickness(18, 14, 18, 16), Child = clientStack } };
 
         // 运行日志页：日志框占满剩余高度

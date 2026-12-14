@@ -137,6 +137,7 @@ public sealed partial class MainWindow
                 if (_marketJobs.TryGetValue(item.Entry.Id, out var job) && job.Waiting) _marketJobs.Remove(item.Entry.Id);
             }
             _marketUpdatingAll = false;
+            ObserveVersions();
             RefreshMarketUpdateAllButton();
             MarketRerenderIfActive();
         }
@@ -217,6 +218,7 @@ public sealed partial class MainWindow
             _pluginStates[manifest.Id] = enable;
             _configStore.SavePluginStates(_pluginStates);
             _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
+            ObserveVersions();
             if (enable)
             {
                 try
@@ -230,6 +232,7 @@ public sealed partial class MainWindow
                         _pluginStates[manifest.Id] = false;
                         _configStore.SavePluginStates(_pluginStates);
                         _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
+                        ObserveVersions();
                     }
                     ReleaseReplaceGate();
                     _marketJobs.Remove(entry.Id);

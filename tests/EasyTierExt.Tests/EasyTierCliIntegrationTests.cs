@@ -30,11 +30,9 @@ public class EasyTierCliIntegrationTests
         };
         if (OperatingSystem.IsWindows())
         {
-            // 本地构建缓存中解压好的 Windows 核心
-            candidates.Add(Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "EasytierExtBuild", "core-unpack", "easytier-windows-x86_64"));
-            candidates.Add(@"C:\Users\admin\AppData\Local\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\EasytierExtBuild\core-unpack\easytier-windows-x86_64");
+            var arch = PlatformInfo.Rid == "win-arm64" ? "arm64" : "x86_64";
+            candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "EasytierExtBuild", "core-unpack", $"easytier-windows-{arch}"));
         }
         foreach (var candidate in candidates)
         {
@@ -44,7 +42,7 @@ public class EasyTierCliIntegrationTests
             }
         }
 
-        return @"C:\Users\admin\AppData\Local\Temp\claude\3b77ca5fb4cc6fe1\5c502608-3145-4885-b6e9-2c94e0df5bb4\scratchpad\root1\core";
+        throw new DirectoryNotFoundException($"Set EASYTIER_CORE_SRC or provide dist/{PlatformInfo.Rid}/core.");
     }
 
     private static NetworkProfile CreateProfile(string id) => new()
@@ -95,6 +93,16 @@ public class EasyTierCliIntegrationTests
         // 运行期间的配置文件只允许当前用户读写
         var runtimeConfigs = Directory.GetFiles(Path.Combine(dataRoot, "config", "networks"));
         Assert.Equal(2, runtimeConfigs.Length);
+        // 直接检查交给核心的文件。核心版本和日志级别决定它是否回显配置。
+        var configs = runtimeConfigs.Select(File.ReadAllText).ToArray();
+        foreach (var profile in profiles)
+        {
+            var config = Assert.Single(configs, text => NetworkConfigToml.Read(text).NetworkName == profile.NetworkId + "${TEMP}");
+            var expected = NetworkConfigToml.ResolveRuntimeDeviceName(profile.ConfigToml,
+                profile == profiles[0] ? [] : [NetworkConfigToml.ResolveRuntimeDeviceName(profiles[0].ConfigToml, [])!]);
+            Assert.Equal(expected, NetworkConfigToml.GetConfiguredDeviceName(config));
+            Assert.Contains("--disable-env-parsing", LocalCoreProcessHost.BuildArguments("test.toml", 12345, expected));
+        }
         if (!OperatingSystem.IsWindows())
         {
             foreach (var file in runtimeConfigs)
@@ -125,7 +133,6 @@ public class EasyTierCliIntegrationTests
         {
             Assert.Contains(mgr.GetLogs("tnet1"), l => l.Contains("网卡 EasyTier_With_Extension,"));
             Assert.Contains(mgr.GetLogs("tnet2"), l => l.Contains("网卡 EasyTier_With_Extension_2,"));
-            Assert.Contains(mgr.GetLogs("tnet1"), l => l.Contains("dev_name = \"EasyTier_With_Extension\""));
         }
         else
         {
@@ -133,11 +140,6 @@ public class EasyTierCliIntegrationTests
             var dev2 = NetworkConfigToml.ResolveRuntimeDeviceName(profiles[1].ConfigToml, dev1 is null ? [] : [dev1]);
             Assert.Contains(mgr.GetLogs("tnet1"), l => l.Contains($"网卡 {dev1 ?? "系统分配"},"));
             Assert.Contains(mgr.GetLogs("tnet2"), l => l.Contains($"网卡 {dev2 ?? "系统分配"},"));
-            if (dev1 is not null)
-            {
-                Assert.NotEqual(dev1, dev2);
-                Assert.Contains(mgr.GetLogs("tnet1"), l => l.Contains($"dev_name = \"{dev1}\""));
-            }
         }
         if (OperatingSystem.IsWindows())
         {
@@ -149,8 +151,6 @@ public class EasyTierCliIntegrationTests
         {
             Assert.Contains(mgr.GetLogs("tnet1"), l => l.Contains($"启动方式 {LocalCoreProcessHost.DefaultDescription}"));
         }
-        // v2.7.1 起核心日志对 network_secret 脱敏，通过 network_name 验证 --disable-env-parsing 未展开环境变量
-        Assert.Contains(mgr.GetLogs("tnet1"), l => l.Contains("tnet1${TEMP}"));
         Assert.Empty(Directory.GetFiles(Path.Combine(dataRoot, "config", "networks")));
         Directory.Delete(dataRoot, true);
     }

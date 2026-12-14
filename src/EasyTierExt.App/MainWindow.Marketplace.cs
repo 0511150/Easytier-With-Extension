@@ -678,6 +678,7 @@ public sealed partial class MainWindow
                     await ShowErrorAsync(Tr("卸载失败", "Uninstall failed"), ex);
                 }
                 _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
+                ObserveVersions();
                 RebuildPluginMenus();
                 MarketRerenderIfActive();
             };
@@ -817,6 +818,7 @@ public sealed partial class MainWindow
             _pluginStates[manifest.Id] = enable;
             _configStore.SavePluginStates(_pluginStates);
             _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
+            ObserveVersions();
             if (enable)
             {
                 try
@@ -830,6 +832,7 @@ public sealed partial class MainWindow
                         _pluginStates[manifest.Id] = false;
                         _configStore.SavePluginStates(_pluginStates);
                         _pluginManager.SetInstalledPlugins(_marketplace.ScanInstalledPlugins(_pluginStates));
+                        ObserveVersions();
                     }
                     RebuildPluginMenus();
                     MarketRerenderIfActive();

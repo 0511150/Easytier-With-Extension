@@ -7,6 +7,16 @@ namespace EasyTierExt.Tests;
 
 public class DiscoveryServiceTests
 {
+    [Theory]
+    [InlineData(3, false)]
+    [InlineData(9, true)]
+    [InlineData(12, true)]
+    [InlineData(13, true)]
+    [InlineData(15, true)]
+    [InlineData(60, true)]
+    public void ProbeGap_GrantsGraceBeforePeerExpiry(int seconds, bool expected) =>
+        Assert.Equal(expected, DiscoveryService.NeedsResumeGrace(TimeSpan.FromSeconds(seconds)));
+
     [Fact]
     public async Task GetServicePeers_ToleratesDuplicatePeerRows()
     {

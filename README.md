@@ -24,6 +24,7 @@ Cross-platform **EasyTier** desktop client (Windows / Linux / macOS) with a buil
 ### Client UI
 - **Overview**: Multi-network cards with individual switches, drag reorder, peer list, and live logs.
 - **Settings**: General network form, Advanced settings / TOML editor, Client settings (English / 简体中文 switcher, EasyTier core version manager, auto-start), and Runtime logs, plus "Fully trust this network" toggle.
+- **Version history** in App Settings shows the current versions and up to 10 local snapshots from before client or plugin updates. Expand a snapshot to see installed plugin versions. A batch update counts once. Recording starts with the first launch of this feature.
 - **Experience**: System tray, auto-start, zero-downtime updates, EasyTier core version switcher, pop-out plugin windows, prominent EN / 中文 language switcher.
 - **Plugin Center**: Official & custom stores, search/filter, one-click updates, version rollback, local `.zip` import, GitHub mirror.
 

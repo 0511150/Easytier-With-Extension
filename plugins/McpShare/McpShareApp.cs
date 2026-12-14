@@ -47,7 +47,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 
     private readonly object _lock = new();
     private readonly SemaphoreSlim _uiGate = new(1, 1);
-    private readonly SemaphoreSlim _remoteGate = new(1, 1);
+    private readonly RefreshQueue _remoteRefresh = new();
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly PluginHost _host;
     private bool _iconsUploaded;
@@ -79,8 +79,6 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private readonly Dictionary<string, List<HostPeerInfo>> _peers = new(StringComparer.Ordinal);
     private int _rev;
     private int _dirty = 1;
-    private int _remoteRefreshPending;
-    private int _remoteRefreshForceAll;
 
     public McpShareApp(PluginLaunchArgs launch)
     {
@@ -1071,112 +1069,89 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 
     // ---------------- 组网内其他设备 ----------------
 
-    private async Task RefreshRemotesAsync(bool onlyChanged)
+    private Task RefreshRemotesAsync(bool onlyChanged) =>
+        _remoteRefresh.RunAsync(onlyChanged, RefreshRemoteBatchAsync);
+
+    private async Task RefreshRemoteBatchAsync(bool onlyChanged)
     {
-        if (!onlyChanged) Interlocked.Exchange(ref _remoteRefreshForceAll, 1);
-        if (!await _remoteGate.WaitAsync(0))
+        List<ServicePeerInfo> peers;
+        lock (_lock) peers = [.. _servicePeers];
+        List<HostNetworkStatus> networks;
+        lock (_lock) networks = [.. _networks];
+        // 只看本机完全信任的网络里的设备（没有信任的网络时组网共享不可用）
+        var online = new Dictionary<string, ServicePeerInfo>(StringComparer.Ordinal);
+        foreach (var p in ServicePeerMeta.OrderByRoute(peers))
         {
-            // 正在刷新时收到新的 DiscoveryUpdated（例如对端刚重新上线）：排队再跑一轮，绝不丢事件
-            Interlocked.Exchange(ref _remoteRefreshPending, 1);
-            return;
+            var id = ServicePeerMeta.DeviceId(p, CatalogProtocol.IsValidDeviceId);
+            if (id is null || id == _deviceId || online.ContainsKey(id)) continue;
+            if (!HostNetworks.IsTrustedNetwork(networks, p.NetworkId)) continue;
+            online[id] = p;
         }
-        try
+        static int MetaInt(ServicePeerInfo p, string name) =>
+            p.Meta.ValueKind == JsonValueKind.Object && p.Meta.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : 0;
+        var fetch = new List<(RemoteDevice Device, string Ip)>();
+        var reconnectedIds = new List<string>();
+        lock (_lock)
         {
-            while (true)
+            foreach (var d in _remotes.Values)
             {
-                Interlocked.Exchange(ref _remoteRefreshPending, 0);
-                bool forceAll = !onlyChanged || Interlocked.Exchange(ref _remoteRefreshForceAll, 0) == 1;
-                onlyChanged = !forceAll;
-
-                List<ServicePeerInfo> peers;
-                lock (_lock) peers = [.. _servicePeers];
-                List<HostNetworkStatus> networks;
-                lock (_lock) networks = [.. _networks];
-                // 只看本机完全信任的网络里的设备（没有信任的网络时组网共享不可用）
-                var online = new Dictionary<string, ServicePeerInfo>(StringComparer.Ordinal);
-                foreach (var p in ServicePeerMeta.OrderByRoute(peers))
+                if (!online.ContainsKey(d.Id)) d.Online = false;
+            }
+            foreach (var (id, p) in online)
+            {
+                if (!_remotes.TryGetValue(id, out var d)) _remotes[id] = d = new RemoteDevice { Id = id };
+                bool wasOnline = d.Online;
+                int rev = MetaInt(p, "rev");
+                var ip = HostNetworks.StripPrefix(p.Ipv4) ?? string.Empty;
+                // 对端从离线恢复上线、此前有拉取错误、版本/IP 变化或尚未拉取目录时，均立即重新拉取目录
+                bool changed = !wasOnline || d.Rev != rev || d.Ip != ip || d.Catalog is null || d.Error is not null;
+                // 读到过目录时沿用对方插件报告的名称，刷新期间不闪回组网主机名
+                if (d.Catalog is not { Name.Length: > 0 }) d.Name = p.Hostname.Length > 0 ? p.Hostname : ip;
+                d.Ip = ip;
+                d.NetworkId = p.NetworkId;
+                d.NetworkName = p.NetworkName;
+                d.Version = MetaInt(p, "v");
+                d.Rev = rev;
+                d.Online = true;
+                if (!wasOnline)
                 {
-                    var id = ServicePeerMeta.DeviceId(p, CatalogProtocol.IsValidDeviceId);
-                    if (id is null || id == _deviceId || online.ContainsKey(id)) continue;
-                    if (!HostNetworks.IsTrustedNetwork(networks, p.NetworkId)) continue;
-                    online[id] = p;
+                    d.Error = null;
+                    reconnectedIds.Add(id);
                 }
-                static int MetaInt(ServicePeerInfo p, string name) =>
-                    p.Meta.ValueKind == JsonValueKind.Object && p.Meta.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : 0;
-                var fetch = new List<(RemoteDevice Device, string Ip)>();
-                var reconnectedIds = new List<string>();
-                lock (_lock)
+                if (d.Version != CatalogProtocol.Version)
                 {
-                    foreach (var d in _remotes.Values)
-                    {
-                        if (!online.ContainsKey(d.Id)) d.Online = false;
-                    }
-                    foreach (var (id, p) in online)
-                    {
-                        if (!_remotes.TryGetValue(id, out var d)) _remotes[id] = d = new RemoteDevice { Id = id };
-                        bool wasOnline = d.Online;
-                        int rev = MetaInt(p, "rev");
-                        var ip = HostNetworks.StripPrefix(p.Ipv4) ?? string.Empty;
-                        // 对端从离线恢复上线、此前有拉取错误、版本/IP 变化或尚未拉取目录时，均立即重新拉取目录
-                        bool changed = !wasOnline || d.Rev != rev || d.Ip != ip || d.Catalog is null || d.Error is not null;
-                        // 读到过目录时沿用对方插件报告的名称，刷新期间不闪回组网主机名
-                        if (d.Catalog is not { Name.Length: > 0 }) d.Name = p.Hostname.Length > 0 ? p.Hostname : ip;
-                        d.Ip = ip;
-                        d.NetworkId = p.NetworkId;
-                        d.NetworkName = p.NetworkName;
-                        d.Version = MetaInt(p, "v");
-                        d.Rev = rev;
-                        d.Online = true;
-                        if (!wasOnline)
-                        {
-                            d.Error = null;
-                            reconnectedIds.Add(id);
-                        }
-                        if (d.Version != CatalogProtocol.Version)
-                        {
-                            d.Catalog = null;
-                            d.Error = Tr("插件版本不兼容", "Incompatible plugin version");
-                            continue;
-                        }
-                        if (!onlyChanged || changed) fetch.Add((d, ip));
-                    }
+                    d.Catalog = null;
+                    d.Error = Tr("插件版本不兼容", "Incompatible plugin version");
+                    continue;
                 }
-                foreach (var id in reconnectedIds) ForgetRemoteProbes(id);
-
-                await Task.WhenAll(fetch.Select(async f =>
-                {
-                    try
-                    {
-                        var doc = await CatalogClient.GetAsync(f.Ip, CatalogViaGateway(f.Ip), _deviceId, SelfName, LocalBindFor(f.Device), null, _cts.Token);
-                        bool shareChanged;
-                        lock (_lock)
-                        {
-                            shareChanged = f.Device.Catalog?.State != CatalogShareState.Shared || doc.State != CatalogShareState.Shared;
-                            f.Device.Catalog = doc;
-                            f.Device.Error = null;
-                            if (doc.Name.Length > 0) f.Device.Name = doc.Name;
-                        }
-                        // 对方共享状态变了（不再共享、重新共享）：之前读到的工具或失败原因已过时，改按目录显示
-                        if (shareChanged) ForgetRemoteProbes(f.Device.Id);
-                    }
-                    catch (Exception ex)
-                    {
-                        lock (_lock) f.Device.Error = McpClient.Describe(ex);
-                    }
-                }));
-                SyncRemoteBindings();
-                MarkDirty();
-
-                if (Interlocked.Exchange(ref _remoteRefreshPending, 0) == 0 && Volatile.Read(ref _remoteRefreshForceAll) == 0)
-                    break;
-                onlyChanged = true;
+                if (!onlyChanged || changed) fetch.Add((d, ip));
             }
         }
-        finally
+        foreach (var id in reconnectedIds) ForgetRemoteProbes(id);
+
+        await Task.WhenAll(fetch.Select(async f =>
         {
-            _remoteGate.Release();
-            MarkDirty();
-        }
+            try
+            {
+                var doc = await CatalogClient.GetAsync(f.Ip, CatalogViaGateway(f.Ip), _deviceId, SelfName, LocalBindFor(f.Device), null, _cts.Token);
+                bool shareChanged;
+                lock (_lock)
+                {
+                    shareChanged = f.Device.Catalog?.State != CatalogShareState.Shared || doc.State != CatalogShareState.Shared;
+                    f.Device.Catalog = doc;
+                    f.Device.Error = null;
+                    if (doc.Name.Length > 0) f.Device.Name = doc.Name;
+                }
+                // 对方共享状态变了（不再共享、重新共享）：之前读到的工具或失败原因已过时，改按目录显示
+                if (shareChanged) ForgetRemoteProbes(f.Device.Id);
+            }
+            catch (Exception ex)
+            {
+                lock (_lock) f.Device.Error = McpClient.Describe(ex);
+            }
+        }));
+        SyncRemoteBindings();
+        MarkDirty();
     }
 
     /// <summary>丢弃某台设备各服务上次读取工具的结果。</summary>

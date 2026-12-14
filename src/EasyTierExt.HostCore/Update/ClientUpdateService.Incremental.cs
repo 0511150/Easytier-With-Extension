@@ -71,8 +71,8 @@ public sealed partial class ClientUpdateService
                 {
                     if (pct <= lastPct) return;
                     lastPct = pct;
+                    progress?.Report(pct);
                 }
-                progress?.Report(pct);
             }
 
             var downloadedArray = new DownloadedUpdatePart[selection.Parts.Count];
@@ -91,7 +91,6 @@ public sealed partial class ClientUpdateService
                 downloadedArray[idx] = new DownloadedUpdatePart(part.Component, path, part.Package.Sha256);
             })).ConfigureAwait(false);
             var downloaded = downloadedArray.ToList();
-            progress?.Report(100);
 
             // macOS 整体替换 .app：没下载的组件从当前安装复制进暂存目录，保证新 .app 完整
             string? fillFrom = HostOsInfo.Current == HostOs.MacOS ? targetAppDir : null;
