@@ -23,10 +23,9 @@ public static class PortGatewayProtocol
     public const int Port = 65000;
 
     /// <summary>
-    /// 是否仍保留各插件原来的独立端口（39527、39600、39700、39710、39720、39730 等）。
-    /// 过渡期为 true：新版本之间走 65000，与旧版本之间仍走原端口。倒计时见 docs/统一端口65000.md，归零后改为 false 并删除旧端口代码。
+    /// 过渡期旧独立端口开关（39527、39600、39700、39710、39720、39730 等）：过渡期已结束，统一只走 TCP/UDP 65000 网关。
     /// </summary>
-    public static readonly bool LegacyPortsEnabled = true;
+    public static readonly bool LegacyPortsEnabled = false;
 
     public const string TcpMagic = "ETGW1";
     public const byte Version = 1;

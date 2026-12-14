@@ -118,25 +118,26 @@ internal static partial class Program
         // 旧版的暂停只影响发送。恢复时由配对存储重置补发起点，不补发暂停期间的内容。
         foreach (var peer in _node.GetPeers().Where(p => p.Pairing is { Revoked: false, SendEnabled: false }))
             _node.SetSendEnabled(peer.DeviceId, true);
-        // 统一端口网关（TCP 65000）：先登记再注册发现；过渡期仍同时监听旧端口，宿主不支持网关或登记失败时只用旧端口
-        bool gatewayReady = false;
+        // 统一只经宿主端口网关（TCP 65000）接收连接，不再在虚拟 IP 上监听旧端口 39710
+        _node.LegacyListen = false;
         if (_host.SupportsGateway)
         {
             try
             {
                 await _node.StartGatewayAsync(_host, GatewayService);
-                gatewayReady = true;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // 登记失败：退回旧端口
+                SetActivity(Tr($"统一端口网关登记失败：{ex.Message}", $"Failed to register on port gateway: {ex.Message}"), UiNotifySeverities.Error);
             }
         }
-        _node.LegacyListen = !gatewayReady || PortGatewayProtocol.LegacyPortsEnabled;
-        ApplyBindings();
+        else
+        {
+            SetActivity(Tr("主程序不支持统一端口 65000 网关，请升级主程序", "Host doesn't support unified port 65000 gateway; please update the client"), UiNotifySeverities.Error);
+        }
 
         await _host.SetSchemaAsync(MenuId, BuildSchema());
-        await _host.RegisterDiscoveryAsync(ClipProtocol.DefaultPort, new { v = ClipProtocol.Version, id = _deviceId });
+        await _host.RegisterDiscoveryAsync(0, new { v = ClipProtocol.Version, id = _deviceId });
         _servicePeers = await _host.GetServicePeersAsync();
         _node.UpdateEndpoints(BuildEndpoints());
         AutoPairTrusted();
@@ -459,6 +460,7 @@ internal static partial class Program
         return ServicePeerMeta.OrderByRoute(
                 _servicePeers.Select(p => (Peer: p, Id: PeerDeviceId(p)))
                     .Where(x => x.Id is not null && x.Id != _deviceId && PeerVersion(x.Peer) == ClipProtocol.Version
+                        && PortGatewayClient.UsesGateway(x.Peer)
                         && HostNetworks.IsTrustedNetwork(networks, x.Peer.NetworkId)
                         && IPAddress.TryParse(x.Peer.Ipv4, out var ip) && HostNetworks.IsTrustedAddress(networks, ip)),
                 x => x.Peer)
@@ -467,8 +469,8 @@ internal static partial class Program
                 var net = networks.FirstOrDefault(n => n.NetworkId == x.Peer.NetworkId);
                 IPAddress? local = HostNetworks.ParseAddress(net?.Ipv4);
                 string name = string.IsNullOrWhiteSpace(x.Peer.Hostname) ? x.Peer.Ipv4 : x.Peer.Hostname;
-                return new PeerEndpoint(x.Id!, name, IPAddress.Parse(x.Peer.Ipv4), PortGatewayClient.ResolvePort(x.Peer, ClipProtocol.DefaultPort), local, x.Peer.NetworkName,
-                    PortGatewayClient.ResolveService(x.Peer, GatewayService));
+                return new PeerEndpoint(x.Id!, name, IPAddress.Parse(x.Peer.Ipv4), x.Peer.GatewayPort, local, x.Peer.NetworkName,
+                    GatewayService);
             })
             .ToList();
     }

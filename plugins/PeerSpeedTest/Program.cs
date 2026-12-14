@@ -94,14 +94,13 @@ internal static class Program
             TrustedPairing.Decide(_networks, request.RemoteIp, auto: false) == PairRequestDecision.AutoAccept
                 ? Task.FromResult(!Machine.IsActive)
                 : Consent.AskAsync(request, TimeSpan.FromMilliseconds(SpeedProtocol.ConsentTimeoutMs), ct, canAsk: () => !Machine.IsActive),
-            legacyListeners: !_host.SupportsGateway || PortGatewayProtocol.LegacyPortsEnabled);
+            legacyListeners: false);
         _server.ActivityChanged += RequestRender;
-        // 先登记统一端口网关，再登记发现（发现广播里的 gw 以网关登记为准）
+        // 统一只经宿主端口网关（TCP 65000）接收连接，不再在虚拟 IP 上监听旧端口 39700
         if (_host.SupportsGateway) await _server.StartGatewayAsync(_host);
-        ApplyServerBindings();
 
         await RebuildSchemaAsync();
-        await _host.RegisterDiscoveryAsync(SpeedProtocol.DefaultPort, new Dictionary<string, object>
+        await _host.RegisterDiscoveryAsync(0, new Dictionary<string, object>
         {
             ["v"] = SpeedProtocol.Version,
             [SpeedProtocol.MetaMaxStreams] = SpeedProtocol.MaxStreams
@@ -371,10 +370,8 @@ internal static class Program
             IPAddress? local = HostNetworks.ParseAddress(network?.Ipv4);
             string myName = string.IsNullOrWhiteSpace(network?.Hostname) ? Environment.MachineName : network!.Hostname;
 
-            await using var client = new SpeedTestClient(ip,
-                peer is null ? SpeedProtocol.DefaultPort : PortGatewayClient.ResolvePort(peer, SpeedProtocol.DefaultPort),
-                local,
-                peer is null ? null : PortGatewayClient.ResolveService(peer, SpeedTestServer.GatewayService));
+            int port = peer is not null && PortGatewayClient.UsesGateway(peer) ? peer.GatewayPort : PortGatewayProtocol.Port;
+            await using var client = new SpeedTestClient(ip, port, local, SpeedTestServer.GatewayService);
             await client.RequestSessionAsync(myName, ct);
             accepted = true;
             lock (StateLock) Machine.Accept(runId);

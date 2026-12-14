@@ -113,19 +113,18 @@ internal static partial class Program
         _hub.SessionOpened += OnSessionOpened;
         _hub.SessionClosed += OnSessionClosed;
         _hub.MessageReceived += OnPeerMessage;
-        // 统一端口网关（先登记网关，再登记发现）；过渡期或宿主不支持网关时仍在虚拟 IP 上监听旧端口
+        // 统一只经宿主端口网关（TCP 65000）接收连接，不再在虚拟 IP 上监听旧端口 39720
+        _hub.LegacyListening = false;
         if (_host.SupportsGateway)
         {
             try
             {
                 _hub.AttachGateway(await GatewayTcpListener.StartAsync(_host, Protocol.ServiceName));
-                _hub.LegacyListening = PortGatewayProtocol.LegacyPortsEnabled;
             }
             catch
             {
             }
         }
-        ApplyBindings();
 
         _engine = new InputEngine(_platform.Capture, _platform.Injector, OperatingSystem.IsMacOS() ? _platform.Overlay : new HostIdentifyOverlay(() => _host, _platform.Overlay), (id, frame) => _hub.Send(id, frame));
         // 设备表里的“关系”（正在控制它 / 它正在控制本机）随控制状态变化
@@ -135,7 +134,7 @@ internal static partial class Program
         RebuildSnapshot();
 
         await _host.SetSchemaAsync(MainMenuId, BuildSchema());
-        await _host.RegisterDiscoveryAsync(Protocol.DefaultPort, new { v = Protocol.Version, id = LocalId });
+        await _host.RegisterDiscoveryAsync(0, new { v = Protocol.Version, id = LocalId });
         _servicePeers = await _host.GetServicePeersAsync();
         AutoPairTrusted();
 
@@ -290,7 +289,7 @@ internal static partial class Program
     private static void StartPairing(string deviceId)
     {
         var target = FindServicePeer(deviceId);
-        if (target is null || !IPAddress.TryParse(target.Ipv4, out var ip)) return;
+        if (target is null || !PortGatewayClient.UsesGateway(target) || !IPAddress.TryParse(target.Ipv4, out var ip)) return;
         lock (StateLock)
         {
             if (_peers.Any(p => p.Id == deviceId) || !Pairing.Add(deviceId)) return;
@@ -298,8 +297,8 @@ internal static partial class Program
         MarkDirty(DirtyDevices | DirtyStatus);
 
         var key = RandomNumberGenerator.GetBytes(Protocol.KeyBytes);
-        var endpoint = new IPEndPoint(ip, PortGatewayClient.ResolvePort(target, Protocol.DefaultPort));
-        string? service = PortGatewayClient.ResolveService(target, Protocol.ServiceName);
+        var endpoint = new IPEndPoint(ip, target.GatewayPort);
+        string? service = Protocol.ServiceName;
         _ = Task.Run(async () =>
         {
             var (outcome, name) = await _hub!.RequestPairAsync(deviceId, endpoint, key, CancellationToken.None, auto: true, service);
@@ -544,9 +543,9 @@ internal static partial class Program
             int attempt = DialAttempts.GetValueOrDefault(peer.Id);
             DialAttempts[peer.Id] = attempt + 1;
             var sp = candidates[attempt % candidates.Count];
-            if (IPAddress.TryParse(sp.Ipv4, out var ip))
+            if (PortGatewayClient.UsesGateway(sp) && IPAddress.TryParse(sp.Ipv4, out var ip))
             {
-                hub.Connect(peer.Id, new IPEndPoint(ip, PortGatewayClient.ResolvePort(sp, Protocol.DefaultPort)), PortGatewayClient.ResolveService(sp, Protocol.ServiceName));
+                hub.Connect(peer.Id, new IPEndPoint(ip, sp.GatewayPort), Protocol.ServiceName);
             }
         }
     }

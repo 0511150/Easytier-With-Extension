@@ -214,7 +214,7 @@ public static class FileShareClient
     {
         if (addresses.Count == 0) throw new FileShareException(null, Tr("对方不在线", "The other device is offline"));
         Exception? last = null;
-        int lastPort = FileShareProtocol.DefaultPort;
+        int lastPort = EasyTierExt.Contracts.Ipc.PortGatewayProtocol.Port;
         foreach (var a in addresses)
         {
             var client = new TcpClient(a.Address.AddressFamily) { NoDelay = true };
