@@ -384,80 +384,245 @@
     body.appendChild(renderFooterBar(net, host));
   }
 
-  function renderAdvancedTab(body, net, host) {
-    net.flags = net.flags || {};
-    body.innerHTML = `
+  function renderAdvancedForm(container, target, onRefresh) {
+    target.flags = target.flags || {};
+    target.proxyCidrs = target.proxyCidrs || [];
+    target.listeners = target.listeners || [];
+    target.mappedListeners = target.mappedListeners || [];
+    target.exitNodes = target.exitNodes || [];
+    target.aclChains = target.aclChains || [];
+    target.aclDeclaredGroups = target.aclDeclaredGroups || [];
+    target.aclMemberGroups = target.aclMemberGroups || [];
+    target.portForwards = target.portForwards || [];
+
+    const scroll = document.createElement('div');
+    scroll.className = 'stack';
+    scroll.style.cssText = 'gap:16px;max-height:460px;overflow-y:auto;padding-right:6px';
+
+    // 1. Feature Flags (24 checkboxes, 3 columns)
+    const flagsWrap = document.createElement('div');
+    flagsWrap.innerHTML = `
       <div style="font-size:13px;font-weight:600;color:#E5E7EB;margin-bottom:10px">${esc(t('Feature Flags', '功能开关'))}</div>
-      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 16px;margin-bottom:18px" id="advFlagsGrid"></div>
-      <div class="stack" style="gap:12px">
-        <div class="row-between">
-          <div>
-            <div style="color:#E5E7EB;font-size:13px">${esc(t('Subnet Proxy CIDR', '子网代理 CIDR'))}</div>
-            <div style="color:#6B7280;font-size:11.5px">${esc(t('Share your local subnet with other peers on the virtual LAN', '把本机所在的局域网共享给虚拟网络中的其他节点'))}</div>
-          </div>
-          <div class="row" style="gap:8px;width:360px">
-            <input class="input" id="inpCidr" placeholder="${esc(t('e.g. 192.168.1.0/24', '如 192.168.1.0/24，映射写 网段->网段'))}" style="flex:1" />
-            <button class="btn btn-sm" id="btnAddCidr">${esc(t('Add', '添加'))}</button>
-          </div>
-        </div>
-        <div class="row-between">
-          <div>
-            <div style="color:#E5E7EB;font-size:13px">${esc(t('Listeners', '监听地址'))}</div>
-            <div style="color:#6B7280;font-size:11.5px">${esc(t('Addresses peers can connect to; leave empty to connect outbound only', '其他节点可以连接的地址；不填表示不监听，只主动连接 Peer'))}</div>
-          </div>
-          <div class="row" style="gap:8px;width:360px">
-            <input class="input" id="inpListen" placeholder="tcp://0.0.0.0:11010" style="flex:1" />
-            <button class="btn btn-sm" id="btnAddListen">${esc(t('Add', '添加'))}</button>
-          </div>
-        </div>
-        <div class="row-between">
-          <div>
-            <div style="color:#E5E7EB;font-size:13px">${esc(t('Mapped Listeners', '监听映射'))}</div>
-            <div style="color:#6B7280;font-size:11.5px">${esc(t('Public address advertised for your listeners', '手动指定监听地址的公网地址，其他节点用它连接本机'))}</div>
-          </div>
-          <div class="row" style="gap:8px;width:360px">
-            <input class="input" id="inpMapped" placeholder="tcp://1.2.3.4:11010" style="flex:1" />
-            <button class="btn btn-sm" id="btnAddMapped">${esc(t('Add', '添加'))}</button>
-          </div>
-        </div>
-      </div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 16px" id="advFlagsGrid"></div>
     `;
-    const grid = body.querySelector('#advFlagsGrid');
+    const grid = flagsWrap.querySelector('#advFlagsGrid');
     for (const [key, en, zh] of ADV_FLAGS) {
       const lbl = document.createElement('label');
       lbl.className = 'row';
-      lbl.style.gap = '7px';
-      lbl.style.cursor = 'pointer';
-      lbl.style.fontSize = '12.5px';
-      lbl.style.color = '#D1D5DB';
-      lbl.innerHTML = `<input type="checkbox" ${net.flags[key] ? 'checked' : ''} style="accent-color:#C026D3" /><span>${esc(t(en, zh))}</span>`;
-      lbl.querySelector('input').onchange = (e) => { net.flags[key] = e.target.checked; saveState(); };
+      lbl.style.cssText = 'gap:7px;cursor:pointer;font-size:12.5px;color:#D1D5DB';
+      lbl.innerHTML = `<input type="checkbox" ${target.flags[key] ? 'checked' : ''} style="accent-color:#C026D3" /><span>${esc(t(en, zh))}</span>`;
+      lbl.querySelector('input').onchange = (e) => { target.flags[key] = e.target.checked; saveState(); };
       grid.appendChild(lbl);
     }
-    body.querySelector('#btnAddCidr').onclick = () => {
-      const v = body.querySelector('#inpCidr').value.trim();
-      if (!v) return;
-      net.proxyCidrs.push(v);
-      body.querySelector('#inpCidr').value = '';
+    scroll.appendChild(flagsWrap);
+
+    // Helper for chip-list rows (CIDR, Listeners, Mapped Listeners, Exit Nodes)
+    function makeChipRow(titleEn, titleZh, descEn, descZh, placeholderEn, placeholderZh, list) {
+      const row = document.createElement('div');
+      row.className = 'row-between';
+      row.style.cssText = 'align-items:flex-start;padding-top:12px;border-top:1px solid #26262E;gap:14px';
+      row.innerHTML = `
+        <div style="min-width:0;flex:1">
+          <div style="color:#E5E7EB;font-size:13px">${esc(t(titleEn, titleZh))}</div>
+          <div style="color:#6B7280;font-size:11.5px;margin-top:2px">${esc(t(descEn, descZh))}</div>
+        </div>
+        <div style="width:360px;max-width:55%;flex-shrink:0">
+          <div class="row" style="gap:8px">
+            <input class="input" data-inp placeholder="${esc(t(placeholderEn, placeholderZh))}" style="flex:1" />
+            <button class="btn btn-sm" data-add>${esc(t('Add', '添加'))}</button>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:${list.length ? '8px' : '0'}" data-chips></div>
+        </div>
+      `;
+      const chipsEl = row.querySelector('[data-chips]');
+      list.forEach((item, idx) => {
+        const c = document.createElement('span');
+        c.className = 'chip';
+        c.style.cssText = 'font-family:var(--font-mono);font-size:11.5px;cursor:pointer';
+        c.innerHTML = `${esc(item)} <span style="margin-left:4px;color:#9CA3AF">×</span>`;
+        c.onclick = () => { list.splice(idx, 1); saveState(); onRefresh(); };
+        chipsEl.appendChild(c);
+      });
+      const addAction = () => {
+        const inp = row.querySelector('[data-inp]');
+        const v = inp.value.trim();
+        if (!v) return;
+        list.push(v);
+        saveState();
+        onRefresh();
+      };
+      row.querySelector('[data-add]').onclick = addAction;
+      row.querySelector('[data-inp]').onkeydown = (e) => { if (e.key === 'Enter') addAction(); };
+      return row;
+    }
+
+    // 2-5. Subnet Proxy CIDR, Listeners, Mapped Listeners, Exit Nodes
+    scroll.appendChild(makeChipRow(
+      'Subnet Proxy CIDR', '子网代理 CIDR',
+      'Share your local subnet with other peers on the virtual network', '把本机所在的局域网共享给虚拟网络中的其他节点',
+      'e.g. 192.168.1.0/24, or map a->b', '如 192.168.1.0/24，映射写 网段->网段',
+      target.proxyCidrs
+    ));
+    scroll.appendChild(makeChipRow(
+      'Listeners', '监听地址',
+      'Addresses other peers can connect to; leave empty to connect outbound only', '其他节点可以连接的地址；不填表示不监听，只主动连接 Peer',
+      'e.g. tcp://0.0.0.0:11010', '如 tcp://0.0.0.0:11010',
+      target.listeners
+    ));
+    scroll.appendChild(makeChipRow(
+      'Mapped Listeners', '监听映射',
+      'Public address advertised for your listeners', '手动指定监听地址的公网地址，其他节点用它连接本机',
+      'e.g. tcp://1.2.3.4:11010', '如 tcp://1.2.3.4:11010',
+      target.mappedListeners
+    ));
+    scroll.appendChild(makeChipRow(
+      'Exit Nodes', '出口节点',
+      'Route internet traffic through these nodes in order of priority', '经这些节点访问外网，排在前面的优先',
+      'Virtual IP of exit node', '出口节点的虚拟 IP',
+      target.exitNodes
+    ));
+
+    // 6-8. TUN Interface Name, MTU, Instance RX Rate Limit
+    const tunBlock = document.createElement('div');
+    tunBlock.className = 'stack';
+    tunBlock.style.cssText = 'gap:12px;padding-top:12px;border-top:1px solid #26262E';
+    tunBlock.innerHTML = `
+      <div class="row-between" style="gap:14px">
+        <label style="color:#E5E7EB;font-size:13px">${esc(t('TUN Interface Name', 'TUN 接口名称'))}</label>
+        <input class="input" id="advTunName" value="${esc(target.devName ?? 'EasyTier_With_Extension')}" style="width:360px;max-width:55%" />
+      </div>
+      <div class="row-between" style="gap:14px">
+        <label style="color:#E5E7EB;font-size:13px">MTU</label>
+        <input class="input" id="advMtu" value="${esc(target.mtu ?? '')}" placeholder="${esc(t('Default 1380 (1360 when encrypted)', '默认 1380（加密时 1360）'))}" style="width:360px;max-width:55%" />
+      </div>
+      <div class="row-between" style="gap:14px">
+        <div>
+          <div style="color:#E5E7EB;font-size:13px">${esc(t('Instance RX Rate Limit', '实例接收限速'))}</div>
+          <div style="color:#6B7280;font-size:11.5px">${esc(t('Limit total inbound bandwidth for this network', '限制本网络的总入站速率'))}</div>
+        </div>
+        <div class="row" style="gap:8px;width:360px;max-width:55%">
+          <input class="input" id="advRxLimit" value="${esc(target.rxLimit ?? '')}" placeholder="${esc(t('Unlimited', '不限'))}" style="flex:1" />
+          <span style="font-size:12px;color:#9CA3AF;white-space:nowrap">Mbit/s</span>
+        </div>
+      </div>
+    `;
+    tunBlock.querySelector('#advTunName').oninput = (e) => { target.devName = e.target.value; saveState(); };
+    tunBlock.querySelector('#advMtu').oninput = (e) => { target.mtu = e.target.value; saveState(); };
+    tunBlock.querySelector('#advRxLimit').oninput = (e) => { target.rxLimit = e.target.value; saveState(); };
+    scroll.appendChild(tunBlock);
+
+    // 9-12. VPN Portal, Network Whitelist, Custom Routes, SOCKS5 Server
+    const toggleSpecs = [
+      ['vpnPortal', 'VPN Portal', 'VPN Portal', 'Allow WireGuard clients to join the virtual network', '允许 WireGuard 客户端接入虚拟网络'],
+      ['netWhitelist', 'Network Whitelist', '网络白名单', 'Only relay traffic for these networks; relays for all when off', '只为这些网络中转流量；不开启时为所有网络中转'],
+      ['customRoutes', 'Custom Routes', '自定义路由', 'Manually specify route CIDRs; disables subnet proxy and peer routes', '手动指定路由网段，会停用子网代理与其他节点传播的路由'],
+      ['socks5', 'SOCKS5 Server', 'socks5 服务器', 'Start a local SOCKS5 proxy to reach the virtual network', '本机开一个 socks5 代理，经它访问虚拟网络']
+    ];
+    const togglesBlock = document.createElement('div');
+    togglesBlock.className = 'stack';
+    togglesBlock.style.cssText = 'gap:12px;padding-top:12px;border-top:1px solid #26262E';
+    for (const [key, en, zh, dEn, dZh] of toggleSpecs) {
+      const r = document.createElement('div');
+      r.className = 'row-between';
+      r.style.gap = '14px';
+      r.innerHTML = `
+        <div>
+          <div style="color:#E5E7EB;font-size:13px">${esc(t(en, zh))}</div>
+          <div style="color:#6B7280;font-size:11.5px;margin-top:2px">${esc(t(dEn, dZh))}</div>
+        </div>
+        <div data-t></div>
+      `;
+      r.querySelector('[data-t]').appendChild(makeToggle(!!target[key], t('On', '开启'), t('Off', '关闭'), (v) => { target[key] = v; saveState(); }));
+      togglesBlock.appendChild(r);
+    }
+    scroll.appendChild(togglesBlock);
+
+    // 13. Access Control (ACL)
+    const aclBlock = document.createElement('div');
+    aclBlock.style.cssText = 'padding-top:14px;border-top:1px solid #26262E';
+    aclBlock.innerHTML = `
+      <div class="row-between" style="margin-bottom:6px">
+        <div>
+          <div style="font-size:13.5px;font-weight:600;color:#E5E7EB">${esc(t('Access Control', '访问控制'))}</div>
+          <div style="color:#6B7280;font-size:11.5px;margin-top:2px">${esc(t('ACL rules restrict communication between peers. Evaluated top-to-bottom; unmatched traffic uses the default action.', '访问控制列表：限制节点之间的通信。规则按从上到下的顺序匹配，没有匹配的规则时按默认动作处理'))}</div>
+        </div>
+        <button class="btn btn-sm" id="btnAddAclChain">+ ${esc(t('Add Rule Chain', '添加规则链'))}</button>
+      </div>
+      <div style="color:#8E929F;font-size:12px;margin:8px 0 12px" id="aclChainStatus">
+        ${target.aclChains.length
+          ? target.aclChains.map((c, i) => `<span class="chip" data-rm-chain="${i}" style="margin-right:6px;cursor:pointer">${esc(c)} ×</span>`).join('')
+          : esc(t('No rule chains yet; all traffic is allowed', '还没有规则链，所有通信都允许'))}
+      </div>
+      <div style="padding:12px 14px;background:#1A1A1E;border:1px solid #2A2A32;border-radius:8px" class="stack">
+        <div class="row-between">
+          <span style="font-size:12.5px;color:#9CA3AF">${esc(t('Declared groups: define group names & secrets for ACL rule matching', '声明分组：在网络中定义分组名称与密钥，供规则按分组匹配'))}</span>
+          <button class="btn btn-sm" id="btnAddDeclGroup">+ ${esc(t('Add Group', '添加分组'))}</button>
+        </div>
+        <div class="row-between" style="margin-top:10px;gap:14px">
+          <div>
+            <div style="color:#E5E7EB;font-size:13px">${esc(t('Member Groups', '节点所属分组'))}</div>
+            <div style="color:#6B7280;font-size:11.5px">${esc(t('Groups this node belongs to', '当前节点加入的分组名称'))}</div>
+          </div>
+          <div class="row" style="gap:8px;width:360px;max-width:55%">
+            <input class="input" id="inpMemberGrp" placeholder="${esc(t('Enter group name and click Add', '输入分组名后点添加'))}" style="flex:1" />
+            <button class="btn btn-sm" id="btnAddMemberGrp">${esc(t('Add', '添加'))}</button>
+          </div>
+        </div>
+        ${target.aclMemberGroups.length ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">${target.aclMemberGroups.map((g, i) => `<span class="chip" data-rm-mgrp="${i}" style="cursor:pointer">${esc(g)} ×</span>`).join('')}</div>` : ''}
+      </div>
+    `;
+    aclBlock.querySelector('#btnAddAclChain').onclick = () => {
+      target.aclChains.push(`Chain-${target.aclChains.length + 1} (Inbound · Allow)`);
       saveState();
-      notify(t(`Added CIDR ${v}`, `已添加子网代理 ${v}`), 'success');
+      onRefresh();
     };
-    body.querySelector('#btnAddListen').onclick = () => {
-      const v = body.querySelector('#inpListen').value.trim();
+    aclBlock.querySelectorAll('[data-rm-chain]').forEach(el => {
+      el.onclick = () => { target.aclChains.splice(Number(el.dataset.rmChain), 1); saveState(); onRefresh(); };
+    });
+    aclBlock.querySelector('#btnAddDeclGroup').onclick = () => {
+      notify(t('Added declared ACL group (demo)', '已添加声明分组（演示）'), 'success');
+    };
+    aclBlock.querySelector('#btnAddMemberGrp').onclick = () => {
+      const v = aclBlock.querySelector('#inpMemberGrp').value.trim();
       if (!v) return;
-      net.listeners.push(v);
-      body.querySelector('#inpListen').value = '';
+      target.aclMemberGroups.push(v);
       saveState();
-      notify(t(`Added listener ${v}`, `已添加监听地址 ${v}`), 'success');
+      onRefresh();
     };
-    body.querySelector('#btnAddMapped').onclick = () => {
-      const v = body.querySelector('#inpMapped').value.trim();
-      if (!v) return;
-      net.mappedListeners.push(v);
-      body.querySelector('#inpMapped').value = '';
+    aclBlock.querySelectorAll('[data-rm-mgrp]').forEach(el => {
+      el.onclick = () => { target.aclMemberGroups.splice(Number(el.dataset.rmMgrp), 1); saveState(); onRefresh(); };
+    });
+    scroll.appendChild(aclBlock);
+
+    // 14. Port Forwarding
+    const pfBlock = document.createElement('div');
+    pfBlock.style.cssText = 'padding-top:14px;border-top:1px solid #26262E';
+    pfBlock.innerHTML = `
+      <div style="font-size:13.5px;font-weight:600;color:#E5E7EB">${esc(t('Port Forwarding', '端口转发'))}</div>
+      <div style="color:#6B7280;font-size:11.5px;margin:3px 0 10px">${esc(t('Forward local ports to virtual network addresses, e.g. UDP 0.0.0.0:12345 → 10.126.126.1:23456', '把本机端口转发到虚拟网络中的地址，如本机 UDP 0.0.0.0:12345 转发到 10.126.126.1:23456'))}</div>
+      ${target.portForwards.length ? `<div class="stack" style="gap:6px;margin-bottom:10px">${target.portForwards.map((pf, i) => `
+        <div class="row-between" style="padding:8px 12px;background:#1A1A1E;border:1px solid #2A2A32;border-radius:6px;font-family:var(--font-mono);font-size:12px">
+          <span>${esc(pf.proto.toUpperCase())} ${esc(pf.bind)} → ${esc(pf.dst)}</span>
+          <button class="btn btn-sm" data-rm-pf="${i}">×</button>
+        </div>
+      `).join('')}</div>` : ''}
+      <button class="btn btn-sm" id="btnAddPf">+ ${esc(t('Add Port Forward', '添加端口转发'))}</button>
+    `;
+    pfBlock.querySelector('#btnAddPf').onclick = () => {
+      target.portForwards.push({ proto: 'tcp', bind: `0.0.0.0:${8080 + target.portForwards.length}`, dst: '10.10.0.2:8080' });
       saveState();
-      notify(t(`Added mapped listener ${v}`, `已添加监听映射 ${v}`), 'success');
+      onRefresh();
     };
+    pfBlock.querySelectorAll('[data-rm-pf]').forEach(el => {
+      el.onclick = () => { target.portForwards.splice(Number(el.dataset.rmPf), 1); saveState(); onRefresh(); };
+    });
+    scroll.appendChild(pfBlock);
+
+    container.appendChild(scroll);
+  }
+
+  function renderAdvancedTab(body, net, host) {
+    renderAdvancedForm(body, net, () => renderNetworkConfig(host));
     body.appendChild(renderFooterBar(net, host));
   }
 
@@ -683,5 +848,5 @@
     host.appendChild(wrap);
   }
 
-  window.ETCorePages = { renderOverview, renderNetworkConfig, renderMarketplace };
+  window.ETCorePages = { renderOverview, renderNetworkConfig, renderMarketplace, renderAdvancedForm };
 })();
