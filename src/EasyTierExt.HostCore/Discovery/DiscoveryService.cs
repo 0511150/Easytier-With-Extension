@@ -192,12 +192,25 @@ public sealed class DiscoveryService : IAsyncDisposable
 
     private async Task ProbeAndPruneLoopAsync()
     {
+        var lastTickUtc = DateTime.UtcNow;
         while (!_cts.IsCancellationRequested)
         {
+            var nowUtc = DateTime.UtcNow;
+            bool resumedFromSleep = nowUtc - lastTickUtc > TimeSpan.FromSeconds(15);
+            lastTickUtc = nowUtc;
+
             try
             {
+                if (resumedFromSleep)
+                {
+                    // 系统刚从休眠/睡眠唤醒：先刷新已有对端时间戳并广播，跳过本轮过期清理，避免在回复到达前误清空全部对端
+                    RefreshLastSeenOnResume(nowUtc);
+                }
                 await BroadcastOnceAsync();
-                PruneExpired();
+                if (!resumedFromSleep)
+                {
+                    PruneExpired();
+                }
             }
             catch
             {
@@ -211,6 +224,18 @@ public sealed class DiscoveryService : IAsyncDisposable
             {
                 break;
             }
+        }
+    }
+
+    private void RefreshLastSeenOnResume(DateTime nowUtc)
+    {
+        foreach (var (key, entry) in _remoteEntries)
+        {
+            _remoteEntries.TryUpdate(key, entry with { LastSeenUtc = nowUtc }, entry);
+        }
+        foreach (var (ip, gp) in _gatewayPeers)
+        {
+            _gatewayPeers.TryUpdate(ip, gp with { LastSeenUtc = nowUtc }, gp);
         }
     }
 

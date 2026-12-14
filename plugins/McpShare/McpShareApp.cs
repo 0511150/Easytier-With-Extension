@@ -163,17 +163,32 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         _ = Task.Run(async () =>
         {
             long tick = 0;
+            var lastTickUtc = DateTime.UtcNow;
             try
             {
                 while (await timer.WaitForNextTickAsync())
                 {
                     tick++;
-                    if (tick % 15 == 0) Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
-                    if (tick % 60 == 0)
+                    var nowUtc = DateTime.UtcNow;
+                    bool resumed = nowUtc - lastTickUtc > TimeSpan.FromSeconds(20);
+                    lastTickUtc = nowUtc;
+                    if (resumed)
                     {
+                        // 系统刚从休眠/睡眠唤醒：立刻重检直连、刷新临期令牌并全量刷新对端状态
                         _gateway.RecheckDirect();
                         Quietly.Fire(RefreshExpiringTokensAsync);
                         Quietly.Fire(LoadPeersAsync);
+                        Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
+                    }
+                    else
+                    {
+                        if (tick % 15 == 0) Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
+                        if (tick % 60 == 0)
+                        {
+                            _gateway.RecheckDirect();
+                            Quietly.Fire(RefreshExpiringTokensAsync);
+                            Quietly.Fire(LoadPeersAsync);
+                        }
                     }
                     if (tick % 3 == 0) MarkDirty(); // 会话数等实时状态
                     if (Interlocked.Exchange(ref _metaDirty, 0) == 1)

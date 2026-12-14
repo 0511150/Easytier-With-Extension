@@ -26,6 +26,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
     private readonly ConcurrentDictionary<string, Session> _sessions = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _cts = new();
     private readonly Timer _sweeper;
+    private long _lastSweepTicks = DateTime.UtcNow.Ticks;
 
     public StreamableHttpServer(IMcpBackend backend, string path,
         Func<IPEndPoint, HttpHead, CancellationToken, Task<(AccessDecision, McpCaller)>> authorize,
@@ -280,8 +281,16 @@ public sealed class StreamableHttpServer : IAsyncDisposable
     private void Sweep()
     {
         var now = DateTime.UtcNow;
+        var prev = new DateTime(Interlocked.Exchange(ref _lastSweepTicks, now.Ticks), DateTimeKind.Utc);
+        bool resumedFromSleep = now - prev > TimeSpan.FromMinutes(2);
         foreach (var s in _sessions.Values)
         {
+            if (resumedFromSleep && !s.Ended)
+            {
+                // 系统刚从休眠/睡眠唤醒：给存活会话一个全新空闲窗口，避免唤醒瞬间被统一清理
+                s.Touch();
+                continue;
+            }
             if (s.Ended || (!s.HasOpenStreams && now - s.LastActive > IdleTimeout))
             {
                 if (_sessions.TryRemove(s.Id, out var removed)) _ = removed.DisposeAsync().AsTask();
