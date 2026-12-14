@@ -260,6 +260,55 @@ public sealed class McpShareAntigravityGatewayTests : IDisposable
         Assert.False(await adapter.TryReloadControlSocketAsync());
     }
 
+    [Fact]
+    public async Task Gateway_PeerOffline_ReturnsIsErrorWarningForAi_AndReportsOfflineServersInSearch()
+    {
+        var backend = StartMockMcpBackend("run", "Remote shell");
+        var backendUrl = backend.Url;
+        await using var gateway = new AntigravityMcpGateway("codex", compatTools: true);
+        Assert.True(gateway.EnsureStarted());
+        gateway.UpsertBackend("shell-peer", McpDefinition.ForUrl(backendUrl));
+
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(15) };
+        var (sessionId, _) = await PostJsonRpcAsync(http, gateway.Url, null, 1, "initialize", new JsonObject
+        {
+            ["protocolVersion"] = "2025-06-18",
+            ["capabilities"] = new JsonObject(),
+            ["clientInfo"] = new JsonObject { ["name"] = "codex-desktop", ["version"] = "1.0.0" }
+        });
+
+        // 先拉取一次工具列表（此时对端在线）
+        var (_, listOnline) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 2, "tools/list", new JsonObject());
+        Assert.Contains(((JsonArray)listOnline["tools"]!), t => JsonRpc.GetString(t, "name") == "shell-peer__run");
+
+        // 模拟对端掉线
+        await backend.DisposeAsync();
+
+        // 1. 直接调用工具 -> 返回 isError=true 的结构化警告，明确提示 AI 提醒用户对端掉线
+        var (_, callOffline) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 3, "tools/call", new JsonObject
+        {
+            ["name"] = "call_tool",
+            ["arguments"] = new JsonObject { ["name"] = "shell-peer__run", ["arguments"] = new JsonObject { ["text"] = "ls" } }
+        });
+        Assert.True((bool)callOffline["isError"]!);
+        var warnText = JsonRpc.GetString(callOffline["content"]?[0], "text") ?? string.Empty;
+        Assert.Contains("shell-peer", warnText);
+        Assert.Contains("请提醒用户", warnText);
+        Assert.Contains("掉线", warnText);
+
+        // 2. search_tools 报告 offline_servers 与提醒警告
+        var (_, searchOffline) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 4, "tools/call", new JsonObject
+        {
+            ["name"] = "search_tools",
+            ["arguments"] = new JsonObject()
+        });
+        var searchJson = (JsonObject)JsonNode.Parse(JsonRpc.GetString(searchOffline["content"]?[0], "text")!)!;
+        var offlineServers = (JsonArray)searchJson["offline_servers"]!;
+        var offlineEntry = Assert.Single(offlineServers);
+        Assert.Equal("shell-peer", JsonRpc.GetString(offlineEntry, "server"));
+        Assert.Contains("掉线", JsonRpc.GetString(offlineEntry, "warning"));
+    }
+
     private static async Task<(string? SessionId, JsonObject Result)> PostJsonRpcAsync(
         HttpClient http, string url, string? sessionId, int id, string method, JsonObject @params)
     {

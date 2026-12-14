@@ -34,6 +34,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     private readonly bool _compatTools;
     private readonly object _lifecycleLock = new();
     private readonly ConcurrentDictionary<string, BackendSlot> _backends = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> _backendErrors = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ToolRoute> _routes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<GatewaySession, byte> _sessions = new();
     private readonly StreamableHttpServer _server;
@@ -127,6 +128,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         }
         var next = new BackendSlot(name, clone);
         _backends[name] = next;
+        _backendErrors.TryRemove(name, out _);
         if (existing is not null) _ = existing.DisposeAsync();
         RemoveRoutesForBackend(name);
         NotifyToolsListChanged();
@@ -136,6 +138,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     public bool RemoveBackend(string name)
     {
         if (!_backends.TryRemove(name, out var removed)) return false;
+        _backendErrors.TryRemove(name, out _);
         _ = removed.DisposeAsync();
         RemoveRoutesForBackend(name);
         NotifyToolsListChanged();
@@ -278,10 +281,13 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         linked.CancelAfter(timeout);
         try
         {
-            return await slot.ListToolsAsync(linked.Token).ConfigureAwait(false);
+            var list = await slot.ListToolsAsync(linked.Token).ConfigureAwait(false);
+            _backendErrors.TryRemove(slot.Name, out _);
+            return list;
         }
-        catch
+        catch (Exception ex)
         {
+            _backendErrors[slot.Name] = McpClient.Describe(ex);
             return [];
         }
     }
@@ -333,11 +339,28 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
             });
         }
 
+        var offlineServers = new JsonArray();
+        foreach (var (srv, err) in _backendErrors.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!_backends.TryGetValue(srv, out var slot)) continue;
+            offlineServers.Add(new JsonObject
+            {
+                ["server"] = srv,
+                ["error"] = err,
+                ["warning"] = FormatPeerOfflineWarning(srv, slot.Definition, err)
+            });
+        }
+
         var payload = new JsonObject
         {
             ["servers"] = new JsonArray(_backends.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).Select(k => (JsonNode)JsonValue.Create(k)!).ToArray()),
             ["tools"] = matches
         };
+        if (offlineServers.Count > 0)
+        {
+            payload["offline_servers"] = offlineServers;
+            payload["warning"] = "部分 MCP 后端当前无法连接（对端设备可能已掉线或组网断开），请提醒用户检查对应设备在线状态与 EasyTier 组网连接。";
+        }
         return TextToolResult(id, payload.ToJsonString());
     }
 
@@ -381,8 +404,9 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         return null;
     }
 
-    private static JsonObject TextToolResult(JsonNode? id, string text) =>
-        JsonRpc.Result(id, new JsonObject
+    private static JsonObject TextToolResult(JsonNode? id, string text, bool isError = false)
+    {
+        var result = new JsonObject
         {
             ["content"] = new JsonArray
             {
@@ -392,7 +416,30 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
                     ["text"] = text
                 }
             }
-        });
+        };
+        if (isError) result["isError"] = true;
+        return JsonRpc.Result(id, result);
+    }
+
+    internal static bool IsNetworkError(Exception ex) =>
+        ex is HttpRequestException or System.Net.Sockets.SocketException or TimeoutException or TaskCanceledException or IOException
+        || (ex.InnerException is { } inner && IsNetworkError(inner));
+
+    internal static string FormatPeerOfflineWarning(string backendName, McpDefinition? def, string reason)
+    {
+        var kind = def is { IsRemote: true } ? "远端 MCP 服务" : "MCP 服务";
+        return $"[WARNING / 请提醒用户] 无法连接到{kind} \"{backendName}\"（原因：{reason}）。" +
+               "这通常意味着对端设备已掉线/休眠、EasyTier 组网连接中断，或目标 MCP 服务未运行。" +
+               "请明确提醒用户检查对端设备是否在线、EasyTier 组网连接是否正常以及该服务是否已启动，不要将其当作普通参数错误默默重试。";
+    }
+
+    private BackendSlot? FindBackendByPrefixedTool(string prefixedName)
+    {
+        int sep = prefixedName.IndexOf("__", StringComparison.Ordinal);
+        if (sep <= 0) return null;
+        var prefix = prefixedName[..sep];
+        return _backends.Values.FirstOrDefault(b => string.Equals(SanitizePrefix(b.Name), prefix, StringComparison.Ordinal));
+    }
 
     private async Task<JsonObject> ForwardToolCallAsync(JsonNode? id, string prefixedName, JsonNode? arguments, CancellationToken ct)
     {
@@ -400,7 +447,14 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         {
             await AggregateToolsAsync(ct, includeCompatTools: false).ConfigureAwait(false);
             if (!_routes.TryGetValue(prefixedName, out route))
+            {
+                if (FindBackendByPrefixedTool(prefixedName) is { } offlineSlot &&
+                    _backendErrors.TryGetValue(offlineSlot.Name, out var offlineReason))
+                {
+                    return TextToolResult(id, FormatPeerOfflineWarning(offlineSlot.Name, offlineSlot.Definition, offlineReason), isError: true);
+                }
                 return JsonRpc.Error(id, JsonRpc.InvalidParams, $"Unknown tool: {prefixedName}");
+            }
         }
 
         if (!_backends.TryGetValue(route.BackendName, out var slot))
@@ -412,6 +466,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         try
         {
             var result = await slot.CallToolAsync(forwardParams, ct).ConfigureAwait(false);
+            _backendErrors.TryRemove(slot.Name, out _);
             return JsonRpc.Result(id, result.DeepClone());
         }
         catch (McpRpcException rpc)
@@ -420,7 +475,13 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            return JsonRpc.Error(id, JsonRpc.ServerError, McpClient.Describe(ex));
+            var reason = McpClient.Describe(ex);
+            _backendErrors[slot.Name] = reason;
+            if (slot.Definition.IsRemote || IsNetworkError(ex))
+            {
+                return TextToolResult(id, FormatPeerOfflineWarning(slot.Name, slot.Definition, reason), isError: true);
+            }
+            return JsonRpc.Error(id, JsonRpc.ServerError, reason);
         }
     }
 
