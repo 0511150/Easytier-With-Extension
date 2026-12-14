@@ -1,823 +1,686 @@
-// Core Pages: 网络概览 (Overview), 网络配置 (Network Config), 插件中心 (Marketplace)
+// Core Pages: Overview, Settings (General / Advanced / Client Settings / Logs), Plugin Center
 (function () {
   const { State, saveState, buildToml, syncFromGitHub } = window.ETState;
   const { icon, esc, notify, showModal, confirmDialog, makeToggle } = window.ETUI;
+  const t = (en, zh) => window.ETI18n.t(en, zh);
 
-  // ===================== 1. 网络概览 =====================
+  const ADV_FLAGS = [
+    ['latency_first', 'Latency-first mode', '开启延迟优先模式'],
+    ['disable_ipv6', 'Disable IPv6', '禁用 IPv6'],
+    ['auto_public_ipv6', 'Auto public IPv6', '自动获取公网 IPv6'],
+    ['disable_kcp_input', 'Disable KCP input', '禁用 KCP 输入'],
+    ['disable_quic_input', 'Disable QUIC input', '禁用 QUIC 输入'],
+    ['disable_p2p', 'Disable P2P', '禁用 P2P'],
+    ['p2p_only', 'P2P only', '仅 P2P'],
+    ['delay_p2p', 'Delayed P2P', '延迟 P2P'],
+    ['no_tun', 'No-TUN mode', '无 TUN 模式'],
+    ['exit_node', 'Enable exit node', '启用出口节点'],
+    ['forward_rpc', 'Forward RPC packets', '转发 RPC 包'],
+    ['require_p2p', 'Require P2P', '需要 P2P'],
+    ['multi_thread', 'Multi-threading', '启用多线程'],
+    ['system_forward', 'System forwarding', '系统转发'],
+    ['disable_encryption', 'Disable encryption', '禁用加密'],
+    ['disable_tcp_hole', 'Disable TCP hole-punch', '禁用 TCP 打洞'],
+    ['disable_udp_hole', 'Disable UDP hole-punch', '禁用 UDP 打洞'],
+    ['udp_broadcast_relay', 'UDP broadcast relay', 'UDP 广播中继'],
+    ['disable_upnp', 'Disable UPnP', '禁用 UPnP'],
+    ['disable_sym_nat', 'Disable symmetric NAT', '禁用对称 NAT 打洞'],
+    ['magic_dns', 'Magic DNS', '启用魔法 DNS'],
+    ['private_mode', 'Private mode', '启用私有模式'],
+    ['disable_relay_data', 'Disable relay data', '禁止中转数据'],
+    ['prefer_peer_relay', 'Prefer peer relay', '优先节点中转']
+  ];
+
+  // ===================== 1. OVERVIEW (Screenshot 1) =====================
   function renderOverview(host) {
-    const page = document.createElement('div');
-    page.className = 'page-fill';
+    host.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'stack';
+    wrap.style.gap = '12px';
 
-    // Top Core Info + "+ 新建网络实例"
-    const topBar = document.createElement('div');
-    topBar.className = 'row-between';
-    topBar.innerHTML = `
-      <span style="color:#9CA3AF;font-size:13px">核心就绪 (easytier-core.exe · v2.3.1)</span>
-      <button class="btn" id="btnAddNet">+ 新建网络实例</button>
-    `;
-    topBar.querySelector('#btnAddNet').onclick = () => {
-      const idx = State.networks.length + 1;
-      const np = {
-        id: 'net-' + Date.now(),
-        displayName: `网络 ${idx}`,
-        networkName: `mesh-net-${idx}`,
-        networkSecret: 'secret-' + Math.floor(1000 + Math.random() * 9000),
-        hostname: 'Win-Workstation',
-        peerScheme: 'tcp',
-        peers: ['tcp://public.easytier.top:11010'],
-        dhcp: true,
-        staticIpv4: `10.30.0.${idx}`,
-        protocol: 'default',
-        gameCompat: false,
-        autoStart: false,
-        running: false,
-        listenPort: 11010 + idx,
-        devName: `et_net${idx}`,
-        enableEncryption: true,
-        disableIpv6: false,
-        latencyFirst: false,
-        multiThread: true,
-        privateMode: false,
-        compression: 'none',
-        proxyCidrs: [],
-        portForwards: [],
-        acls: [],
-        logs: [`[${new Date().toTimeString().slice(0, 8)}] INFO  网络实例已创建，等待启动`]
-      };
-      np.toml = buildToml(np);
-      State.networks.push(np);
-      State.selectedNetworkId = np.id;
-      saveState();
-      notify(`已创建网络实例“${np.displayName}”`, 'success');
-      window.ETApp.renderCurrent();
-    };
-    page.appendChild(topBar);
-
-    // Network Instance Cards
+    // Network cards
     for (const net of State.networks) {
       const card = document.createElement('div');
-      card.className = 'card card-compact row-between';
-      const title = document.createElement('div');
-      title.style.cssText = 'font-size:15px;font-weight:600;color:#F3F4F6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-      title.textContent = `${net.displayName}  (${net.networkName})`;
-
-      const right = document.createElement('div');
-      right.className = 'row';
-      const toggle = makeToggle(net.running, '已连接', '已断开', (on) => {
-        net.running = on;
-        const ts = new Date().toTimeString().slice(0, 8);
-        net.logs.push(`[${ts}] INFO  easytier_core: instance "${net.networkName}" ${on ? 'started & connected' : 'stopped'}`);
-        saveState();
-        window.ETApp.updateStatusPill();
-        notify(`${net.displayName} ${on ? '已连接' : '已断开'}`, on ? 'success' : 'info');
-        renderPeerRows(peerListEl);
-      });
+      card.className = 'card';
+      card.style.padding = '14px 18px';
+      card.innerHTML = `
+        <div class="row-between">
+          <div style="font-size:14.5px;font-weight:600;color:#F3F4F6">${esc(net.displayName)}</div>
+          <div class="row" style="gap:10px" data-actions></div>
+        </div>
+      `;
+      const actions = card.querySelector('[data-actions]');
+      actions.appendChild(makeToggle(
+        net.running,
+        t('Connected', '已连接'),
+        t('Disconnected', '已断开'),
+        (on) => {
+          net.running = on;
+          saveState();
+          window.ETApp.updateStatusPill();
+          renderOverview(host);
+          notify(on
+            ? t(`Connected to ${net.displayName}`, `已连接网络 ${net.displayName}`)
+            : t(`Disconnected ${net.displayName}`, `已断开网络 ${net.displayName}`),
+          on ? 'success' : 'info');
+        }
+      ));
 
       const delBtn = document.createElement('button');
-      delBtn.className = 'btn';
-      delBtn.textContent = '删除';
-      delBtn.disabled = State.networks.length <= 1;
+      delBtn.className = 'btn btn-sm';
+      delBtn.textContent = t('Delete', '删除');
       delBtn.onclick = () => {
+        if (State.networks.length <= 1) {
+          notify(t('Keep at least one network profile', '至少保留一个网络配置'), 'warning');
+          return;
+        }
         confirmDialog({
-          title: '删除网络',
-          message: `删除网络“${net.displayName}”？它的配置（网络名称、密钥等）会一起删除，无法恢复。正在运行的话会先断开。`,
-          primaryText: '删除',
+          title: t('Delete Network', '删除网络'),
+          message: t(`Remove network "${net.displayName}"?`, `确定删除网络“${net.displayName}”吗？`),
+          primaryText: t('Delete', '删除'),
           danger: true,
           onConfirm: () => {
-            State.networks = State.networks.filter(n => n.id !== net.id);
+            State.networks = State.networks.filter(x => x.id !== net.id);
             if (State.selectedNetworkId === net.id) State.selectedNetworkId = State.networks[0].id;
             saveState();
             window.ETApp.updateStatusPill();
-            window.ETApp.renderCurrent();
-            notify(`已删除网络“${net.displayName}”`, 'info');
+            renderOverview(host);
           }
         });
       };
-
-      right.appendChild(toggle);
-      right.appendChild(delBtn);
-      card.appendChild(title);
-      card.appendChild(right);
-      page.appendChild(card);
+      actions.appendChild(delBtn);
+      wrap.appendChild(card);
     }
 
-    // Merged Peer Nodes Card (fills remaining height)
+    // Peer List Card
     const peerCard = document.createElement('div');
-    peerCard.className = 'card card-fill';
+    peerCard.className = 'card';
+    peerCard.style.padding = '16px 18px';
     peerCard.innerHTML = `
-      <div class="card-title" style="margin-bottom:10px">组网 Peer 节点列表</div>
-      <div class="row" style="margin-bottom:10px">
-        <select class="select" id="peerFilter" style="min-width:220px">
-          <option value="__all__">全部在线网络</option>
-          ${State.networks.map(n => `<option value="${esc(n.id)}" ${State.peerFilterNetworkId === n.id ? 'selected' : ''}>${esc(n.displayName)} (${esc(n.networkName)})</option>`).join('')}
-        </select>
-        <button class="btn" id="btnRefreshPeers">${icon('refresh')} 刷新节点</button>
+      <div class="row-between" style="margin-bottom:14px">
+        <div class="row" style="gap:10px">
+          <span style="font-size:14.5px;font-weight:600;color:#F3F4F6">${esc(t('Peer List', '组网 Peer 节点列表'))}</span>
+          <button class="btn btn-sm" id="btnNewNet">+ ${esc(t('New Network', '新建网络实例'))}</button>
+        </div>
+        <div class="row" style="gap:8px">
+          <select class="select" id="peerFilterSel" style="min-width:170px">
+            <option value="all">${esc(t('All online networks', '全部在线网络'))}</option>
+            ${State.networks.map(n => `<option value="${esc(n.id)}" ${State.peerFilter === n.id ? 'selected' : ''}>${esc(n.displayName)}</option>`).join('')}
+          </select>
+          <button class="btn btn-icon" id="btnRefreshPeers" title="${esc(t('Refresh', '刷新'))}">${icon('refresh')}</button>
+        </div>
       </div>
-      <div class="peer-table-header">
-        <span>所属网络</span><span>主机名</span><span>虚拟 IP</span><span>传输模式</span>
-        <span>延迟 (RTT)</span><span class="peer-col-hide-sm">丢包率</span><span class="peer-col-hide-sm">NAT 类型</span>
+      <div class="peer-table-head">
+        <div>${esc(t('Network', '所属网络'))}</div>
+        <div>${esc(t('Hostname', '主机名'))}</div>
+        <div>${esc(t('Virtual IP', '虚拟 IP'))}</div>
+        <div>${esc(t('Mode', '传输模式'))}</div>
+        <div>${esc(t('Latency (RTT)', '延迟 (RTT)'))}</div>
+        <div>${esc(t('Loss', '丢包率'))}</div>
+        <div>${esc(t('NAT Type', 'NAT 类型'))}</div>
       </div>
-      <div id="peerRowsHost" style="flex:1;min-height:0;overflow-y:auto"></div>
+      <div class="peer-groups-wrap" id="peerGroupsWrap"></div>
     `;
 
-    const peerListEl = peerCard.querySelector('#peerRowsHost');
-    peerCard.querySelector('#peerFilter').onchange = (e) => {
-      State.peerFilterNetworkId = e.target.value;
-      renderPeerRows(peerListEl);
-    };
-    peerCard.querySelector('#btnRefreshPeers').onclick = () => {
-      for (const p of State.peers) {
-        if (!p.isSelf) p.rtt = Math.max(1.2, +(p.rtt + (Math.random() - 0.5) * 2.2).toFixed(1));
-      }
-      renderPeerRows(peerListEl);
-      notify('节点状态已刷新', 'info');
+    peerCard.querySelector('#btnNewNet').onclick = () => {
+      const idx = State.networks.length + 1;
+      const id = 'net-' + Date.now();
+      const newNet = {
+        id,
+        displayName: `Mesh-${idx}`,
+        networkName: `Mesh-${idx}`,
+        networkSecret: 'demo-key',
+        hostname: 'Workstation',
+        peerScheme: 'TCP',
+        peerHost: 'public.easytier.top:11010',
+        peers: ['tcp://public.easytier.top:11010'],
+        dhcp: true,
+        staticIpv4: `10.10.${idx}.1`,
+        protocol: 'quic',
+        fec: false,
+        gameCompat: true,
+        fullyTrusted: false,
+        autoStart: false,
+        running: false,
+        flags: { multi_thread: true, udp_broadcast_relay: true },
+        proxyCidrs: [],
+        listeners: [],
+        mappedListeners: [],
+        peersTable: [
+          { host: 'Workstation', ip: `10.10.${idx}.1`, mode: 'LOCAL', rtt: '-', loss: '-', nat: 'PortRestricted', local: true }
+        ],
+        logs: [`[now] Created network Mesh-${idx}`]
+      };
+      State.networks.push(newNet);
+      State.selectedNetworkId = id;
+      saveState();
+      window.ETApp.updateStatusPill();
+      window.ETApp.navigate('core:quick');
+      notify(t(`Created network ${newNet.displayName}`, `已创建网络 ${newNet.displayName}`), 'success');
     };
 
-    renderPeerRows(peerListEl);
-    page.appendChild(peerCard);
-    host.innerHTML = '';
-    host.appendChild(page);
+    peerCard.querySelector('#peerFilterSel').onchange = (e) => {
+      State.peerFilter = e.target.value;
+      saveState();
+      fillPeerGroups(peerCard.querySelector('#peerGroupsWrap'));
+    };
+
+    peerCard.querySelector('#btnRefreshPeers').onclick = () => {
+      notify(t('Peer list refreshed', '已刷新节点列表'), 'info');
+      fillPeerGroups(peerCard.querySelector('#peerGroupsWrap'));
+    };
+
+    fillPeerGroups(peerCard.querySelector('#peerGroupsWrap'));
+    wrap.appendChild(peerCard);
+    host.appendChild(wrap);
   }
 
-  function renderPeerRows(container) {
-    if (!container) return;
-    const runningIds = new Set(State.networks.filter(n => n.running).map(n => n.id));
-    const list = State.peers.filter(p => {
-      if (!runningIds.has(p.networkId)) return false;
-      if (State.peerFilterNetworkId !== '__all__' && p.networkId !== State.peerFilterNetworkId) return false;
-      return true;
-    });
-    if (!list.length) {
-      container.innerHTML = `<div style="color:#6B7280;padding:16px 8px">当前暂无在线节点</div>`;
+  function fillPeerGroups(container) {
+    container.innerHTML = '';
+    const nets = State.networks.filter(n => n.running && (State.peerFilter === 'all' || State.peerFilter === n.id));
+    if (!nets.length) {
+      container.innerHTML = `<div style="padding:28px;text-align:center;color:#6B7280">${esc(t('No online networks', '暂无在线网络'))}</div>`;
       return;
     }
-    container.innerHTML = list.map(p => {
-      const modeBadge = p.routeType === 'P2P' ? 'success' : p.routeType === 'LOCAL' ? 'accent' : 'warning';
-      return `
-        <div class="peer-table-row ${p.isSelf ? 'is-self' : ''}">
-          <span style="color:#D1D5DB">${esc(p.networkName)}</span>
-          <span style="font-weight:${p.isSelf ? '600' : '400'}">${esc(p.hostname)}</span>
-          <span style="font-family:var(--font-mono);color:#C4B5FD">${esc(p.ipv4)}</span>
-          <span><span class="chip ${modeBadge}">${esc(p.routeType)}</span></span>
-          <span style="font-family:var(--font-mono)">${p.rtt.toFixed(1)} ms</span>
-          <span class="peer-col-hide-sm" style="color:#9CA3AF">${esc(p.loss)}</span>
-          <span class="peer-col-hide-sm" style="color:#9CA3AF">${esc(p.nat)}</span>
-        </div>
-      `;
-    }).join('');
-  }
-
-  // ===================== 2. 网络配置 (v3.1.0 真实 4 标签布局) =====================
-  const ADVANCED_FLAGS = [
-    ['latency_first', '开启延迟优先模式'], ['disable_ipv6', '禁用 IPv6'], ['accept_dns_ipv6', '自动获取公网 IPv6'],
-    ['disable_kcp_input', '禁用 KCP 输入'], ['disable_quic_input', '禁用 QUIC 输入'], ['disable_p2p', '禁用 P2P'],
-    ['p2p_only', '仅 P2P'], ['relay_all_peer_rpc', '延迟 P2P'], ['no_tun', '无 TUN 模式'],
-    ['enable_exit_node', '启用出口节点'], ['forward_rpc', '转发 RPC 包'], ['require_p2p', '需要 P2P'],
-    ['multi_thread', '启用多线程'], ['enable_sys_forward', '系统转发'], ['disable_encryption', '禁用加密'],
-    ['disable_tcp_hole_punching', '禁用 TCP 打洞'], ['disable_udp_hole_punching', '禁用 UDP 打洞'], ['disable_udp_broadcast', 'UDP 广播中继'],
-    ['disable_upnp', '禁用 UPnP'], ['disable_sym_hole_punching', '禁用对称 NAT 打洞'], ['enable_magic_dns', '启用魔法 DNS'],
-    ['private_mode', '启用私有模式'], ['disable_relay_data', '禁止中转数据'], ['prefer_peer_relay', '优先节点中转']
-  ];
-
-  function ensureAdvancedState(net) {
-    if (!net.flags) {
-      net.flags = {
-        latency_first: !!net.latencyFirst,
-        disable_ipv6: !!net.disableIpv6,
-        multi_thread: net.multiThread !== false,
-        disable_udp_broadcast: true,
-        private_mode: !!net.privateMode
-      };
+    for (const net of nets) {
+      const box = document.createElement('div');
+      box.className = 'peer-net-group';
+      for (const p of (net.peersTable || [])) {
+        const row = document.createElement('div');
+        row.className = 'peer-net-row';
+        row.innerHTML = `
+          <div>${esc(net.displayName)}</div>
+          <div class="${p.local ? 'peer-host-local' : ''}">${esc(p.host)}</div>
+          <div class="${p.local ? 'peer-ip-local' : 'peer-ip-remote'}">${esc(p.ip)}</div>
+          <div class="${p.local ? 'peer-mode-local' : ''}">${esc(p.mode)}</div>
+          <div>${esc(p.rtt)}</div>
+          <div>${esc(p.loss)}</div>
+          <div>${esc(p.nat)}</div>
+        `;
+        box.appendChild(row);
+      }
+      container.appendChild(box);
     }
-    if (!net.listeners) net.listeners = [`tcp://0.0.0.0:${net.listenPort || 11010}`, `udp://0.0.0.0:${net.listenPort || 11010}`];
-    if (!net.mappedListeners) net.mappedListeners = [];
-    if (!net.exitNodes) net.exitNodes = [];
-    if (!net.routes) net.routes = [];
-    if (net.trusted === undefined) net.trusted = net.id === 'net-private';
   }
 
+  // ===================== 2. SETTINGS (Screenshots 2-5) =====================
   function renderNetworkConfig(host) {
+    host.innerHTML = '';
     const net = State.networks.find(n => n.id === State.selectedNetworkId) || State.networks[0];
-    State.selectedNetworkId = net.id;
-    ensureAdvancedState(net);
-    const tabs = ['普通设置', '高级设置', '客户端设置', '运行日志'];
-    if (!tabs.includes(State.networkConfigTab)) State.networkConfigTab = '普通设置';
+    if (!net) return;
 
-    const page = document.createElement('div');
-    page.className = 'page-fill';
+    const wrap = document.createElement('div');
+    wrap.className = 'stack';
+    wrap.style.gap = '12px';
 
-    // Network selector bar (exact match to Image 1)
-    const selBar = document.createElement('div');
-    selBar.className = 'row';
-    selBar.innerHTML = `
-      <span style="color:#D1D5DB;font-size:13px">当前编辑网络:</span>
-      <select class="select" id="cfgNetSelect" style="min-width:240px">
+    // Network selector row
+    const topRow = document.createElement('div');
+    topRow.className = 'row';
+    topRow.style.gap = '10px';
+    topRow.innerHTML = `
+      <span style="color:#D1D5DB;font-size:13px">${esc(t('Editing network:', '当前编辑网络:'))}</span>
+      <select class="select" id="editNetSel" style="min-width:190px">
         ${State.networks.map(n => `<option value="${esc(n.id)}" ${n.id === net.id ? 'selected' : ''}>${esc(n.displayName)}</option>`).join('')}
       </select>
     `;
-    selBar.querySelector('#cfgNetSelect').onchange = (e) => {
+    topRow.querySelector('#editNetSel').onchange = (e) => {
       State.selectedNetworkId = e.target.value;
       saveState();
       renderNetworkConfig(host);
     };
-    page.appendChild(selBar);
+    wrap.appendChild(topRow);
 
+    // Main Card with 4 tabs
     const card = document.createElement('div');
-    card.className = 'tabbed-card';
-
-    const tabBar = document.createElement('div');
-    tabBar.className = 'tab-bar';
-    for (const t of tabs) {
-      const btn = document.createElement('button');
-      btn.className = 'tab-btn' + (State.networkConfigTab === t ? ' active' : '');
-      btn.textContent = t;
+    card.className = 'card';
+    card.style.padding = '0';
+    card.innerHTML = `
+      <div class="tabs-bar" style="padding:0 18px;border-bottom:1px solid #2A2A32">
+        <button class="tab-btn ${State.configTab === 'general' ? 'active' : ''}" data-tab="general">${esc(t('General', '普通设置'))}</button>
+        <button class="tab-btn ${State.configTab === 'advanced' ? 'active' : ''}" data-tab="advanced">${esc(t('Advanced', '高级设置'))}</button>
+        <button class="tab-btn ${State.configTab === 'client' ? 'active' : ''}" data-tab="client">${esc(t('Client Settings', '客户端设置'))}</button>
+        <button class="tab-btn ${State.configTab === 'logs' ? 'active' : ''}" data-tab="logs">${esc(t('Logs', '运行日志'))}</button>
+      </div>
+      <div id="settingsTabBody" style="padding:18px 20px"></div>
+    `;
+    card.querySelectorAll('.tab-btn').forEach(btn => {
       btn.onclick = () => {
-        State.networkConfigTab = t;
+        State.configTab = btn.dataset.tab;
         saveState();
         renderNetworkConfig(host);
       };
-      tabBar.appendChild(btn);
-    }
-    card.appendChild(tabBar);
+    });
 
-    const body = document.createElement('div');
-    body.className = 'tabbed-card-body';
+    const body = card.querySelector('#settingsTabBody');
+    if (State.configTab === 'general') renderGeneralTab(body, net, host);
+    else if (State.configTab === 'advanced') renderAdvancedTab(body, net, host);
+    else if (State.configTab === 'client') renderClientSettingsTab(body);
+    else renderLogsTab(body, net, host);
 
-    const tab = State.networkConfigTab;
-    const saves = tab === '普通设置' || tab === '高级设置';
-    if (tab === '普通设置') {
-      renderGeneralTab(body, net);
-    } else if (tab === '高级设置') {
-      renderAdvancedTab(body, net, () => renderNetworkConfig(host));
-    } else if (tab === '客户端设置') {
-      renderClientSettingsTab(body);
-    } else {
-      renderLogsTab(body, net);
-    }
-    card.appendChild(body);
-
-    if (saves) {
-      const footer = document.createElement('div');
-      footer.className = 'tabbed-card-footer';
-      footer.innerHTML = `
-        <div class="row">
-          <button class="btn" id="btnSaveCfg">保存配置</button>
-          <button class="btn btn-accent" id="btnSaveAndConn">保存并连接</button>
-          <label class="flag-check" style="margin-left:4px">
-            <input type="checkbox" class="fluent-check" id="chkAutoStart" ${net.autoStart ? 'checked' : ''} /> 软件启动后自动开启该网络
-          </label>
-        </div>
-        <button class="btn" id="btnTomlEdit" title="在新窗口中直接编辑这个网络的配置文件（TOML）">文件编辑</button>
-      `;
-      footer.querySelector('#chkAutoStart').onchange = (e) => { net.autoStart = e.target.checked; };
-      footer.querySelector('#btnSaveCfg').onclick = () => {
-        net.toml = buildToml(net);
-        saveState();
-        notify('网络配置已保存', 'success');
-      };
-      footer.querySelector('#btnSaveAndConn').onclick = () => {
-        net.toml = buildToml(net);
-        net.running = true;
-        net.logs.push(`[${new Date().toTimeString().slice(0, 8)}] INFO  配置已保存，正在连接网络 "${net.networkName}"...`);
-        saveState();
-        window.ETApp.updateStatusPill();
-        notify('配置已保存并连接', 'success');
-        window.ETApp.navigate('core:overview');
-      };
-      footer.querySelector('#btnTomlEdit').onclick = () => {
-        net.toml = buildToml(net);
-        showModal({
-          title: `配置文件编辑 (TOML) · ${net.displayName}`,
-          wide: true,
-          bodyHtml: `
-            <div style="font-size:12px;color:#9CA3AF">当前网络的配置文件（TOML）是唯一数据源，普通设置与高级设置都会同步到此处。</div>
-            <textarea class="textarea" id="tomlArea" rows="18">${esc(net.toml)}</textarea>
-          `,
-          footerButtons: [
-            { label: '取消' },
-            {
-              label: '保存文件', className: 'btn-accent',
-              onClick: (cardEl) => {
-                net.toml = cardEl.querySelector('#tomlArea').value;
-                saveState();
-                notify('配置文件已保存', 'success');
-              }
-            }
-          ]
-        });
-      };
-      card.appendChild(footer);
-    }
-
-    page.appendChild(card);
-    host.innerHTML = '';
-    host.appendChild(page);
+    wrap.appendChild(card);
+    host.appendChild(wrap);
   }
 
-  function renderGeneralTab(body, net) {
-    const rawPeerHosts = (net.peers || []).map(p => p.replace(/^[a-z]+:\/\//, '')).join(', ');
+  function renderFooterBar(net, host) {
+    const bar = document.createElement('div');
+    bar.className = 'row-between';
+    bar.style.marginTop = '18px';
+    bar.style.paddingTop = '14px';
+    bar.style.borderTop = '1px solid #2A2A32';
+    bar.innerHTML = `
+      <div class="row" style="gap:10px">
+        <button class="btn" id="btnSaveCfg">${esc(t('Save', '保存配置'))}</button>
+        <button class="btn btn-accent" id="btnSaveConn">${esc(t('Save & Connect', '保存并连接'))}</button>
+        <label class="row" style="gap:6px;cursor:pointer;font-size:12.5px;color:#D1D5DB;margin-left:6px">
+          <input type="checkbox" id="chkAutoStart" ${net.autoStart ? 'checked' : ''} style="accent-color:#C026D3" />
+          <span>${esc(t('Auto-connect on startup', '软件启动后自动开启该网络'))}</span>
+        </label>
+      </div>
+      <button class="btn" id="btnEditToml">${esc(t('Edit TOML', '文件编辑'))}</button>
+    `;
+    bar.querySelector('#chkAutoStart').onchange = (e) => { net.autoStart = e.target.checked; saveState(); };
+    bar.querySelector('#btnSaveCfg').onclick = () => {
+      saveState();
+      notify(t('Network config saved', '网络配置已保存'), 'success');
+    };
+    bar.querySelector('#btnSaveConn').onclick = () => {
+      net.running = true;
+      saveState();
+      window.ETApp.updateStatusPill();
+      notify(t(`Saved and connected to ${net.displayName}`, `已保存并连接 ${net.displayName}`), 'success');
+      window.ETApp.navigate('core:overview');
+    };
+    bar.querySelector('#btnEditToml').onclick = () => {
+      showModal({
+        title: `${net.displayName}.toml`,
+        wide: true,
+        bodyHtml: `<textarea class="textarea" style="min-height:300px;font-family:var(--font-mono);font-size:12.5px">${esc(buildToml(net))}</textarea>`,
+        footerButtons: [
+          { label: t('Close', '关闭') },
+          { label: t('Save', '保存'), className: 'btn-accent', onClick: () => notify(t('TOML saved', 'TOML 配置已保存'), 'success') }
+        ]
+      });
+    };
+    return bar;
+  }
+
+  function renderGeneralTab(body, net, host) {
     body.innerHTML = `
-      <div class="option-row">
-        <span class="option-label">配置名称</span>
-        <input class="input input-wide" id="fDisplayName" value="${esc(net.displayName)}" />
-      </div>
-      <div class="option-row">
-        <span class="option-label">Peer 地址</span>
-        <div class="row">
-          <select class="select" id="fPeerScheme" style="width:100px">
-            ${['tcp', 'udp', 'wg', 'ws', 'wss'].map(s => `<option value="${s}" ${net.peerScheme === s ? 'selected' : ''}>${s}://</option>`).join('')}
+      <div class="stack" style="gap:12px">
+        <div class="row-between">
+          <label style="color:#D1D5DB">${esc(t('Profile Name', '配置名称'))}</label>
+          <input class="input" id="fDisplayName" value="${esc(net.displayName)}" style="width:320px" />
+        </div>
+        <div class="row-between">
+          <label style="color:#D1D5DB">${esc(t('Peer Address', 'Peer 地址'))}</label>
+          <div class="row" style="gap:8px;width:320px">
+            <select class="select" id="fScheme" style="width:88px">
+              <option ${net.peerScheme === 'TCP' ? 'selected' : ''}>TCP</option>
+              <option ${net.peerScheme === 'UDP' ? 'selected' : ''}>UDP</option>
+              <option ${net.peerScheme === 'WS' ? 'selected' : ''}>WS</option>
+              <option ${net.peerScheme === 'WSS' ? 'selected' : ''}>WSS</option>
+            </select>
+            <input class="input" id="fPeerHost" value="${esc(net.peerHost || 'public.easytier.top:11010')}" style="flex:1" />
+          </div>
+        </div>
+        <div class="row-between">
+          <label style="color:#D1D5DB">${esc(t('Network Name', '网络名称'))}</label>
+          <input class="input" id="fNetName" value="${esc(net.networkName)}" style="width:320px" />
+        </div>
+        <div class="row-between">
+          <label style="color:#D1D5DB">${esc(t('Network Secret', '网络密钥'))}</label>
+          <input class="input" id="fNetSecret" value="${esc(net.networkSecret)}" style="width:320px" />
+        </div>
+        <div class="row-between">
+          <label style="color:#D1D5DB">${esc(t('Hostname', '节点名'))}</label>
+          <input class="input" id="fHostname" value="${esc(net.hostname)}" style="width:320px" />
+        </div>
+        <div class="row-between">
+          <label style="color:#D1D5DB">${esc(t('Address', '地址'))}</label>
+          <div class="row" style="gap:8px;width:320px">
+            <input class="input" id="fIp" value="${esc(net.staticIpv4)}" style="flex:1" ${net.dhcp ? 'disabled' : ''} />
+            <select class="select" id="fAddrMode" style="width:130px">
+              <option value="static" ${!net.dhcp ? 'selected' : ''}>${esc(t('Static IPv4', '静态 IPv4'))}</option>
+              <option value="dhcp" ${net.dhcp ? 'selected' : ''}>DHCP</option>
+            </select>
+          </div>
+        </div>
+        <div class="row-between">
+          <label style="color:#D1D5DB">${esc(t('Protocol', '协议'))}</label>
+          <select class="select" id="fProto" style="width:140px">
+            <option value="quic" ${net.protocol === 'quic' ? 'selected' : ''}>QUIC</option>
+            <option value="kcp" ${net.protocol === 'kcp' ? 'selected' : ''}>KCP</option>
+            <option value="tcp" ${net.protocol === 'tcp' ? 'selected' : ''}>TCP</option>
           </select>
-          <input class="input" id="fPeers" style="width:236px" placeholder="主机，多个用逗号分隔" value="${esc(rawPeerHosts)}" />
         </div>
-      </div>
-      <div class="option-row">
-        <span class="option-label">网络名称</span>
-        <input class="input input-wide" id="fNetName" value="${esc(net.networkName)}" />
-      </div>
-      <div class="option-row">
-        <span class="option-label">网络密钥</span>
-        <input class="input input-wide" id="fNetSecret" value="${esc(net.networkSecret)}" />
-      </div>
-      <div class="option-row">
-        <span class="option-label">节点名</span>
-        <input class="input input-wide" id="fHostname" placeholder="My-Desktop" value="${esc(net.hostname)}" />
-      </div>
-      <div class="option-row">
-        <span class="option-label">地址</span>
-        <div class="row">
-          <input class="input ${net.dhcp ? 'hidden' : ''}" id="fStaticIp" style="width:162px" value="${esc(net.staticIpv4)}" placeholder="10.10.0.9" />
-          <select class="select" id="fIpMode" style="width:150px">
-            <option value="dhcp" ${net.dhcp ? 'selected' : ''}>DHCP 自动获取</option>
-            <option value="static" ${!net.dhcp ? 'selected' : ''}>静态 IPv4</option>
-          </select>
+        <div class="row-between">
+          <label style="color:#D1D5DB">${esc(t('Forward Error Correction', '前向纠错'))}</label>
+          <div id="slotFec"></div>
         </div>
-      </div>
-      <div class="option-row">
-        <span class="option-label">协议</span>
-        <select class="select" id="fProtocol" style="width:150px">
-          <option value="default" ${net.protocol === 'default' ? 'selected' : ''}>Default</option>
-          <option value="kcp" ${net.protocol === 'kcp' ? 'selected' : ''}>KCP</option>
-          <option value="quic" ${net.protocol === 'quic' ? 'selected' : ''}>QUIC</option>
-        </select>
-      </div>
-      <div class="option-row" id="rowFec">
-        <div class="option-label-wrap">
-          <span class="option-label">FEC</span>
-          <span class="option-desc">前向纠错抗丢包，随所选协议自动映射 UDP / KCP / QUIC FEC</span>
+        <div class="row-between">
+          <label style="color:#D1D5DB">${esc(t('LAN Game Compatibility', '联机兼容'))}</label>
+          <div id="slotCompat"></div>
         </div>
+        <label class="row" style="gap:8px;cursor:pointer;margin-top:4px;color:#E5E7EB;font-size:13px">
+          <input type="checkbox" id="fTrust" ${net.fullyTrusted ? 'checked' : ''} style="accent-color:#C026D3;width:15px;height:15px" />
+          <span>${esc(t('Fully trust this network (all plugins work without pairing or approval)', '完全信任该网络（所有插件都无需配对，无需申请同意）'))}</span>
+        </label>
       </div>
-      <div class="option-row" id="rowGameCompat">
-        <div class="option-label-wrap">
-          <span class="option-label">联机兼容</span>
-          <span class="option-desc">为子网代理和 KCP 代理开启用户网络栈，并绑定物理网卡</span>
-        </div>
-      </div>
-      <div class="section-divider"></div>
-      <label class="flag-check" style="align-items:flex-start">
-        <input type="checkbox" class="fluent-check" id="fTrustNet" ${net.trusted ? 'checked' : ''} style="margin-top:2px" />
-        <div class="option-label-wrap">
-          <span class="option-label">完全信任该网络</span>
-          <span class="option-desc">仅对自己完全掌控的专用网络勾选。勾选后才允许剪贴板共享、共享鼠标、MCP 共享等“专用网络”插件在该网络上通信</span>
-        </div>
-      </label>
     `;
 
     body.querySelector('#fDisplayName').oninput = (e) => { net.displayName = e.target.value; };
-    body.querySelector('#fPeerScheme').onchange = (e) => {
-      net.peerScheme = e.target.value;
-      net.peers = body.querySelector('#fPeers').value.split(/[,，]/).map(s => s.trim()).filter(Boolean).map(h => h.includes('://') ? h : `${net.peerScheme}://${h}`);
-    };
-    body.querySelector('#fPeers').oninput = (e) => {
-      net.peers = e.target.value.split(/[,，]/).map(s => s.trim()).filter(Boolean).map(h => h.includes('://') ? h : `${net.peerScheme}://${h}`);
-    };
     body.querySelector('#fNetName').oninput = (e) => { net.networkName = e.target.value; };
     body.querySelector('#fNetSecret').oninput = (e) => { net.networkSecret = e.target.value; };
     body.querySelector('#fHostname').oninput = (e) => { net.hostname = e.target.value; };
-    body.querySelector('#fStaticIp').oninput = (e) => { net.staticIpv4 = e.target.value; };
-    body.querySelector('#fIpMode').onchange = (e) => {
-      net.dhcp = e.target.value === 'dhcp';
-      body.querySelector('#fStaticIp').classList.toggle('hidden', net.dhcp);
-    };
-    body.querySelector('#fProtocol').onchange = (e) => { net.protocol = e.target.value; };
-    body.querySelector('#rowFec').appendChild(makeToggle(!!net.fec, '开启', '关闭', (v) => { net.fec = v; }));
-    body.querySelector('#rowGameCompat').appendChild(makeToggle(net.gameCompat, '开启', '关闭', (v) => { net.gameCompat = v; }));
-    body.querySelector('#fTrustNet').onchange = (e) => {
-      net.trusted = e.target.checked;
-      saveState();
-      notify(net.trusted ? `已将“${net.displayName}”设为完全信任网络` : `已取消信任“${net.displayName}”`, 'info');
-    };
+    body.querySelector('#fPeerHost').oninput = (e) => { net.peerHost = e.target.value; net.peers = [`${net.peerScheme.toLowerCase()}://${net.peerHost}`]; };
+    body.querySelector('#fScheme').onchange = (e) => { net.peerScheme = e.target.value; net.peers = [`${net.peerScheme.toLowerCase()}://${net.peerHost}`]; };
+    body.querySelector('#fIp').oninput = (e) => { net.staticIpv4 = e.target.value; };
+    body.querySelector('#fAddrMode').onchange = (e) => { net.dhcp = e.target.value === 'dhcp'; renderNetworkConfig(host); };
+    body.querySelector('#fProto').onchange = (e) => { net.protocol = e.target.value; };
+    body.querySelector('#fTrust').onchange = (e) => { net.fullyTrusted = e.target.checked; saveState(); };
+
+    body.querySelector('#slotFec').appendChild(makeToggle(net.fec, t('On', '开启'), t('Off', '关闭'), v => { net.fec = v; saveState(); }));
+    body.querySelector('#slotCompat').appendChild(makeToggle(net.gameCompat, t('On', '开启'), t('Off', '关闭'), v => { net.gameCompat = v; saveState(); }));
+    body.appendChild(renderFooterBar(net, host));
   }
 
-  function makeListEditor(items, placeholder, onChange) {
-    const wrap = document.createElement('div');
-    wrap.className = 'list-editor';
-    const render = () => {
-      wrap.innerHTML = `
-        <div class="list-editor-input-row">
-          <input class="input" placeholder="${esc(placeholder)}" />
-          <button class="btn" type="button">添加</button>
-        </div>
-        ${items.length ? `<div class="list-editor-tags">${items.map((v, i) => `<span class="chip">${esc(v)} <span data-rm="${i}" style="cursor:pointer;color:#9CA3AF;margin-left:4px">×</span></span>`).join('')}</div>` : ''}
-      `;
-      const inp = wrap.querySelector('input');
-      wrap.querySelector('button').onclick = () => {
-        const val = inp.value.trim();
-        if (!val) return;
-        items.push(val);
-        onChange(items);
-        render();
-      };
-      wrap.querySelectorAll('[data-rm]').forEach(x => {
-        x.onclick = () => { items.splice(Number(x.dataset.rm), 1); onChange(items); render(); };
-      });
-    };
-    render();
-    return wrap;
-  }
-
-  function renderAdvancedTab(body, net, refresh) {
+  function renderAdvancedTab(body, net, host) {
+    net.flags = net.flags || {};
     body.innerHTML = `
-      <div class="sub-title">功能开关</div>
-      <div class="flags-grid" id="advFlags">
-        ${ADVANCED_FLAGS.map(([key, label]) => `
-          <label class="flag-check">
-            <input type="checkbox" class="fluent-check" data-flag="${key}" ${net.flags[key] ? 'checked' : ''} />
-            <span>${esc(label)}</span>
-          </label>
-        `).join('')}
-      </div>
-      <div class="section-divider"></div>
-      <div class="option-row" id="advProxyRow" style="align-items:flex-start">
-        <div class="option-label-wrap"><span class="option-label">子网代理 CIDR</span><span class="option-desc">把本机所在的局域网共享给虚拟网络中的其他节点</span></div>
-      </div>
-      <div class="section-divider"></div>
-      <div class="option-row" id="advListenRow" style="align-items:flex-start">
-        <div class="option-label-wrap"><span class="option-label">监听地址</span><span class="option-desc">其他节点可以连接的地址；不填表示不监听，只主动连接 Peer</span></div>
-      </div>
-      <div class="section-divider"></div>
-      <div class="option-row" id="advMapRow" style="align-items:flex-start">
-        <div class="option-label-wrap"><span class="option-label">监听映射</span><span class="option-desc">手动指定监听地址的公网地址，其他节点用它连接本机</span></div>
-      </div>
-      <div class="section-divider"></div>
-      <div class="option-row" id="advExitRow" style="align-items:flex-start">
-        <div class="option-label-wrap"><span class="option-label">出口节点</span><span class="option-desc">经这些节点访问外网，排在前面的优先</span></div>
-      </div>
-      <div class="section-divider"></div>
-      <div class="option-row">
-        <span class="option-label">TUN 接口名称</span>
-        <input class="input" id="advDev" style="width:436px;max-width:100%" value="${esc(net.devName || '')}" placeholder="系统分配" />
-      </div>
-      <div class="section-divider"></div>
-      <div class="option-row">
-        <span class="option-label">MTU</span>
-        <input class="input" id="advMtu" style="width:436px;max-width:100%" value="${esc(net.mtu || '')}" placeholder="默认 1380（加密时 1360）" />
-      </div>
-      <div class="section-divider"></div>
-      <div class="option-row">
-        <div class="option-label-wrap"><span class="option-label">实例接收限速</span><span class="option-desc">限制本网络的总入站速率</span></div>
-        <div class="row" style="width:436px;max-width:100%">
-          <input class="input" id="advRecvLimit" style="flex:1" value="${esc(net.recvLimit || '')}" placeholder="不限" />
-          <span style="color:#9CA3AF;font-size:12.5px">Mbit/s</span>
+      <div style="font-size:13px;font-weight:600;color:#E5E7EB;margin-bottom:10px">${esc(t('Feature Flags', '功能开关'))}</div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 16px;margin-bottom:18px" id="advFlagsGrid"></div>
+      <div class="stack" style="gap:12px">
+        <div class="row-between">
+          <div>
+            <div style="color:#E5E7EB;font-size:13px">${esc(t('Subnet Proxy CIDR', '子网代理 CIDR'))}</div>
+            <div style="color:#6B7280;font-size:11.5px">${esc(t('Share your local subnet with other peers on the virtual LAN', '把本机所在的局域网共享给虚拟网络中的其他节点'))}</div>
+          </div>
+          <div class="row" style="gap:8px;width:360px">
+            <input class="input" id="inpCidr" placeholder="${esc(t('e.g. 192.168.1.0/24', '如 192.168.1.0/24，映射写 网段->网段'))}" style="flex:1" />
+            <button class="btn btn-sm" id="btnAddCidr">${esc(t('Add', '添加'))}</button>
+          </div>
+        </div>
+        <div class="row-between">
+          <div>
+            <div style="color:#E5E7EB;font-size:13px">${esc(t('Listeners', '监听地址'))}</div>
+            <div style="color:#6B7280;font-size:11.5px">${esc(t('Addresses peers can connect to; leave empty to connect outbound only', '其他节点可以连接的地址；不填表示不监听，只主动连接 Peer'))}</div>
+          </div>
+          <div class="row" style="gap:8px;width:360px">
+            <input class="input" id="inpListen" placeholder="tcp://0.0.0.0:11010" style="flex:1" />
+            <button class="btn btn-sm" id="btnAddListen">${esc(t('Add', '添加'))}</button>
+          </div>
+        </div>
+        <div class="row-between">
+          <div>
+            <div style="color:#E5E7EB;font-size:13px">${esc(t('Mapped Listeners', '监听映射'))}</div>
+            <div style="color:#6B7280;font-size:11.5px">${esc(t('Public address advertised for your listeners', '手动指定监听地址的公网地址，其他节点用它连接本机'))}</div>
+          </div>
+          <div class="row" style="gap:8px;width:360px">
+            <input class="input" id="inpMapped" placeholder="tcp://1.2.3.4:11010" style="flex:1" />
+            <button class="btn btn-sm" id="btnAddMapped">${esc(t('Add', '添加'))}</button>
+          </div>
         </div>
       </div>
-      <div class="section-divider"></div>
-      <div class="sub-title">访问控制</div>
-      <div class="row-between">
-        <span style="font-size:12px;color:#9CA3AF">访问控制列表：限制节点之间的通信。规则按从上到下的顺序匹配，没有匹配的规则时按默认动作处理</span>
-        <button class="btn btn-sm" id="btnAddAcl">+ 添加规则链</button>
-      </div>
-      <div id="advAclList" style="display:flex;flex-direction:column;gap:8px"></div>
-      <div class="section-divider"></div>
-      <div class="sub-title">端口转发</div>
-      <div style="font-size:12px;color:#9CA3AF">把本机端口转发到虚拟网络中的地址，如本机 UDP 0.0.0.0:12345 转发到 10.126.126.1:23456</div>
-      <div id="advPfList" style="display:flex;flex-direction:column;gap:8px"></div>
-      <div><button class="btn btn-sm" id="btnAddPf">+ 添加端口转发</button></div>
     `;
-
-    body.querySelectorAll('[data-flag]').forEach(cb => {
-      cb.onchange = () => {
-        net.flags[cb.dataset.flag] = cb.checked;
-        if (cb.dataset.flag === 'latency_first') net.latencyFirst = cb.checked;
-        if (cb.dataset.flag === 'disable_ipv6') net.disableIpv6 = cb.checked;
-        if (cb.dataset.flag === 'multi_thread') net.multiThread = cb.checked;
-        if (cb.dataset.flag === 'private_mode') net.privateMode = cb.checked;
-      };
-    });
-    body.querySelector('#advProxyRow').appendChild(makeListEditor(net.proxyCidrs, '如 192.168.1.0/24，映射写 网段->网段', () => {}));
-    body.querySelector('#advListenRow').appendChild(makeListEditor(net.listeners, '如 tcp://0.0.0.0:11010', () => {}));
-    body.querySelector('#advMapRow').appendChild(makeListEditor(net.mappedListeners, '如 tcp://1.2.3.4:11010', () => {}));
-    body.querySelector('#advExitRow').appendChild(makeListEditor(net.exitNodes, '出口节点的虚拟 IP', () => {}));
-    body.querySelector('#advDev').oninput = (e) => { net.devName = e.target.value; };
-    body.querySelector('#advMtu').oninput = (e) => { net.mtu = e.target.value; };
-    body.querySelector('#advRecvLimit').oninput = (e) => { net.recvLimit = e.target.value; };
-
-    // ACL list inside Advanced tab
-    const aclEl = body.querySelector('#advAclList');
-    if (!net.acls.length) {
-      aclEl.innerHTML = `<div style="color:#6B7280;font-size:12.5px">还没有规则链，所有通信都允许</div>`;
-    } else {
-      net.acls.forEach((a, idx) => {
-        const row = document.createElement('div');
-        row.className = 'item-row';
-        row.innerHTML = `
-          <div class="row">
-            <span class="chip ${a.action === 'allow' ? 'success' : 'error'}">${a.action === 'allow' ? '允许' : '拒绝'}</span>
-            <span class="chip">${esc(a.proto.toUpperCase())}</span>
-            <span style="font-family:var(--font-mono);font-size:12.5px">${esc(a.src)} → ${esc(a.dst)} : ${esc(a.ports)}</span>
-          </div>
-          <button class="btn btn-icon btn-sm" title="删除">${icon('trash')}</button>
-        `;
-        row.querySelector('button').onclick = () => { net.acls.splice(idx, 1); refresh(); };
-        aclEl.appendChild(row);
-      });
+    const grid = body.querySelector('#advFlagsGrid');
+    for (const [key, en, zh] of ADV_FLAGS) {
+      const lbl = document.createElement('label');
+      lbl.className = 'row';
+      lbl.style.gap = '7px';
+      lbl.style.cursor = 'pointer';
+      lbl.style.fontSize = '12.5px';
+      lbl.style.color = '#D1D5DB';
+      lbl.innerHTML = `<input type="checkbox" ${net.flags[key] ? 'checked' : ''} style="accent-color:#C026D3" /><span>${esc(t(en, zh))}</span>`;
+      lbl.querySelector('input').onchange = (e) => { net.flags[key] = e.target.checked; saveState(); };
+      grid.appendChild(lbl);
     }
-    body.querySelector('#btnAddAcl').onclick = () => {
-      net.acls.push({ action: 'allow', proto: 'tcp', src: '10.10.0.0/24', dst: '10.10.0.9', ports: '65000-65020' });
-      refresh();
+    body.querySelector('#btnAddCidr').onclick = () => {
+      const v = body.querySelector('#inpCidr').value.trim();
+      if (!v) return;
+      net.proxyCidrs.push(v);
+      body.querySelector('#inpCidr').value = '';
+      saveState();
+      notify(t(`Added CIDR ${v}`, `已添加子网代理 ${v}`), 'success');
     };
-
-    // Port forward rows inside Advanced tab
-    const pfEl = body.querySelector('#advPfList');
-    net.portForwards.forEach((pf, idx) => {
-      const row = document.createElement('div');
-      row.className = 'row-nowrap';
-      row.innerHTML = `
-        <select class="select" style="width:86px"><option value="tcp" ${pf.proto === 'tcp' ? 'selected' : ''}>TCP</option><option value="udp" ${pf.proto === 'udp' ? 'selected' : ''}>UDP</option></select>
-        <input class="input" style="flex:1" value="${esc(pf.bind)}" placeholder="本机地址，如 0.0.0.0:12345" />
-        <span style="color:#9CA3AF">→</span>
-        <input class="input" style="flex:1" value="${esc(pf.dst)}" placeholder="目标地址，如 10.126.126.1:23456" />
-        <button class="btn btn-icon btn-sm" title="删除" style="color:#F87171">${icon('trash')}</button>
-      `;
-      row.querySelector('select').onchange = (e) => { pf.proto = e.target.value; };
-      const inputs = row.querySelectorAll('input');
-      inputs[0].oninput = (e) => { pf.bind = e.target.value; };
-      inputs[1].oninput = (e) => { pf.dst = e.target.value; };
-      row.querySelector('button').onclick = () => { net.portForwards.splice(idx, 1); refresh(); };
-      pfEl.appendChild(row);
-    });
-    body.querySelector('#btnAddPf').onclick = () => {
-      net.portForwards.push({ proto: 'tcp', bind: '0.0.0.0:', dst: '' });
-      refresh();
+    body.querySelector('#btnAddListen').onclick = () => {
+      const v = body.querySelector('#inpListen').value.trim();
+      if (!v) return;
+      net.listeners.push(v);
+      body.querySelector('#inpListen').value = '';
+      saveState();
+      notify(t(`Added listener ${v}`, `已添加监听地址 ${v}`), 'success');
     };
+    body.querySelector('#btnAddMapped').onclick = () => {
+      const v = body.querySelector('#inpMapped').value.trim();
+      if (!v) return;
+      net.mappedListeners.push(v);
+      body.querySelector('#inpMapped').value = '';
+      saveState();
+      notify(t(`Added mapped listener ${v}`, `已添加监听映射 ${v}`), 'success');
+    };
+    body.appendChild(renderFooterBar(net, host));
   }
 
   function renderClientSettingsTab(body) {
+    const lang = window.ETI18n.getLang();
     body.innerHTML = `
-      <div class="sub-title">界面</div>
-      <div class="option-row">
-        <div class="option-label-wrap">
-          <span class="option-label">界面语言</span>
-          <span class="option-desc">切换语言后重新打开界面生效</span>
+      <div class="stack" style="gap:18px">
+        <div>
+          <div style="font-size:13px;font-weight:600;color:#E5E7EB;margin-bottom:10px">${esc(t('Interface', '界面'))}</div>
+          <div class="row-between">
+            <div>
+              <div style="color:#E5E7EB;font-size:13.5px">Language / 语言</div>
+              <div style="color:#6B7280;font-size:12px">${esc(t('Switches instantly in this live demo. In the desktop app, networks stay connected when restarting.', '演示站立即生效；桌面端切换后重启界面生效，网络不会断开。'))}</div>
+            </div>
+            <select class="select" id="clientLangSel" style="min-width:180px">
+              <option value="en" ${lang === 'en' ? 'selected' : ''}>English</option>
+              <option value="zh" ${lang === 'zh' ? 'selected' : ''}>简体中文</option>
+            </select>
+          </div>
         </div>
-        <select class="select" id="csLang" style="width:160px">
-          <option value="zh">简体中文</option>
-          <option value="en">English</option>
-        </select>
-      </div>
-      <div class="section-divider"></div>
-      <div class="sub-title">EasyTier 核心</div>
-      <div class="option-row">
-        <div class="option-label-wrap">
-          <span class="option-label">当前核心版本</span>
-          <span class="option-desc">easytier-core.exe · 支持在线切换官方发行版本</span>
+        <div style="border-top:1px solid #2A2A32;padding-top:16px">
+          <div style="font-size:13px;font-weight:600;color:#E5E7EB;margin-bottom:10px">${esc(t('EasyTier Core', 'EasyTier 核心'))}</div>
+          <div class="row-between">
+            <div>
+              <div style="color:#F3F4F6;font-size:13.5px;font-weight:500">EasyTier ${esc(State.coreVersion)} ▾</div>
+              <div class="row" style="gap:6px;margin-top:4px;color:#22C55E;font-size:12px">${icon('checkCircle')}<span>${esc(t('Bundled · Up to date', '随主程序 · 已是最新版本'))}</span></div>
+            </div>
+            <button class="btn" id="btnCheckCore">${icon('refresh')} ${esc(t('Check for updates', '检查更新'))}</button>
+          </div>
         </div>
-        <div class="row">
-          <select class="select" id="csCoreVer" style="width:190px">
-            <option value="v2.7.1" selected>v2.7.1 (推荐 Beta · 当前)</option>
-            <option value="v2.6.4">v2.6.4 (最新稳定版)</option>
-            <option value="v2.6.3">v2.6.3</option>
-          </select>
-          <button class="btn btn-sm" id="csCoreCheck">${icon('refresh')} 检查更新</button>
-        </div>
-      </div>
-      <div class="section-divider"></div>
-      <div class="sub-title">启动与授权</div>
-      <div class="option-row" id="rowAutoStartup">
-        <div class="option-label-wrap">
-          <span class="option-label">开机自启动 (登录系统后静默驻留托盘)</span>
-          <span class="option-desc">通过 Windows 任务计划程序在登录时以管理员权限启动，无需每次确认 UAC</span>
-        </div>
-      </div>
-      <div class="option-row" id="rowPersistPriv">
-        <div class="option-label-wrap">
-          <span class="option-label">持久化提权</span>
-          <span class="option-desc">后台核心创建虚拟网卡时自动复用授权，无需重复弹窗</span>
+        <div style="border-top:1px solid #2A2A32;padding-top:16px">
+          <div style="font-size:13px;font-weight:600;color:#E5E7EB;margin-bottom:12px">${esc(t('Startup & Permissions', '启动与授权'))}</div>
+          <div class="stack" style="gap:14px">
+            <div class="row-between">
+              <div>
+                <div style="color:#E5E7EB;font-size:13.5px">${esc(t('Launch at startup (start minimized to tray)', '开机自启动（登录系统后静默驻留托盘）'))}</div>
+                <div style="color:#6B7280;font-size:12px">${esc(t('Starts silently via Windows Task Scheduler with administrator privileges, no UAC prompt.', '通过 Windows 任务计划程序在登录时以管理员权限启动，无需每次确认 UAC'))}</div>
+              </div>
+              <div id="slotAutoStartApp"></div>
+            </div>
+            <div class="row-between">
+              <div>
+                <div style="color:#E5E7EB;font-size:13.5px">${esc(t('Skip repeated elevation prompts', '免重复授权'))}</div>
+                <div style="color:#6B7280;font-size:12px">${esc(t('Prompts for elevation once, then uses the scheduled task / helper automatically.', '开启后只在第一次启动时弹出“用户账户控制”，之后经计划任务以管理员身份启动，不再弹出。'))}</div>
+              </div>
+              <div id="slotSkipUac"></div>
+            </div>
+          </div>
         </div>
       </div>
     `;
-    body.querySelector('#csLang').onchange = () => notify('演示站当前固定展示简体中文界面', 'info');
-    body.querySelector('#csCoreCheck').onclick = () => notify('EasyTier 核心已是推荐 Beta v2.7.1', 'success');
-    body.querySelector('#rowAutoStartup').appendChild(makeToggle(State.globalSettings.runOnStartup, '开启', '关闭', (v) => {
-      State.globalSettings.runOnStartup = v;
-      saveState();
-      notify(`开机自启动已${v ? '开启' : '关闭'}`, 'success');
-    }));
-    body.querySelector('#rowPersistPriv').appendChild(makeToggle(State.globalSettings.persistentPrivilege, '已启用', '关闭', (v) => {
-      State.globalSettings.persistentPrivilege = v;
-      saveState();
-      notify(`持久化提权已${v ? '启用' : '关闭'}`, 'info');
-    }));
+    body.querySelector('#clientLangSel').onchange = (e) => window.ETI18n.setLang(e.target.value);
+    body.querySelector('#btnCheckCore').onclick = () => notify(t(`EasyTier ${State.coreVersion} is up to date`, `EasyTier ${State.coreVersion} 已是最新版本`), 'success');
+    body.querySelector('#slotAutoStartApp').appendChild(makeToggle(State.autoStartApp, t('On', '开启'), t('Off', '关闭'), v => { State.autoStartApp = v; saveState(); }));
+    body.querySelector('#slotSkipUac').appendChild(makeToggle(State.skipRepeatedUac, t('On', '开启'), t('Off', '关闭'), v => { State.skipRepeatedUac = v; saveState(); }));
   }
 
-  function renderLogsTab(body, net) {
-    body.style.padding = '14px 18px 16px 18px';
+  function renderLogsTab(body, net, host) {
     body.innerHTML = `
-      <div class="row-between">
-        <span style="color:#9CA3AF;font-size:12px">easytier-core 实时输出</span>
-        <button class="btn btn-sm" id="btnClearLog">清空日志</button>
+      <div class="row-between" style="margin-bottom:10px">
+        <span style="font-size:12.5px;color:#9CA3AF">${esc(net.displayName)} · ${esc(t('Runtime Logs', '运行日志'))}</span>
+        <button class="btn btn-sm" id="btnClearLogs">${esc(t('Clear Logs', '清空日志'))}</button>
       </div>
-      <div class="log-box" id="logBox">${esc(net.logs.join('\n'))}</div>
+      <pre style="margin:0;padding:14px;background:#111114;border:1px solid #2A2A32;border-radius:8px;font-family:var(--font-mono);font-size:12px;line-height:1.6;color:#D1D5DB;max-height:420px;overflow:auto">${esc((net.logs || []).join('\n'))}</pre>
     `;
-    body.querySelector('#btnClearLog').onclick = () => {
-      net.logs = [];
-      body.querySelector('#logBox').textContent = '';
-      notify('已清空日志', 'info');
+    body.querySelector('#btnClearLogs').onclick = () => {
+      net.logs = [`[now] ${t('Logs cleared', '日志已清空')}`];
+      saveState();
+      renderNetworkConfig(host);
     };
   }
 
-  // ===================== 3. 插件中心 =====================
+  // ===================== 3. PLUGIN CENTER (Screenshot 6) =====================
   function renderMarketplace(host) {
-    const page = document.createElement('div');
-    page.className = 'page-scroll';
+    host.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'stack';
+    wrap.style.gap = '14px';
 
-    // Top Tabs + Source Manager
-    const top = document.createElement('div');
-    top.className = 'row-between';
-    top.style.borderBottom = '1px solid #28282E';
-    top.style.paddingBottom = '2px';
-    top.innerHTML = `
-      <div class="row" style="gap:18px">
-        <button class="tab-btn ${State.marketTab === 'official' ? 'active' : ''}" data-mtab="official">官方商店</button>
-        <button class="tab-btn ${State.marketTab === 'third_party' ? 'active' : ''}" data-mtab="third_party">第三方商店</button>
+    // Top tabs + Update All + settings
+    const topBar = document.createElement('div');
+    topBar.className = 'row-between';
+    topBar.style.borderBottom = '1px solid #28282E';
+    topBar.style.paddingBottom = '8px';
+    topBar.innerHTML = `
+      <div class="row" style="gap:16px">
+        <button class="tab-btn ${State.marketTab === 'official' ? 'active' : ''}" data-mtab="official">${esc(t('Official Store', '官方商店'))}</button>
+        <button class="tab-btn ${State.marketTab === 'custom' ? 'active' : ''}" data-mtab="custom">${esc(t('Third-party Stores', '第三方商店'))}</button>
       </div>
-      <div class="row">
-        ${State.registryLiveLoaded ? '<span class="chip success" title="已从 GitHub Pages 官方源实时拉取最新索引">GitHub 实时索引</span>' : ''}
-        <button class="btn btn-sm" id="btnSourceMgr">${icon('settings')} 来源管理</button>
+      <div class="row" style="gap:8px">
+        <button class="btn btn-icon" id="btnMarketCfg" title="${esc(t('Store settings', '商店设置'))}">${icon('settings')}</button>
       </div>
     `;
-    top.querySelectorAll('[data-mtab]').forEach(b => {
-      b.onclick = () => {
-        State.marketTab = b.dataset.mtab;
-        State.marketCategory = '__all__';
-        renderMarketplace(host);
-      };
+    topBar.querySelectorAll('[data-mtab]').forEach(b => {
+      b.onclick = () => { State.marketTab = b.dataset.mtab; renderMarketplace(host); };
     });
-    top.querySelector('#btnSourceMgr').onclick = () => {
+    topBar.querySelector('#btnMarketCfg').onclick = () => {
       showModal({
-        title: '插件来源管理',
-        bodyHtml: `
-          <div class="item-row">
-            <div>
-              <div style="font-weight:600">官方插件商店 (GitHub Pages)</div>
-              <div style="font-size:12px;color:#9CA3AF;font-family:var(--font-mono)">https://0511150.github.io/Easytier_Extension_v2_Registry/registry.json</div>
-            </div>
-            <span class="chip success">内置启用</span>
-          </div>
-          ${State.thirdPartySources.map((s, i) => `
-            <div class="item-row">
-              <div>
-                <div style="font-weight:600">${esc(s.name)}</div>
-                <div style="font-size:12px;color:#9CA3AF;font-family:var(--font-mono)">${esc(s.url)}</div>
-              </div>
-              <button class="btn btn-sm" data-toggle-src="${i}">${s.enabled ? '已启用' : '已停用'}</button>
-            </div>
-          `).join('')}
-        `,
-        footerButtons: [{ label: '完成', className: 'btn-accent' }],
-        onMount: (c) => {
-          c.querySelectorAll('[data-toggle-src]').forEach(btn => {
-            btn.onclick = () => {
-              const s = State.thirdPartySources[Number(btn.dataset.toggleSrc)];
-              s.enabled = !s.enabled;
-              btn.textContent = s.enabled ? '已启用' : '已停用';
-            };
-          });
-        }
+        title: t('Store Settings', '插件商店设置'),
+        bodyHtml: `<div style="color:#9CA3AF;font-size:13px;line-height:1.6">${esc(t('Official registry: https://0511150.github.io/Easytier_Extension_v2_Registry/registry.json', '官方插件源：https://0511150.github.io/Easytier_Extension_v2_Registry/registry.json'))}</div>`,
+        footerButtons: [{ label: t('Close', '关闭'), className: 'btn-accent' }]
       });
     };
-    page.appendChild(top);
+    wrap.appendChild(topBar);
 
-    // Search + Category + Refresh
-    const cats = ['公用网络', '专用网络', '无需网络'];
-    const category = p => cats.find(c => p.tags?.includes(c)) || p.category;
-    const rank = p => cats.includes(category(p)) ? cats.indexOf(category(p)) : cats.length;
-    const filterRow = document.createElement('div');
-    filterRow.className = 'row';
-    filterRow.innerHTML = `
-      <span style="font-size:16px;font-weight:600;margin-right:6px">${State.marketTab === 'official' ? '官方商店' : '第三方商店'}</span>
-      <input class="input" id="mSearch" style="flex:1;min-width:180px" placeholder="搜索插件..." value="${esc(State.marketSearch)}" />
-      <select class="select" id="mCat" style="min-width:140px">
-        <option value="__all__">全部分类</option>
-        ${cats.map(c => `<option value="${esc(c)}" ${State.marketCategory === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+    if (State.marketTab === 'custom') {
+      const empty = document.createElement('div');
+      empty.className = 'card';
+      empty.style.padding = '36px';
+      empty.style.textAlign = 'center';
+      empty.style.color = '#9CA3AF';
+      empty.innerHTML = esc(t('No third-party plugin sources added yet. Add a custom registry URL or import a local .zip package.', '尚未添加第三方插件源，可添加自定义仓库地址或导入本地 .zip 插件包。'));
+      wrap.appendChild(empty);
+      host.appendChild(wrap);
+      return;
+    }
+
+    // Search + Category + Refresh bar
+    const filterBar = document.createElement('div');
+    filterBar.className = 'row';
+    filterBar.style.gap = '10px';
+    filterBar.innerHTML = `
+      <span style="font-size:14px;font-weight:600;color:#F3F4F6;white-space:nowrap">${esc(t('Official Store', '官方商店'))}</span>
+      <input class="input" id="mktSearch" value="${esc(State.marketSearch)}" placeholder="${esc(t('Search plugins...', '搜索插件...'))}" style="flex:1" />
+      <select class="select" id="mktCat" style="min-width:140px">
+        <option value="all">${esc(t('All categories', '全部分类'))}</option>
+        <option value="Productivity" ${State.marketCategory === 'Productivity' ? 'selected' : ''}>${esc(t('Productivity', '效率工具'))}</option>
+        <option value="Collaboration" ${State.marketCategory === 'Collaboration' ? 'selected' : ''}>${esc(t('Collaboration', '远程协作'))}</option>
+        <option value="Network tools" ${State.marketCategory === 'Network tools' ? 'selected' : ''}>${esc(t('Network tools', '网络工具'))}</option>
       </select>
-      <button class="btn" id="mRefresh">${icon('refresh')} 刷新</button>
+      <button class="btn btn-icon" id="btnMktRefresh" title="${esc(t('Refresh store', '刷新商店'))}">${icon('refresh')}</button>
     `;
-    page.appendChild(filterRow);
+    filterBar.querySelector('#mktSearch').oninput = (e) => { State.marketSearch = e.target.value; renderList(); };
+    filterBar.querySelector('#mktCat').onchange = (e) => { State.marketCategory = e.target.value; renderList(); };
+    filterBar.querySelector('#btnMktRefresh').onclick = async () => {
+      const ok = await syncFromGitHub();
+      notify(ok ? t('Synced latest plugin registry', '已同步最新官方插件索引') : t('Store refreshed', '已刷新商店列表'), 'success');
+      renderMarketplace(host);
+    };
+    wrap.appendChild(filterBar);
 
-    const cardsWrap = document.createElement('div');
-    cardsWrap.style.cssText = 'display:flex;flex-direction:column;gap:10px;';
-    page.appendChild(cardsWrap);
+    const listEl = document.createElement('div');
+    listEl.className = 'stack';
+    listEl.style.gap = '10px';
+    wrap.appendChild(listEl);
 
-    const renderCards = () => {
-      if (State.marketTab === 'third_party') {
-        cardsWrap.innerHTML = `<div class="card" style="color:#9CA3AF;text-align:center;padding:32px">当前未启用第三方商店插件源，可点右上角“来源管理”添加自定义 GitHub Pages 源。</div>`;
-        return;
-      }
-      const q = State.marketSearch.trim().toLowerCase();
+    function netBadge(tag) {
+      if (tag === 'public') return `<span class="chip" style="background:rgba(59,130,246,0.16);color:#60A5FA;border:1px solid rgba(59,130,246,0.32)">${icon('globe')} ${esc(t('Public network', '公用网络'))}</span>`;
+      if (tag === 'private') return `<span class="chip" style="background:rgba(168,85,247,0.16);color:#C084FC;border:1px solid rgba(168,85,247,0.32)">${icon('lock')} ${esc(t('Private network', '专用网络'))}</span>`;
+      return `<span class="chip" style="background:rgba(107,114,128,0.18);color:#D1D5DB;border:1px solid rgba(107,114,128,0.35)">${icon('cloud')} ${esc(t('No network', '无需网络'))}</span>`;
+    }
+
+    function renderList() {
+      listEl.innerHTML = '';
+      const q = (State.marketSearch || '').trim().toLowerCase();
       const filtered = State.registry.filter(p => {
-        if (State.marketCategory !== '__all__' && category(p) !== State.marketCategory) return false;
-        if (q && !(p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q) || p.id.toLowerCase().includes(q))) return false;
-        return true;
-      }).sort((a, b) => rank(a) - rank(b));
-      cardsWrap.innerHTML = '';
+        if (State.marketCategory !== 'all' && p.category !== State.marketCategory) return false;
+        if (!q) return true;
+        return `${p.name} ${p.nameZh} ${p.description} ${p.descriptionZh}`.toLowerCase().includes(q);
+      });
+
       for (const p of filtered) {
         const inst = State.installedPlugins[p.id];
         const card = document.createElement('div');
-        card.className = 'market-card';
+        card.className = 'card';
+        card.style.padding = '14px 16px';
         card.innerHTML = `
-          <div class="market-icon">${esc(p.icon)}</div>
-          <div class="market-meta">
-            <div class="market-name-row">
-              <span class="market-name">${esc(p.name)}</span>
-              <span class="market-ver">v${esc(p.version)}</span>
-              <span class="chip">${esc(p.category)}</span>
-              ${(p.tags || []).map(t => `<span class="chip accent">${esc(t)}</span>`).join('')}
-              ${inst ? `<span class="chip ${inst.enabled ? 'success' : 'warning'}">${inst.enabled ? '已启用' : '已停用'}</span>` : ''}
+          <div class="row-between" style="align-items:center;gap:14px">
+            <div class="row" style="gap:14px;align-items:flex-start;min-width:0;flex:1">
+              <div style="width:36px;height:36px;border-radius:8px;background:rgba(255,255,255,0.04);display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;margin-top:2px">${p.icon}</div>
+              <div style="min-width:0;flex:1">
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <span style="font-size:14.5px;font-weight:600;color:#F3F4F6">${esc(t(p.name, p.nameZh))}</span>
+                  ${netBadge(p.netTag)}
+                </div>
+                <div style="font-size:12px;color:#8E929F;margin:3px 0 5px">EasyTier Extension · v${esc(p.version)}</div>
+                <div style="font-size:12.5px;color:#D1D5DB;line-height:1.5;margin-bottom:8px">${esc(t(p.description, p.descriptionZh))}</div>
+                <div class="row" style="gap:5px;flex-wrap:wrap">
+                  ${p.platforms.map((pl, idx) => `<span style="font-size:11px;padding:2px 7px;border-radius:4px;background:${idx === 0 ? 'rgba(124,92,255,0.22)' : '#25252C'};color:${idx === 0 ? '#C4B5FD' : '#9CA3AF'};border:1px solid ${idx === 0 ? 'rgba(124,92,255,0.45)' : '#32323C'}">${esc(pl)}</span>`).join('')}
+                </div>
+              </div>
             </div>
-            <div class="market-desc">${esc(p.description)}</div>
+            <div class="row" style="gap:10px;flex-shrink:0" data-pactions></div>
           </div>
-          <div class="market-actions"></div>
         `;
-        const act = card.querySelector('.market-actions');
-        if (!inst) {
-          const btn = document.createElement('button');
-          btn.className = 'btn btn-accent';
-          btn.textContent = '安装';
-          btn.onclick = () => {
-            btn.disabled = true;
-            btn.textContent = '下载中...';
-            setTimeout(() => {
-              State.installedPlugins[p.id] = { enabled: true, version: p.version };
-              if (!window.ETApp.isPluginInSidebar(p.id)) {
-                State.sidebarLayout.push({ type: 'plugin', id: p.id });
-              }
-              saveState();
-              window.ETApp.renderSidebar();
-              renderCards();
-              notify(`已安装并启用“${p.name}” v${p.version}`, 'success');
-            }, 420);
-          };
-          act.appendChild(btn);
-        } else {
-          const openBtn = document.createElement('button');
-          openBtn.className = 'btn btn-sm';
-          openBtn.textContent = '打开';
-          openBtn.disabled = !inst.enabled;
-          openBtn.onclick = () => window.ETApp.navigate(`plugin:${p.id}`);
-
-          const togBtn = document.createElement('button');
-          togBtn.className = 'btn btn-sm';
-          togBtn.textContent = inst.enabled ? '停用' : '启用';
-          togBtn.onclick = () => {
-            inst.enabled = !inst.enabled;
+        const pactions = card.querySelector('[data-pactions]');
+        if (inst) {
+          pactions.appendChild(makeToggle(inst.enabled, t('Enabled', '已启用'), t('Disabled', '已停用'), (on) => {
+            inst.enabled = on;
             saveState();
             window.ETApp.renderSidebar();
-            renderCards();
-            notify(`已${inst.enabled ? '启用' : '停用'}“${p.name}”`, 'info');
-          };
-
-          const rmBtn = document.createElement('button');
-          rmBtn.className = 'btn btn-sm btn-danger';
-          rmBtn.textContent = '卸载';
-          rmBtn.onclick = () => {
+          }));
+          const unBtn = document.createElement('button');
+          unBtn.className = 'btn btn-sm';
+          unBtn.textContent = t('Uninstall', '卸载');
+          unBtn.onclick = () => {
             delete State.installedPlugins[p.id];
             saveState();
             window.ETApp.renderSidebar();
-            renderCards();
-            notify(`已卸载“${p.name}”`, 'info');
+            renderList();
+            notify(t(`Uninstalled ${p.name}`, `已卸载 ${p.nameZh}`), 'info');
           };
-
-          act.appendChild(openBtn);
-          act.appendChild(togBtn);
-          act.appendChild(rmBtn);
+          pactions.appendChild(unBtn);
+        } else {
+          const inBtn = document.createElement('button');
+          inBtn.className = 'btn btn-sm btn-accent';
+          inBtn.textContent = t('Install', '安装');
+          inBtn.onclick = () => {
+            State.installedPlugins[p.id] = { enabled: true, version: p.version };
+            if (!window.ETApp.isPluginInSidebar(p.id)) State.sidebarLayout.push({ type: 'plugin', id: p.id });
+            saveState();
+            window.ETApp.renderSidebar();
+            renderList();
+            notify(t(`Installed ${p.name}`, `已安装 ${p.nameZh}`), 'success');
+          };
+          pactions.appendChild(inBtn);
         }
-        cardsWrap.appendChild(card);
+        listEl.appendChild(card);
       }
-    };
+    }
 
-    filterRow.querySelector('#mSearch').oninput = (e) => { State.marketSearch = e.target.value; renderCards(); };
-    filterRow.querySelector('#mCat').onchange = (e) => { State.marketCategory = e.target.value; renderCards(); };
-    filterRow.querySelector('#mRefresh').onclick = async () => {
-      notify('正在从 GitHub Pages 拉取最新插件索引...', 'info');
-      await syncFromGitHub(() => {
-        renderMarketplace(host);
-        notify('官方插件商店已同步最新索引', 'success');
-      });
-    };
-
-    renderCards();
-    host.innerHTML = '';
-    host.appendChild(page);
+    renderList();
+    host.appendChild(wrap);
   }
 
   window.ETCorePages = { renderOverview, renderNetworkConfig, renderMarketplace };

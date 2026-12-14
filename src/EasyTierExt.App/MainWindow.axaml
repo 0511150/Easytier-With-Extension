@@ -17,7 +17,7 @@
 
     <!-- Left 3-Tier Navigation Sidebar -->
     <Border Grid.Column="0" Background="#1B1B1E" BorderBrush="#28282E" BorderThickness="0,0,1,0">
-      <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,*">
+      <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto">
 
         <!-- Branding Header -->
         <StackPanel x:Name="SidebarHeader" Grid.Row="0" MinHeight="56" Background="Transparent">
@@ -69,6 +69,11 @@
             <Canvas x:Name="PluginDropOverlay" IsHitTestVisible="False" />
           </Panel>
         </ScrollViewer>
+
+        <!-- Prominent Language Switcher Footer -->
+        <Border Grid.Row="6" BorderBrush="#28282E" BorderThickness="0,1,0,0" Padding="10,8">
+          <Border x:Name="SidebarLanguageHost" />
+        </Border>
       </Grid>
     </Border>
 

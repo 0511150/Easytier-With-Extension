@@ -844,7 +844,7 @@ internal static partial class Program
             if ((flags & DirtyStatus) != 0)
             {
                 if (!UseTitleBar) values["status"] = BuildStatusText();
-                values["btn_toggle"] = new { label = ToggleLabel, disabled = false, danger = false };
+                values["btn_toggle"] = new { label = ToggleLabel, icon = UiIconNames.Power, severity = ToggleSeverity, disabled = false };
             }
             if ((flags & DirtyLayout) != 0) values["layout"] = BuildLayoutValue();
             if ((flags & DirtyDevices) != 0) values["devices"] = BuildDeviceRows();
@@ -945,8 +945,8 @@ internal static partial class Program
     }
 
     /// <summary>没有完全信任的网络时的说明（状态行与设备列表的空白提示）。</summary>
-    private static string TrustHint => Tr("共享鼠标只在完全信任的网络中可用：在主程序网络配置的“普通设置”里勾选“完全信任该网络”",
-        "Mouse Share only works on fully trusted networks: in the main app, open Network Config → General and check \"Fully trust this network\"");
+    private static string TrustHint => Tr("共享鼠标只在完全信任的网络中可用：在主程序设置的“普通设置”里勾选“完全信任该网络”",
+        "Mouse Share only works on fully trusted networks: in the main app, open Settings → General and check \"Fully trust this network\"");
 
     /// <summary>
     /// 设备列表：本机完全信任的网络中运行本插件的设备、已添加的设备；
@@ -1049,7 +1049,9 @@ internal static partial class Program
             [
                 .. UseTitleBar ? Array.Empty<UiItem>() : [new UiItem { Key = "status", Type = "status", Value = J(BuildStatusText()) }],
                 .. !icons ? [new UiItem { Key = "btn_identify", Type = "button", Label = Tr("识别", "Identify") }] : Array.Empty<UiItem>(),
-                new UiItem { Key = "btn_toggle", Type = "button", Label = ToggleLabel },
+                icons
+                    ? new UiItem { Key = "btn_toggle", Type = "icon_button", Icon = UiIconNames.Power, Severity = ToggleSeverity, Label = ToggleLabel }
+                    : new UiItem { Key = "btn_toggle", Type = "button", Label = ToggleLabel },
                 // 还没有配对设备时设备表是主要内容、常驻页面，不显示“管理设备”
                 .. !UseTitleBar && _peers.Count > 0
                     ? [icons ? DevicesPanel.ToggleIconButton(UiIconNames.Monitor, keepLabel: true) : DevicesPanel.ToggleButton(_host?.HasUiFeature(UiFeatures.Overlay) == true)]
@@ -1158,9 +1160,11 @@ internal static partial class Program
 
     private static bool UseIcons => _host?.HasUiFeature(UiFeatures.SectionHeader) == true;
 
-    /// <summary>共享开关图标：开启为绿色无线图标，暂停为红色带 X 的无线图标；悬停提示说明点击后的动作。</summary>
+    /// <summary>接收开关图标：电源符号，开启为绿色，关闭为默认灰色；悬停提示说明点击后的动作。</summary>
     private static string ToggleLabel => _settings.Receive.AnyEnabled
-        ? Tr("关闭全部接收", "Stop all input") : Tr("开启全部接收", "Allow all input");
+        ? Tr("已开启接收 · 点击关闭", "Receiving enabled · Click to turn off")
+        : Tr("已关闭接收 · 点击开启", "Receiving off · Click to turn on");
+    private static string? ToggleSeverity => _settings.Receive.AnyEnabled ? "success" : null;
     private static string ToggleTip => _settings.Receive.AnyEnabled
         ? Tr("已开启接收，仍可控制其他设备", "Incoming control enabled. Outgoing control stays available.")
         : Tr("接收已关闭，仍可控制其他设备", "Incoming control off. Outgoing control stays available.");

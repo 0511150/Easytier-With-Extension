@@ -1,6 +1,12 @@
 using System.Diagnostics;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using EasyTierExt.App.Controls;
 using EasyTierExt.Contracts.Localization;
+using EasyTierExt.Contracts.Models;
 using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
@@ -22,10 +28,76 @@ public partial class MainWindow
 
     private static readonly (string Value, string Label)[] LanguageOptions =
     [
-        (Auto, "跟随系统 / System"),
+        (En, "English"),
         (Zh, "简体中文"),
-        (En, "English")
+        (Auto, "Follow System / 跟随系统")
     ];
+
+    /// <summary>侧栏底部常驻语言切换条（EN / 中文），让中英切换在任意页面都一眼可见。</summary>
+    private void InitializeSidebarLanguageSwitcher()
+    {
+        if (SidebarLanguageHost is null) return;
+
+        var container = new Border
+        {
+            Background = RgbBrush(24, 24, 28),
+            BorderBrush = RgbBrush(46, 46, 54),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(3)
+        };
+        ToolTip.SetTip(container, "Switch language / 切换语言");
+
+        var grid = new Grid { ColumnSpacing = 2 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        if (UiIcons.Create(UiIconNames.Globe, 13, RgbBrush(156, 163, 175)) is { } globe)
+        {
+            globe.Margin = new Thickness(5, 0, 4, 0);
+            globe.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(globe, 0);
+            grid.Children.Add(globe);
+        }
+
+        Border MakePill(string text, string targetLang, bool active)
+        {
+            var pill = new Border
+            {
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 4),
+                Background = active ? RgbBrush(55, 43, 92) : Brushes.Transparent,
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Child = new TextBlock
+                {
+                    Text = text,
+                    FontSize = 11.5,
+                    FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal,
+                    Foreground = active ? RgbBrush(233, 213, 255) : RgbBrush(156, 163, 175),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            pill.PointerPressed += (_, e) =>
+            {
+                if (!e.GetCurrentPoint(pill).Properties.IsLeftButtonPressed) return;
+                if (active) return;
+                _ = ApplyLanguageAsync(targetLang);
+            };
+            return pill;
+        }
+
+        var enPill = MakePill("EN", En, IsEnglish);
+        var zhPill = MakePill("中文", Zh, !IsEnglish);
+        Grid.SetColumn(enPill, 1);
+        Grid.SetColumn(zhPill, 2);
+        grid.Children.Add(enPill);
+        grid.Children.Add(zhPill);
+
+        container.Child = grid;
+        SidebarLanguageHost.Child = container;
+    }
 
     private Control CreateLanguageRow()
     {

@@ -1662,3 +1662,318 @@ button, input, select, textarea {
   }
   .peer-col-hide-sm { display: none; }
 }
+
+
+/* ---------- Prominent Language Switcher (Ribbon & Sidebar Footer) ---------- */
+.lang-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: #18181C;
+  border: 1px solid #343440;
+  border-radius: 7px;
+  padding: 2px;
+}
+
+.lang-switcher .lang-globe {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #A78BFA;
+  padding: 0 5px 0 6px;
+}
+
+.lang-switcher .lang-pill {
+  border: none;
+  background: transparent;
+  color: #9CA3AF;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+  line-height: 1.25;
+}
+
+.lang-switcher .lang-pill:hover {
+  color: #F3F4F6;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.lang-switcher .lang-pill.active {
+  background: #372B5C;
+  color: #E9D5FF;
+  font-weight: 600;
+}
+
+.ribbon-lang {
+  border-color: rgba(124, 92, 255, 0.48);
+  box-shadow: 0 0 0 1px rgba(124, 92, 255, 0.16);
+}
+
+.sidebar-lang-footer {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.sidebar-lang {
+  display: flex;
+  width: 100%;
+}
+
+.sidebar-lang .lang-pill {
+  flex: 1;
+  text-align: center;
+  padding: 4px 6px;
+}
+
+/* ---------- Power Icon Button (ClipboardShare / MouseShare) ---------- */
+.btn-power-icon {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: #9CA3AF;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.btn-power-icon:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #E5E7EB;
+}
+
+.btn-power-icon.on {
+  color: #22C55E;
+  background: rgba(34, 197, 94, 0.12);
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
+.btn-power-icon.on:hover {
+  background: rgba(34, 197, 94, 0.2);
+}
+
+/* ---------- Grouped Purple-Bordered Peer Network Boxes (Screenshot 1) ---------- */
+.peer-groups-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.peer-net-group {
+  border: 1.5px solid #6D4AFF;
+  border-radius: 8px;
+  background: #1B1B20;
+  overflow: hidden;
+}
+
+.peer-net-row {
+  display: grid;
+  grid-template-columns: 1.05fr 1.15fr 1.15fr 0.85fr 0.95fr 0.75fr 1.15fr;
+  align-items: center;
+  padding: 10px 14px;
+  font-size: 13px;
+  border-bottom: 1px solid #2A2A34;
+}
+
+.peer-net-row:last-child {
+  border-bottom: none;
+}
+
+.peer-table-head {
+  display: grid;
+  grid-template-columns: 1.05fr 1.15fr 1.15fr 0.85fr 0.95fr 0.75fr 1.15fr;
+  padding: 8px 14px 10px;
+  font-size: 12px;
+  color: #9CA3AF;
+  font-weight: 500;
+}
+
+.peer-host-local {
+  color: #A78BFA;
+  font-weight: 500;
+}
+
+.peer-ip-local {
+  color: #38BDF8;
+  font-family: var(--font-mono);
+}
+
+.peer-ip-remote {
+  color: #E5E7EB;
+  font-family: var(--font-mono);
+}
+
+.peer-mode-local {
+  color: #A78BFA;
+  font-weight: 500;
+}
+
+/* ---------- Clipboard Time Legend & Colored Left Stripe (Screenshot 11) ---------- */
+.clip-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: 10px;
+  font-size: 12px;
+  color: #9CA3AF;
+}
+
+.clip-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.clip-legend-bar {
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.clip-entry-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px 12px 16px;
+  background: #1C1C21;
+  border: 1px solid #2A2A32;
+  border-left: 3px solid #22C55E;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.clip-entry-card:hover {
+  background: #23232A;
+}
+
+.clip-entry-card.age-10m { border-left-color: #3B82F6; }
+.clip-entry-card.age-1h  { border-left-color: #A855F7; }
+
+/* ---------- MCP Share Client Columns (Screenshot 14) ---------- */
+.mcp-table-grid {
+  display: grid;
+  grid-template-columns: minmax(210px, 1.8fr) repeat(4, 38px) 150px 56px;
+  align-items: center;
+  gap: 6px;
+}
+
+.mcp-client-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+  color: #9CA3AF;
+}
+
+.mcp-client-badge {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.mcp-check-cell {
+  display: flex;
+  justify-content: center;
+}
+
+.mcp-checkbox {
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  border: 1.5px solid #4B4B57;
+  background: #18181C;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: #FFF;
+  font-size: 11px;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.mcp-checkbox.checked {
+  background: #C026D3;
+  border-color: #C026D3;
+}
+
+/* ---------- Screen Share Sanitized IDE Mockup (Screenshots 9 & 10) ---------- */
+.screen-ide-mock {
+  width: 100%;
+  height: 100%;
+  background: #121318;
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-mono);
+  user-select: none;
+}
+
+.screen-ide-bar {
+  height: 24px;
+  background: #1B1C24;
+  border-bottom: 1px solid #2A2C38;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  gap: 6px;
+  font-size: 11px;
+  color: #9CA3AF;
+}
+
+.screen-ide-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.screen-ide-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  min-height: 0;
+}
+
+.screen-ide-tree {
+  background: #16171E;
+  border-right: 1px solid #262834;
+  padding: 8px;
+  font-size: 10.5px;
+  color: #9CA3AF;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.screen-ide-code {
+  padding: 10px 14px;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: #E5E7EB;
+  overflow: hidden;
+}
+
+/* ---------- Dotted Mouse Share Canvas (Screenshot 13) ---------- */
+.mouse-canvas-dotted {
+  background-color: #151518;
+  background-image: radial-gradient(#2E2E36 1px, transparent 1px);
+  background-size: 18px 18px;
+}

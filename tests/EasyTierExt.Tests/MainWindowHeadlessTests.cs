@@ -131,7 +131,7 @@ public sealed class MainWindowHeadlessTests : IDisposable
             Assert.Contains(Texts(window.ContentHost), t => t == "当前暂无在线节点");
 
             window.NavigateTo("core:quick");
-            AssertPageRendered(window, "网络配置");
+            AssertPageRendered(window, "设置");
             Assert.Contains(Texts(window.ContentHost), t => t == "普通设置");
             Assert.Contains(Texts(window.ContentHost), t => t == "客户端设置");
 

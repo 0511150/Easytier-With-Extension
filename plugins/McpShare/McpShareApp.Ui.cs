@@ -127,8 +127,8 @@ internal sealed partial class McpShareApp
     }
 
     /// <summary>没有完全信任的网络时的说明（列表与“设备”的空白提示）。</summary>
-    private static string TrustHint => Tr("MCP 共享只在完全信任的网络中可用：在主程序网络配置的“普通设置”里勾选“完全信任该网络”",
-        "MCP Share only works on fully trusted networks: in Network Config > General, check \"Fully trust this network\".");
+    private static string TrustHint => Tr("MCP 共享只在完全信任的网络中可用：在主程序设置的“普通设置”里勾选“完全信任该网络”",
+        "MCP Share only works on fully trusted networks: in Settings > General, check \"Fully trust this network\".");
 
     /// <summary>“设备”里的勾选列：接收调用（默认关闭）。</summary>
     private const string AcceptColumn = "accept";

@@ -779,11 +779,12 @@ internal static partial class Program
     }
 
     private static string ToggleLabel => _settings.Receive.AnyEnabled
-        ? Tr("关闭全部接收", "Stop receiving from all")
-        : Tr("开启全部接收", "Receive from all");
+        ? Tr("已开启接收 · 点击关闭", "Receiving enabled · Click to turn off")
+        : Tr("已关闭接收 · 点击开启", "Receiving off · Click to turn on");
+    private static string? ToggleSeverity => _settings.Receive.AnyEnabled ? "success" : null;
     private static string ReceiveHint => Tr("本机自动向完全信任网络的设备发送文字和图片。接收默认关闭，可在管理设备中单独开启。",
         "Text and images are sent automatically to devices on fully trusted networks. Receiving is off by default. Enable it per device in Manage devices.");
-    private static object ToggleValue() => new { label = ToggleLabel, disabled = false, danger = false };
+    private static object ToggleValue() => new { label = ToggleLabel, icon = UiIconNames.Power, severity = ToggleSeverity, disabled = false };
 
     private static Task UpdateValuesAsync(Dictionary<string, object?> values) =>
         _host?.UpdateValuesAsync(MenuId, values) ?? Task.CompletedTask;
@@ -831,7 +832,7 @@ internal static partial class Program
                 .. UseTitleBar ? Array.Empty<UiItem>() : [new UiItem { Key = "status", Type = "status", Value = J(string.Empty) }],
                 // 旧主程序的“最近动态”；支持通知时临时反馈改为顶栏通知，这里不再占位
                 .. NotifyMode ? Array.Empty<UiItem>() : [new UiItem { Key = "activity", Type = "status", Value = J(string.Empty) }],
-                .. UseIcons ? [new UiItem { Key = "btn_toggle", Type = "button", Label = ToggleLabel }] : Array.Empty<UiItem>(),
+                .. UseIcons ? [new UiItem { Key = "btn_toggle", Type = "icon_button", Icon = UiIconNames.Power, Severity = ToggleSeverity, Label = ToggleLabel }] : Array.Empty<UiItem>(),
                 // 还没有共享设备时设备表是主要内容、常驻页面，不显示“管理设备”（不让按钮改变页面布局）
                 // 主程序支持图标按钮时“管理设备”显示为电脑图标
                 .. !UseTitleBar && HasActivePairs()
