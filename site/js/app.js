@@ -1,6 +1,6 @@
 // Main Application Controller: 3-tier sidebar, bilingual UI, folder drag/drop, routing
 (function () {
-  const { State, saveState, resetState, syncFromGitHub } = window.ETState;
+  const { State, saveState, resetState, syncFromGitHub, netLabel } = window.ETState;
   const { icon, esc, notify, showModal, showContextMenu, showGlobalConsent, openDetachedWindow, setTitleBar } = window.ETUI;
   const t = (en, zh) => window.ETI18n.t(en, zh);
 
@@ -37,7 +37,7 @@
     const dotsEl = document.getElementById('brandNetworkDots');
     if (!dotsEl) return;
     dotsEl.innerHTML = State.networks.map(n =>
-      `<span class="brand-net-dot ${n.running ? '' : 'off'}" title="${esc(n.displayName)}: ${esc(n.running ? t('Connected', '已连接') : t('Disconnected', '已断开'))}"></span>`
+      `<span class="brand-net-dot ${n.running ? '' : 'off'}" title="${esc(netLabel(n))}: ${esc(n.running ? t('Connected', '已连接') : t('Disconnected', '已断开'))}"></span>`
     ).join('');
   }
 

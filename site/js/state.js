@@ -1,6 +1,6 @@
 // Pure client-side reactive store + sanitized realistic state matching v3.1.4 desktop app
 (function () {
-  const STORAGE_KEY = 'et_ext_demo_v315';
+  const STORAGE_KEY = 'et_ext_demo_v316';
 
   const DEFAULT_REGISTRY = [
     {
@@ -186,16 +186,17 @@
     };
 
     const net2 = {
-      id: 'net-lan',
-      displayName: 'Gaming-LAN',
-      networkName: 'Gaming-LAN',
-      networkSecret: 'demo-lan-key',
+      id: 'net-gaming',
+      displayName: 'Gaming Carrier',
+      displayNameZh: '游戏承载网络',
+      networkName: 'game-kcp-mesh',
+      networkSecret: 'demo-gaming-key',
       hostname: 'Workstation',
-      peerScheme: 'TCP',
+      peerScheme: 'UDP',
       peerHost: 'public.easytier.top:11010',
-      peers: ['tcp://public.easytier.top:11010'],
+      peers: ['udp://public.easytier.top:11010'],
       dhcp: false,
-      staticIpv4: '10.10.10.10',
+      staticIpv4: '10.10.10.1',
       protocol: 'kcp',
       fec: true,
       gameCompat: true,
@@ -204,21 +205,64 @@
       running: true,
       multiThread: true,
       udpBroadcastRelay: true,
+      devName: 'et_game0',
       flags: {
+        latency_first: true,
         multi_thread: true,
         udp_broadcast_relay: true
       },
       proxyCidrs: [],
       listeners: [],
       mappedListeners: [],
+      exitNodes: [],
       peersTable: [
-        { host: 'Workstation', ip: '10.10.10.10', mode: 'LOCAL', rtt: '-', loss: '-', nat: 'PortRestricted', local: true },
-        { host: 'Home-NAS', ip: '10.10.10.11', mode: 'P2P', rtt: '12.60', loss: '0.0%', nat: 'FullCone', local: false }
+        { host: 'Workstation', ip: '10.10.10.1', mode: 'LOCAL', rtt: '-', loss: '-', nat: 'PortRestricted', local: true },
+        { host: 'SteamDeck-LAN', ip: '10.10.10.2', mode: 'P2P', rtt: '14.20', loss: '0.0%', nat: 'FullCone', local: false }
       ],
       logs: [
-        '[17:36:49] [Host] Started core Gaming-LAN (RPC 127.0.0.1:15891)',
-        '[17:36:49] INFO CORE::INSTANCE::TUN: tun device ready dev="et_lan0"',
-        '[17:36:50] INFO CORE::INSTANCE::CONNECTION: new peer added host="Home-NAS" ip=10.10.10.11 (P2P)'
+        '[17:36:49] [Host] Started core game-kcp-mesh (KCP + FEC, latency_first=true, RPC 127.0.0.1:15891)',
+        '[17:36:49] INFO CORE::INSTANCE::TUN: tun device ready dev="et_game0"',
+        '[17:36:50] INFO CORE::INSTANCE::CONNECTION: new peer added host="SteamDeck-LAN" ip=10.10.10.2 (P2P)'
+      ]
+    };
+
+    const net3 = {
+      id: 'net-traffic',
+      displayName: 'Traffic Carrier',
+      displayNameZh: '流量承载网络',
+      networkName: 'traffic-quic-mesh',
+      networkSecret: 'demo-traffic-key',
+      hostname: 'Workstation',
+      peerScheme: 'UDP',
+      peerHost: 'public.easytier.top:11010',
+      peers: ['udp://public.easytier.top:11010'],
+      dhcp: false,
+      staticIpv4: '10.10.20.1',
+      protocol: 'quic',
+      fec: true,
+      gameCompat: false,
+      fullyTrusted: false,
+      autoStart: true,
+      running: true,
+      multiThread: true,
+      udpBroadcastRelay: false,
+      devName: 'et_traffic0',
+      flags: {
+        multi_thread: true,
+        exit_node: true
+      },
+      proxyCidrs: ['192.168.10.0/24'],
+      listeners: [],
+      mappedListeners: [],
+      exitNodes: ['10.10.20.2'],
+      peersTable: [
+        { host: 'Workstation', ip: '10.10.20.1', mode: 'LOCAL', rtt: '-', loss: '-', nat: 'PortRestricted', local: true },
+        { host: 'Cloud-Relay-01', ip: '10.10.20.2', mode: 'P2P', rtt: '26.85', loss: '0.0%', nat: 'OpenInternet', local: false }
+      ],
+      logs: [
+        '[17:36:51] [Host] Started core traffic-quic-mesh (QUIC + FEC, exit_node=10.10.20.2, RPC 127.0.0.1:15892)',
+        '[17:36:51] INFO CORE::INSTANCE::TUN: tun device ready dev="et_traffic0"',
+        '[17:36:52] INFO CORE::INSTANCE::CONNECTION: new peer added host="Cloud-Relay-01" ip=10.10.20.2 (P2P)'
       ]
     };
 
@@ -235,7 +279,7 @@
       marketCategory: 'all',
       autoStartApp: true,
       skipRepeatedUac: true,
-      networks: [net1, net2],
+      networks: [net1, net2, net3],
       registry: DEFAULT_REGISTRY.map(p => ({ ...p })),
       installedPlugins: {
         'file-share': { enabled: true, version: '2.0.15' },
@@ -441,5 +485,11 @@
     }
   }
 
-  window.ETState = { State, saveState, resetState, buildToml, syncFromGitHub };
+  function netLabel(net) {
+    if (!net) return '';
+    if (net.customName) return net.displayName;
+    return window.ETI18n ? window.ETI18n.t(net.displayName, net.displayNameZh || net.displayName) : net.displayName;
+  }
+
+  window.ETState = { State, saveState, resetState, buildToml, syncFromGitHub, netLabel };
 })();
