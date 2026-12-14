@@ -166,8 +166,7 @@ public sealed class AppBinding
 public sealed class Settings
 {
     public List<LocalService> Services { get; set; } = [];
-    /// <summary>仅显式授权的设备可调用本机服务，旧版拒绝列表不转换为授权。</summary>
-    public List<ReceivingDevice> Receiving { get; set; } = [];
+    /// <summary>只保留本机服务与绑定配置；信任网络内直接同步全部 MCP，不再保存逐台授权列表。</summary>
     public List<AppBinding> Bindings { get; set; } = [];
     /// <summary>用户手动添加的命令行工具（完整路径）。</summary>
     public List<string> CustomClis { get; set; } = [];
@@ -204,7 +203,6 @@ public sealed class Settings
     public void Normalize()
     {
         Services ??= [];
-        Receiving ??= [];
         Bindings ??= [];
         CustomClis ??= [];
         HiddenClis ??= [];
@@ -246,7 +244,6 @@ public sealed class Settings
             d.Env ??= new(StringComparer.Ordinal);
             d.Headers ??= new(StringComparer.OrdinalIgnoreCase);
         }
-        Receiving = Receiving.Where(b => b.DeviceId.Length > 0).GroupBy(b => b.DeviceId).Select(g => g.Last()).ToList();
         Services = Services.Where(s => ServiceIds.IsValid(s.Id)).GroupBy(s => s.Id).Select(g => g.First()).ToList();
     }
 }

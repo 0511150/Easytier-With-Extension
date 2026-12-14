@@ -24,8 +24,6 @@ internal sealed partial class McpShareApp
 
     private const string KeyRows = "rows";
     private const string KeySummary = "summary";
-    private const string KeyDevices = "devices_table";
-    private const string KeyDevicesButton = "btn_devices";
     private const string KeyVisibleApps = "st_apps";
 
     /// <summary>本机、组网在切换框与列表里的颜色。</summary>
@@ -68,10 +66,7 @@ internal sealed partial class McpShareApp
     {
         var schema = new UiPageSchema
         {
-            Sections = BuildSections(),
-            NetworkAction = UseTitleBar
-                ? new UiItem { Key = KeyDevicesButton, Type = "icon_button", Label = Tr("设备", "Devices"), Icon = UiIconNames.Monitor, Value = J(DeviceButtonValue()) }
-                : null
+            Sections = BuildSections()
         };
         await _host.SetSchemaAsync(MenuId, schema);
         _lastValues = string.Empty;
@@ -100,7 +95,6 @@ internal sealed partial class McpShareApp
                     // 刷新紧跟在状态文字右边（主程序 3.0.4 起；旧主程序仍在右侧）
                     new UiItem { Key = "btn_refresh", Type = "icon_button", Label = Tr("刷新", "Refresh"), Icon = UiIconNames.Refresh, Column = "left" },
                     new UiItem { Key = "btn_settings", Type = "icon_button", Label = Tr("设置（端口段）", "Settings (port range)"), Icon = UiIconNames.Settings },
-                    .. UseTitleBar ? Array.Empty<UiItem>() : [new UiItem { Key = KeyDevicesButton, Type = "icon_button", Label = Tr("设备（接收调用）", "Devices (incoming calls)"), Icon = UiIconNames.Monitor }],
                     new UiItem { Key = "btn_add", Type = "icon_button", Label = Tr("添加", "Add"), Icon = UiIconNames.Plus, Style = UiItemStyles.Accent }
                 ]
             },
@@ -129,9 +123,6 @@ internal sealed partial class McpShareApp
     /// <summary>没有完全信任的网络时的说明（列表与“设备”的空白提示）。</summary>
     private static string TrustHint => Tr("MCP 共享只在完全信任的网络中可用：在主程序设置的“普通设置”里勾选“完全信任该网络”",
         "MCP Share only works on fully trusted networks: in Settings > General, check \"Fully trust this network\".");
-
-    /// <summary>“设备”里的勾选列：接收调用（默认关闭）。</summary>
-    private const string AcceptColumn = "accept";
 
     /// <summary>
     /// 行操作：主程序支持勾选列（2.2.5 起）时每个应用一列复选框（右对齐），只剩“更多”图标；旧主程序为“应用”菜单与“更多”。
@@ -302,7 +293,6 @@ internal sealed partial class McpShareApp
     {
         ShellConfirmOverlay when _shellConfirm is not null => ShellConfirmSection(_shellConfirm),
         "edit" when _edit is not null => EditSection(_edit),
-        "devices" => DevicesSection(),
         "settings" => SettingsSection(),
         "tools" when _toolsRow is not null => ToolsSection(_toolsRow),
         _ => null
@@ -341,41 +331,6 @@ internal sealed partial class McpShareApp
         items.Add(new UiItem { Key = "ed_save", Type = "button", Label = e.IsNew ? Tr("添加", "Add") : Tr("保存", "Save"), Primary = true, Icon = e.IsNew ? UiIconNames.Plus : UiIconNames.Check });
         return new UiSection { Id = "edit", Title = e.IsNew ? Tr("添加", "Add") : Tr($"编辑 {e.Name}", $"Edit {e.Name}"), Icon = UiIconNames.Edit, Overlay = e.IsNew ? "btn_add" : string.Empty, Items = items };
     }
-
-    /// <summary>
-    /// “设备”：本机完全信任的网络里运行本插件的设备（及离线的已授权设备），勾选允许调用的设备。
-    /// 主程序不支持勾选列时为“接受 / 不接受”行操作。
-    /// </summary>
-    private UiSection DevicesSection() => new()
-    {
-        Id = "devices",
-        Title = Tr("接收 MCP 调用（含命令行）", "Incoming MCP calls including shell access"),
-        Icon = UiIconNames.Monitor,
-        Overlay = KeyDevicesButton,
-        Items =
-        [
-            new UiItem
-            {
-                Key = KeyDevices,
-                Type = UseTitleBar ? "table" : "item_list",
-                Style = UseTitleBar ? null : UiItemStyles.Inline,
-                Placeholder = AnyTrustedNetwork() ? Tr("信任的网络里还没有其他设备运行 MCP 共享（双方都需要安装本插件）", "No other device on your trusted networks runs MCP Share yet (both devices need this plugin).") : TrustHint,
-                Columns = UseTitleBar
-                    ?
-                    [
-                        new() { Key = "name", Label = Tr("设备", "Device") },
-                        new() { Key = "network", Label = Tr("所属网络", "Network") },
-                        new() { Key = "state", Label = Tr("状态", "Status"), TooltipKey = "state_detail" }
-                    ]
-                    : UseChecks ? [new UiTableColumn { Key = AcceptColumn, Label = Tr("接收", "Receive"), Badge = Tr("接收", "Receive"), Color = "#22C55E" }] : null,
-                RowActions = !UseTitleBar && UseChecks ? null :
-                [
-                    new() { Id = "accept", Label = Tr("开启接收", "Allow calls"), WhenKey = "accepted", WhenEquals = J(false) },
-                    new() { Id = "reject", Label = Tr("关闭接收", "Block calls"), WhenKey = "accepted", WhenEquals = J(true) }
-                ]
-            }
-        ]
-    };
 
     /// <summary>设置里的应用多选（按宽度一排多个）：在列表中显示哪些应用的勾选列。</summary>
     private UiItem AppToggles()
@@ -433,9 +388,7 @@ internal sealed partial class McpShareApp
             ["disabled"] = refreshing,
             ["label"] = refreshing ? Tr("正在刷新…", "Refreshing…") : Tr("刷新", "Refresh")
         };
-        if (UseTitleBar) values[KeyDevicesButton] = DeviceButtonValue();
-        else values[KeySummary] = SummaryText();
-        if (_overlay == "devices") values[KeyDevices] = DeviceRows();
+        if (!UseTitleBar) values[KeySummary] = SummaryText();
         if (_overlay == "tools" && _toolsRow is not null)
         {
             var view = ToolsView(_toolsRow);
@@ -457,41 +410,18 @@ internal sealed partial class McpShareApp
         await _host.UpdateValuesAsync(MenuId, values);
     }
 
-    private object DeviceButtonValue()
-    {
-        string[] names;
-        bool receiving;
-        lock (_lock)
-        {
-            var trusted = _networks.Where(n => n.Trusted).Select(n => n.NetworkId).ToHashSet(StringComparer.Ordinal);
-            receiving = _settings.Receiving.Count > 0;
-            names = _remotes.Values.Where(d => trusted.Contains(d.NetworkId))
-                .OrderByDescending(d => d.Online)
-                .ThenBy(d => d.Name, StringComparer.CurrentCulture)
-                .Select(d => d.Online ? d.Name : Tr($"{d.Name}（离线）", $"{d.Name} (offline)"))
-                .ToArray();
-        }
-        string hint = receiving
-            ? Tr("仅接收已授权设备的调用", "Only authorized devices may call this device")
-            : Tr("接收已关闭，仍可访问对方的 MCP", "Incoming calls off. Outgoing calls remain available.");
-        var devices = names.Length == 0 ? "" : "\n" + string.Join(Tr("、", ", "), names);
-        return new { tooltip = $"{SummaryText()}\n{hint}{devices}" };
-    }
-
     private string SummaryText()
     {
         int local = LocalRows().Count;
         int remote;
-        int shared;
         lock (_lock)
         {
             local += _clis.Count;
             remote = _remotes.Values.Where(d => d.Online && d.Catalog is { State: CatalogShareState.Shared })
                 .Sum(d => d.Catalog!.Services.Count);
-            shared = _remotes.Values.Count(d => d.Online && _settings.Receiving.Any(b => b.DeviceId == d.Id));
         }
-        return Tr($"本机 {local} · 组网 {remote} · 接收 {shared} 台",
-            $"This device {local} · Network {remote} · Accepting {(shared == 1 ? "1 device" : $"{shared} devices")}");
+        return Tr($"本机 {local} · 组网 {remote}",
+            $"This device {local} · Network {remote}");
     }
 
     private bool Matches(params string?[] fields)
@@ -680,10 +610,10 @@ internal sealed partial class McpShareApp
             ["title"] = ShellAccess.DisplayName,
             ["subtitle"] = text,
             ["tip"] = admin
-                ? Tr("已开启接收的设备可以在本机执行任意命令（支持管道与多条命令）；管理员权限时还可以修改系统。勾选应用列可把本机的 shell 写进本机的 AI 应用",
-                    "Accepted devices can run any command on this device (pipes and multiple commands are supported), and with admin rights they can also change the system. Check an app column to add this device's shell to that AI app.")
-                : Tr("已开启接收的设备可以在本机执行任意命令（支持管道与多条命令）。勾选应用列可把本机的 shell 写进本机的 AI 应用",
-                    "Accepted devices can run any command on this device (pipes and multiple commands are supported). Check an app column to add this device's shell to that AI app."),
+                ? Tr("完全信任网络中的设备可以在本机执行任意命令（支持管道与多条命令）；管理员权限时还可以修改系统。勾选应用列可把本机的 shell 写进本机的 AI 应用",
+                    "Devices on fully trusted networks can run any command on this device (pipes and multiple commands are supported), and with admin rights they can also change the system. Check an app column to add this device's shell to that AI app.")
+                : Tr("完全信任网络中的设备可以在本机执行任意命令（支持管道与多条命令）。勾选应用列可把本机的 shell 写进本机的 AI 应用",
+                    "Devices on fully trusted networks can run any command on this device (pipes and multiple commands are supported). Check an app column to add this device's shell to that AI app."),
             ["dot"] = dot,
             ["addr"] = AddressOf(s),
             ["checks"] = ChecksFor(inApps).Checks,
@@ -967,72 +897,6 @@ internal sealed partial class McpShareApp
         new { id = "copyurl", label = Tr("复制地址到搜索框", "Copy URL to search box") }
     ];
 
-    /// <summary>“设备”列表：本机完全信任的网络里运行本插件的设备，以及离线的已授权设备（标题为设备名，说明为网络名与状态）。</summary>
-    private List<Dictionary<string, object?>> DeviceRows()
-    {
-        var rows = new List<Dictionary<string, object?>>();
-        bool checks = UseChecks;
-        lock (_lock)
-        {
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var d in _remotes.Values.Where(d => d.Online).OrderBy(d => d.Name, StringComparer.CurrentCulture))
-            {
-                seen.Add(d.Id);
-                bool accepted = _settings.Receiving.Any(b => b.DeviceId == d.Id);
-                string state = DeviceStateText(d);
-                rows.Add(DeviceRow(d.Id, d.Name, d.NetworkName, state, online: true, accepted,
-                    d.Catalog is { State: CatalogShareState.Shared } ? UiTones.Success : UiTones.Muted, checks));
-            }
-            foreach (var b in _settings.Receiving.Where(b => !seen.Contains(b.DeviceId)).OrderBy(b => b.Name, StringComparer.CurrentCulture))
-            {
-                rows.Add(DeviceRow(b.DeviceId, b.Name, "-", Tr("已开启接收", "Receiving enabled"), online: false, accepted: true, UiTones.Muted, checks));
-            }
-        }
-        return rows;
-    }
-
-    private Dictionary<string, object?> DeviceRow(string id, string name, string network, string detail, bool online, bool accepted, string dot, bool checks)
-    {
-        var state = online ? Tr("在线", "Online") : Tr("离线", "Offline");
-        if (UseTitleBar)
-        {
-            return new Dictionary<string, object?>
-            {
-                ["row_id"] = id,
-                ["name"] = name,
-                ["network"] = network,
-                ["state"] = state,
-                ["state_detail"] = detail,
-                ["accepted"] = accepted
-            };
-        }
-
-        var row = new Dictionary<string, object?>
-        {
-            ["id"] = id,
-            ["title"] = name,
-            ["subtitle"] = $"{(online ? network : state)} · {detail}",
-            ["dot"] = dot,
-            ["accepted"] = accepted
-        };
-        if (checks) row["checks"] = new Dictionary<string, bool> { [AcceptColumn] = accepted };
-        return row;
-    }
-
-    /// <summary>设备状态：插件版本不兼容 / 对方是否接受本机。</summary>
-    private static string DeviceStateText(RemoteDevice d)
-    {
-        if (d.Version != CatalogProtocol.Version) return Tr("插件版本不兼容", "Incompatible plugin version");
-        if (d.Error is not null) return Tr("读取失败：", "Read failed: ") + Shorten(d.Error, 20);
-        return d.Catalog?.State switch
-        {
-            CatalogShareState.Shared => Tr("可以使用对方的 MCP", "Can use their MCP"),
-            CatalogShareState.Paused => Tr("对方未开启接收", "Incoming calls disabled on the other device"),
-            CatalogShareState.None => Tr("对方没有信任该网络", "They don't trust this network"),
-            _ => Tr("正在读取…", "Reading…")
-        };
-    }
-
     // ---------------- 操作 ----------------
 
     private async Task HandleUiActionAsync(EventUiActionParams ev)
@@ -1093,10 +957,6 @@ internal sealed partial class McpShareApp
             case "btn_refresh":
                 Quietly.Fire(RefreshAllAsync);
                 return;
-            case KeyDevicesButton:
-                await ToggleOverlayAsync("devices");
-                if (_overlay == "devices") Quietly.Fire(() => RefreshRemotesAsync(onlyChanged: false));
-                return;
             case "btn_settings":
                 await ToggleOverlayAsync("settings");
                 return;
@@ -1141,12 +1001,6 @@ internal sealed partial class McpShareApp
                 await RebuildSchemaAsync();
                 return;
             }
-            case KeyDevices when ev.Action == "check" && ev.RowId is { } checkedDevice && ev.Value is { ValueKind: JsonValueKind.Object } dv:
-                await SetAcceptedAsync(checkedDevice, dv.TryGetProperty("checked", out var acc) && acc.ValueKind == JsonValueKind.True);
-                return;
-            case KeyDevices when ev.RowId is { } deviceId && ev.Action is "accept" or "reject":
-                await SetAcceptedAsync(deviceId, ev.Action == "accept");
-                return;
         }
         if (ev.Key.StartsWith("ed_", StringComparison.Ordinal) && _edit is not null)
         {

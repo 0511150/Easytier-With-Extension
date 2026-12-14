@@ -147,7 +147,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         string toolbarAll = ToolbarKeys(a);
         Assert.Equal("tab,search,btn_refresh,btn_settings,btn_add", toolbarAll);
         Assert.Equal("title", a.Schema!.Sections.Single(s => s.Id == "toolbar").Layout);
-        Assert.Equal("btn_devices", a.Schema!.NetworkAction?.Key);
+        Assert.Null(a.Schema!.NetworkAction);
         await a.UiAsync("tab", "change", "network");
         await WaitAsync(() => Str(ToolbarItem(a, "tab"), "value") == "network", "A 切换到组网", a);
         Assert.Equal(toolbarAll, ToolbarKeys(a));
@@ -156,46 +156,19 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         Assert.Equal(toolbarAll, ToolbarKeys(a));
         await a.UiAsync("tab", "change", "all");
 
-        // ---- 没有完全信任的网络：组网共享不可用，B 的组网列表与设备表都是空的，A 也拒绝 B 直接访问 ----
+        // ---- 没有完全信任的网络：组网共享不可用，B 的组网列表是空的 ----
         await b.UiAsync("tab", "change", "network");
-        await b.UiAsync("btn_devices");
         await Task.Delay(1500);
-        Assert.Null(DeviceRow(b, aid));
         Assert.Empty(Rows(b));
-        Assert.Contains("完全信任该网络", b.Schema!.Sections.Single(sec => sec.Id == "devices").Items[0].Placeholder);
-        b.Snapshot(ShotDir, "b-devices-untrusted");
-        await b.UiAsync("devices", "dismiss");
 
-        // ---- 双方都信任该网络：默认关闭接收，A 单向授权 B 后，B 可以访问 A ----
+        // ---- 双方都信任该网络：无需配对或单独接受，自动同步整个网络的 MCP ----
         await a.SetTrustedAsync(true);
         await b.SetTrustedAsync(true);
-        await a.UiAsync("btn_devices");
-        await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "False", "A 默认关闭接收", a);
-        await b.UiAsync("btn_devices");
-        await WaitAsync(() => Str(DeviceRow(b, aid), "state_detail") == "对方未开启接收", "未授权时 B 无法读取 A 的服务", b);
-        Assert.Null(b.Row($"r:{aid}/local-http"));
-        await b.UiAsync("devices", "dismiss");
-        await a.UiAsync("devices_table", "accept", null, bid);
-        await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "True", "A 允许 B 访问", a);
-        await a.UiAsync("devices", "dismiss");
         await b.UiAsync("btn_refresh");
         await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "ra") == "apps" && b.Row($"r:{aid}/node") is not null
-                              && Str(b.Row($"r:{aid}/echo-stdio"), "subtitle") == "devA · 1 个工具", "B 看到 A 的全部服务与工具", b);
+                              && Str(b.Row($"r:{aid}/echo-stdio"), "subtitle") == "devA · 1 个工具", "B 自动看到信任网络内 A 的全部服务与工具", b);
         Assert.False(a.HasSection("consent"));
         b.Snapshot(ShotDir, "b-network");
-        await b.UiAsync("btn_devices");
-        await WaitAsync(() => DeviceRow(b, aid) is { } r && Str(r, "state_detail") == "可以使用对方的 MCP" && Str(r, "accepted") == "False", "B 关闭接收仍可访问 A", b);
-        var devices = b.Schema!.Sections.Single(s => s.Id == "devices");
-        Assert.Equal("btn_devices", devices.Overlay);
-        var deviceTable = Assert.Single(devices.Items);
-        Assert.Equal("table", deviceTable.Type);
-        Assert.Equal(new[] { "name", "network", "state" }, deviceTable.Columns!.Select(c => c.Key));
-        Assert.Equal("state_detail", deviceTable.Columns![2].TooltipKey);
-        Assert.Equal("e2e", Str(DeviceRow(b, aid), "network"));
-        Assert.Equal("在线", Str(DeviceRow(b, aid), "state"));
-        Assert.Contains("接收已关闭", Str(b.Values["btn_devices"], "tooltip"));
-        b.Snapshot(ShotDir, "b-devices");
-        await b.UiAsync("devices", "dismiss");
         // 行右侧显示对方的组网地址（IP:端口），菜单里没有挂载
         int httpPort = AddrPortOf(b.Row($"r:{aid}/local-http"), "127.0.0.2");
         Assert.InRange(httpPort, 65001, 65535); // 原端口不在组网端口段内：在段内分配
@@ -241,33 +214,14 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
 
         // ---- stdio 服务：直接调用对方的 IP:端口 ----
         Assert.Contains("echo:你好 hi", await CallEchoAsync($"http://127.0.0.2:{echoPort}/mcp"));
-        // 信任网络内没装插件的设备（127.0.0.4）不能访问
-        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync($"http://127.0.0.2:{echoPort}/mcp", "127.0.0.4"));
-
-        // B 也授权 A 后，A 关闭接收不影响其访问 B。
-        await b.UiAsync("btn_devices");
-        await b.UiAsync("devices_table", "accept", null, aid);
-        await WaitAsync(() => Str(DeviceRow(b, aid), "accepted") == "True", "B 允许 A 调用", b);
-        await b.UiAsync("devices", "dismiss");
+        // 信任网络内双向直接同步，无需配对：A 自动看到 B 的服务；取消信任后立刻拒绝访问，重新信任后立刻恢复
         await a.UiAsync("btn_refresh");
         string remoteShell = $"r:{bid}/{ShellAccess.ServiceId}";
-        await WaitAsync(() => a.Row(remoteShell) is not null, "A 看到 B 的服务", a);
-        await a.UiAsync("btn_devices");
-        await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "True", "A 仍允许 B 调用", a);
-        await a.UiAsync("devices_table", "reject", null, bid);
-        await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "False", "A 不再接受 B", a);
-        a.Snapshot(ShotDir, "a-devices");
+        await WaitAsync(() => a.Row(remoteShell) is not null, "A 自动看到 B 的服务", a);
+        await a.SetTrustedAsync(false);
         Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync(directUrl, "127.0.0.3"));
-        await a.UiAsync("btn_refresh");
-        await WaitAsync(() => a.Row(remoteShell) is not null && Str(DeviceRow(a, bid), "state_detail") == "可以使用对方的 MCP", "A 关闭接收后仍可调用 B", a);
-        await b.UiAsync("btn_refresh");
-        await b.UiAsync("btn_devices");
-        await WaitAsync(() => Str(DeviceRow(b, aid), "state_detail") == "对方未开启接收" && b.Row($"r:{aid}/local-http") is null, "B 看到 A 没有接受本机", b);
-        await b.UiAsync("devices", "dismiss");
-        await a.UiAsync("devices_table", "accept", null, bid);
-        await WaitAsync(() => Str(DeviceRow(a, bid), "accepted") == "True", "A 重新接受 B", a);
+        await a.SetTrustedAsync(true);
         Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync(directUrl, "127.0.0.3"));
-        await a.UiAsync("devices", "dismiss");
         await b.UiAsync("btn_refresh");
         await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "ra") == "apps", "B 重新看到 A 的服务", b);
 
@@ -391,8 +345,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
 
         b.Other = null;
         await b.PushDiscoveryAsync();
-        await WaitAsync(() => b.Values.TryGetValue("btn_devices", out var devicesTip) &&
-                              Str(devicesTip, "tooltip").Contains("devA（离线）"), "离线设备仍显示在当前会话的标题悬停中", b);
+        await WaitAsync(() => b.Row($"r:{aid}/local-http") is null, "对端离线后服务从组网列表消失", b);
 
         output.WriteLine("A notifications: " + string.Join(" | ", a.Notifications));
         output.WriteLine("B notifications: " + string.Join(" | ", b.Notifications));
