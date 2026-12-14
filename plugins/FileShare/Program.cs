@@ -117,24 +117,26 @@ internal static class Program
         _server = new FileShareServer(_store);
         _server.Delivered += (_, _, name) => SetActivity(Tr($"{(string.IsNullOrWhiteSpace(name) ? "对方" : name)} 已下载你的分享",
             $"{(string.IsNullOrWhiteSpace(name) ? "Someone" : name)} downloaded your share"), "success");
-        // 先登记网关再登记发现；网关登记失败或宿主不支持时保留旧端口监听
-        bool gatewayOk = false;
+        // 统一只经宿主端口网关（TCP 65000）接收连接，不再在虚拟 IP 上监听旧端口 39730
+        _server.LegacyEnabled = false;
         if (_host.SupportsGateway)
         {
             try
             {
                 await _server.StartGatewayAsync(_host);
-                gatewayOk = true;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                SetActivity(Tr($"统一端口网关登记失败：{ex.Message}", $"Failed to register on port gateway: {ex.Message}"), "error");
             }
         }
-        _server.LegacyEnabled = PortGatewayProtocol.LegacyPortsEnabled || !gatewayOk;
-        _server.SetBindAddresses(HostNetworks.RunningAddresses(_networks));
+        else
+        {
+            SetActivity(Tr("主程序不支持统一端口 65000 网关，请升级主程序", "Host doesn't support unified port 65000 gateway; please update the client"), "error");
+        }
 
         await RebuildSchemaAsync();
-        await _host.RegisterDiscoveryAsync(FileShareProtocol.DefaultPort, new { v = FileShareProtocol.Version, id = _deviceId });
+        await _host.RegisterDiscoveryAsync(0, new { v = FileShareProtocol.Version, id = _deviceId });
         _servicePeers = await _host.GetServicePeersAsync();
         OnServicePeersChanged();
 
@@ -537,14 +539,17 @@ internal static class Program
             {
                 var first = g.First().Peer;
                 string name = string.IsNullOrWhiteSpace(first.Hostname) ? first.Ipv4 : first.Hostname.Trim();
-                var addresses = g.Select(x => new PeerAddress(
+                var addresses = g
+                    .Where(x => PortGatewayClient.UsesGateway(x.Peer))
+                    .Select(x => new PeerAddress(
                         IPAddress.Parse(x.Peer.Ipv4),
-                        PortGatewayClient.ResolvePort(x.Peer, FileShareProtocol.DefaultPort),
+                        x.Peer.GatewayPort,
                         HostNetworks.LocalAddressFor(networks, x.Peer.NetworkId),
-                        PortGatewayClient.ResolveService(x.Peer, FileShareServer.GatewayService)))
+                        FileShareServer.GatewayService))
                     .ToList();
                 return (g.Key, name, addresses);
             })
+            .Where(x => x.addresses.Count > 0)
             .ToList();
     }
 

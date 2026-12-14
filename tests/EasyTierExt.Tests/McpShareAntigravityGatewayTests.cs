@@ -161,6 +161,154 @@ public sealed class McpShareAntigravityGatewayTests : IDisposable
         Assert.Equal("http://127.0.0.1:19871/mcp", entry.Definition.Url);
     }
 
+    [Fact]
+    public async Task CodexCompatGateway_SearchDescribeCall_WorksWithoutRefreshingToolList()
+    {
+        await using var backendA = StartMockMcpBackend("echo", "Echo from Codex backend A");
+        await using var gateway = new AntigravityMcpGateway("codex", compatTools: true);
+
+        Assert.True(gateway.EnsureStarted());
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(15) };
+
+        // 1. 初始化并拉取一次 tools/list（此时还没有注册任何后端，模拟 Windows Codex Desktop 首次连接后不再刷新 tools/list）
+        var (sessionId, initResult) = await PostJsonRpcAsync(http, gateway.Url, null, 1, "initialize", new JsonObject
+        {
+            ["protocolVersion"] = "2025-06-18",
+            ["capabilities"] = new JsonObject(),
+            ["clientInfo"] = new JsonObject { ["name"] = "codex-desktop", ["version"] = "1.0.0" }
+        });
+        Assert.False(string.IsNullOrEmpty(sessionId));
+        Assert.True((bool)initResult["capabilities"]!["tools"]!["listChanged"]!);
+
+        var (_, initialList) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 2, "tools/list", new JsonObject());
+        var initialNames = ((JsonArray)initialList["tools"]!).Select(t => JsonRpc.GetString(t, "name")).ToList();
+        Assert.Equal(["search_tools", "describe_tool", "call_tool"], initialNames);
+
+        // 2. 动态添加后端 A（客户端不重新拉取 tools/list，直接通过 3 个固定工具发现并调用！）
+        gateway.UpsertBackend("svc-codex", McpDefinition.ForUrl(backendA.Url));
+
+        var (_, searchRes) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 3, "tools/call", new JsonObject
+        {
+            ["name"] = "search_tools",
+            ["arguments"] = new JsonObject { ["query"] = "echo" }
+        });
+        var searchJson = (JsonObject)JsonNode.Parse(JsonRpc.GetString(searchRes["content"]?[0], "text")!)!;
+        var foundTool = Assert.Single((JsonArray)searchJson["tools"]!);
+        Assert.Equal("svc-codex__echo", JsonRpc.GetString(foundTool, "name"));
+
+        var (_, describeRes) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 4, "tools/call", new JsonObject
+        {
+            ["name"] = "describe_tool",
+            ["arguments"] = new JsonObject { ["server"] = "svc-codex", ["tool"] = "echo" }
+        });
+        var describeJson = (JsonObject)JsonNode.Parse(JsonRpc.GetString(describeRes["content"]?[0], "text")!)!;
+        Assert.Equal("svc-codex__echo", JsonRpc.GetString(describeJson, "name"));
+        Assert.Equal("object", JsonRpc.GetString(describeJson["inputSchema"], "type"));
+
+        var (_, callRes) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 5, "tools/call", new JsonObject
+        {
+            ["name"] = "call_tool",
+            ["arguments"] = new JsonObject
+            {
+                ["name"] = "svc-codex__echo",
+                ["arguments"] = new JsonObject { ["text"] = "hello-codex-hot" }
+            }
+        });
+        Assert.Contains("echo:hello-codex-hot", JsonRpc.GetString(callRes["content"]?[0], "text"));
+
+        // 3. 动态移除后端 A -> search_tools 立即返回空
+        Assert.True(gateway.RemoveBackend("svc-codex"));
+        var (_, searchAfterRemove) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 6, "tools/call", new JsonObject
+        {
+            ["name"] = "search_tools",
+            ["arguments"] = new JsonObject()
+        });
+        var afterJson = (JsonObject)JsonNode.Parse(JsonRpc.GetString(searchAfterRemove["content"]?[0], "text")!)!;
+        Assert.Empty((JsonArray)afterJson["tools"]!);
+    }
+
+    [Fact]
+    public async Task CodexAdapter_EnsureGatewayRegistered_UsesCliOrFallsBack_AndControlSocketReturnsFalseWhenMissing()
+    {
+        var env = new AppEnvironment(Path.Combine(_root, "home"), Path.Combine(_root, "appdata"), Path.Combine(_root, "xdg"), null);
+        Directory.CreateDirectory(Path.Combine(env.Home, ".codex"));
+        var adapter = (CodexAdapter)AppAdapters.CreateAll(env).Single(a => a.Id == "codex");
+
+        int cliCalls = 0;
+        Assert.True(adapter.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, "http://127.0.0.1:19872/mcp", (name, url) =>
+        {
+            cliCalls++;
+            adapter.Upsert(name, McpDefinition.ForUrl(url));
+            return true;
+        }));
+        Assert.Equal(1, cliCalls);
+
+        // 幂等跳过
+        adapter.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, "http://127.0.0.1:19872/mcp", (_, _) =>
+        {
+            cliCalls++;
+            return true;
+        });
+        Assert.Equal(1, cliCalls);
+
+        // CLI 失败时回退写入 config.toml
+        adapter.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, "http://127.0.0.1:19873/mcp", (_, _) => false);
+        var entry = Assert.Single(adapter.Read(), e => e.Name == AntigravityMcpGateway.ServerName);
+        Assert.Equal("http://127.0.0.1:19873/mcp", entry.Definition.Url);
+
+        // 无控制 Socket 时返回 false（不另起 App Server）
+        Assert.False(await adapter.TryReloadControlSocketAsync());
+    }
+
+    [Fact]
+    public async Task Gateway_PeerOffline_ReturnsIsErrorWarningForAi_AndReportsOfflineServersInSearch()
+    {
+        var backend = StartMockMcpBackend("run", "Remote shell");
+        var backendUrl = backend.Url;
+        await using var gateway = new AntigravityMcpGateway("codex", compatTools: true);
+        Assert.True(gateway.EnsureStarted());
+        gateway.UpsertBackend("shell-peer", McpDefinition.ForUrl(backendUrl));
+
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(15) };
+        var (sessionId, _) = await PostJsonRpcAsync(http, gateway.Url, null, 1, "initialize", new JsonObject
+        {
+            ["protocolVersion"] = "2025-06-18",
+            ["capabilities"] = new JsonObject(),
+            ["clientInfo"] = new JsonObject { ["name"] = "codex-desktop", ["version"] = "1.0.0" }
+        });
+
+        // 先拉取一次工具列表（此时对端在线）
+        var (_, listOnline) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 2, "tools/list", new JsonObject());
+        Assert.Contains(((JsonArray)listOnline["tools"]!), t => JsonRpc.GetString(t, "name") == "shell-peer__run");
+
+        // 模拟对端掉线
+        await backend.DisposeAsync();
+
+        // 1. 直接调用工具 -> 返回 isError=true 的结构化警告，明确提示 AI 提醒用户对端掉线
+        var (_, callOffline) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 3, "tools/call", new JsonObject
+        {
+            ["name"] = "call_tool",
+            ["arguments"] = new JsonObject { ["name"] = "shell-peer__run", ["arguments"] = new JsonObject { ["text"] = "ls" } }
+        });
+        Assert.True((bool)callOffline["isError"]!);
+        var warnText = JsonRpc.GetString(callOffline["content"]?[0], "text") ?? string.Empty;
+        Assert.Contains("shell-peer", warnText);
+        Assert.Contains("请提醒用户", warnText);
+        Assert.Contains("掉线", warnText);
+
+        // 2. search_tools 报告 offline_servers 与提醒警告
+        var (_, searchOffline) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 4, "tools/call", new JsonObject
+        {
+            ["name"] = "search_tools",
+            ["arguments"] = new JsonObject()
+        });
+        var searchJson = (JsonObject)JsonNode.Parse(JsonRpc.GetString(searchOffline["content"]?[0], "text")!)!;
+        var offlineServers = (JsonArray)searchJson["offline_servers"]!;
+        var offlineEntry = Assert.Single(offlineServers);
+        Assert.Equal("shell-peer", JsonRpc.GetString(offlineEntry, "server"));
+        Assert.Contains("掉线", JsonRpc.GetString(offlineEntry, "warning"));
+    }
+
     private static async Task<(string? SessionId, JsonObject Result)> PostJsonRpcAsync(
         HttpClient http, string url, string? sessionId, int id, string method, JsonObject @params)
     {

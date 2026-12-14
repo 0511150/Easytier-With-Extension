@@ -66,7 +66,8 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private readonly SemaphoreSlim _probeGate = new(3, 3);
     private int _metaDirty;
     private readonly Gateway _gateway;
-    private readonly AntigravityMcpGateway _antigravityGateway = new();
+    private readonly AntigravityMcpGateway _antigravityGateway = new("antigravity", compatTools: false);
+    private readonly AntigravityMcpGateway _codexGateway = new("codex", compatTools: true);
     private readonly CancellationTokenSource _cts = new();
     private AppConfigWatcher? _watcher;
     private List<CliInfo> _clis = [];
@@ -78,6 +79,8 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private readonly Dictionary<string, List<HostPeerInfo>> _peers = new(StringComparer.Ordinal);
     private int _rev;
     private int _dirty = 1;
+    private int _remoteRefreshPending;
+    private int _remoteRefreshForceAll;
 
     public McpShareApp(PluginLaunchArgs launch)
     {
@@ -132,7 +135,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         List<HostNetworkStatus> networks = await _host.GetNetworksAsync();
         lock (_lock) _networks = networks;
 
-        InitializeAntigravityGateway();
+        InitializeLocalMcpGateways();
         foreach (var a in _adapters) ReloadApp(a.Id);
         ApplyAutoApproveOnce();
         _watcher = new AppConfigWatcher(_adapters, id =>
@@ -257,7 +260,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         foreach (var b in bindings)
         {
             var adapter = _adapters.FirstOrDefault(a => a.Id == b.AppId);
-            if (adapter is null or AntigravityAdapter) continue;
+            if (adapter is null or AntigravityAdapter or CodexAdapter) continue;
             AppState? st;
             lock (_lock) _apps.TryGetValue(b.AppId, out st);
             if (st?.Entries.FirstOrDefault(e => e.Name == b.EntryName) is not { } entry) continue;
@@ -273,6 +276,12 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         lock (_lock) _settings.AutoApproveApplied = true;
         SaveSettings();
         foreach (var a in _adapters) ReloadApp(a.Id);
+    }
+
+    private void InitializeLocalMcpGateways()
+    {
+        InitializeAntigravityGateway();
+        InitializeCodexGateway();
     }
 
     private void InitializeAntigravityGateway()
@@ -307,6 +316,38 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }
     }
 
+    private void InitializeCodexGateway()
+    {
+        Dictionary<string, McpDefinition> backends;
+        int preferredPort;
+        lock (_lock)
+        {
+            backends = new Dictionary<string, McpDefinition>(_settings.CodexBackends, StringComparer.Ordinal);
+            preferredPort = _settings.CodexGatewayPort;
+        }
+        _codexGateway.LoadBackends(backends);
+
+        var codex = _adapters.OfType<CodexAdapter>().FirstOrDefault();
+        if (codex is null) return;
+
+        bool alreadyConfigured = false;
+        try
+        {
+            alreadyConfigured = codex.Read().Any(e => e.Name == AntigravityMcpGateway.ServerName);
+        }
+        catch (InvalidDataException)
+        {
+        }
+
+        if (backends.Count == 0 && !alreadyConfigured) return;
+
+        if (EnsureCodexGatewayStarted(preferredPort))
+        {
+            try { codex.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _codexGateway.Url); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
+        }
+    }
+
     private bool EnsureAntigravityGatewayStarted(int preferredPort = 0)
     {
         if (preferredPort <= 0)
@@ -315,7 +356,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }
         bool started = _antigravityGateway.EnsureStarted(preferredPort, p =>
         {
-            lock (_lock) return !_settings.InPortRange(p);
+            lock (_lock) return !_settings.InPortRange(p) && p != _codexGateway.Port && p != _settings.CodexGatewayPort;
         });
         if (!started) return false;
         bool portChanged = false;
@@ -331,6 +372,30 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         return true;
     }
 
+    private bool EnsureCodexGatewayStarted(int preferredPort = 0)
+    {
+        if (preferredPort <= 0)
+        {
+            lock (_lock) preferredPort = _settings.CodexGatewayPort;
+        }
+        bool started = _codexGateway.EnsureStarted(preferredPort, p =>
+        {
+            lock (_lock) return !_settings.InPortRange(p) && p != _antigravityGateway.Port && p != _settings.AntigravityGatewayPort;
+        });
+        if (!started) return false;
+        bool portChanged = false;
+        lock (_lock)
+        {
+            if (_settings.CodexGatewayPort != _codexGateway.Port)
+            {
+                _settings.CodexGatewayPort = _codexGateway.Port;
+                portChanged = true;
+            }
+        }
+        if (portChanged) SaveSettings();
+        return true;
+    }
+
     private void ReloadApp(string appId)
     {
         var adapter = _adapters.FirstOrDefault(a => a.Id == appId);
@@ -339,7 +404,13 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         try
         {
             var entries = adapter.Read();
-            if (appId == "antigravity")
+            var localGateway = appId switch
+            {
+                "antigravity" => _antigravityGateway,
+                "codex" => _codexGateway,
+                _ => null
+            };
+            if (localGateway is not null)
             {
                 var merged = new Dictionary<string, AppMcpEntry>(StringComparer.Ordinal);
                 foreach (var e in entries)
@@ -347,7 +418,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                     if (e.Name == AntigravityMcpGateway.ServerName) continue;
                     merged[e.Name] = e;
                 }
-                foreach (var e in _antigravityGateway.ReadEntries()) merged[e.Name] = e;
+                foreach (var e in localGateway.ReadEntries()) merged[e.Name] = e;
                 entries = merged.Values.ToList();
             }
             state = new AppState(entries, null, adapter.IsInstalled());
@@ -508,6 +579,27 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 ReloadApp(appId);
                 return true;
             }
+            if (adapter is CodexAdapter codex)
+            {
+                if (!EnsureCodexGatewayStarted())
+                    throw new IOException(Tr("无法启动 Codex 本地 MCP Gateway", "Failed to start the local Codex MCP Gateway"));
+                _codexGateway.UpsertBackend(name, written);
+                codex.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _codexGateway.Url);
+                if (name != AntigravityMcpGateway.ServerName)
+                {
+                    try { codex.Remove(name); } catch (InvalidDataException) { }
+                }
+                lock (_lock)
+                {
+                    _settings.CodexBackends[name] = written.Clone();
+                    _settings.Bindings.RemoveAll(b => b.AppId == appId && b.EntryName == name);
+                    _settings.Bindings.Add(new AppBinding { AppId = appId, EntryName = name, Fingerprint = written.Fingerprint(), Source = source });
+                }
+                SaveSettings();
+                ReloadApp(appId);
+                Quietly.Fire(() => codex.TryReloadControlSocketAsync(_cts.Token));
+                return true;
+            }
             adapter.Upsert(name, written);
             lock (_lock)
             {
@@ -542,6 +634,21 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 }
                 if (removedFromGateway || removedFromFile) SaveSettings();
                 ReloadApp(appId);
+                return true;
+            }
+            if (adapter is CodexAdapter codex)
+            {
+                bool removedFromGateway = _codexGateway.RemoveBackend(name);
+                bool removedFromFile = false;
+                try { removedFromFile = codex.Remove(name); } catch (InvalidDataException) { }
+                lock (_lock)
+                {
+                    _settings.CodexBackends.Remove(name);
+                    _settings.Bindings.RemoveAll(b => b.AppId == appId && b.EntryName == name);
+                }
+                if (removedFromGateway || removedFromFile) SaveSettings();
+                ReloadApp(appId);
+                Quietly.Fire(() => codex.TryReloadControlSocketAsync(_cts.Token));
                 return true;
             }
             adapter.Remove(name);
@@ -980,73 +1087,104 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 
     private async Task RefreshRemotesAsync(bool onlyChanged)
     {
-        if (!await _remoteGate.WaitAsync(0)) return;
+        if (!onlyChanged) Interlocked.Exchange(ref _remoteRefreshForceAll, 1);
+        if (!await _remoteGate.WaitAsync(0))
+        {
+            // 正在刷新时收到新的 DiscoveryUpdated（例如对端刚重新上线）：排队再跑一轮，绝不丢事件
+            Interlocked.Exchange(ref _remoteRefreshPending, 1);
+            return;
+        }
         try
         {
-            List<ServicePeerInfo> peers;
-            lock (_lock) peers = [.. _servicePeers];
-            List<HostNetworkStatus> networks;
-            lock (_lock) networks = [.. _networks];
-            // 只看本机完全信任的网络里的设备（没有信任的网络时组网共享不可用）
-            var online = new Dictionary<string, ServicePeerInfo>(StringComparer.Ordinal);
-            foreach (var p in ServicePeerMeta.OrderByRoute(peers))
+            while (true)
             {
-                var id = ServicePeerMeta.DeviceId(p, CatalogProtocol.IsValidDeviceId);
-                if (id is null || id == _deviceId || online.ContainsKey(id)) continue;
-                if (!HostNetworks.IsTrustedNetwork(networks, p.NetworkId)) continue;
-                online[id] = p;
-            }
-            static int MetaInt(ServicePeerInfo p, string name) =>
-                p.Meta.ValueKind == JsonValueKind.Object && p.Meta.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : 0;
-            var fetch = new List<(RemoteDevice Device, string Ip)>();
-            lock (_lock)
-            {
-                foreach (var d in _remotes.Values) d.Online = online.ContainsKey(d.Id);
-                foreach (var (id, p) in online)
+                Interlocked.Exchange(ref _remoteRefreshPending, 0);
+                bool forceAll = !onlyChanged || Interlocked.Exchange(ref _remoteRefreshForceAll, 0) == 1;
+                onlyChanged = !forceAll;
+
+                List<ServicePeerInfo> peers;
+                lock (_lock) peers = [.. _servicePeers];
+                List<HostNetworkStatus> networks;
+                lock (_lock) networks = [.. _networks];
+                // 只看本机完全信任的网络里的设备（没有信任的网络时组网共享不可用）
+                var online = new Dictionary<string, ServicePeerInfo>(StringComparer.Ordinal);
+                foreach (var p in ServicePeerMeta.OrderByRoute(peers))
                 {
-                    if (!_remotes.TryGetValue(id, out var d)) _remotes[id] = d = new RemoteDevice { Id = id };
-                    int rev = MetaInt(p, "rev");
-                    var ip = HostNetworks.StripPrefix(p.Ipv4) ?? string.Empty;
-                    bool changed = d.Rev != rev || d.Ip != ip || d.Catalog is null;
-                    // 读到过目录时沿用对方插件报告的名称，刷新期间不闪回组网主机名
-                    if (d.Catalog is not { Name.Length: > 0 }) d.Name = p.Hostname.Length > 0 ? p.Hostname : ip;
-                    d.Ip = ip;
-                    d.NetworkId = p.NetworkId;
-                    d.NetworkName = p.NetworkName;
-                    d.Version = MetaInt(p, "v");
-                    d.Rev = rev;
-                    d.Online = true;
-                    if (d.Version != CatalogProtocol.Version)
+                    var id = ServicePeerMeta.DeviceId(p, CatalogProtocol.IsValidDeviceId);
+                    if (id is null || id == _deviceId || online.ContainsKey(id)) continue;
+                    if (!HostNetworks.IsTrustedNetwork(networks, p.NetworkId)) continue;
+                    online[id] = p;
+                }
+                static int MetaInt(ServicePeerInfo p, string name) =>
+                    p.Meta.ValueKind == JsonValueKind.Object && p.Meta.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : 0;
+                var fetch = new List<(RemoteDevice Device, string Ip)>();
+                var reconnectedIds = new List<string>();
+                lock (_lock)
+                {
+                    foreach (var d in _remotes.Values)
                     {
-                        d.Catalog = null;
-                        d.Error = Tr("插件版本不兼容", "Incompatible plugin version");
-                        continue;
+                        if (!online.ContainsKey(d.Id)) d.Online = false;
                     }
-                    if (!onlyChanged || changed) fetch.Add((d, ip));
-                }
-            }
-            await Task.WhenAll(fetch.Select(async f =>
-            {
-                try
-                {
-                    var doc = await CatalogClient.GetAsync(f.Ip, CatalogViaGateway(f.Ip), _deviceId, SelfName, LocalBindFor(f.Device), null, _cts.Token);
-                    bool shareChanged;
-                    lock (_lock)
+                    foreach (var (id, p) in online)
                     {
-                        shareChanged = f.Device.Catalog?.State != CatalogShareState.Shared || doc.State != CatalogShareState.Shared;
-                        f.Device.Catalog = doc;
-                        f.Device.Error = null;
-                        if (doc.Name.Length > 0) f.Device.Name = doc.Name;
+                        if (!_remotes.TryGetValue(id, out var d)) _remotes[id] = d = new RemoteDevice { Id = id };
+                        bool wasOnline = d.Online;
+                        int rev = MetaInt(p, "rev");
+                        var ip = HostNetworks.StripPrefix(p.Ipv4) ?? string.Empty;
+                        // 对端从离线恢复上线、此前有拉取错误、版本/IP 变化或尚未拉取目录时，均立即重新拉取目录
+                        bool changed = !wasOnline || d.Rev != rev || d.Ip != ip || d.Catalog is null || d.Error is not null;
+                        // 读到过目录时沿用对方插件报告的名称，刷新期间不闪回组网主机名
+                        if (d.Catalog is not { Name.Length: > 0 }) d.Name = p.Hostname.Length > 0 ? p.Hostname : ip;
+                        d.Ip = ip;
+                        d.NetworkId = p.NetworkId;
+                        d.NetworkName = p.NetworkName;
+                        d.Version = MetaInt(p, "v");
+                        d.Rev = rev;
+                        d.Online = true;
+                        if (!wasOnline)
+                        {
+                            d.Error = null;
+                            reconnectedIds.Add(id);
+                        }
+                        if (d.Version != CatalogProtocol.Version)
+                        {
+                            d.Catalog = null;
+                            d.Error = Tr("插件版本不兼容", "Incompatible plugin version");
+                            continue;
+                        }
+                        if (!onlyChanged || changed) fetch.Add((d, ip));
                     }
-                    // 对方共享状态变了（不再共享、重新共享）：之前读到的工具或失败原因已过时，改按目录显示
-                    if (shareChanged) ForgetRemoteProbes(f.Device.Id);
                 }
-                catch (Exception ex)
+                foreach (var id in reconnectedIds) ForgetRemoteProbes(id);
+
+                await Task.WhenAll(fetch.Select(async f =>
                 {
-                    lock (_lock) f.Device.Error = McpClient.Describe(ex);
-                }
-            }));
-            SyncRemoteBindings();
+                    try
+                    {
+                        var doc = await CatalogClient.GetAsync(f.Ip, CatalogViaGateway(f.Ip), _deviceId, SelfName, LocalBindFor(f.Device), null, _cts.Token);
+                        bool shareChanged;
+                        lock (_lock)
+                        {
+                            shareChanged = f.Device.Catalog?.State != CatalogShareState.Shared || doc.State != CatalogShareState.Shared;
+                            f.Device.Catalog = doc;
+                            f.Device.Error = null;
+                            if (doc.Name.Length > 0) f.Device.Name = doc.Name;
+                        }
+                        // 对方共享状态变了（不再共享、重新共享）：之前读到的工具或失败原因已过时，改按目录显示
+                        if (shareChanged) ForgetRemoteProbes(f.Device.Id);
+                    }
+                    catch (Exception ex)
+                    {
+                        lock (_lock) f.Device.Error = McpClient.Describe(ex);
+                    }
+                }));
+                SyncRemoteBindings();
+                MarkDirty();
+
+                if (Interlocked.Exchange(ref _remoteRefreshPending, 0) == 0 && Volatile.Read(ref _remoteRefreshForceAll) == 0)
+                    break;
+                onlyChanged = true;
+            }
         }
         finally
         {
@@ -1136,6 +1274,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         _cts.Cancel();
         _watcher?.Dispose();
         await _antigravityGateway.DisposeAsync();
+        await _codexGateway.DisposeAsync();
         await _gateway.DisposeAsync();
         if (ElevatedShell is { } elevated) await elevated.DisposeAsync();
         await _host.DisposeAsync();

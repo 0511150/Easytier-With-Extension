@@ -125,10 +125,9 @@ internal static partial class Program
 
         await _host.SetSchemaAsync(MainMenuId, BuildSettingsPeersSchema());
 
-        // 在发现服务中登记（所有已连接的虚拟网络）
-        // 统一端口网关（65000）先于发现登记；发现里仍通告旧端口 39600，旧版本的对端据此连接，新版本对端看到 GatewayPort 后改走 65000
+        // 统一只经宿主端口网关（TCP/UDP 65000）通信，不再通告或监听旧端口 39600
         if (_host.SupportsGateway) await _server.StartGatewayAsync(_host);
-        await _host.RegisterDiscoveryAsync(ScreenShareServer.ControlPort, BuildMetaElement());
+        await _host.RegisterDiscoveryAsync(0, BuildMetaElement());
 
         // 读取对端失败不能让插件退出：先显示空列表，之后的发现通知会刷新
         try
@@ -610,18 +609,18 @@ internal static partial class Program
         var localIp = _networks.FirstOrDefault(n => n.NetworkId == target.NetworkId)?.Ipv4;
         try
         {
-            bool viaGateway = PortGatewayClient.UsesGateway(target) && _host!.SupportsGateway;
+            int port = PortGatewayClient.UsesGateway(target) ? target.GatewayPort : PortGatewayProtocol.Port;
             _client.StartMuted = Settings.ViewerMuted;
             _client.PreferredBitrateMbps = Settings.PreferredViewerBitrate;
             _client.UnderlayFecEnabled = HostNetworks.HasUdpFec(_networks, target.NetworkId);
             await _client.ConnectAsync(
                 target.Ipv4,
-                viaGateway ? target.GatewayPort : target.Port > 0 ? target.Port : ScreenShareServer.ControlPort,
+                port,
                 localIp,
                 string.IsNullOrWhiteSpace(target.Hostname) ? target.Ipv4 : target.Hostname,
                 autoRequestControl,
                 decodable,
-                viaGateway);
+                viaGateway: true);
         }
         catch (ScreenShareConnectException ex)
         {
@@ -864,18 +863,18 @@ internal static partial class Program
             var localIp = _networks.FirstOrDefault(n => n.NetworkId == target.NetworkId)?.Ipv4;
             try
             {
-                bool viaGateway = PortGatewayClient.UsesGateway(target) && _host!.SupportsGateway;
+                int port = PortGatewayClient.UsesGateway(target) ? target.GatewayPort : PortGatewayProtocol.Port;
                 _client.StartMuted = _client.IsMuted || Settings.ViewerMuted;
                 _client.PreferredBitrateMbps = Settings.PreferredViewerBitrate;
                 _client.UnderlayFecEnabled = HostNetworks.HasUdpFec(_networks, target.NetworkId);
                 await _client.ConnectAsync(
                     target.Ipv4,
-                    viaGateway ? target.GatewayPort : target.Port > 0 ? target.Port : ScreenShareServer.ControlPort,
+                    port,
                     localIp,
                     string.IsNullOrWhiteSpace(target.Hostname) ? target.Ipv4 : target.Hostname,
                     autoRequestControl: false,
                     decodable,
-                    viaGateway);
+                    viaGateway: true);
                 ShareLog.Write($"第 {i + 1} 次重连成功");
                 _notices?.Show(Tr("已重新连接", "Reconnected"), UiNotifySeverities.Success);
                 return true;
@@ -1401,8 +1400,8 @@ internal static partial class Program
                 await Task.WhenAll(targets.Select(async p =>
                 {
                     string id = PeerRowId(p);
-                    bool gw = PortGatewayClient.UsesGateway(p) && _host is { SupportsGateway: true };
-                    string? image = await ScreenShareClient.FetchThumbnailAsync(p.Ipv4, gw ? p.GatewayPort : p.Port > 0 ? p.Port : ScreenShareServer.ControlPort, TimeSpan.FromSeconds(4), viaGateway: gw);
+                    if (!PortGatewayClient.UsesGateway(p)) return;
+                    string? image = await ScreenShareClient.FetchThumbnailAsync(p.Ipv4, p.GatewayPort, TimeSpan.FromSeconds(4), viaGateway: true);
                     if (image is null && RemoteThumbnails.ContainsKey(id)) return; // 这次没拿到时沿用上次的图
                     RemoteThumbnails[id] = image;
                     changed = true;

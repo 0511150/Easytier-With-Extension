@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json.Nodes;
 using McpShare.Http;
+using McpShare.Model;
 using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace McpShare.Mcp;
@@ -130,7 +131,20 @@ public static class StdioBridge
             {
                 if (JsonRpc.IsRequest(msg))
                 {
-                    await WriteAsync(JsonRpc.Error(msg["id"], JsonRpc.ServerError, Tr("连接 MCP 服务失败：", "Failed to connect to the MCP service: ") + McpClient.Describe(ex))).ConfigureAwait(false);
+                    var reason = McpClient.Describe(ex);
+                    var warning = AntigravityMcpGateway.FormatPeerOfflineWarning(url, McpDefinition.ForUrl(url), reason);
+                    if (JsonRpc.Method(msg) == "tools/call")
+                    {
+                        await WriteAsync(JsonRpc.Result(msg["id"], new JsonObject
+                        {
+                            ["isError"] = true,
+                            ["content"] = new JsonArray { new JsonObject { ["type"] = "text", ["text"] = warning } }
+                        })).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await WriteAsync(JsonRpc.Error(msg["id"], JsonRpc.ServerError, warning)).ConfigureAwait(false);
+                    }
                 }
             }
         }

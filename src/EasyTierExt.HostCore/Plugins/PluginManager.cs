@@ -28,9 +28,12 @@ public sealed class PluginManager : IAsyncDisposable
     private readonly ConcurrentDictionary<string, byte> _externalTokens = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _lifecycleGates = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _lastFailure = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _desiredRunning = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _resumeGate = new(1, 1);
     private readonly CancellationTokenSource _cts = new();
 
     private Task? _pipeAcceptLoop;
+    private Task? _resumeWatchLoop;
     private bool _disposed;
 
     public PluginManager(
@@ -70,6 +73,7 @@ public sealed class PluginManager : IAsyncDisposable
         if (_pipeAcceptLoop is not null) return;
         var initialServer = CreateServerPipeInstance();
         _pipeAcceptLoop = Task.Run(() => AcceptPipeClientsLoopAsync(initialServer));
+        _resumeWatchLoop = Task.Run(WatchSystemResumeLoopAsync);
     }
 
     /// <summary>
@@ -251,6 +255,7 @@ public sealed class PluginManager : IAsyncDisposable
 
         var runtime = new ActivePluginRuntime(pluginId, proc);
         _running[pluginId] = runtime;
+        _desiredRunning[pluginId] = 0;
         info.Running = true;
 
         void HandleProcessExited()
@@ -300,6 +305,7 @@ public sealed class PluginManager : IAsyncDisposable
 
     private async Task StopPluginCoreAsync(string pluginId)
     {
+        _desiredRunning.TryRemove(pluginId, out _);
         _lastFailure.TryRemove(pluginId, out _);
         _expectedTokens.TryRemove(pluginId, out _);
         _externalTokens.TryRemove(pluginId, out _);
@@ -439,7 +445,17 @@ public sealed class PluginManager : IAsyncDisposable
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             try
             {
-                await conn.SendRawLineAsync(rawLine, cts.Token).ConfigureAwait(false);
+                var sendTask = conn.SendRawLineAsync(rawLine, cts.Token);
+                var done = await Task.WhenAny(sendTask, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
+                if (done == sendTask)
+                {
+                    await sendTask.ConfigureAwait(false);
+                }
+                else
+                {
+                    // 避免未观察到的异常；不取消已开始写入的管道，防止系统休眠唤醒瞬间误杀健康管道
+                    _ = sendTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                }
             }
             catch
             {
@@ -1263,6 +1279,112 @@ public sealed class PluginManager : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 跨平台系统休眠/睡眠唤醒检测：每 5 秒检查一次墙钟跳变，若单次等待期间墙钟前进超过 20 秒，
+    /// 判定为系统刚从休眠/睡眠唤醒；等待 2 秒让系统与进程解冻后自动恢复意外退出或失联的插件。
+    /// </summary>
+    private async Task WatchSystemResumeLoopAsync()
+    {
+        var lastTickUtc = DateTime.UtcNow;
+        while (!_cts.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), _cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            var nowUtc = DateTime.UtcNow;
+            var elapsed = nowUtc - lastTickUtc;
+            lastTickUtc = nowUtc;
+
+            if (elapsed > TimeSpan.FromSeconds(20))
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(2), _cts.Token).ConfigureAwait(false);
+                    await RecoverPluginsAfterResumeAsync().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch
+                {
+                }
+                lastTickUtc = DateTime.UtcNow;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 系统从休眠/睡眠唤醒后恢复意外退出或管道已断开的已启用插件（用户主动停止的插件不会重启）。
+    /// </summary>
+    public async Task RecoverPluginsAfterResumeAsync()
+    {
+        if (_disposed || _cts.IsCancellationRequested) return;
+        if (!await _resumeGate.WaitAsync(0).ConfigureAwait(false)) return;
+        try
+        {
+            var toRecover = new List<string>();
+            foreach (var pluginId in _desiredRunning.Keys.ToList())
+            {
+                if (!_installed.TryGetValue(pluginId, out var info) || !info.Enabled)
+                {
+                    _desiredRunning.TryRemove(pluginId, out _);
+                    continue;
+                }
+                if (!_running.TryGetValue(pluginId, out var rt))
+                {
+                    toRecover.Add(pluginId);
+                    continue;
+                }
+                bool processExited = false;
+                try { processExited = rt.Process is { HasExited: true }; } catch { processExited = true; }
+                bool staleDisconnected = rt.Connection is null && DateTime.UtcNow - rt.StartedAtUtc > TimeSpan.FromSeconds(10);
+                if (processExited || staleDisconnected)
+                {
+                    toRecover.Add(pluginId);
+                }
+            }
+
+            if (toRecover.Count == 0) return;
+
+            using var throttle = new SemaphoreSlim(4, 4);
+            await Task.WhenAll(toRecover.Select(async pluginId =>
+            {
+                await throttle.WaitAsync(_cts.Token).ConfigureAwait(false);
+                try
+                {
+                    if (_running.ContainsKey(pluginId))
+                    {
+                        await StopPluginAsync(pluginId).ConfigureAwait(false);
+                    }
+                    if (!_disposed && !_cts.IsCancellationRequested &&
+                        _installed.TryGetValue(pluginId, out var info) && info.Enabled)
+                    {
+                        _desiredRunning[pluginId] = 0;
+                        await StartPluginAsync(pluginId).ConfigureAwait(false);
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    throttle.Release();
+                }
+            })).ConfigureAwait(false);
+        }
+        finally
+        {
+            _resumeGate.Release();
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
@@ -1276,6 +1398,11 @@ public sealed class PluginManager : IAsyncDisposable
         {
             try { await _pipeAcceptLoop.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
         }
+        if (_resumeWatchLoop is not null)
+        {
+            try { await _resumeWatchLoop.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
+        }
+        _resumeGate.Dispose();
         _cts.Dispose();
     }
 

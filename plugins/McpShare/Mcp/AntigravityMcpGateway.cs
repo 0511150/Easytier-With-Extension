@@ -23,12 +23,18 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     public const string ServerName = "easytier-mcp-gateway";
     public const string EndpointPath = "/mcp";
     public const int DefaultStartPort = 19870;
+    public const string CompatSearchTool = "search_tools";
+    public const string CompatDescribeTool = "describe_tool";
+    public const string CompatCallTool = "call_tool";
 
     private static readonly TimeSpan HttpBackendTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan StdioBackendTimeout = TimeSpan.FromSeconds(20);
 
+    private readonly string _appId;
+    private readonly bool _compatTools;
     private readonly object _lifecycleLock = new();
     private readonly ConcurrentDictionary<string, BackendSlot> _backends = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> _backendErrors = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ToolRoute> _routes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<GatewaySession, byte> _sessions = new();
     private readonly StreamableHttpServer _server;
@@ -36,10 +42,16 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     private TcpListenerSet? _listener;
     private int _disposed;
 
-    public AntigravityMcpGateway()
+    public AntigravityMcpGateway(string appId = "antigravity", bool compatTools = false)
     {
+        _appId = string.IsNullOrWhiteSpace(appId) ? "antigravity" : appId;
+        _compatTools = compatTools;
         _server = new StreamableHttpServer(this, EndpointPath, AuthorizeLoopbackAsync, maxSessions: 16, idleTimeout: TimeSpan.FromHours(12));
     }
+
+    public string AppId => _appId;
+
+    public bool CompatToolsEnabled => _compatTools;
 
     public int Port { get; private set; }
 
@@ -99,7 +111,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     /// <summary>当前网关托管的全部后端条目（供 UI 勾选状态读取）。</summary>
     public IReadOnlyList<AppMcpEntry> ReadEntries() =>
         _backends.Values.OrderBy(b => b.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(b => new AppMcpEntry("antigravity", b.Name, b.Definition.Clone()))
+            .Select(b => new AppMcpEntry(_appId, b.Name, b.Definition.Clone()))
             .ToList();
 
     public bool HasBackend(string name) => _backends.ContainsKey(name);
@@ -116,6 +128,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         }
         var next = new BackendSlot(name, clone);
         _backends[name] = next;
+        _backendErrors.TryRemove(name, out _);
         if (existing is not null) _ = existing.DisposeAsync();
         RemoveRoutesForBackend(name);
         NotifyToolsListChanged();
@@ -125,6 +138,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     public bool RemoveBackend(string name)
     {
         if (!_backends.TryRemove(name, out var removed)) return false;
+        _backendErrors.TryRemove(name, out _);
         _ = removed.DisposeAsync();
         RemoveRoutesForBackend(name);
         NotifyToolsListChanged();
@@ -181,13 +195,17 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         return Task.FromResult((AccessDecision.Allow, new McpCaller("local", "Antigravity", ip.ToString())));
     }
 
-    private async Task<JsonArray> AggregateToolsAsync(CancellationToken ct)
+    private async Task<JsonArray> AggregateToolsAsync(CancellationToken ct, bool includeCompatTools = true)
     {
         var slots = _backends.Values.OrderBy(b => b.Name, StringComparer.OrdinalIgnoreCase).ToList();
         var results = await Task.WhenAll(slots.Select(s => FetchToolsSafeAsync(s, ct))).ConfigureAwait(false);
 
         var nextRoutes = new Dictionary<string, ToolRoute>(StringComparer.Ordinal);
         var allTools = new JsonArray();
+        if (_compatTools && includeCompatTools)
+        {
+            foreach (var meta in BuildCompatMetaTools()) allTools.Add(meta);
+        }
         for (int i = 0; i < slots.Count; i++)
         {
             var slot = slots[i];
@@ -197,7 +215,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
                 var prefixed = PrefixedToolName(slot.Name, origName);
                 var copy = (JsonObject)tool.DeepClone();
                 copy["name"] = prefixed;
-                nextRoutes[prefixed] = new ToolRoute(slot.Name, origName);
+                nextRoutes[prefixed] = new ToolRoute(slot.Name, origName, (JsonObject)copy.DeepClone());
                 allTools.Add(copy);
             }
         }
@@ -207,6 +225,55 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         return allTools;
     }
 
+    private static IEnumerable<JsonObject> BuildCompatMetaTools()
+    {
+        yield return new JsonObject
+        {
+            ["name"] = CompatSearchTool,
+            ["description"] = "Search dynamically registered backend MCP tools managed by EasyTier MCP Gateway.",
+            ["inputSchema"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["query"] = new JsonObject { ["type"] = "string", ["description"] = "Optional keyword matching tool name, server name, or description." },
+                    ["server"] = new JsonObject { ["type"] = "string", ["description"] = "Optional backend server name filter." }
+                }
+            }
+        };
+        yield return new JsonObject
+        {
+            ["name"] = CompatDescribeTool,
+            ["description"] = "Get the full schema and description of a backend MCP tool.",
+            ["inputSchema"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["name"] = new JsonObject { ["type"] = "string", ["description"] = "Prefixed tool name (e.g. server__tool)." },
+                    ["server"] = new JsonObject { ["type"] = "string", ["description"] = "Backend server name (when used together with tool)." },
+                    ["tool"] = new JsonObject { ["type"] = "string", ["description"] = "Original tool name (when used together with server)." }
+                }
+            }
+        };
+        yield return new JsonObject
+        {
+            ["name"] = CompatCallTool,
+            ["description"] = "Call a dynamically registered backend MCP tool by name (or server + tool) with arguments.",
+            ["inputSchema"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["name"] = new JsonObject { ["type"] = "string", ["description"] = "Prefixed tool name (e.g. server__tool)." },
+                    ["server"] = new JsonObject { ["type"] = "string", ["description"] = "Backend server name (when used together with tool)." },
+                    ["tool"] = new JsonObject { ["type"] = "string", ["description"] = "Original tool name (when used together with server)." },
+                    ["arguments"] = new JsonObject { ["type"] = "object", ["description"] = "Arguments passed to the target backend tool." }
+                }
+            }
+        };
+    }
+
     private async Task<List<JsonObject>> FetchToolsSafeAsync(BackendSlot slot, CancellationToken ct)
     {
         var timeout = slot.Definition.IsRemote ? HttpBackendTimeout : StdioBackendTimeout;
@@ -214,36 +281,192 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         linked.CancelAfter(timeout);
         try
         {
-            return await slot.ListToolsAsync(linked.Token).ConfigureAwait(false);
+            var list = await slot.ListToolsAsync(linked.Token).ConfigureAwait(false);
+            _backendErrors.TryRemove(slot.Name, out _);
+            return list;
         }
-        catch
+        catch (Exception ex)
         {
+            _backendErrors[slot.Name] = McpClient.Describe(ex);
             return [];
         }
     }
 
     private async Task<JsonObject> CallToolAsync(JsonNode? id, JsonObject? @params, CancellationToken ct)
     {
-        var prefixedName = JsonRpc.GetString(@params, "name");
-        if (string.IsNullOrEmpty(prefixedName))
+        var toolName = JsonRpc.GetString(@params, "name");
+        if (string.IsNullOrEmpty(toolName))
             return JsonRpc.Error(id, JsonRpc.InvalidParams, "Missing tool name");
 
+        if (_compatTools)
+        {
+            var metaArgs = @params?["arguments"] as JsonObject;
+            if (toolName == CompatSearchTool) return await HandleSearchToolsAsync(id, metaArgs, ct).ConfigureAwait(false);
+            if (toolName == CompatDescribeTool) return await HandleDescribeToolAsync(id, metaArgs, ct).ConfigureAwait(false);
+            if (toolName == CompatCallTool) return await HandleCompatCallToolAsync(id, metaArgs, ct).ConfigureAwait(false);
+        }
+
+        return await ForwardToolCallAsync(id, toolName, @params?["arguments"], ct).ConfigureAwait(false);
+    }
+
+    private async Task<JsonObject> HandleSearchToolsAsync(JsonNode? id, JsonObject? args, CancellationToken ct)
+    {
+        await AggregateToolsAsync(ct, includeCompatTools: false).ConfigureAwait(false);
+        var query = JsonRpc.GetString(args, "query")?.Trim();
+        var serverFilter = JsonRpc.GetString(args, "server")?.Trim();
+
+        var matches = new JsonArray();
+        foreach (var (prefixed, route) in _routes.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!string.IsNullOrEmpty(serverFilter) &&
+                !route.BackendName.Contains(serverFilter, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var desc = JsonRpc.GetString(route.Descriptor, "description") ?? string.Empty;
+            if (!string.IsNullOrEmpty(query) &&
+                !prefixed.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                !route.BackendName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                !route.OriginalToolName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                !desc.Contains(query, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            matches.Add(new JsonObject
+            {
+                ["name"] = prefixed,
+                ["server"] = route.BackendName,
+                ["original_name"] = route.OriginalToolName,
+                ["description"] = desc
+            });
+        }
+
+        var offlineServers = new JsonArray();
+        foreach (var (srv, err) in _backendErrors.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!_backends.TryGetValue(srv, out var slot)) continue;
+            offlineServers.Add(new JsonObject
+            {
+                ["server"] = srv,
+                ["error"] = err,
+                ["warning"] = FormatPeerOfflineWarning(srv, slot.Definition, err)
+            });
+        }
+
+        var payload = new JsonObject
+        {
+            ["servers"] = new JsonArray(_backends.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).Select(k => (JsonNode)JsonValue.Create(k)!).ToArray()),
+            ["tools"] = matches
+        };
+        if (offlineServers.Count > 0)
+        {
+            payload["offline_servers"] = offlineServers;
+            payload["warning"] = "部分 MCP 后端当前无法连接（对端设备可能已掉线或组网断开），请提醒用户检查对应设备在线状态与 EasyTier 组网连接。";
+        }
+        return TextToolResult(id, payload.ToJsonString());
+    }
+
+    private async Task<JsonObject> HandleDescribeToolAsync(JsonNode? id, JsonObject? args, CancellationToken ct)
+    {
+        var resolved = ResolveCompatTargetName(args);
+        if (string.IsNullOrEmpty(resolved))
+            return JsonRpc.Error(id, JsonRpc.InvalidParams, "Missing tool name (provide 'name' or 'server' + 'tool')");
+
+        await AggregateToolsAsync(ct, includeCompatTools: false).ConfigureAwait(false);
+        if (!_routes.TryGetValue(resolved, out var route))
+            return JsonRpc.Error(id, JsonRpc.InvalidParams, $"Unknown tool: {resolved}");
+
+        var payload = new JsonObject
+        {
+            ["name"] = resolved,
+            ["server"] = route.BackendName,
+            ["original_name"] = route.OriginalToolName,
+            ["description"] = JsonRpc.GetString(route.Descriptor, "description") ?? string.Empty,
+            ["inputSchema"] = route.Descriptor["inputSchema"]?.DeepClone() ?? new JsonObject { ["type"] = "object" }
+        };
+        return TextToolResult(id, payload.ToJsonString());
+    }
+
+    private Task<JsonObject> HandleCompatCallToolAsync(JsonNode? id, JsonObject? args, CancellationToken ct)
+    {
+        var resolved = ResolveCompatTargetName(args);
+        if (string.IsNullOrEmpty(resolved))
+            return Task.FromResult(JsonRpc.Error(id, JsonRpc.InvalidParams, "Missing tool name (provide 'name' or 'server' + 'tool')"));
+        return ForwardToolCallAsync(id, resolved, args?["arguments"], ct);
+    }
+
+    private static string? ResolveCompatTargetName(JsonObject? args)
+    {
+        var name = JsonRpc.GetString(args, "name")?.Trim();
+        if (!string.IsNullOrEmpty(name)) return name;
+        var server = JsonRpc.GetString(args, "server")?.Trim();
+        var tool = JsonRpc.GetString(args, "tool")?.Trim();
+        if (!string.IsNullOrEmpty(server) && !string.IsNullOrEmpty(tool))
+            return PrefixedToolName(server, tool);
+        return null;
+    }
+
+    private static JsonObject TextToolResult(JsonNode? id, string text, bool isError = false)
+    {
+        var result = new JsonObject
+        {
+            ["content"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = text
+                }
+            }
+        };
+        if (isError) result["isError"] = true;
+        return JsonRpc.Result(id, result);
+    }
+
+    internal static bool IsNetworkError(Exception ex) =>
+        ex is HttpRequestException or System.Net.Sockets.SocketException or TimeoutException or TaskCanceledException or IOException
+        || (ex.InnerException is { } inner && IsNetworkError(inner));
+
+    internal static string FormatPeerOfflineWarning(string backendName, McpDefinition? def, string reason)
+    {
+        var kind = def is { IsRemote: true } ? "远端 MCP 服务" : "MCP 服务";
+        return $"[WARNING / 请提醒用户] 无法连接到{kind} \"{backendName}\"（原因：{reason}）。" +
+               "这通常意味着对端设备已掉线/休眠、EasyTier 组网连接中断，或目标 MCP 服务未运行。" +
+               "请明确提醒用户检查对端设备是否在线、EasyTier 组网连接是否正常以及该服务是否已启动，不要将其当作普通参数错误默默重试。";
+    }
+
+    private BackendSlot? FindBackendByPrefixedTool(string prefixedName)
+    {
+        int sep = prefixedName.IndexOf("__", StringComparison.Ordinal);
+        if (sep <= 0) return null;
+        var prefix = prefixedName[..sep];
+        return _backends.Values.FirstOrDefault(b => string.Equals(SanitizePrefix(b.Name), prefix, StringComparison.Ordinal));
+    }
+
+    private async Task<JsonObject> ForwardToolCallAsync(JsonNode? id, string prefixedName, JsonNode? arguments, CancellationToken ct)
+    {
         if (!_routes.TryGetValue(prefixedName, out var route))
         {
-            await AggregateToolsAsync(ct).ConfigureAwait(false);
+            await AggregateToolsAsync(ct, includeCompatTools: false).ConfigureAwait(false);
             if (!_routes.TryGetValue(prefixedName, out route))
+            {
+                if (FindBackendByPrefixedTool(prefixedName) is { } offlineSlot &&
+                    _backendErrors.TryGetValue(offlineSlot.Name, out var offlineReason))
+                {
+                    return TextToolResult(id, FormatPeerOfflineWarning(offlineSlot.Name, offlineSlot.Definition, offlineReason), isError: true);
+                }
                 return JsonRpc.Error(id, JsonRpc.InvalidParams, $"Unknown tool: {prefixedName}");
+            }
         }
 
         if (!_backends.TryGetValue(route.BackendName, out var slot))
             return JsonRpc.Error(id, JsonRpc.InvalidParams, $"Backend not registered: {route.BackendName}");
 
         var forwardParams = new JsonObject { ["name"] = route.OriginalToolName };
-        if (@params?["arguments"] is { } args) forwardParams["arguments"] = args.DeepClone();
+        if (arguments is not null) forwardParams["arguments"] = arguments.DeepClone();
 
         try
         {
             var result = await slot.CallToolAsync(forwardParams, ct).ConfigureAwait(false);
+            _backendErrors.TryRemove(slot.Name, out _);
             return JsonRpc.Result(id, result.DeepClone());
         }
         catch (McpRpcException rpc)
@@ -252,7 +475,13 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            return JsonRpc.Error(id, JsonRpc.ServerError, McpClient.Describe(ex));
+            var reason = McpClient.Describe(ex);
+            _backendErrors[slot.Name] = reason;
+            if (slot.Definition.IsRemote || IsNetworkError(ex))
+            {
+                return TextToolResult(id, FormatPeerOfflineWarning(slot.Name, slot.Definition, reason), isError: true);
+            }
+            return JsonRpc.Error(id, JsonRpc.ServerError, reason);
         }
     }
 
@@ -275,7 +504,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         _cts.Dispose();
     }
 
-    private sealed record ToolRoute(string BackendName, string OriginalToolName);
+    private sealed record ToolRoute(string BackendName, string OriginalToolName, JsonObject Descriptor);
 
     private sealed class GatewaySession(AntigravityMcpGateway owner) : IMcpSession
     {

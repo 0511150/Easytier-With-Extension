@@ -2,7 +2,7 @@
   "id": "clipboard-share",
   "name": "剪贴板共享",
   "name_en": "Clipboard Share",
-  "version": "2.0.18",
+  "version": "2.0.19",
   "author": "EasyTier Extension",
   "description": "自动向完全信任网络的所有剪贴板共享设备发送本机复制的文字和图片。接收默认关闭，可按设备开启。剪贴板历史仅保存在内存中。",
   "description_en": "Automatically sends copied text and images to all Clipboard Share devices on fully trusted networks. Receiving is off by default and can be enabled per device. History stays in memory.",

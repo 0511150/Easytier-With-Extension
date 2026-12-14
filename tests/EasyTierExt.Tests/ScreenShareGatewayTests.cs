@@ -100,7 +100,7 @@ public class ScreenShareGatewayTests
     }
 
     [Fact]
-    public async Task Server_GatewayAndLegacyViewers_CanWatchTheSameShare()
+    public async Task Server_WithGateway_DoesNotBindLegacyControlPort()
     {
         int port = GatewayTestNode.FreePort();
         await using var sharerNode = new GatewayTestNode("127.0.0.1", port, "screen-share");
@@ -109,44 +109,34 @@ public class ScreenShareGatewayTests
         await using var server = new ScreenShareServer(new ShareSettings { ShareAudio = false }, new StubScreenSharePlatform(), controlPort: 0);
         await server.StartGatewayAsync(sharerNode.Registrar);
         server.Start(["127.0.0.1"]);
-        Assert.True(await TestWait.UntilAsync(() => server.BoundControlPort is not null, TimeSpan.FromSeconds(5)), "过渡期应仍监听旧端口");
 
         var gwViewer = new GatewayFakeViewer();
         await using var gw = new ScreenShareClient(gwViewer, new NullAudioPlayer()) { GatewayRegistrar = viewerNode.Registrar };
         await gw.ConnectAsync("127.0.0.1", port, "127.0.0.2", "gw", decodeCodecs: [ScreenShare.Media.VideoCodec.Hevc], viaGateway: true);
 
-        // 旧版观众：旧端口 + 自己的 UDP 端口
-        var legacyViewer = new GatewayFakeViewer();
-        await using var legacy = new ScreenShareClient(legacyViewer, new NullAudioPlayer());
-        await legacy.ConnectAsync("127.0.0.1", server.BoundControlPort!.Value, "127.0.0.1", "legacy", decodeCodecs: [ScreenShare.Media.VideoCodec.Hevc]);
-
-        Assert.True(await TestWait.UntilAsync(() => gwViewer.DecodedFrames >= 2 && legacyViewer.DecodedFrames >= 2, TimeSpan.FromSeconds(10)),
-            $"网关观众 {gwViewer.DecodedFrames} 帧，旧版观众 {legacyViewer.DecodedFrames} 帧");
+        Assert.True(await TestWait.UntilAsync(() => gwViewer.DecodedFrames >= 2, TimeSpan.FromSeconds(10)),
+            $"网关观众 {gwViewer.DecodedFrames} 帧");
+        Assert.Null(server.BoundControlPort);
     }
 
     // ---------------- 回退：频道名无效 / 共享端没有网关 ----------------
 
-    [Theory]
-    [InlineData(true, "clipboard-share.v1")] // 共享端有网关，但频道名不属于屏幕共享
-    [InlineData(false, "screen-share.vabcdef01")] // 共享端没有网关
-    public async Task Server_FallsBackToLegacyUdpPort_WhenChannelUnusable(bool serverHasGateway, string channel)
+    [Fact]
+    public async Task Server_WithoutGateway_FallsBackToLegacyUdpPort()
     {
-        int port = GatewayTestNode.FreePort();
-        await using var sharerNode = new GatewayTestNode("127.0.0.1", port, "screen-share");
         await using var server = new ScreenShareServer(new ShareSettings { ShareAudio = false }, new StubScreenSharePlatform(), controlPort: 0);
-        if (serverHasGateway) await server.StartGatewayAsync(sharerNode.Registrar);
         server.Start(["127.0.0.1"]);
 
         using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         int udpPort = ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
         await using var viewer = await TestViewer.ConnectAsync(server, new
         {
-            type = "hello", viewer_name = "t", udp_port = udpPort, udp_channel = channel, proto = ScreenShareProtocol.Version
+            type = "hello", viewer_name = "t", udp_port = udpPort, udp_channel = "screen-share.vabcdef01", proto = ScreenShareProtocol.Version
         });
         await viewer.ReadAsync("welcome");
 
         var got = await udp.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.True(got.Buffer.Length > 15 && got.Buffer[0] == 0x45 && got.Buffer[1] == 0x54, "应从旧的 UDP 路径收到媒体包");
+        Assert.True(got.Buffer.Length > 15 && got.Buffer[0] == 0x45 && got.Buffer[1] == 0x54, "无网关时应从旧的 UDP 路径收到媒体包");
     }
 
     // ---------------- 重传：nack 走 TCP，补发的分片经网关 UDP 频道 ----------------

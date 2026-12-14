@@ -152,7 +152,7 @@ public sealed class HttpProxy
                             upstream = null;
                             upstreamReader = null;
                             if (bufferedBody is null) await HttpBody.DrainAsync(clientReader, request, ct).ConfigureAwait(false);
-                            await HttpResponses.WriteErrorAsync(clientStream, 502, Tr($"无法连接 {authority}：{ex.Message}", $"Can't connect to {authority}: {ex.Message}"), ct, close: !clientKeepAlive).ConfigureAwait(false);
+                            await HttpResponses.WriteErrorAsync(clientStream, 502, Tr($"无法连接 {authority}（对端设备可能已掉线或目标服务未运行，请提醒用户检查对端在线状态与组网连接）：{ex.Message}", $"Can't connect to {authority} (the peer device may be offline or the service isn't running; please remind the user to check peer status and network connectivity): {ex.Message}"), ct, close: !clientKeepAlive).ConfigureAwait(false);
                             if (!clientKeepAlive) return;
                             break;
                         }
@@ -193,7 +193,7 @@ public sealed class HttpProxy
                         upstreamReader = null;
                         if (reused && bufferedBody is not null && attempt == 0) continue;
                         LastError = ex.Message;
-                        await HttpResponses.WriteErrorAsync(clientStream, 502, Tr($"上游连接中断（{authority}）：{ex.Message}", $"Upstream connection closed ({authority}): {ex.Message}"), ct, close: true).ConfigureAwait(false);
+                        await HttpResponses.WriteErrorAsync(clientStream, 502, Tr($"上游连接中断（{authority}，对端设备可能已掉线或组网断开，请提醒用户检查对端在线状态）：{ex.Message}", $"Upstream connection closed ({authority}; the peer device may have gone offline — please remind the user to check peer connectivity): {ex.Message}"), ct, close: true).ConfigureAwait(false);
                         return;
                     }
                 }
