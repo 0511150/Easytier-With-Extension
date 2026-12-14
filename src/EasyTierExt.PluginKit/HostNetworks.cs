@@ -76,6 +76,8 @@ public static class HostNetworks
         var parts = cidrIp.Split('/');
         if (!IPAddress.TryParse(parts[0].Trim(), out var net) || net.AddressFamily != address.AddressFamily) return false;
         int bits = parts.Length > 1 && int.TryParse(parts[1], out var b) ? b : (net.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 24 : 64);
+        // EasyTier 静态 IPv4 默认带 /32 主机掩码，判断同网段时按 /24 处理
+        if (net.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && bits == 32) bits = 24;
         byte[] x = net.GetAddressBytes(), y = address.GetAddressBytes();
         bits = Math.Clamp(bits, 0, x.Length * 8);
         for (int i = 0; i < x.Length && bits > 0; i++, bits -= 8)
