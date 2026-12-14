@@ -143,7 +143,7 @@ public static class StdioBridge
                     }
                     else
                     {
-                        await WriteAsync(JsonRpc.Error(msg["id"], JsonRpc.ServerError, warning)).ConfigureAwait(false);
+                        await WriteAsync(JsonRpc.Error(msg["id"], JsonRpc.ServerError, Tr("连接 MCP 服务失败：", "Failed to connect to the MCP service: ") + warning)).ConfigureAwait(false);
                     }
                 }
             }
