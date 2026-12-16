@@ -37,6 +37,9 @@ public interface IGatewayHost
 
     /// <summary>转发 HTTP 服务时附加的 Authorization（本机已登录该 MCP 时为 <c>Bearer …</c>，否则 null）。</summary>
     string? UpstreamAuthorization(LocalService service) => null;
+
+    /// <summary>检测到不经本地热加载网关的原生直连 MCP 请求时回调（用于推进原生重载水位线）。</summary>
+    void OnNativeRequest(LocalService service, IPEndPoint remote) { }
 }
 
 /// <summary>发布状态。</summary>
@@ -255,10 +258,17 @@ public sealed class Gateway : IAsyncDisposable
             switch (service.Kind)
             {
                 case ServiceKind.Http:
-                    _proxy = new HttpProxy(() => TargetOf(_service), (remote, head, ct) => host.AuthorizeAsync(_service, remote, head.Get(CatalogProtocol.KeyHeader), ct),
+                    _proxy = new HttpProxy(() => TargetOf(_service), async (remote, head, ct) =>
+                        {
+                            var decision = await host.AuthorizeAsync(_service, remote, head.Get(CatalogProtocol.KeyHeader), ct).ConfigureAwait(false);
+                            if (decision.Allowed && head.Get(AntigravityMcpGateway.ViaGatewayHeader) is null)
+                                host.OnNativeRequest(_service, remote);
+                            return decision;
+                        },
                         decorate: head =>
                         {
                             head.Remove(CatalogProtocol.KeyHeader);
+                            head.Remove(AntigravityMcpGateway.ViaGatewayHeader);
                             // 本机登录过的 MCP：附上本机的令牌，组网设备不需要再登录
                             if (host.UpstreamAuthorization(_service) is { } auth) head.Set("Authorization", auth);
                         },
@@ -281,8 +291,13 @@ public sealed class Gateway : IAsyncDisposable
 
         public void UpdateService(LocalService s) => _service = s;
 
-        private async Task<(AccessDecision, McpCaller)> AuthorizeMcpAsync(IPEndPoint remote, HttpHead head, CancellationToken ct) =>
-            (await _owner._host.AuthorizeAsync(_service, remote, head.Get(CatalogProtocol.KeyHeader), ct).ConfigureAwait(false), _owner._host.DescribeCaller(remote));
+        private async Task<(AccessDecision, McpCaller)> AuthorizeMcpAsync(IPEndPoint remote, HttpHead head, CancellationToken ct)
+        {
+            var decision = await _owner._host.AuthorizeAsync(_service, remote, head.Get(CatalogProtocol.KeyHeader), ct).ConfigureAwait(false);
+            if (decision.Allowed && head.Get(AntigravityMcpGateway.ViaGatewayHeader) is null)
+                _owner._host.OnNativeRequest(_service, remote);
+            return (decision, _owner._host.DescribeCaller(remote));
+        }
 
         public static (string, int)? TargetOf(LocalService s) =>
             Uri.TryCreate(s.Definition.Url, UriKind.Absolute, out var u) ? (u.Host, u.Port) : null;

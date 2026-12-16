@@ -35,6 +35,11 @@ internal sealed class CodexAdapter : TomlAppAdapter
     /// </summary>
     public bool EnsureGatewayRegistered(string serverName, string url, Func<string, string, bool>? cliRegister = null)
     {
+        // 自动迁移旧版 easytier-mcp-gateway 名称
+        if (!string.Equals(serverName, McpShare.Mcp.AntigravityMcpGateway.LegacyServerName, StringComparison.Ordinal))
+        {
+            try { Remove(McpShare.Mcp.AntigravityMcpGateway.LegacyServerName); } catch (InvalidDataException) { }
+        }
         try
         {
             if (Read().FirstOrDefault(e => e.Name == serverName) is { Definition.IsRemote: true } existing

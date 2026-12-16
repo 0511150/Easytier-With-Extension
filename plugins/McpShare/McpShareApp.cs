@@ -293,20 +293,41 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 
     private void InitializeLocalMcpGateways()
     {
+        _antigravityGateway.BackendsPruned += pruned => OnGatewayBackendsPruned("antigravity", pruned);
+        _codexGateway.BackendsPruned += pruned => OnGatewayBackendsPruned("codex", pruned);
         InitializeAntigravityGateway();
         InitializeCodexGateway();
+    }
+
+    private void OnGatewayBackendsPruned(string appId, IReadOnlyList<string> pruned)
+    {
+        if (pruned.Count == 0) return;
+        bool changed = false;
+        lock (_lock)
+        {
+            var backends = appId == "antigravity" ? _settings.AntigravityBackends : _settings.CodexBackends;
+            var timestamps = appId == "antigravity" ? _settings.AntigravityBackendTimestamps : _settings.CodexBackendTimestamps;
+            foreach (var name in pruned)
+            {
+                changed |= backends.Remove(name);
+                changed |= timestamps.Remove(name);
+            }
+        }
+        if (changed) SaveSettings();
     }
 
     private void InitializeAntigravityGateway()
     {
         Dictionary<string, McpDefinition> backends;
+        Dictionary<string, DateTimeOffset> timestamps;
         int preferredPort;
         lock (_lock)
         {
             backends = new Dictionary<string, McpDefinition>(_settings.AntigravityBackends, StringComparer.Ordinal);
+            timestamps = new Dictionary<string, DateTimeOffset>(_settings.AntigravityBackendTimestamps, StringComparer.Ordinal);
             preferredPort = _settings.AntigravityGatewayPort;
         }
-        _antigravityGateway.LoadBackends(backends);
+        _antigravityGateway.LoadBackends(backends, timestamps);
 
         var agy = _adapters.OfType<AntigravityAdapter>().FirstOrDefault();
         if (agy is null) return;
@@ -314,7 +335,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         bool alreadyConfigured = false;
         try
         {
-            alreadyConfigured = agy.Read().Any(e => e.Name == AntigravityMcpGateway.ServerName);
+            alreadyConfigured = agy.Read().Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
         }
         catch (InvalidDataException)
         {
@@ -332,13 +353,15 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private void InitializeCodexGateway()
     {
         Dictionary<string, McpDefinition> backends;
+        Dictionary<string, DateTimeOffset> timestamps;
         int preferredPort;
         lock (_lock)
         {
             backends = new Dictionary<string, McpDefinition>(_settings.CodexBackends, StringComparer.Ordinal);
+            timestamps = new Dictionary<string, DateTimeOffset>(_settings.CodexBackendTimestamps, StringComparer.Ordinal);
             preferredPort = _settings.CodexGatewayPort;
         }
-        _codexGateway.LoadBackends(backends);
+        _codexGateway.LoadBackends(backends, timestamps);
 
         var codex = _adapters.OfType<CodexAdapter>().FirstOrDefault();
         if (codex is null) return;
@@ -346,7 +369,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         bool alreadyConfigured = false;
         try
         {
-            alreadyConfigured = codex.Read().Any(e => e.Name == AntigravityMcpGateway.ServerName);
+            alreadyConfigured = codex.Read().Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
         }
         catch (InvalidDataException)
         {
@@ -426,12 +449,12 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             if (localGateway is not null)
             {
                 var merged = new Dictionary<string, AppMcpEntry>(StringComparer.Ordinal);
+                foreach (var e in localGateway.ReadEntries()) merged[e.Name] = e;
                 foreach (var e in entries)
                 {
-                    if (e.Name == AntigravityMcpGateway.ServerName) continue;
+                    if (AntigravityMcpGateway.IsGatewayServerName(e.Name)) continue;
                     merged[e.Name] = e;
                 }
-                foreach (var e in localGateway.ReadEntries()) merged[e.Name] = e;
                 entries = merged.Values.ToList();
             }
             state = new AppState(entries, null, adapter.IsInstalled());
@@ -575,42 +598,59 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             {
                 if (!EnsureAntigravityGatewayStarted())
                     throw new IOException(Tr("无法启动 Antigravity 本地 MCP Gateway", "Failed to start the local Antigravity MCP Gateway"));
-                _antigravityGateway.UpsertBackend(name, written);
+                // 双写：原生配置（重启后直连转正）+ 网关热加载（当前会话立即生效）
+                if (!AntigravityMcpGateway.IsGatewayServerName(name))
+                    agy.Upsert(name, written);
+                var addedAt = _antigravityGateway.UpsertBackend(name, written);
                 agy.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _antigravityGateway.Url);
-                // 若此前曾直接写入 mcp_config.json，迁移到 Gateway 后删除旧直连条目，避免重复工具
-                if (name != AntigravityMcpGateway.ServerName)
-                {
-                    try { agy.Remove(name); } catch (InvalidDataException) { }
-                }
+                bool showHint = false;
                 lock (_lock)
                 {
                     _settings.AntigravityBackends[name] = written.Clone();
+                    _settings.AntigravityBackendTimestamps[name] = addedAt;
                     _settings.Bindings.RemoveAll(b => b.AppId == appId && b.EntryName == name);
                     _settings.Bindings.Add(new AppBinding { AppId = appId, EntryName = name, Fingerprint = written.Fingerprint(), Source = source });
+                    if (!_settings.GatewayHintShown)
+                    {
+                        _settings.GatewayHintShown = true;
+                        showHint = true;
+                    }
                 }
                 SaveSettings();
                 ReloadApp(appId);
+                if (showHint) Quietly.Fire(ShowGatewayHintOnceAsync);
                 return true;
             }
             if (adapter is CodexAdapter codex)
             {
                 if (!EnsureCodexGatewayStarted())
                     throw new IOException(Tr("无法启动 Codex 本地 MCP Gateway", "Failed to start the local Codex MCP Gateway"));
-                _codexGateway.UpsertBackend(name, written);
+                // 双写：原生 config.toml（重启/重载后直连转正）+ 网关热加载（当前会话立即生效）
+                if (!AntigravityMcpGateway.IsGatewayServerName(name))
+                    codex.Upsert(name, written);
+                var addedAt = _codexGateway.UpsertBackend(name, written);
                 codex.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _codexGateway.Url);
-                if (name != AntigravityMcpGateway.ServerName)
-                {
-                    try { codex.Remove(name); } catch (InvalidDataException) { }
-                }
+                bool showHint = false;
                 lock (_lock)
                 {
                     _settings.CodexBackends[name] = written.Clone();
+                    _settings.CodexBackendTimestamps[name] = addedAt;
                     _settings.Bindings.RemoveAll(b => b.AppId == appId && b.EntryName == name);
                     _settings.Bindings.Add(new AppBinding { AppId = appId, EntryName = name, Fingerprint = written.Fingerprint(), Source = source });
+                    if (!_settings.GatewayHintShown)
+                    {
+                        _settings.GatewayHintShown = true;
+                        showHint = true;
+                    }
                 }
                 SaveSettings();
                 ReloadApp(appId);
-                Quietly.Fire(() => codex.TryReloadControlSocketAsync(_cts.Token));
+                if (showHint) Quietly.Fire(ShowGatewayHintOnceAsync);
+                Quietly.Fire(async () =>
+                {
+                    if (await codex.TryReloadControlSocketAsync(_cts.Token).ConfigureAwait(false))
+                        _codexGateway.MarkNativeReloadVerified(DateTimeOffset.UtcNow);
+                });
                 return true;
             }
             adapter.Upsert(name, written);
@@ -643,6 +683,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 lock (_lock)
                 {
                     _settings.AntigravityBackends.Remove(name);
+                    _settings.AntigravityBackendTimestamps.Remove(name);
                     _settings.Bindings.RemoveAll(b => b.AppId == appId && b.EntryName == name);
                 }
                 if (removedFromGateway || removedFromFile) SaveSettings();
@@ -657,6 +698,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 lock (_lock)
                 {
                     _settings.CodexBackends.Remove(name);
+                    _settings.CodexBackendTimestamps.Remove(name);
                     _settings.Bindings.RemoveAll(b => b.AppId == appId && b.EntryName == name);
                 }
                 if (removedFromGateway || removedFromFile) SaveSettings();
@@ -964,6 +1006,16 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         if (IsLocalEndpoint(Normalize(remote.Address))) return CatalogShareState.Shared;
         trusted = IsTrustedIp(remote.Address);
         return trusted ? CatalogShareState.Shared : CatalogShareState.None;
+    }
+
+    public void OnNativeRequest(LocalService service, IPEndPoint remote)
+    {
+        if (!IsLocalEndpoint(Normalize(remote.Address))) return;
+        string entryName = service.Kind == ServiceKind.Shell ? LocalShellEntryName : service.Name;
+        if (_antigravityGateway.GetBackendAddedAtUtc(entryName) is { } agyTs)
+            _antigravityGateway.MarkNativeReloadVerified(agyTs);
+        if (_codexGateway.GetBackendAddedAtUtc(entryName) is { } codexTs)
+            _codexGateway.MarkNativeReloadVerified(codexTs);
     }
 
     public McpCaller DescribeCaller(IPEndPoint remote)

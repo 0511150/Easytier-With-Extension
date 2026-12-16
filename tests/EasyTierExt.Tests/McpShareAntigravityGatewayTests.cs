@@ -178,18 +178,20 @@ public sealed class McpShareAntigravityGatewayTests : IDisposable
             ["clientInfo"] = new JsonObject { ["name"] = "codex-desktop", ["version"] = "1.0.0" }
         });
         Assert.False(string.IsNullOrEmpty(sessionId));
+        Assert.Equal("use-unlisted-tools-here", JsonRpc.GetString(initResult["serverInfo"], "name"));
+        Assert.Contains("search_unlisted_tools", JsonRpc.GetString(initResult, "instructions"));
         Assert.True((bool)initResult["capabilities"]!["tools"]!["listChanged"]!);
 
         var (_, initialList) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 2, "tools/list", new JsonObject());
         var initialNames = ((JsonArray)initialList["tools"]!).Select(t => JsonRpc.GetString(t, "name")).ToList();
-        Assert.Equal(["search_tools", "describe_tool", "call_tool"], initialNames);
+        Assert.Equal(["search_unlisted_tools", "describe_unlisted_tool", "call_unlisted_tool"], initialNames);
 
         // 2. 动态添加后端 A（客户端不重新拉取 tools/list，直接通过 3 个固定工具发现并调用！）
         gateway.UpsertBackend("svc-codex", McpDefinition.ForUrl(backendA.Url));
 
         var (_, searchRes) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 3, "tools/call", new JsonObject
         {
-            ["name"] = "search_tools",
+            ["name"] = "search_unlisted_tools",
             ["arguments"] = new JsonObject { ["query"] = "echo" }
         });
         var searchJson = (JsonObject)JsonNode.Parse(JsonRpc.GetString(searchRes["content"]?[0], "text")!)!;
@@ -198,7 +200,7 @@ public sealed class McpShareAntigravityGatewayTests : IDisposable
 
         var (_, describeRes) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 4, "tools/call", new JsonObject
         {
-            ["name"] = "describe_tool",
+            ["name"] = "describe_unlisted_tool",
             ["arguments"] = new JsonObject { ["server"] = "svc-codex", ["tool"] = "echo" }
         });
         var describeJson = (JsonObject)JsonNode.Parse(JsonRpc.GetString(describeRes["content"]?[0], "text")!)!;
@@ -207,7 +209,7 @@ public sealed class McpShareAntigravityGatewayTests : IDisposable
 
         var (_, callRes) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 5, "tools/call", new JsonObject
         {
-            ["name"] = "call_tool",
+            ["name"] = "call_unlisted_tool",
             ["arguments"] = new JsonObject
             {
                 ["name"] = "svc-codex__echo",
@@ -216,11 +218,11 @@ public sealed class McpShareAntigravityGatewayTests : IDisposable
         });
         Assert.Contains("echo:hello-codex-hot", JsonRpc.GetString(callRes["content"]?[0], "text"));
 
-        // 3. 动态移除后端 A -> search_tools 立即返回空
+        // 3. 动态移除后端 A -> search_unlisted_tools 立即返回空
         Assert.True(gateway.RemoveBackend("svc-codex"));
         var (_, searchAfterRemove) = await PostJsonRpcAsync(http, gateway.Url, sessionId, 6, "tools/call", new JsonObject
         {
-            ["name"] = "search_tools",
+            ["name"] = "search_unlisted_tools",
             ["arguments"] = new JsonObject()
         });
         var afterJson = (JsonObject)JsonNode.Parse(JsonRpc.GetString(searchAfterRemove["content"]?[0], "text")!)!;
@@ -307,6 +309,41 @@ public sealed class McpShareAntigravityGatewayTests : IDisposable
         var offlineEntry = Assert.Single(offlineServers);
         Assert.Equal("shell-peer", JsonRpc.GetString(offlineEntry, "server"));
         Assert.Contains("掉线", JsonRpc.GetString(offlineEntry, "warning"));
+    }
+
+    [Fact]
+    public async Task Gateway_WatermarkPrunesReloadedBackends_AndMigratesLegacyServerName()
+    {
+        var env = new AppEnvironment(Path.Combine(_root, "mig-home"), Path.Combine(_root, "mig-appdata"), Path.Combine(_root, "mig-xdg"), null);
+        Directory.CreateDirectory(Path.Combine(env.Home, ".codex"));
+        var codex = (CodexAdapter)AppAdapters.CreateAll(env).Single(a => a.Id == "codex");
+        codex.Upsert(AntigravityMcpGateway.LegacyServerName, McpDefinition.ForUrl("http://127.0.0.1:19870/mcp"));
+
+        // 注册新名称时自动清理旧 easytier-mcp-gateway
+        Assert.True(codex.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, "http://127.0.0.1:19871/mcp", (_, _) => false));
+        Assert.DoesNotContain(codex.Read(), e => e.Name == AntigravityMcpGateway.LegacyServerName);
+        Assert.Contains(codex.Read(), e => e.Name == AntigravityMcpGateway.ServerName);
+
+        // 水位线自动清理：T1、T2 <= watermark 被清理，T3 > watermark 保留
+        await using var gateway = new AntigravityMcpGateway("codex", compatTools: true);
+        var t1 = DateTimeOffset.UtcNow.AddSeconds(-30);
+        var t2 = DateTimeOffset.UtcNow.AddSeconds(-20);
+        var t3 = DateTimeOffset.UtcNow.AddSeconds(-5);
+        gateway.UpsertBackend("svc-old-1", McpDefinition.ForUrl("http://127.0.0.1:19901/mcp"), t1);
+        gateway.UpsertBackend("svc-old-2", McpDefinition.ForUrl("http://127.0.0.1:19902/mcp"), t2);
+        gateway.UpsertBackend("svc-new-3", McpDefinition.ForUrl("http://127.0.0.1:19903/mcp"), t3);
+
+        IReadOnlyList<string>? prunedCallback = null;
+        gateway.BackendsPruned += list => prunedCallback = list;
+
+        var pruned = gateway.MarkNativeReloadVerified(t2);
+        Assert.Equal(2, pruned.Count);
+        Assert.Contains("svc-old-1", pruned);
+        Assert.Contains("svc-old-2", pruned);
+        Assert.NotNull(prunedCallback);
+        Assert.False(gateway.HasBackend("svc-old-1"));
+        Assert.False(gateway.HasBackend("svc-old-2"));
+        Assert.True(gateway.HasBackend("svc-new-3"));
     }
 
     private static async Task<(string? SessionId, JsonObject Result)> PostJsonRpcAsync(

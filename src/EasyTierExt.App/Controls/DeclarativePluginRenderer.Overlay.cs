@@ -299,9 +299,14 @@ public sealed partial class DeclarativePluginRenderer
             ? CreateFillSectionCard(pluginId, menuId, section, cachedValues)
             : CreateSectionCard(pluginId, menuId, section, cachedValues, out _);
 
+    /// <summary>强制确认型窗口内模态浮层：带半透明遮罩拦截底层点击，禁止轻触或 Esc 关闭，底部按钮居中，必须点确认才关闭。</summary>
+    internal static bool IsModalOverlay(UiSection section) =>
+        section.Overlay is not null && string.Equals(section.Layout, "modal", StringComparison.OrdinalIgnoreCase);
+
     private Popup CreateOverlay(string pluginId, string menuId, UiSection section, Border card, Control root, Control pageContent)
     {
-        bool isForm = IsFormOverlay(section);
+        bool isModal = IsModalOverlay(section);
+        bool isForm = !isModal && IsFormOverlay(section);
         Popup? popup = null;
         // 卡片换成浮层样式：更明显的边框、圆角与投影，内容过高时滚动
         StyleOverlayCard(card);
@@ -379,6 +384,7 @@ public sealed partial class DeclarativePluginRenderer
             if (footer is not null)
             {
                 footer.Margin = new Thickness(0, 14, 0, 0);
+                if (isModal) footer.HorizontalAlignment = HorizontalAlignment.Center;
                 DockPanel.SetDock(footer, Dock.Bottom);
                 dock.Children.Add(footer);
             }
@@ -387,30 +393,54 @@ public sealed partial class DeclarativePluginRenderer
         }
         card.Focusable = true;
 
-        bool anchored = !string.IsNullOrEmpty(section.Overlay) && _anchors.TryGetValue(section.Overlay, out _);
+        bool anchored = !isModal && !string.IsNullOrEmpty(section.Overlay) && _anchors.TryGetValue(section.Overlay, out _);
+        Control popupChild;
+        Grid? modalBackdrop = null;
+        if (isModal)
+        {
+            card.HorizontalAlignment = HorizontalAlignment.Center;
+            card.VerticalAlignment = VerticalAlignment.Center;
+            modalBackdrop = new Grid
+            {
+                Background = Brush(Color.FromArgb(145, 0, 0, 0)),
+                Children = { card }
+            };
+            popupChild = modalBackdrop;
+        }
+        else
+        {
+            popupChild = new Border { Padding = new Thickness(12, 4, 12, 20), Child = card };
+        }
         popup = new Popup
         {
             // 画在主窗口内（不是独立的置顶小窗口），不会盖住其他程序
             ShouldUseOverlayLayer = true,
-            Child = new Border { Padding = new Thickness(12, 4, 12, 20), Child = card },
-            // 表单类浮层禁用轻触关闭：避免切窗口复制、弹系统文件选择器或误触外部导致表单丢失
-            IsLightDismissEnabled = !isForm,
+            Child = popupChild,
+            // 模态/表单类浮层禁用轻触关闭
+            IsLightDismissEnabled = !isForm && !isModal,
             // 点浮层外只关闭浮层，不同时点到下面的控件（如再次点打开它的按钮）
             OverlayDismissEventPassThrough = false,
             Placement = anchored ? PlacementMode.BottomEdgeAlignedRight : PlacementMode.Center,
-            PlacementTarget = anchored ? _anchors[section.Overlay!] : root,
+            PlacementTarget = anchored ? _anchors[section.Overlay!] : (isModal ? (TopLevel.GetTopLevel(root) as Control ?? root) : root),
             HorizontalOffset = anchored ? 12 : 0,
             Tag = section.Id
         };
 
         void Size()
         {
+            var topLevel = TopLevel.GetTopLevel(root);
             double pageWidth = pageContent.Bounds.Width > 0 ? pageContent.Bounds.Width : root.Bounds.Width;
-            // 左右分栏的浮层（如选源 + 设置）更宽，宽屏时两栏并排
-            double max = string.Equals(section.Layout, "split", StringComparison.OrdinalIgnoreCase) ? OverlaySplitMaxWidth : OverlayMaxWidth;
+            double max = string.Equals(section.Layout, "split", StringComparison.OrdinalIgnoreCase)
+                ? OverlaySplitMaxWidth
+                : isModal ? 420 : OverlayMaxWidth;
             card.Width = Math.Max(280, Math.Min(max, pageWidth - 24));
-            double height = TopLevel.GetTopLevel(root)?.ClientSize.Height ?? 800;
+            double height = topLevel?.ClientSize.Height ?? 800;
             card.MaxHeight = Math.Max(240, height * (max > OverlayMaxWidth ? 0.85 : 0.7));
+            if (modalBackdrop is not null && topLevel is not null)
+            {
+                modalBackdrop.Width = Math.Max(320, topLevel.ClientSize.Width);
+                modalBackdrop.Height = Math.Max(240, topLevel.ClientSize.Height);
+            }
         }
 
         popup.Opened += (_, _) =>
@@ -420,7 +450,7 @@ public sealed partial class DeclarativePluginRenderer
         };
         card.KeyDown += (_, e) =>
         {
-            if (e.Key != Key.Escape) return;
+            if (e.Key != Key.Escape || isModal) return;
             e.Handled = true;
             popup.IsOpen = false;
         };

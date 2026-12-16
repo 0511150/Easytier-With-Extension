@@ -292,10 +292,38 @@ internal sealed partial class McpShareApp
     private UiSection? OverlaySection() => _overlay switch
     {
         ShellConfirmOverlay when _shellConfirm is not null => ShellConfirmSection(_shellConfirm),
+        "gateway_hint" => GatewayHintSection(),
         "edit" when _edit is not null => EditSection(_edit),
         "settings" => SettingsSection(),
         "tools" when _toolsRow is not null => ToolsSection(_toolsRow),
         _ => null
+    };
+
+    private async Task ShowGatewayHintOnceAsync()
+    {
+        if (_overlay is not null) return;
+        _overlay = "gateway_hint";
+        await RebuildSchemaAsync();
+    }
+
+    private static UiSection GatewayHintSection() => new()
+    {
+        Id = "gateway_hint",
+        Title = Tr("提示", "Notice"),
+        Layout = "modal",
+        Overlay = string.Empty,
+        Items =
+        [
+            new UiItem
+            {
+                Key = "gh_body",
+                Type = "status",
+                Value = J(Tr(
+                    "我们为您添加了“use-unlisted-tools-here”用于热加载。",
+                    "We added \"use-unlisted-tools-here\" for MCP hot-reloading."))
+            },
+            new UiItem { Key = "gh_ok", Type = "button", Label = Tr("确认", "Confirm"), Primary = true }
+        ]
     };
 
     private UiSection EditSection(EditState e)
@@ -961,6 +989,7 @@ internal sealed partial class McpShareApp
                 await ToggleOverlayAsync("settings");
                 return;
             case "sw_cancel":
+            case "gh_ok":
                 await CloseOverlayAsync();
                 return;
             case "sw_ok":

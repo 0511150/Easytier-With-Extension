@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -49,24 +50,6 @@ public static class AppDialogs
         double width = 460)
     {
         bool result = false;
-        var dialog = new Window
-        {
-            Title = title,
-            Width = width,
-            SizeToContent = SizeToContent.Height,
-            MaxHeight = 760,
-            CanResize = false,
-            ShowInTaskbar = owner is null || !owner.IsVisible,
-            WindowStartupLocation = owner is { IsVisible: true } ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
-            RequestedThemeVariant = ThemeVariant.Dark,
-            Background = DialogBackground
-        };
-        // 标题栏 / 任务栏沿用程序图标（驻留托盘时对话框以独立窗口出现在任务栏上）
-        if ((owner?.Icon ?? TryCreateAppIcon()) is { } icon)
-        {
-            dialog.Icon = icon;
-        }
-
         var titleBlock = new TextBlock
         {
             Text = title,
@@ -79,9 +62,11 @@ public static class AppDialogs
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
+            HorizontalAlignment = string.IsNullOrEmpty(primaryText) ? HorizontalAlignment.Center : HorizontalAlignment.Right,
             Spacing = 8
         };
+
+        Action? closeDialog = null;
 
         if (!string.IsNullOrEmpty(primaryText))
         {
@@ -114,7 +99,7 @@ public static class AppDialogs
                     }
                 }
                 result = true;
-                dialog.Close();
+                closeDialog?.Invoke();
             };
             buttons.Children.Add(primary);
         }
@@ -123,20 +108,20 @@ public static class AppDialogs
         {
             Content = closeText ?? Tr("取消", "Cancel"),
             MinWidth = 96,
-            Background = ButtonBrush,
-            Foreground = BodyBrush,
+            Background = string.IsNullOrEmpty(primaryText) ? AccentBrush : ButtonBrush,
+            Foreground = string.IsNullOrEmpty(primaryText) ? Brushes.White : BodyBrush,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             IsCancel = true
         };
-        close.Click += (_, _) => dialog.Close();
+        close.Click += (_, _) => closeDialog?.Invoke();
         buttons.Children.Add(close);
 
         var body = new ScrollViewer
         {
             Content = content,
             MaxHeight = 560,
-            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
 
         var layout = new DockPanel { Margin = new Thickness(24, 20, 24, 20), LastChildFill = true };
@@ -148,13 +133,76 @@ public static class AppDialogs
         layout.Children.Add(buttons);
         layout.Children.Add(body);
 
-        dialog.Content = new Border
+        // 优先在主窗口 OverlayLayer 内以模态遮罩弹出，不创建额外系统窗口打断用户
+        if (owner is { IsVisible: true } && OverlayLayer.GetOverlayLayer(owner) is { } overlayLayer)
         {
-            BorderBrush = DialogBorder,
-            BorderThickness = new Thickness(1),
-            Child = layout
-        };
+            var tcs = new TaskCompletionSource();
+            var card = new Border
+            {
+                Width = Math.Min(width, Math.Max(300, owner.ClientSize.Width - 32)),
+                MaxHeight = Math.Max(240, owner.ClientSize.Height - 40),
+                Background = DialogBackground,
+                BorderBrush = DialogBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                BoxShadow = new BoxShadows(new BoxShadow { OffsetY = 12, Blur = 36, Color = Color.FromArgb(170, 0, 0, 0) }),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Focusable = true,
+                Child = layout
+            };
+            var backdrop = new Grid
+            {
+                Background = new SolidColorBrush(Color.FromArgb(145, 0, 0, 0)),
+                Children = { card }
+            };
+            void CloseOverlay()
+            {
+                if (!tcs.Task.IsCompleted)
+                {
+                    overlayLayer.Children.Remove(backdrop);
+                    tcs.TrySetResult();
+                }
+            }
+            closeDialog = CloseOverlay;
+            card.KeyDown += (_, e) =>
+            {
+                if (e.Key == Key.Escape)
+                {
+                    CloseOverlay();
+                    e.Handled = true;
+                }
+            };
+            overlayLayer.Children.Add(backdrop);
+            card.Focus();
+            await tcs.Task;
+            return result;
+        }
 
+        // 仅在窗口不可见（如程序驻留托盘）时回退为独立窗口
+        var dialog = new Window
+        {
+            Title = title,
+            Width = width,
+            SizeToContent = SizeToContent.Height,
+            MaxHeight = 760,
+            CanResize = false,
+            ShowInTaskbar = owner is null || !owner.IsVisible,
+            WindowStartupLocation = owner is { IsVisible: true } ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+            RequestedThemeVariant = ThemeVariant.Dark,
+            Background = DialogBackground,
+            Content = new Border
+            {
+                BorderBrush = DialogBorder,
+                BorderThickness = new Thickness(1),
+                Child = layout
+            }
+        };
+        if ((owner?.Icon ?? TryCreateAppIcon()) is { } icon)
+        {
+            dialog.Icon = icon;
+        }
+        closeDialog = dialog.Close;
         dialog.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape)
@@ -164,18 +212,10 @@ public static class AppDialogs
             }
         };
 
-        if (owner is { IsVisible: true })
-        {
-            await dialog.ShowDialog(owner);
-        }
-        else
-        {
-            var closed = new TaskCompletionSource();
-            dialog.Closed += (_, _) => closed.TrySetResult();
-            dialog.Show();
-            await closed.Task;
-        }
-
+        var closed = new TaskCompletionSource();
+        dialog.Closed += (_, _) => closed.TrySetResult();
+        dialog.Show();
+        await closed.Task;
         return result;
     }
 
