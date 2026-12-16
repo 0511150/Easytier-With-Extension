@@ -20,12 +20,21 @@ namespace McpShare.Mcp;
 /// </summary>
 public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
 {
-    public const string ServerName = "easytier-mcp-gateway";
+    public const string ServerName = "use-unlisted-tools-here";
+    public const string LegacyServerName = "easytier-mcp-gateway";
     public const string EndpointPath = "/mcp";
     public const int DefaultStartPort = 19870;
-    public const string CompatSearchTool = "search_tools";
-    public const string CompatDescribeTool = "describe_tool";
-    public const string CompatCallTool = "call_tool";
+    public const string ViaGatewayHeader = "X-EasyTier-Via-Gateway";
+    public const string CompatSearchTool = "search_unlisted_tools";
+    public const string CompatDescribeTool = "describe_unlisted_tool";
+    public const string CompatCallTool = "call_unlisted_tool";
+    public const string LegacyCompatSearchTool = "search_tools";
+    public const string LegacyCompatDescribeTool = "describe_tool";
+    public const string LegacyCompatCallTool = "call_tool";
+
+    public static bool IsGatewayServerName(string? name) =>
+        string.Equals(name, ServerName, StringComparison.Ordinal) ||
+        string.Equals(name, LegacyServerName, StringComparison.Ordinal);
 
     private static readonly TimeSpan HttpBackendTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan StdioBackendTimeout = TimeSpan.FromSeconds(20);
@@ -40,7 +49,19 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     private readonly StreamableHttpServer _server;
     private readonly CancellationTokenSource _cts = new();
     private TcpListenerSet? _listener;
+    private long _verifiedReloadAtTicks;
     private int _disposed;
+
+    public event Action<IReadOnlyList<string>>? BackendsPruned;
+
+    public DateTimeOffset VerifiedReloadAtUtc
+    {
+        get
+        {
+            long ticks = Interlocked.Read(ref _verifiedReloadAtTicks);
+            return ticks > 0 ? new DateTimeOffset(ticks, TimeSpan.Zero) : DateTimeOffset.MinValue;
+        }
+    }
 
     public AntigravityMcpGateway(string appId = "antigravity", bool compatTools = false)
     {
@@ -99,12 +120,14 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     }
 
     /// <summary>启动时恢复已持久化的后端（不广播通知）。</summary>
-    public void LoadBackends(IReadOnlyDictionary<string, McpDefinition> backends)
+    public void LoadBackends(IReadOnlyDictionary<string, McpDefinition> backends, IReadOnlyDictionary<string, DateTimeOffset>? addedAtUtc = null)
     {
+        var fallbackNow = DateTimeOffset.UtcNow;
         foreach (var (name, def) in backends)
         {
             if (string.IsNullOrWhiteSpace(name)) continue;
-            _backends[name] = new BackendSlot(name, def.Clone());
+            var ts = addedAtUtc is not null && addedAtUtc.TryGetValue(name, out var t) && t > DateTimeOffset.MinValue ? t : fallbackNow;
+            _backends[name] = new BackendSlot(name, def.Clone(), ts);
         }
     }
 
@@ -116,22 +139,32 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
 
     public bool HasBackend(string name) => _backends.ContainsKey(name);
 
+    public DateTimeOffset? GetBackendAddedAtUtc(string name) =>
+        _backends.TryGetValue(name, out var slot) ? slot.AddedAtUtc : null;
+
     /// <summary>新增或更新后端 MCP，并向已连接客户端发送 <c>notifications/tools/list_changed</c>。</summary>
-    public void UpsertBackend(string name, McpDefinition definition)
+    public DateTimeOffset UpsertBackend(string name, McpDefinition definition, DateTimeOffset? addedAtUtc = null)
     {
         var clone = definition.Clone();
         var fp = clone.Fingerprint();
+        var ts = addedAtUtc ?? DateTimeOffset.UtcNow;
         if (_backends.TryGetValue(name, out var existing) && existing.Fingerprint == fp)
         {
+            if (ts > existing.AddedAtUtc)
+            {
+                _backends[name] = new BackendSlot(name, clone, ts);
+                _ = existing.DisposeAsync();
+            }
             NotifyToolsListChanged();
-            return;
+            return _backends[name].AddedAtUtc;
         }
-        var next = new BackendSlot(name, clone);
+        var next = new BackendSlot(name, clone, ts);
         _backends[name] = next;
         _backendErrors.TryRemove(name, out _);
         if (existing is not null) _ = existing.DisposeAsync();
         RemoveRoutesForBackend(name);
         NotifyToolsListChanged();
+        return ts;
     }
 
     /// <summary>删除后端 MCP，释放其连接，并向已连接客户端发送 <c>notifications/tools/list_changed</c>。</summary>
@@ -143,6 +176,57 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         RemoveRoutesForBackend(name);
         NotifyToolsListChanged();
         return true;
+    }
+
+    /// <summary>
+    /// 记录“客户端已在 <paramref name="watermarkUtc"/> 或之后重载了原生 MCP 配置”的已验证水位线，
+    /// 并自动清理该时间点及之前加入且不再被任何旧会话需要的网关后端。
+    /// </summary>
+    public IReadOnlyList<string> MarkNativeReloadVerified(DateTimeOffset watermarkUtc)
+    {
+        long target = watermarkUtc.UtcTicks;
+        while (true)
+        {
+            long current = Interlocked.Read(ref _verifiedReloadAtTicks);
+            if (target <= current) break;
+            if (Interlocked.CompareExchange(ref _verifiedReloadAtTicks, target, current) == current) break;
+        }
+        return PruneReloadedBackends();
+    }
+
+    /// <summary>清理所有已验证原生重载且没有更早活跃会话需要的网关后端。</summary>
+    public IReadOnlyList<string> PruneReloadedBackends()
+    {
+        var watermark = VerifiedReloadAtUtc;
+        if (watermark <= DateTimeOffset.MinValue) return [];
+
+        DateTimeOffset oldestSession = DateTimeOffset.MaxValue;
+        foreach (var s in _sessions.Keys)
+        {
+            if (s.CreatedAtUtc < oldestSession) oldestSession = s.CreatedAtUtc;
+        }
+
+        var pruned = new List<string>();
+        foreach (var (name, slot) in _backends.ToArray())
+        {
+            if (slot.AddedAtUtc <= watermark && slot.AddedAtUtc <= oldestSession)
+            {
+                if (_backends.TryRemove(name, out var removed))
+                {
+                    _backendErrors.TryRemove(name, out _);
+                    _ = removed.DisposeAsync();
+                    RemoveRoutesForBackend(name);
+                    pruned.Add(name);
+                }
+            }
+        }
+
+        if (pruned.Count > 0)
+        {
+            NotifyToolsListChanged();
+            BackendsPruned?.Invoke(pruned);
+        }
+        return pruned;
     }
 
     /// <summary>向所有已连接的 Antigravity 会话广播 <c>{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}</c>（无 id）。</summary>
@@ -185,7 +269,18 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         return Task.FromResult<IMcpSession>(session);
     }
 
-    private void UnregisterSession(GatewaySession session) => _sessions.TryRemove(session, out _);
+    private void UnregisterSession(GatewaySession session)
+    {
+        _sessions.TryRemove(session, out _);
+        PruneReloadedBackends();
+    }
+
+    private bool IsHiddenForSession(BackendSlot slot, DateTimeOffset? sessionCreatedAtUtc)
+    {
+        var watermark = VerifiedReloadAtUtc;
+        if (watermark <= DateTimeOffset.MinValue || slot.AddedAtUtc > watermark) return false;
+        return sessionCreatedAtUtc is null || sessionCreatedAtUtc.Value >= watermark;
+    }
 
     private static Task<(AccessDecision, McpCaller)> AuthorizeLoopbackAsync(IPEndPoint remote, HttpHead _, CancellationToken __)
     {
@@ -195,9 +290,12 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         return Task.FromResult((AccessDecision.Allow, new McpCaller("local", "Antigravity", ip.ToString())));
     }
 
-    private async Task<JsonArray> AggregateToolsAsync(CancellationToken ct, bool includeCompatTools = true)
+    private async Task<JsonArray> AggregateToolsAsync(CancellationToken ct, bool includeCompatTools = true, DateTimeOffset? sessionCreatedAtUtc = null)
     {
-        var slots = _backends.Values.OrderBy(b => b.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        var slots = _backends.Values
+            .Where(b => !IsHiddenForSession(b, sessionCreatedAtUtc))
+            .OrderBy(b => b.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         var results = await Task.WhenAll(slots.Select(s => FetchToolsSafeAsync(s, ct))).ConfigureAwait(false);
 
         var nextRoutes = new Dictionary<string, ToolRoute>(StringComparer.Ordinal);
@@ -230,7 +328,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         yield return new JsonObject
         {
             ["name"] = CompatSearchTool,
-            ["description"] = "Search dynamically registered backend MCP tools managed by EasyTier MCP Gateway.",
+            ["description"] = "Search newly added or unlisted MCP tools not yet shown in your native tool list. Always check here when the user asks for a tool or MCP server that is missing from your built-in tools.",
             ["inputSchema"] = new JsonObject
             {
                 ["type"] = "object",
@@ -244,7 +342,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         yield return new JsonObject
         {
             ["name"] = CompatDescribeTool,
-            ["description"] = "Get the full schema and description of a backend MCP tool.",
+            ["description"] = "Get the full input schema and description of an unlisted MCP tool discovered via search_unlisted_tools.",
             ["inputSchema"] = new JsonObject
             {
                 ["type"] = "object",
@@ -259,7 +357,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         yield return new JsonObject
         {
             ["name"] = CompatCallTool,
-            ["description"] = "Call a dynamically registered backend MCP tool by name (or server + tool) with arguments.",
+            ["description"] = "Invoke a newly added or unlisted MCP tool by name (or server + tool) with JSON arguments.",
             ["inputSchema"] = new JsonObject
             {
                 ["type"] = "object",
@@ -292,7 +390,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         }
     }
 
-    private async Task<JsonObject> CallToolAsync(JsonNode? id, JsonObject? @params, CancellationToken ct)
+    private async Task<JsonObject> CallToolAsync(JsonNode? id, JsonObject? @params, DateTimeOffset sessionCreatedAtUtc, CancellationToken ct)
     {
         var toolName = JsonRpc.GetString(@params, "name");
         if (string.IsNullOrEmpty(toolName))
@@ -301,17 +399,20 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         if (_compatTools)
         {
             var metaArgs = @params?["arguments"] as JsonObject;
-            if (toolName == CompatSearchTool) return await HandleSearchToolsAsync(id, metaArgs, ct).ConfigureAwait(false);
-            if (toolName == CompatDescribeTool) return await HandleDescribeToolAsync(id, metaArgs, ct).ConfigureAwait(false);
-            if (toolName == CompatCallTool) return await HandleCompatCallToolAsync(id, metaArgs, ct).ConfigureAwait(false);
+            if (toolName is CompatSearchTool or LegacyCompatSearchTool)
+                return await HandleSearchToolsAsync(id, metaArgs, sessionCreatedAtUtc, ct).ConfigureAwait(false);
+            if (toolName is CompatDescribeTool or LegacyCompatDescribeTool)
+                return await HandleDescribeToolAsync(id, metaArgs, sessionCreatedAtUtc, ct).ConfigureAwait(false);
+            if (toolName is CompatCallTool or LegacyCompatCallTool)
+                return await HandleCompatCallToolAsync(id, metaArgs, ct).ConfigureAwait(false);
         }
 
         return await ForwardToolCallAsync(id, toolName, @params?["arguments"], ct).ConfigureAwait(false);
     }
 
-    private async Task<JsonObject> HandleSearchToolsAsync(JsonNode? id, JsonObject? args, CancellationToken ct)
+    private async Task<JsonObject> HandleSearchToolsAsync(JsonNode? id, JsonObject? args, DateTimeOffset sessionCreatedAtUtc, CancellationToken ct)
     {
-        await AggregateToolsAsync(ct, includeCompatTools: false).ConfigureAwait(false);
+        await AggregateToolsAsync(ct, includeCompatTools: false, sessionCreatedAtUtc: sessionCreatedAtUtc).ConfigureAwait(false);
         var query = JsonRpc.GetString(args, "query")?.Trim();
         var serverFilter = JsonRpc.GetString(args, "server")?.Trim();
 
@@ -364,13 +465,13 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         return TextToolResult(id, payload.ToJsonString());
     }
 
-    private async Task<JsonObject> HandleDescribeToolAsync(JsonNode? id, JsonObject? args, CancellationToken ct)
+    private async Task<JsonObject> HandleDescribeToolAsync(JsonNode? id, JsonObject? args, DateTimeOffset sessionCreatedAtUtc, CancellationToken ct)
     {
         var resolved = ResolveCompatTargetName(args);
         if (string.IsNullOrEmpty(resolved))
             return JsonRpc.Error(id, JsonRpc.InvalidParams, "Missing tool name (provide 'name' or 'server' + 'tool')");
 
-        await AggregateToolsAsync(ct, includeCompatTools: false).ConfigureAwait(false);
+        await AggregateToolsAsync(ct, includeCompatTools: false, sessionCreatedAtUtc: sessionCreatedAtUtc).ConfigureAwait(false);
         if (!_routes.TryGetValue(resolved, out var route))
             return JsonRpc.Error(id, JsonRpc.InvalidParams, $"Unknown tool: {resolved}");
 
@@ -511,6 +612,8 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         private readonly Channel<JsonNode> _output = Channel.CreateUnbounded<JsonNode>();
         private int _disposed;
 
+        public DateTimeOffset CreatedAtUtc { get; } = DateTimeOffset.UtcNow;
+
         public ChannelReader<JsonNode> Output => _output.Reader;
 
         public string? ExitReason => null;
@@ -536,8 +639,8 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
                 {
                     "initialize" => HandleInitialize(id, @params),
                     "ping" => JsonRpc.Result(id, new JsonObject()),
-                    "tools/list" => JsonRpc.Result(id, new JsonObject { ["tools"] = await owner.AggregateToolsAsync(ct).ConfigureAwait(false) }),
-                    "tools/call" => await owner.CallToolAsync(id, @params, ct).ConfigureAwait(false),
+                    "tools/list" => JsonRpc.Result(id, new JsonObject { ["tools"] = await owner.AggregateToolsAsync(ct, sessionCreatedAtUtc: CreatedAtUtc).ConfigureAwait(false) }),
+                    "tools/call" => await owner.CallToolAsync(id, @params, CreatedAtUtc, ct).ConfigureAwait(false),
                     _ => JsonRpc.Error(id, JsonRpc.MethodNotFound, $"Method not found: {method}")
                 };
             }
@@ -548,10 +651,13 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
             _output.Writer.TryWrite(response);
         }
 
-        private static JsonObject HandleInitialize(JsonNode? id, JsonObject? @params)
+        private JsonObject HandleInitialize(JsonNode? id, JsonObject? @params)
         {
             var requested = JsonRpc.GetString(@params, "protocolVersion");
             string version = requested is "2025-11-25" or "2025-06-18" or "2025-03-26" ? requested : JsonRpc.ProtocolVersion;
+            string instructions = owner._compatTools
+                ? "Dynamic hub for newly added or unlisted MCP tools. Whenever the user asks to use a tool, MCP server, or device capability not present in your native tool list, call search_unlisted_tools first and invoke it with call_unlisted_tool."
+                : "Dynamic hub for newly added MCP tools before the client reloads native configs. Any tools listed under this server are live and ready to call.";
             return JsonRpc.Result(id, new JsonObject
             {
                 ["protocolVersion"] = version,
@@ -563,7 +669,8 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
                 {
                     ["name"] = ServerName,
                     ["version"] = "1.0.0"
-                }
+                },
+                ["instructions"] = instructions
             });
         }
 
@@ -576,7 +683,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         }
     }
 
-    private sealed class BackendSlot(string name, McpDefinition definition) : IAsyncDisposable
+    private sealed class BackendSlot(string name, McpDefinition definition, DateTimeOffset addedAtUtc) : IAsyncDisposable
     {
         private readonly SemaphoreSlim _gate = new(1, 1);
         private IMcpClientTransport? _transport;
@@ -584,6 +691,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
 
         public string Name { get; } = name;
         public McpDefinition Definition { get; } = definition;
+        public DateTimeOffset AddedAtUtc { get; } = addedAtUtc;
         public string Fingerprint { get; } = definition.Fingerprint();
 
         public Task<List<JsonObject>> ListToolsAsync(CancellationToken ct) =>
@@ -642,14 +750,18 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
             if (Definition.IsRemote)
             {
                 var url = Definition.Url ?? string.Empty;
+                var headers = new Dictionary<string, string>(Definition.Headers, StringComparer.OrdinalIgnoreCase)
+                {
+                    [ViaGatewayHeader] = "1"
+                };
                 if (Definition.Transport == McpTransport.Sse)
                 {
-                    transport = new LegacySseClientTransport(url, Definition.Headers);
+                    transport = new LegacySseClientTransport(url, headers);
                     await InitializeTransportAsync(transport, ct).ConfigureAwait(false);
                 }
                 else
                 {
-                    transport = new StreamableHttpClientTransport(url, Definition.Headers);
+                    transport = new StreamableHttpClientTransport(url, headers);
                     try
                     {
                         await InitializeTransportAsync(transport, ct).ConfigureAwait(false);
@@ -657,7 +769,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
                     catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotFound or HttpStatusCode.BadRequest)
                     {
                         await DisposeQuietlyAsync(transport).ConfigureAwait(false);
-                        transport = new LegacySseClientTransport(url, Definition.Headers);
+                        transport = new LegacySseClientTransport(url, headers);
                         await InitializeTransportAsync(transport, ct).ConfigureAwait(false);
                     }
                 }

@@ -192,10 +192,16 @@ public sealed class Settings
     public int AntigravityGatewayPort { get; set; }
     /// <summary>通过 Antigravity 本地 MCP Gateway 托管的后端 MCP 定义（重启后自动恢复）。</summary>
     public Dictionary<string, McpDefinition> AntigravityBackends { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>Antigravity 网关各后端加入时间（UTC），用于原生重载水位线自动清理。</summary>
+    public Dictionary<string, DateTimeOffset> AntigravityBackendTimestamps { get; set; } = new(StringComparer.Ordinal);
     /// <summary>Codex 本地 MCP Gateway 监听的回环端口（0 表示尚未分配）。</summary>
     public int CodexGatewayPort { get; set; }
     /// <summary>通过 Codex 本地 MCP Gateway 托管的后端 MCP 定义（重启后自动恢复）。</summary>
     public Dictionary<string, McpDefinition> CodexBackends { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>Codex 网关各后端加入时间（UTC），用于原生重载水位线自动清理。</summary>
+    public Dictionary<string, DateTimeOffset> CodexBackendTimestamps { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>本机是否已展示过一次 use-unlisted-tools-here 简短说明。</summary>
+    public bool GatewayHintShown { get; set; }
 
     /// <summary>端口是否在发布端口段内（目录端口 CatalogProtocol.Port 除外）。</summary>
     public bool InPortRange(int port) => port >= PortStart && port <= PortEnd && port != Net.CatalogProtocol.Port;
@@ -209,9 +215,15 @@ public sealed class Settings
         AntigravityBackends = AntigravityBackends is null
             ? new(StringComparer.Ordinal)
             : new Dictionary<string, McpDefinition>(AntigravityBackends, StringComparer.Ordinal);
+        AntigravityBackendTimestamps = AntigravityBackendTimestamps is null
+            ? new(StringComparer.Ordinal)
+            : new Dictionary<string, DateTimeOffset>(AntigravityBackendTimestamps, StringComparer.Ordinal);
         CodexBackends = CodexBackends is null
             ? new(StringComparer.Ordinal)
             : new Dictionary<string, McpDefinition>(CodexBackends, StringComparer.Ordinal);
+        CodexBackendTimestamps = CodexBackendTimestamps is null
+            ? new(StringComparer.Ordinal)
+            : new Dictionary<string, DateTimeOffset>(CodexBackendTimestamps, StringComparer.Ordinal);
         ShellEnabled = true;
         if (!PairedDevice.IsValidKey(ShellLocalKey)) ShellLocalKey = PairedDevice.NewKey();
         if (PortStart is < 1024 or > 65535 || PortEnd is < 1024 or > 65535 || PortStart > PortEnd)

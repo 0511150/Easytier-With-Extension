@@ -122,7 +122,7 @@ public sealed partial class MainWindow
             };
             delBtn.Click += async (_, _) =>
             {
-                if (!await AppDialogs.ShowConfirmAsync(this, Tr("删除网络", "Delete network"),
+                if (!await ConfirmInWindowAsync(Tr("删除网络", "Delete network"),
                         Tr($"删除网络“{net.DisplayName}”？它的配置（网络名称、密钥等）会一起删除，无法恢复。正在运行的话会先断开。",
                             $"Delete network \"{net.DisplayName}\"? Its config (network name, secret and so on) is deleted too and can't be recovered. If it's running, it's disconnected first."),
                         primaryText: Tr("删除", "Delete"), danger: true))
