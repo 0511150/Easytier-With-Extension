@@ -25,6 +25,7 @@ internal sealed partial class McpShareApp
     private const string KeyRows = "rows";
     private const string KeySummary = "summary";
     private const string KeyVisibleApps = "st_apps";
+    private const string KeyShowLocalClis = "st_show_local_clis";
 
     /// <summary>本机、组网在切换框与列表里的颜色。</summary>
     private const string ToneLocal = UiTones.Success;
@@ -376,10 +377,12 @@ internal sealed partial class McpShareApp
     private UiSection SettingsSection()
     {
         int start, end;
+        bool showLocalClis;
         lock (_lock)
         {
             start = _settings.PortStart;
             end = _settings.PortEnd;
+            showLocalClis = _settings.ShowLocalClis;
         }
         return new UiSection
         {
@@ -390,6 +393,7 @@ internal sealed partial class McpShareApp
             [
                 // 一行：起始-结束（1.8.1 起；之前是两个数字框）
                 new UiItem { Key = "st_ports", Type = "input", Label = Tr("组网端口段", "Network port range"), Value = J($"{start}-{end}"), Placeholder = "65001-65535", Width = 140 },
+                new UiItem { Key = KeyShowLocalClis, Type = "switch", Label = Tr("显示本机命令行工具", "Show local CLI tools"), Value = J(showLocalClis) },
                 AppToggles()
             ]
         };
@@ -546,6 +550,7 @@ internal sealed partial class McpShareApp
                 ["subtitle"] = text,
                 ["tip"] = tip.Length > 0 ? tip : null,
                 ["dot"] = dot,
+                ["dot_text"] = def.IsRemote ? "H" : "S",
                 ["addr"] = AddressOf(IsServable(def) ? row.Service : null),
                 ["checks"] = ChecksFor(row.Apps).Checks,
                 ["checks_disabled"] = ChecksFor(row.Apps).Disabled,
@@ -558,7 +563,9 @@ internal sealed partial class McpShareApp
                 }
             });
         }
-        list.AddRange(CliRows());
+        bool showLocalClis;
+        lock (_lock) showLocalClis = _settings.ShowLocalClis;
+        if (showLocalClis) list.AddRange(CliRows());
         return list;
     }
 
@@ -809,7 +816,7 @@ internal sealed partial class McpShareApp
             services = _settings.Services.Where(s => s.Kind == ServiceKind.Cli).ToList();
             scanning = _cliScanning;
         }
-        foreach (var c in clis)
+        foreach (var c in clis.OrderBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase))
         {
             if (!Matches(c.DisplayName, c.Name, c.Path, "命令行", "cli")) continue;
             var s = services.FirstOrDefault(x => PathEquals(x.CliPath, c.Path));
@@ -829,6 +836,7 @@ internal sealed partial class McpShareApp
                 ["subtitle"] = text,
                 ["tip"] = c.Path + (tip.Length > 0 ? "\n\n" + tip : string.Empty),
                 ["dot"] = dot,
+                ["dot_text"] = "C",
                 ["addr"] = AddressOf(s),
                 ["ra"] = "none",
                 ["menus"] = new Dictionary<string, object>
@@ -873,8 +881,8 @@ internal sealed partial class McpShareApp
                 });
                 continue;
             }
-            // 每台设备的 Full Shell Access 在该设备分组里置顶
-            foreach (var s in ShellFirst(doc.Services, x => x.Kind == "shell"))
+            // 每台设备内排序：Full Shell Access 置顶，其次 HTTP → STDIO → CLI，同类按名称排序
+            foreach (var s in OrderDeviceServices(doc.Services, x => x.Kind, x => x.Name))
             {
                 if (!Matches(s.Name, d.Name, d.Ip, s.ServerName, s.Kind == "cli" ? "命令行" : s.Kind, s.Kind)) continue;
                 string entry = RemoteEntryName(d, s);
@@ -894,6 +902,7 @@ internal sealed partial class McpShareApp
                     ["subtitle"] = $"{d.Name} · {text}",
                     ["tip"] = tip.Length > 0 ? tip : null,
                     ["dot"] = dot,
+                    ["dot_text"] = DotTextForKind(s.Kind),
                     ["addr"] = d.Ip.Length > 0 ? $"{d.Ip}:{s.Port}" : string.Empty,
                     ["checks"] = ChecksFor(inApps).Checks,
                     ["checks_disabled"] = ChecksFor(inApps).Disabled,
@@ -911,6 +920,29 @@ internal sealed partial class McpShareApp
 
     /// <summary>把 shell 项排到最前，其余保持原顺序（稳定排序）。</summary>
     internal static IEnumerable<T> ShellFirst<T>(IEnumerable<T> items, Func<T, bool> isShell) => items.OrderBy(x => isShell(x) ? 0 : 1);
+
+    /// <summary>同一设备内的服务排序权重：shell 置顶，其次 HTTP → STDIO → CLI。</summary>
+    internal static int ServiceKindOrder(string? kind) => kind?.ToLowerInvariant() switch
+    {
+        "shell" => 0,
+        "http" => 1,
+        "stdio" => 2,
+        "cli" => 3,
+        _ => 4
+    };
+
+    /// <summary>同一设备内的服务排序：Full Shell Access 置顶，其次 HTTP → STDIO → CLI，同类按名称升序。</summary>
+    internal static IEnumerable<T> OrderDeviceServices<T>(IEnumerable<T> items, Func<T, string?> kindOf, Func<T, string?> nameOf) =>
+        items.OrderBy(x => ServiceKindOrder(kindOf(x))).ThenBy(x => nameOf(x) ?? string.Empty, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>状态圆点内显示的协议/类型字母：HTTP → H、STDIO → S、CLI → C。</summary>
+    internal static string? DotTextForKind(string? kind) => kind?.ToLowerInvariant() switch
+    {
+        "http" => "H",
+        "stdio" => "S",
+        "cli" => "C",
+        _ => null
+    };
 
     private HashSet<string> AppsContaining(string entryName)
     {
@@ -1022,6 +1054,14 @@ internal sealed partial class McpShareApp
             case KeyRows when ev.RowId is { } rowId:
                 await HandleRowAsync(ev.Action, rowId, Str(ev.Value));
                 return;
+            case KeyShowLocalClis:
+            {
+                bool show = ev.Value is { ValueKind: JsonValueKind.True };
+                lock (_lock) _settings.ShowLocalClis = show;
+                SaveSettings();
+                await RefreshValuesAsync(force: true);
+                return;
+            }
             case KeyVisibleApps when ev.Value is { ValueKind: JsonValueKind.Array } chosen:
             {
                 var visible = chosen.EnumerateArray().Select(e => e.ToString()).ToHashSet(StringComparer.Ordinal);

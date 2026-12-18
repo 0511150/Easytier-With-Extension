@@ -37,6 +37,34 @@ public sealed partial class DeclarativePluginRenderer
         _ => TextTitle
     };
 
+    private static Control BuildDotControl(string dot, string? dotText)
+    {
+        var fill = Brush(MetricTone(dot));
+        if (string.IsNullOrEmpty(dotText))
+            return new Ellipse { Width = 8, Height = 8, Fill = fill, VerticalAlignment = VerticalAlignment.Center };
+        IBrush fg = string.Equals(dot, UiTones.Error, StringComparison.OrdinalIgnoreCase)
+            ? Brushes.White
+            : Brush(Color.FromArgb(255, 17, 17, 22));
+        return new Border
+        {
+            Width = 16,
+            Height = 16,
+            CornerRadius = new CornerRadius(8),
+            Background = fill,
+            VerticalAlignment = VerticalAlignment.Center,
+            Tag = ItemListDotTextTag,
+            Child = new TextBlock
+            {
+                Text = dotText,
+                FontSize = 10,
+                FontWeight = FontWeight.Bold,
+                Foreground = fg,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+    }
+
     private void RaiseRow(string pluginId, string menuId, string key, string action, string? rowId, JsonElement? value) =>
         _ = _onUiAction(pluginId, menuId, new EventUiActionParams
         {
@@ -115,6 +143,9 @@ public sealed partial class DeclarativePluginRenderer
 
     /// <summary>行地址（<c>addr</c>）的 Tag（测试用）。</summary>
     internal const string ItemListAddressTag = "item-list-addr";
+
+    /// <summary>带字母标记的行状态圆点（<c>dot_text</c>）的 Tag（测试用）。</summary>
+    internal const string ItemListDotTextTag = "item-list-dot-text";
 
     /// <summary>可展开行的箭头与详情区的 Tag（测试用）。</summary>
     internal const string ItemListChevronTag = "item-list-chevron";
@@ -266,8 +297,10 @@ public sealed partial class DeclarativePluginRenderer
         {
             JsonElement? Get(string key) => row.TryGetProperty(key, out var v) ? v : null;
 
-            var dotEl = GetJsonString(row, "dot") is { Length: > 0 } dot
-                ? new Ellipse { Width = 8, Height = 8, Fill = Brush(MetricTone(dot)), VerticalAlignment = VerticalAlignment.Center }
+            var dotText = GetJsonString(row, "dot_text");
+            bool hasDotText = !string.IsNullOrEmpty(dotText);
+            Control? dotEl = GetJsonString(row, "dot") is { Length: > 0 } dot
+                ? BuildDotControl(dot, dotText)
                 : null;
             var titleText = new TextBlock
             {
@@ -333,7 +366,7 @@ public sealed partial class DeclarativePluginRenderer
                         Foreground = Brush(TextSecondary),
                         TextTrimming = TextTrimming.CharacterEllipsis,
                         // 有圆点时与标题文字对齐（标题后的链接容器不算）
-                        Margin = new Thickness(dotEl is not null ? 16 : 0, 0, 0, 0)
+                        Margin = new Thickness(dotEl is not null ? (hasDotText ? 24 : 16) : 0, 0, 0, 0)
                     };
                     if (GetJsonString(row, "tip") is { Length: > 0 } tip) ToolTip.SetTip(subLine, tip);
                     stack.Children.Add(subLine);

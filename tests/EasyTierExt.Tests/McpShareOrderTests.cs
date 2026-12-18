@@ -18,6 +18,37 @@ public sealed class McpShareOrderTests
         string[] services = ["b", "a", "c"];
         Assert.Equal(services, McpShare.McpShareApp.ShellFirst(services, s => s == "shell").ToArray());
     }
+
+    [Fact]
+    public void OrderDeviceServices_OrdersShellThenHttpThenStdioThenCli_Alphabetically()
+    {
+        (string Kind, string Name)[] services =
+        [
+            ("cli", "node"),
+            ("stdio", "zebra"),
+            ("http", "zeta"),
+            ("cli", "git"),
+            ("shell", "Full Shell Access"),
+            ("stdio", "alpha"),
+            ("http", "alpha")
+        ];
+        var ordered = McpShare.McpShareApp.OrderDeviceServices(services, s => s.Kind, s => s.Name)
+            .Select(s => $"{s.Kind}:{s.Name}")
+            .ToArray();
+        Assert.Equal(
+            ["shell:Full Shell Access", "http:alpha", "http:zeta", "stdio:alpha", "stdio:zebra", "cli:git", "cli:node"],
+            ordered);
+    }
+
+    [Theory]
+    [InlineData("http", "H")]
+    [InlineData("HTTP", "H")]
+    [InlineData("stdio", "S")]
+    [InlineData("cli", "C")]
+    [InlineData("shell", null)]
+    [InlineData("", null)]
+    public void DotTextForKind_ReturnsExpectedLetter(string kind, string? expected) =>
+        Assert.Equal(expected, McpShare.McpShareApp.DotTextForKind(kind));
 }
 
 public sealed class McpSharePortRangeTests
