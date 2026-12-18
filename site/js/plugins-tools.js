@@ -35,6 +35,7 @@
   function renderMcpShare(host, opts = {}) {
     const mcp = State.plugins.mcpShare;
     mcp.portRange = mcp.portRange || '65001-65535';
+    mcp.showLocalClis = !!mcp.showLocalClis;
     mcp.visibleApps = mcp.visibleApps || { claude: true, codex: true, agy: true, opencode: true };
     const ALL_APPS = [
       { id: 'claude', label: 'Claude Code', installed: true },
@@ -71,10 +72,14 @@
                   <span style="font-size:14.5px;font-weight:600;color:#F3F4F6">${esc(t('Settings', '设置'))}</span>
                   <button class="icon-mini-btn" id="popMcpClose" title="${esc(t('Close', '关闭'))}">✕</button>
                 </div>
-                <div class="row-between" style="margin-bottom:16px">
+                <div class="row-between" style="margin-bottom:14px">
                   <span style="font-size:13px;color:#D1D5DB">${esc(t('Virtual Network Port Range', '组网端口段'))}</span>
                   <input class="input" id="popMcpPorts" value="${esc(mcp.portRange)}" style="width:140px;font-family:var(--font-mono)" />
                 </div>
+                <label class="row-between" style="margin-bottom:16px;cursor:pointer">
+                  <span style="font-size:13px;color:#D1D5DB">${esc(t('Show local CLI tools', '显示本机命令行工具'))}</span>
+                  <input type="checkbox" id="popMcpShowCli" ${mcp.showLocalClis ? 'checked' : ''} style="accent-color:#C026D3;width:15px;height:15px" />
+                </label>
                 <div style="font-size:12.5px;color:#9CA3AF;margin-bottom:10px">${esc(t('Visible Apps in List', '列表中显示的应用'))}</div>
                 <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 12px" id="popMcpAppsGrid">
                   ${ALL_APPS.map(a => `
@@ -88,6 +93,7 @@
               onMount: (pop, close) => {
                 pop.querySelector('#popMcpClose').onclick = close;
                 pop.querySelector('#popMcpPorts').oninput = (ev) => { mcp.portRange = ev.target.value; saveState(); };
+                pop.querySelector('#popMcpShowCli').onchange = (ev) => { mcp.showLocalClis = ev.target.checked; saveState(); renderBody(); };
                 pop.querySelectorAll('[data-app]').forEach(chk => {
                   chk.onchange = () => {
                     mcp.visibleApps[chk.dataset.app] = chk.checked;
@@ -125,11 +131,22 @@
 
     function renderBody() {
       const q = (mcp.search || '').trim().toLowerCase();
+      const kindRank = (s) => {
+        if (s.kind === 'shell') return 0;
+        if (s.kind === 'cli') return 3;
+        return s.transport === 'http' ? 1 : 2;
+      };
+      const dotLetter = (s) => {
+        if (s.kind === 'shell') return '';
+        if (s.kind === 'cli') return 'C';
+        return s.transport === 'http' ? 'H' : 'S';
+      };
       const rows = mcp.services.filter(s => {
+        if (s.kind === 'cli' && !mcp.showLocalClis) return false;
         if (mcp.filter !== 'all' && s.kind !== mcp.filter) return false;
         if (!q) return true;
         return `${s.name} ${s.meta} ${s.addr}`.toLowerCase().includes(q);
-      });
+      }).sort((a, b) => (kindRank(a) - kindRank(b)) || a.name.localeCompare(b.name));
 
       const visibleClients = mcp.clients.filter(c => mcp.visibleApps[c.id] !== false);
       const gridCols = `minmax(210px, 1.8fr) repeat(${visibleClients.length}, 38px) 150px 56px`;
@@ -156,12 +173,16 @@
 
       const list = card.querySelector('#mcpRows');
       for (const s of rows) {
+        const letter = dotLetter(s);
+        const dotHtml = letter
+          ? `<span style="width:16px;height:16px;border-radius:50%;background:#34D399;color:#111116;font-size:10px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0">${letter}</span>`
+          : `<span style="width:8px;height:8px;border-radius:50%;background:#34D399;flex-shrink:0"></span>`;
         const el = document.createElement('div');
         el.className = 'mcp-table-grid';
         el.style.cssText = `grid-template-columns:${gridCols};padding:12px 10px;background:#1A1A1E;border:1px solid #2A2A32;border-radius:8px;flex-shrink:0`;
         el.innerHTML = `
           <div class="row" style="gap:8px;min-width:0">
-            <span style="width:7px;height:7px;border-radius:50%;background:#22C55E;flex-shrink:0"></span>
+            ${dotHtml}
             <span style="font-weight:600;color:#F3F4F6;white-space:nowrap">${esc(s.name)}</span>
             <span style="font-size:12px;color:#8E929F;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t(s.meta, s.metaZh || s.meta))}</span>
           </div>

@@ -388,9 +388,9 @@
           ],
           services: [
             { id: 's1', name: 'Full Shell Access', meta: 'PowerShell 7 · User', addr: '10.10.0.1:65003', kind: 'shell', checks: { claude: false, codex: false, agy: false, opencode: false } },
-            { id: 's2', name: 'blender', meta: '26 tools', metaZh: '26 个工具', addr: '10.10.0.1:65001', kind: 'mcp', checks: { claude: false, codex: true, agy: true, opencode: false } },
-            { id: 's3', name: 'filesystem', meta: '14 tools', metaZh: '14 个工具', addr: '10.10.0.1:65002', kind: 'mcp', checks: { claude: true, codex: true, agy: true, opencode: false } },
-            { id: 's4', name: 'postgres', meta: '8 tools', metaZh: '8 个工具', addr: '10.10.0.1:65004', kind: 'mcp', checks: { claude: false, codex: true, agy: false, opencode: false } },
+            { id: 's2', name: 'blender', meta: '26 tools', metaZh: '26 个工具', addr: '10.10.0.1:65001', kind: 'mcp', transport: 'http', checks: { claude: false, codex: true, agy: true, opencode: false } },
+            { id: 's3', name: 'filesystem', meta: '14 tools', metaZh: '14 个工具', addr: '10.10.0.1:65002', kind: 'mcp', transport: 'stdio', checks: { claude: true, codex: true, agy: true, opencode: false } },
+            { id: 's4', name: 'postgres', meta: '8 tools', metaZh: '8 个工具', addr: '10.10.0.1:65004', kind: 'mcp', transport: 'stdio', checks: { claude: false, codex: true, agy: false, opencode: false } },
             { id: 's5', name: 'Git 2.55.0', meta: '2 tools', metaZh: '2 个工具', addr: '10.10.0.1:65005', kind: 'cli', checks: null },
             { id: 's6', name: '.NET CLI 10.0', meta: '2 tools', metaZh: '2 个工具', addr: '10.10.0.1:65006', kind: 'cli', checks: null }
           ]

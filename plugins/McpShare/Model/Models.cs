@@ -202,6 +202,8 @@ public sealed class Settings
     public Dictionary<string, DateTimeOffset> CodexBackendTimestamps { get; set; } = new(StringComparer.Ordinal);
     /// <summary>本机是否已展示过一次 use-unlisted-tools-here 简短说明。</summary>
     public bool GatewayHintShown { get; set; }
+    /// <summary>MCP 列表是否显示本机命令行工具（默认 false，不显示；仍照常共享给组网对端）。</summary>
+    public bool ShowLocalClis { get; set; }
 
     /// <summary>端口是否在发布端口段内（目录端口 CatalogProtocol.Port 除外）。</summary>
     public bool InPortRange(int port) => port >= PortStart && port <= PortEnd && port != Net.CatalogProtocol.Port;

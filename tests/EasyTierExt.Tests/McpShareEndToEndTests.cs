@@ -115,7 +115,10 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await WaitAsync(() => a.Row("l:echo-stdio") is not null, "A 读到 echo-stdio（Claude Code、Codex 合并）", a);
         await WaitAsync(() => Str(a.Row("l:local-http"), "subtitle") == "2 个工具", "A 启动时读取 local-http 的工具", a);
         await WaitAsync(() => Str(a.Row("l:echo-stdio"), "subtitle") == "1 个工具", "A 启动时读取 echo-stdio（stdio）的工具", a);
-        await WaitAsync(() => Str(a.Row("c:node"), "subtitle") == "2 个工具", "A 检测到 node（与 MCP 在同一列表）", a, 40);
+        // 默认不显示本机命令行工具，开启设置里的筛选开关后才显示
+        Assert.Null(a.Row("c:node"));
+        await a.UiAsync("st_show_local_clis", "change", true);
+        await WaitAsync(() => Str(a.Row("c:node"), "subtitle") == "2 个工具", "A 开启显示本机 CLI 后列出 node", a, 40);
         Assert.Null(a.Row("l:node_repl")); // Codex 内置项不列出
         Assert.Equal("success", Str(a.Row("l:echo-stdio"), "dot"));
         Assert.Equal("", Status(a.Row("l:local-http")));
@@ -289,6 +292,7 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         b.Snapshot(ShotDir, "b-network-trusted");
         // “全部”：本机（绿色）与组网（蓝色）在同一列表
         await b.UiAsync("tab", "change", "all");
+        await b.UiAsync("st_show_local_clis", "change", true);
         await WaitAsync(() => Str(b.Row("c:node"), "dot") == "success" && Str(b.Row($"r:{aid}/echo-stdio"), "dot") == "accent", "B 的“全部”同时列出本机与组网", b);
         b.Snapshot(ShotDir, "b-all");
 

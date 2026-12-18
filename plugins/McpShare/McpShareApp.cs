@@ -563,7 +563,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         {
             rows.Add(new LocalRow(s.Name, s.Definition, new HashSet<string>(), false, s));
         }
-        return rows.OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        return rows.OrderBy(r => r.Definition.IsRemote ? 0 : 1)
+            .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     /// <summary>本插件写进应用的组网服务与本机 shell 条目：不是本机的 MCP，不在本机列表里显示、不再发布。</summary>
