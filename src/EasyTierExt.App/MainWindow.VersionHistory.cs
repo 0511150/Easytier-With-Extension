@@ -66,13 +66,14 @@ public sealed partial class MainWindow
             });
         }
         AddSnapshot(Tr("当前版本", "Current"), _versions.Current);
-        panel.Children.Add(new TextBlock
+        if (_versions.Previous.Length == 0)
         {
-            Text = _versions.Previous.Length == 0
-                ? Tr("尚无更新记录。更新后将保留最近 10 次更新前的版本。", "No updates recorded yet. Versions before the last 10 updates will appear here.")
-                : Tr("最近 10 次更新前的版本，展开查看插件版本。", "Versions before the last 10 updates. Expand to see plugin versions."),
-            TextWrapping = TextWrapping.Wrap, FontSize = 12.5, Foreground = RgbBrush(156, 163, 175)
-        });
+            panel.Children.Add(new TextBlock
+            {
+                Text = Tr("尚无更新记录。", "No updates recorded yet."),
+                TextWrapping = TextWrapping.Wrap, FontSize = 12.5, Foreground = RgbBrush(156, 163, 175)
+            });
+        }
         foreach (var item in _versions.Previous)
             AddSnapshot(item.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"), item.Before);
     }
