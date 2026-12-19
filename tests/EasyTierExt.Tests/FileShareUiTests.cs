@@ -90,6 +90,23 @@ public sealed class FileShareUiTests
     }
 
     [Fact]
+    public void BuildPage_PageFileDrop_OmitsDropZoneAndEnablesWholePageDrop()
+    {
+        var page = FileShareUi.BuildPage(Model() with { PageFileDrop = true, DropOverlay = true, DropOpen = true });
+        Assert.NotNull(page.FileDrop);
+        Assert.Equal("drop", page.FileDrop!.Key);
+        Assert.Equal("将文件拖到这里", page.FileDrop.Label);
+        Assert.DoesNotContain(page.Sections, s => s.Id == FileShareUi.DropPanelId);
+        Assert.DoesNotContain(page.Sections.SelectMany(s => s.Items), i => i.Type == "drop_zone");
+
+        // JSON 往返保留 file_drop
+        var back = JsonSerializer.Deserialize<UiPageSchema>(JsonSerializer.Serialize(page))!;
+        Assert.NotNull(back.FileDrop);
+        Assert.Equal("drop", back.FileDrop!.Key);
+        Assert.Equal("将文件拖到这里", back.FileDrop.Label);
+    }
+
+    [Fact]
     public void BuildPage_TitleBarTools_MovesButtonsToTitleBarAndHidesHeaderAndPlaceholder()
     {
         var page = FileShareUi.BuildPage(Model() with { TitleBarTools = true, DropOverlay = true });

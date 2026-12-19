@@ -11,6 +11,30 @@ public sealed class UiPageSchema
 
     [JsonPropertyName("sections")]
     public List<UiSection> Sections { get; set; } = [];
+
+    /// <summary>
+    /// 整页文件拖放（<see cref="UiFeatures.PageFileDrop"/>）：拖动文件进入插件页面区域时，
+    /// 整个插件区域自动覆盖为拖放提示层，松开鼠标后回传 <c>{ key, action: "drop", value: [路径...] }</c>；
+    /// 无需先点击按钮展开拖放区。旧主程序忽略。
+    /// </summary>
+    [JsonPropertyName("file_drop")]
+    public UiFileDrop? FileDrop { get; set; }
+}
+
+/// <summary>整页文件拖放配置（<see cref="UiPageSchema.FileDrop"/>）。</summary>
+public sealed class UiFileDrop
+{
+    [JsonPropertyName("key")]
+    public string Key { get; set; } = "drop";
+
+    [JsonPropertyName("label")]
+    public string Label { get; set; } = string.Empty;
+
+    [JsonPropertyName("subtitle")]
+    public string? Subtitle { get; set; }
+
+    [JsonPropertyName("icon")]
+    public string? Icon { get; set; }
 }
 
 public sealed class UiSection
@@ -661,11 +685,17 @@ public static class UiFeatures
     /// </summary>
     public const string CardClick = "card_click";
 
+    /// <summary>
+    /// 整页文件拖放（<see cref="UiPageSchema.FileDrop"/>，主程序 3.1.9 起）：检测到从系统拖动文件进入插件区域时，
+    /// 整个插件区域自动铺满拖放覆盖层，松开后回传 <c>action: "drop"</c>（value 为本地路径数组），无需先点击展开。
+    /// </summary>
+    public const string PageFileDrop = "page_file_drop";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
         Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage, ViewerLayout,
         SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleBar, TitleChips, IconToggle, TitleControls, TitleNumber, ViewportOverlay, ItemListChecks, ItemListCheckLinks,
-        NetworkConfig, ItemListCheckAddr, ItemListExpand, ItemListGrid, CardClick];
+        NetworkConfig, ItemListCheckAddr, ItemListExpand, ItemListGrid, CardClick, PageFileDrop];
 }
 
 public sealed class UiSelectOption
