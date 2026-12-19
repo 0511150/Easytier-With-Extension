@@ -75,6 +75,7 @@ public sealed partial class DeclarativePluginRenderer
         DropZones.Clear();
         TitleBarContent = null;
         TitleBarStatus = null;
+        PageFileDrop = null;
         BeginRender(cachedValues);
         BeginOverlays();
 
@@ -134,28 +135,34 @@ public sealed partial class DeclarativePluginRenderer
         }
 
         RememberRenderedPage(pluginId, menuId, schema, normalStack);
+        Control page;
         if (!hasViewport)
         {
             _viewportController.HideAll();
-            return AttachOverlays(pluginId, menuId, CreatePageScroller(normalStack), normalStack, overlaySections);
+            page = CreatePageScroller(normalStack);
         }
-
-        rootGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-        rootGrid.RowDefinitions.Add(new RowDefinition(new GridLength(1, GridUnitType.Star)));
-
-        if (normalStack.Children.Count > 0)
+        else
         {
-            Grid.SetRow(normalStack, 0);
-            rootGrid.Children.Add(normalStack);
+            rootGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            rootGrid.RowDefinitions.Add(new RowDefinition(new GridLength(1, GridUnitType.Star)));
+
+            if (normalStack.Children.Count > 0)
+            {
+                Grid.SetRow(normalStack, 0);
+                rootGrid.Children.Add(normalStack);
+            }
+
+            if (viewportSectionElement is not null)
+            {
+                Grid.SetRow(viewportSectionElement, 1);
+                rootGrid.Children.Add(viewportSectionElement);
+            }
+
+            page = rootGrid;
         }
 
-        if (viewportSectionElement is not null)
-        {
-            Grid.SetRow(viewportSectionElement, 1);
-            rootGrid.Children.Add(viewportSectionElement);
-        }
-
-        return AttachOverlays(pluginId, menuId, rootGrid, normalStack, overlaySections);
+        page = AttachPageFileDrop(pluginId, menuId, schema.FileDrop, page);
+        return AttachOverlays(pluginId, menuId, page, normalStack, overlaySections);
     }
 
     public void ApplyValues(Dictionary<string, JsonElement> values)

@@ -45,7 +45,8 @@ public sealed record FileSharePageModel(
     bool DropOpen = false,
     bool DropOverlay = false,
     bool LegacyNotice = false,
-    bool TitleBarTools = false);
+    bool TitleBarTools = false,
+    bool PageFileDrop = false);
 
 /// <summary>
 /// 文件分享页面的新布局（主程序声明 section_header / file_list / drop_zone / path_bar 界面能力与 pick_files / pick_folder 时启用）：
@@ -189,8 +190,8 @@ public static class FileShareUi
             ],
             Items =
             [
-                // 主程序支持浮层时拖放区弹在“分享文件”按钮下方，不占文件列表的位置
-                .. m.DropOverlay ? Array.Empty<UiItem>() :
+                // 主程序支持整页拖放或浮层时不在文件列表上方占位置；支持整页拖放时无需点击即可直接拖入
+                .. (m.PageFileDrop || m.DropOverlay) ? Array.Empty<UiItem>() :
                 [
                     new UiItem
                     {
@@ -201,15 +202,18 @@ public static class FileShareUi
                 new UiItem
                 {
                     Key = "files", Type = "file_list", Style = UiItemStyles.NoBottomBorder,
-                    Placeholder = m.TitleBarTools ? null : Tr("暂无文件：点“分享文件”分享给别人，别人分享给你的也显示在这里（对方也需要安装本插件）",
-                        "No files yet. Click \"Share files\" to share with others. Files others share with you show up here too (they also need this plugin)"),
+                    Placeholder = m.TitleBarTools ? null : m.PageFileDrop
+                        ? Tr("暂无文件：点“分享文件”或将文件拖到这里分享给别人，别人分享给你的也显示在这里（对方也需要安装本插件）",
+                            "No files yet. Click \"Share files\" or drag files here to share with others. Files others share with you show up here too (they also need this plugin)")
+                        : Tr("暂无文件：点“分享文件”分享给别人，别人分享给你的也显示在这里（对方也需要安装本插件）",
+                            "No files yet. Click \"Share files\" to share with others. Files others share with you show up here too (they also need this plugin)"),
                     Value = J(Array.Empty<object>())
                 },
                 new UiItem { Key = "dl_dir", Type = "path", Label = Tr("保存至", "Save to"), Value = J(m.DownloadDirectory), RowActions = dirActions, Style = UiItemStyles.TopDivider }
             ]
         });
 
-        if (m.DropOverlay && m.DropOpen)
+        if (!m.PageFileDrop && m.DropOverlay && m.DropOpen)
         {
             sections.Add(new UiSection
             {
@@ -219,7 +223,11 @@ public static class FileShareUi
             });
         }
 
-        return new UiPageSchema { Sections = sections };
+        return new UiPageSchema
+        {
+            Sections = sections,
+            FileDrop = m.PageFileDrop ? new UiFileDrop { Key = "drop", Label = Tr("将文件拖到这里", "Drop files here") } : null
+        };
     }
 
     private static string DropLabel => Tr("将文件拖到这里，或点击选择文件", "Drag files here, or click to choose");

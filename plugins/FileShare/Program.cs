@@ -37,10 +37,12 @@ internal static class Program
     /// <summary>主程序支持新界面组件时使用设计稿布局，否则保持原来的表格布局。</summary>
     private static bool _modern;
     private static bool _showSettings;
-    /// <summary>新布局：主程序支持 visibility 时拖放区平时收起，点“分享文件”展开。</summary>
+    /// <summary>主程序支持整页文件拖放：拖动文件进入插件区域即铺满拖放层，“分享文件”按钮直接打开文件选择框。</summary>
+    private static bool _pageFileDrop;
+    /// <summary>新布局：主程序支持 visibility 时拖放区平时收起，点“分享文件”展开（旧主程序回退）。</summary>
     private static bool _canToggleDrop;
     private static bool _dropOpen;
-    /// <summary>主程序支持浮层：拖放区弹在“分享文件”按钮下方，不占文件列表的位置。</summary>
+    /// <summary>主程序支持浮层但不支持整页拖放时：拖放区弹在“分享文件”按钮下方。</summary>
     private static bool _dropOverlay;
     /// <summary>主程序支持顶栏控件：刷新 / 全部下载 / 分享文件放到窗口顶栏，文件卡片不显示标题与空提示。</summary>
     private static bool _titleBarTools;
@@ -108,8 +110,9 @@ internal static class Program
         _canOpenPath = _host.HasHostFeature(HostFeatures.OpenPath);
         _notices = new PluginNotifier(_host, SetLegacyActivity);
         _modern = FileShareUi.Supported(_host.HasUiFeature, _host.HasHostFeature);
-        _canToggleDrop = _modern && _host.HasUiFeature(UiFeatures.Visibility);
-        _dropOverlay = _modern && _host.HasUiFeature(UiFeatures.Overlay);
+        _pageFileDrop = _modern && _host.HasUiFeature(UiFeatures.PageFileDrop);
+        _canToggleDrop = _modern && !_pageFileDrop && _host.HasUiFeature(UiFeatures.Visibility);
+        _dropOverlay = _modern && !_pageFileDrop && _host.HasUiFeature(UiFeatures.Overlay);
         _titleBarTools = _modern && _host.HasUiFeature(UiFeatures.TitleControls);
         _networks = await _host.GetNetworksAsync();
 
@@ -1020,17 +1023,18 @@ internal static class Program
             _notices.Show(Tr("分享服务异常：" + bindError, "Share service error: " + bindError), UiNotifySeverities.Error);
         }
 
-        return new Dictionary<string, object?>
+        var values = new Dictionary<string, object?>
         {
             ["notice"] = notice,
             ["files"] = files.OrderByDescending(f => f.SharedMs).Select(f => f.Row).ToList(),
-            [UiVisibility.Key("drop")] = !_canToggleDrop || _dropOpen,
             ["btn_add"] = new { label = _canToggleDrop ? FileShareUi.AddButtonLabel(_dropOpen) : Tr("分享文件", "Share files") },
             ["pending_badge"] = new { text = FileShareUi.PendingBadgeText(pending), severity = "info", visible = pending > 0 },
             ["pending_chips"] = pending > 0 ? new object[] { new { text = FileShareUi.PendingBadgeText(pending), tone = UiTones.Accent } } : Array.Empty<object>(),
             ["btn_download_all"] = new { disabled = pending == 0 },
             ["dl_dir"] = _settings.DownloadDirectory
         };
+        if (!_pageFileDrop) values[UiVisibility.Key("drop")] = !_canToggleDrop || _dropOpen;
+        return values;
     }
 
     private static UiPageSchema BuildSchema()
@@ -1042,7 +1046,7 @@ internal static class Program
             return FileShareUi.BuildPage(new FileSharePageModel(
                 _settings.NewAllDevices, _settings.NewDeviceIds, DeviceOptions(), _showSettings, _pendingPaths.Count,
                 editing?.Name, _editAll, _editIds, _canOpenPath, _settings.DownloadDirectory, _canToggleDrop, _dropOpen, _dropOverlay,
-                LegacyNotice: _notices?.Enabled != true, TitleBarTools: _titleBarTools));
+                LegacyNotice: _notices?.Enabled != true, TitleBarTools: _titleBarTools, PageFileDrop: _pageFileDrop));
         }
         return BuildLegacySchema();
     }

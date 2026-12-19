@@ -452,6 +452,96 @@ public sealed class FileUiHeadlessTests
         }
     }
 
+    [AvaloniaFact]
+    public void PageFileDrop_FillsPluginAreaOnFileDrag_IgnoresText_AndDeliversPaths()
+    {
+        var actions = new List<EventUiActionParams>();
+        var (window, viewport, renderer) = Create(actions, 900);
+        window.Height = 600;
+        using var _ = viewport;
+        var host = new Grid();
+        renderer.OverlayHost = host;
+        var schema = FileShareUi.BuildPage(new FileSharePageModel(
+            true, [], [], false, 0, null, true, [], true, @"C:\dl", PageFileDrop: true));
+        var root = renderer.Render(PluginId, MenuId, schema, null);
+        host.Children.Add(root);
+        window.Content = host;
+        window.Show();
+        try
+        {
+            Layout(window);
+            var drop = renderer.PageFileDrop;
+            Assert.NotNull(drop);
+            Assert.False(drop!.IsActive);
+            Assert.True(DragDrop.GetAllowDrop(root));
+
+            // 拖动非文件（纯文本）时不触发覆盖层
+            var textTransfer = new DataTransfer();
+            textTransfer.Add(DataTransferItem.CreateText("hello"));
+            var textDrag = new DragEventArgs(DragDrop.DragOverEvent, textTransfer, root, new Point(100, 100), KeyModifiers.None);
+            root.RaiseEvent(textDrag);
+            Layout(window);
+            Assert.False(drop.IsActive);
+
+            // 拖动文件进入插件区域：覆盖层立即激活并铺满整个插件区域
+            var filePath = Path.GetTempFileName();
+            try
+            {
+                var storageFile = window.StorageProvider.TryGetFileFromPathAsync(new Uri(filePath)).GetAwaiter().GetResult();
+                Assert.NotNull(storageFile);
+                var fileTransfer = new DataTransfer();
+                fileTransfer.Add(DataTransferItem.CreateFile(storageFile!));
+
+                var enter = new DragEventArgs(DragDrop.DragEnterEvent, fileTransfer, root, new Point(100, 100), KeyModifiers.None);
+                root.RaiseEvent(enter);
+                Layout(window);
+                Assert.True(drop.IsActive);
+                Assert.Equal(DragDropEffects.Copy, enter.DragEffects);
+                Assert.Equal(root.Bounds.Width, drop.Overlay.Bounds.Width, 1);
+                Assert.Equal(root.Bounds.Height, drop.Overlay.Bounds.Height, 1);
+                Assert.False(drop.InnerZone.IsHitTestVisible);
+
+                // 底层控件 DragLeave 紧跟覆盖层 DragEnter（同一帧）：不闪烁、保持显示
+                root.RaiseEvent(new DragEventArgs(DragDrop.DragLeaveEvent, fileTransfer, root, new Point(100, 100), KeyModifiers.None));
+                root.RaiseEvent(new DragEventArgs(DragDrop.DragEnterEvent, fileTransfer, drop.Overlay, new Point(100, 100), KeyModifiers.None));
+                Layout(window);
+                Assert.True(drop.IsActive);
+
+                // 真正拖出区域：DragLeave 后无后续 DragEnter，延迟帧收起覆盖层
+                root.RaiseEvent(new DragEventArgs(DragDrop.DragLeaveEvent, fileTransfer, drop.Overlay, new Point(100, 100), KeyModifiers.None));
+                Layout(window);
+                Assert.False(drop.IsActive);
+
+                // 再次拖入并松开（Drop）：隐藏覆盖层并回传文件路径
+                root.RaiseEvent(new DragEventArgs(DragDrop.DragOverEvent, fileTransfer, root, new Point(100, 100), KeyModifiers.None));
+                Layout(window);
+                Assert.True(drop.IsActive);
+
+                var dropEvent = new DragEventArgs(DragDrop.DropEvent, fileTransfer, drop.Overlay, new Point(100, 100), KeyModifiers.None);
+                root.RaiseEvent(dropEvent);
+                Layout(window);
+                Assert.False(drop.IsActive);
+                Assert.True(dropEvent.Handled);
+                var delivered = Assert.Single(actions);
+                Assert.Equal(("drop", "drop"), (delivered.Key, delivered.Action));
+                Assert.Equal(new[] { filePath }, delivered.Value!.Value.EnumerateArray().Select(e => e.GetString()!).ToArray());
+            }
+            finally
+            {
+                try { File.Delete(filePath); } catch { }
+            }
+
+            // 仅打开 / 关闭浮层（如“分享 N 个文件”）时原地更新浮层，不重建整页
+            var withSettings = FileShareUi.BuildPage(new FileSharePageModel(
+                true, [], [], true, 1, null, true, [], true, @"C:\dl", PageFileDrop: true));
+            Assert.True(renderer.TryUpdateOverlaysOnly(PluginId, MenuId, withSettings, null));
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     // ---------------- 工具 ----------------
 
     private static void await_(Task task) => task.GetAwaiter().GetResult();

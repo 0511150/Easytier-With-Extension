@@ -7,6 +7,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using static EasyTierExt.Contracts.Localization.Lang;
@@ -846,7 +847,7 @@ public sealed partial class DeclarativePluginRenderer
         /// <summary>把拖入的本地路径回传给插件：去重、去空，最多 <see cref="MaxDroppedPaths"/> 个；没有本地路径（如部分沙盒来源）时不回传。</summary>
         internal Task DeliverPathsAsync(IEnumerable<string> paths)
         {
-            var list = paths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.Ordinal).Take(MaxDroppedPaths).ToList();
+            var list = NormalizeDroppedPaths(paths);
             return list.Count == 0 ? Task.CompletedTask : _raise("drop", JsonSerializer.SerializeToElement(list));
         }
 
@@ -870,6 +871,157 @@ public sealed partial class DeclarativePluginRenderer
                 Zone.Background = Brush(_hover && !_disabled ? DropZoneHover : DropZoneBackground);
                 Zone.BorderBrush = Brush(_hover && !_disabled ? ControlBorder : Colors.Transparent);
             }
+        }
+    }
+
+    // ---------------- 整页文件拖放（file_drop） ----------------
+
+    /// <summary>当前页面的整页文件拖放覆盖层（每次 <see cref="Render"/> 时清空），供测试检查与模拟拖入。</summary>
+    internal PageFileDropView? PageFileDrop { get; private set; }
+
+    private static List<string> NormalizeDroppedPaths(IEnumerable<string> paths) =>
+        paths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.Ordinal).Take(MaxDroppedPaths).ToList();
+
+    private Control AttachPageFileDrop(string pluginId, string menuId, UiFileDrop? spec, Control page)
+    {
+        if (spec is null || string.IsNullOrWhiteSpace(spec.Key)) return page;
+        var view = new PageFileDropView(spec, paths => RaiseAsync(pluginId, menuId, spec.Key, "drop", JsonSerializer.SerializeToElement(paths)));
+        PageFileDrop = view;
+        var container = new Grid { Background = Brushes.Transparent };
+        container.Children.Add(page);
+        container.Children.Add(view.Overlay);
+        view.AttachTo(container);
+        return container;
+    }
+
+    /// <summary>
+    /// 整页文件拖放覆盖层：平时隐藏；检测到系统拖动文件进入插件区域时，铺满整个插件区域并接受松开拖放；
+    /// 拖出区域、取消拖动或完成拖放后自动隐藏。非文件拖动（如拖拽文本）不拦截。
+    /// </summary>
+    internal sealed class PageFileDropView
+    {
+        private readonly Func<List<string>, Task> _deliver;
+        private bool _pendingLeave;
+
+        public Border Overlay { get; }
+        public Border InnerZone { get; }
+        public bool IsActive => Overlay.IsVisible;
+
+        public PageFileDropView(UiFileDrop spec, Func<List<string>, Task> deliver)
+        {
+            _deliver = deliver;
+            var stack = new StackPanel
+            {
+                Spacing = 8,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            if (UiIcons.Create(string.IsNullOrEmpty(spec.Icon) ? UiIconNames.FilePlus : spec.Icon, 30, Brush(TextBody), 1.8) is { } icon)
+            {
+                icon.HorizontalAlignment = HorizontalAlignment.Center;
+                stack.Children.Add(icon);
+            }
+            stack.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(spec.Label) ? "将文件拖到这里" : spec.Label,
+                FontSize = 14.5,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = Brush(TextTitle),
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            if (!string.IsNullOrWhiteSpace(spec.Subtitle))
+            {
+                stack.Children.Add(new TextBlock
+                {
+                    Text = spec.Subtitle,
+                    FontSize = 12.5,
+                    Foreground = Brush(TextSecondary),
+                    TextAlignment = TextAlignment.Center,
+                    TextWrapping = TextWrapping.Wrap,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                });
+            }
+
+            InnerZone = new Border
+            {
+                Background = Brush(DropZoneBackground),
+                CornerRadius = new CornerRadius(10),
+                BorderBrush = Brush(Colors.Transparent),
+                BorderThickness = new Thickness(1.5),
+                Padding = new Thickness(20, 24, 20, 24),
+                Child = stack,
+                IsHitTestVisible = false
+            };
+
+            Overlay = new Border
+            {
+                Background = Brush(CardBackground),
+                BorderBrush = Brush(ControlBorder),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(18, 16, 18, 16),
+                Child = InnerZone,
+                IsVisible = false,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch
+            };
+            DragDrop.SetAllowDrop(Overlay, true);
+        }
+
+        public void AttachTo(Control container)
+        {
+            DragDrop.SetAllowDrop(container, true);
+            container.AddHandler(DragDrop.DragEnterEvent, OnDragOver);
+            container.AddHandler(DragDrop.DragOverEvent, OnDragOver);
+            container.AddHandler(DragDrop.DragLeaveEvent, OnDragLeave);
+            container.AddHandler(DragDrop.DropEvent, OnDrop);
+            container.DetachedFromVisualTree += (_, _) =>
+            {
+                _pendingLeave = false;
+                SetActive(false);
+            };
+        }
+
+        private void OnDragOver(object? sender, DragEventArgs e)
+        {
+            if (!e.DataTransfer.Contains(DataFormat.File)) return;
+            _pendingLeave = false;
+            e.DragEffects = DragDropEffects.Copy;
+            e.Handled = true;
+            SetActive(true);
+        }
+
+        private void OnDragLeave(object? sender, DragEventArgs e)
+        {
+            if (!IsActive) return;
+            _pendingLeave = true;
+            // 覆盖层弹出时原底层控件会触发 DragLeave，紧接着同一帧同步触发覆盖层的 DragEnter；
+            // 推迟到下一帧检查，避免覆盖层闪烁，同时保证真正拖出区域或 Esc 取消时可靠收起。
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_pendingLeave) SetActive(false);
+            }, DispatcherPriority.Background);
+        }
+
+        private void OnDrop(object? sender, DragEventArgs e)
+        {
+            _pendingLeave = false;
+            bool hasFiles = e.DataTransfer.Contains(DataFormat.File);
+            SetActive(false);
+            if (!hasFiles) return;
+            e.Handled = true;
+            var items = e.DataTransfer.TryGetFiles() ?? [];
+            _ = DeliverPathsAsync(items.Select(f => f.TryGetLocalPath()).OfType<string>());
+        }
+
+        internal void SetActive(bool active) => Overlay.IsVisible = active;
+
+        internal Task DeliverPathsAsync(IEnumerable<string> paths)
+        {
+            var list = NormalizeDroppedPaths(paths);
+            return list.Count == 0 ? Task.CompletedTask : _deliver(list);
         }
     }
 

@@ -127,7 +127,8 @@ public sealed partial class DeclarativePluginRenderer
         }
         var action = JsonSerializer.SerializeToNode(schema.NetworkAction)?.AsObject();
         action?.Remove("value");
-        return node.ToJsonString() + action?.ToJsonString();
+        string baseJson = node.ToJsonString() + action?.ToJsonString();
+        return schema.FileDrop is null ? baseJson : baseJson + "\n" + JsonSerializer.Serialize(schema.FileDrop);
     }
 
     /// <summary>非浮层控件的初始值（key → JSON），用于原地更新时找出变化的值。</summary>
@@ -266,6 +267,7 @@ public sealed partial class DeclarativePluginRenderer
     {
         _updaters.Clear();
         DropZones.Clear();
+        PageFileDrop = null;
         BeginRender(cachedValues);
         BeginOverlays();
         var stack = new StackPanel { Spacing = 12 };
