@@ -435,7 +435,8 @@ try {
             @{ Id = 'mouse-share'; Dir = 'MouseShare' },
             @{ Id = 'file-share'; Dir = 'FileShare' },
             @{ Id = 'mcp-share'; Dir = 'McpShare' },
-            @{ Id = 'remote-easytier'; Dir = 'RemoteEasyTier' }
+            @{ Id = 'remote-easytier'; Dir = 'RemoteEasyTier' },
+            @{ Id = 'lan-optimizer'; Dir = 'LanOptimizer' }
         )
         $PluginFailures = @()
         foreach ($Rid in $Rids) {
