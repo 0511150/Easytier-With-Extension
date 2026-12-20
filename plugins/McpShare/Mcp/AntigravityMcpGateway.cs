@@ -50,6 +50,8 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private TcpListenerSet? _listener;
     private long _verifiedReloadAtTicks;
+    private long _verifiedReloadSessionSeq;
+    private long _sessionSequence;
     private int _disposed;
 
     public event Action<IReadOnlyList<string>>? BackendsPruned;
@@ -67,7 +69,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     {
         _appId = string.IsNullOrWhiteSpace(appId) ? "antigravity" : appId;
         _compatTools = compatTools;
-        _server = new StreamableHttpServer(this, EndpointPath, AuthorizeLoopbackAsync, maxSessions: 16, idleTimeout: TimeSpan.FromHours(12));
+        _server = new StreamableHttpServer(this, EndpointPath, AuthorizeLoopbackAsync, maxSessions: 16, idleTimeout: TimeSpan.FromHours(12), onGetStreamClosed: OnGetStreamClosed);
     }
 
     public string AppId => _appId;
@@ -148,6 +150,11 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         var clone = definition.Clone();
         var fp = clone.Fingerprint();
         var ts = addedAtUtc ?? DateTimeOffset.UtcNow;
+        if (addedAtUtc is null)
+        {
+            var watermark = VerifiedReloadAtUtc;
+            if (ts <= watermark) ts = watermark.AddTicks(1);
+        }
         if (_backends.TryGetValue(name, out var existing) && existing.Fingerprint == fp)
         {
             if (ts > existing.AddedAtUtc)
@@ -182,34 +189,56 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     /// 记录“客户端已在 <paramref name="watermarkUtc"/> 或之后重载了原生 MCP 配置”的已验证水位线，
     /// 并自动清理该时间点及之前加入且不再被任何旧会话需要的网关后端。
     /// </summary>
-    public IReadOnlyList<string> MarkNativeReloadVerified(DateTimeOffset watermarkUtc)
+    public IReadOnlyList<string> MarkNativeReloadVerified(DateTimeOffset watermarkUtc, bool currentSessionsReloaded = false)
     {
-        long target = watermarkUtc.UtcTicks;
+        AdvanceWatermarkTicks(watermarkUtc.UtcTicks);
+        if (currentSessionsReloaded)
+        {
+            long currentSeq = Interlocked.Read(ref _sessionSequence);
+            AdvanceVerifiedSessionSeq(currentSeq + 1);
+        }
+        return PruneReloadedBackends(ignoreActiveSessions: currentSessionsReloaded);
+    }
+
+    private void AdvanceWatermarkTicks(long target)
+    {
         while (true)
         {
             long current = Interlocked.Read(ref _verifiedReloadAtTicks);
             if (target <= current) break;
             if (Interlocked.CompareExchange(ref _verifiedReloadAtTicks, target, current) == current) break;
         }
-        return PruneReloadedBackends();
+    }
+
+    private void AdvanceVerifiedSessionSeq(long target)
+    {
+        while (true)
+        {
+            long current = Interlocked.Read(ref _verifiedReloadSessionSeq);
+            if (target <= current) break;
+            if (Interlocked.CompareExchange(ref _verifiedReloadSessionSeq, target, current) == current) break;
+        }
     }
 
     /// <summary>清理所有已验证原生重载且没有更早活跃会话需要的网关后端。</summary>
-    public IReadOnlyList<string> PruneReloadedBackends()
+    public IReadOnlyList<string> PruneReloadedBackends(bool ignoreActiveSessions = false)
     {
         var watermark = VerifiedReloadAtUtc;
         if (watermark <= DateTimeOffset.MinValue) return [];
 
         DateTimeOffset oldestSession = DateTimeOffset.MaxValue;
-        foreach (var s in _sessions.Keys)
+        if (!ignoreActiveSessions)
         {
-            if (s.CreatedAtUtc < oldestSession) oldestSession = s.CreatedAtUtc;
+            foreach (var s in _sessions.Keys)
+            {
+                if (s.CreatedAtUtc < oldestSession) oldestSession = s.CreatedAtUtc;
+            }
         }
 
         var pruned = new List<string>();
         foreach (var (name, slot) in _backends.ToArray())
         {
-            if (slot.AddedAtUtc <= watermark && slot.AddedAtUtc <= oldestSession)
+            if (slot.AddedAtUtc <= watermark && (ignoreActiveSessions || slot.AddedAtUtc <= oldestSession))
             {
                 if (_backends.TryRemove(name, out var removed))
                 {
@@ -262,11 +291,33 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         }
     }
 
-    Task<IMcpSession> IMcpBackend.StartSessionAsync(McpCaller caller, CancellationToken ct)
+    async Task<IMcpSession> IMcpBackend.StartSessionAsync(McpCaller caller, CancellationToken ct)
     {
-        var session = new GatewaySession(this);
+        long seq = Interlocked.Increment(ref _sessionSequence);
+        var session = new GatewaySession(this, seq);
         _sessions[session] = 0;
-        return Task.FromResult<IMcpSession>(session);
+        if (seq > 1)
+        {
+            // 检测到客户端建立了新会话（重启 / 重载 MCP / 切换会话）：
+            // 1. 清理没有活跃流连接且早于当前新会话的旧会话（许多客户端重启时不发 DELETE /mcp）；
+            // 2. 推进原生重载水位线到新会话创建时间，对该新会话隐藏并自动清理此前已双写到原生配置的临时后端。
+            await _server.PruneIdleSessionsAsync(b => b is GatewaySession old && !ReferenceEquals(old, session) && old.Sequence < seq).ConfigureAwait(false);
+            AdvanceVerifiedSessionSeq(seq);
+            MarkNativeReloadVerified(session.CreatedAtUtc);
+        }
+        return session;
+    }
+
+    private void OnGetStreamClosed(IMcpSession backend)
+    {
+        if (backend is not GatewaySession gs) return;
+        var watermark = VerifiedReloadAtUtc;
+        if (watermark <= DateTimeOffset.MinValue) return;
+        long verifiedSeq = Interlocked.Read(ref _verifiedReloadSessionSeq);
+        if (gs.CreatedAtUtc < watermark || (verifiedSeq > 0 && gs.Sequence < verifiedSeq))
+        {
+            _ = _server.PruneIdleSessionsAsync(b => ReferenceEquals(b, gs));
+        }
     }
 
     private void UnregisterSession(GatewaySession session)
@@ -275,10 +326,13 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         PruneReloadedBackends();
     }
 
-    private bool IsHiddenForSession(BackendSlot slot, DateTimeOffset? sessionCreatedAtUtc)
+    private bool IsHiddenForSession(BackendSlot slot, DateTimeOffset? sessionCreatedAtUtc, long? sessionSequence)
     {
         var watermark = VerifiedReloadAtUtc;
         if (watermark <= DateTimeOffset.MinValue || slot.AddedAtUtc > watermark) return false;
+        long verifiedSeq = Interlocked.Read(ref _verifiedReloadSessionSeq);
+        if (sessionSequence is { } seq && verifiedSeq > 0)
+            return seq >= verifiedSeq;
         return sessionCreatedAtUtc is null || sessionCreatedAtUtc.Value >= watermark;
     }
 
@@ -290,10 +344,10 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         return Task.FromResult((AccessDecision.Allow, new McpCaller("local", "Antigravity", ip.ToString())));
     }
 
-    private async Task<JsonArray> AggregateToolsAsync(CancellationToken ct, bool includeCompatTools = true, DateTimeOffset? sessionCreatedAtUtc = null)
+    private async Task<JsonArray> AggregateToolsAsync(CancellationToken ct, bool includeCompatTools = true, DateTimeOffset? sessionCreatedAtUtc = null, long? sessionSequence = null)
     {
         var slots = _backends.Values
-            .Where(b => !IsHiddenForSession(b, sessionCreatedAtUtc))
+            .Where(b => !IsHiddenForSession(b, sessionCreatedAtUtc, sessionSequence))
             .OrderBy(b => b.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
         var results = await Task.WhenAll(slots.Select(s => FetchToolsSafeAsync(s, ct))).ConfigureAwait(false);
@@ -390,7 +444,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         }
     }
 
-    private async Task<JsonObject> CallToolAsync(JsonNode? id, JsonObject? @params, DateTimeOffset sessionCreatedAtUtc, CancellationToken ct)
+    private async Task<JsonObject> CallToolAsync(JsonNode? id, JsonObject? @params, DateTimeOffset sessionCreatedAtUtc, long sessionSequence, CancellationToken ct)
     {
         var toolName = JsonRpc.GetString(@params, "name");
         if (string.IsNullOrEmpty(toolName))
@@ -400,9 +454,9 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         {
             var metaArgs = @params?["arguments"] as JsonObject;
             if (toolName is CompatSearchTool or LegacyCompatSearchTool)
-                return await HandleSearchToolsAsync(id, metaArgs, sessionCreatedAtUtc, ct).ConfigureAwait(false);
+                return await HandleSearchToolsAsync(id, metaArgs, sessionCreatedAtUtc, sessionSequence, ct).ConfigureAwait(false);
             if (toolName is CompatDescribeTool or LegacyCompatDescribeTool)
-                return await HandleDescribeToolAsync(id, metaArgs, sessionCreatedAtUtc, ct).ConfigureAwait(false);
+                return await HandleDescribeToolAsync(id, metaArgs, sessionCreatedAtUtc, sessionSequence, ct).ConfigureAwait(false);
             if (toolName is CompatCallTool or LegacyCompatCallTool)
                 return await HandleCompatCallToolAsync(id, metaArgs, ct).ConfigureAwait(false);
         }
@@ -410,9 +464,9 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         return await ForwardToolCallAsync(id, toolName, @params?["arguments"], ct).ConfigureAwait(false);
     }
 
-    private async Task<JsonObject> HandleSearchToolsAsync(JsonNode? id, JsonObject? args, DateTimeOffset sessionCreatedAtUtc, CancellationToken ct)
+    private async Task<JsonObject> HandleSearchToolsAsync(JsonNode? id, JsonObject? args, DateTimeOffset sessionCreatedAtUtc, long sessionSequence, CancellationToken ct)
     {
-        await AggregateToolsAsync(ct, includeCompatTools: false, sessionCreatedAtUtc: sessionCreatedAtUtc).ConfigureAwait(false);
+        await AggregateToolsAsync(ct, includeCompatTools: false, sessionCreatedAtUtc: sessionCreatedAtUtc, sessionSequence: sessionSequence).ConfigureAwait(false);
         var query = JsonRpc.GetString(args, "query")?.Trim();
         var serverFilter = JsonRpc.GetString(args, "server")?.Trim();
 
@@ -443,7 +497,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         var offlineServers = new JsonArray();
         foreach (var (srv, err) in _backendErrors.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
         {
-            if (!_backends.TryGetValue(srv, out var slot)) continue;
+            if (!_backends.TryGetValue(srv, out var slot) || IsHiddenForSession(slot, sessionCreatedAtUtc, sessionSequence)) continue;
             offlineServers.Add(new JsonObject
             {
                 ["server"] = srv,
@@ -452,9 +506,16 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
             });
         }
 
+        var visibleServers = _backends.Values
+            .Where(s => !IsHiddenForSession(s, sessionCreatedAtUtc, sessionSequence))
+            .Select(s => s.Name)
+            .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+            .Select(k => (JsonNode)JsonValue.Create(k)!)
+            .ToArray();
+
         var payload = new JsonObject
         {
-            ["servers"] = new JsonArray(_backends.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).Select(k => (JsonNode)JsonValue.Create(k)!).ToArray()),
+            ["servers"] = new JsonArray(visibleServers),
             ["tools"] = matches
         };
         if (offlineServers.Count > 0)
@@ -465,13 +526,13 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         return TextToolResult(id, payload.ToJsonString());
     }
 
-    private async Task<JsonObject> HandleDescribeToolAsync(JsonNode? id, JsonObject? args, DateTimeOffset sessionCreatedAtUtc, CancellationToken ct)
+    private async Task<JsonObject> HandleDescribeToolAsync(JsonNode? id, JsonObject? args, DateTimeOffset sessionCreatedAtUtc, long sessionSequence, CancellationToken ct)
     {
         var resolved = ResolveCompatTargetName(args);
         if (string.IsNullOrEmpty(resolved))
             return JsonRpc.Error(id, JsonRpc.InvalidParams, "Missing tool name (provide 'name' or 'server' + 'tool')");
 
-        await AggregateToolsAsync(ct, includeCompatTools: false, sessionCreatedAtUtc: sessionCreatedAtUtc).ConfigureAwait(false);
+        await AggregateToolsAsync(ct, includeCompatTools: false, sessionCreatedAtUtc: sessionCreatedAtUtc, sessionSequence: sessionSequence).ConfigureAwait(false);
         if (!_routes.TryGetValue(resolved, out var route))
             return JsonRpc.Error(id, JsonRpc.InvalidParams, $"Unknown tool: {resolved}");
 
@@ -607,10 +668,12 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
 
     private sealed record ToolRoute(string BackendName, string OriginalToolName, JsonObject Descriptor);
 
-    private sealed class GatewaySession(AntigravityMcpGateway owner) : IMcpSession
+    private sealed class GatewaySession(AntigravityMcpGateway owner, long sequence) : IMcpSession
     {
         private readonly Channel<JsonNode> _output = Channel.CreateUnbounded<JsonNode>();
         private int _disposed;
+
+        public long Sequence { get; } = sequence;
 
         public DateTimeOffset CreatedAtUtc { get; } = DateTimeOffset.UtcNow;
 
@@ -639,8 +702,8 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
                 {
                     "initialize" => HandleInitialize(id, @params),
                     "ping" => JsonRpc.Result(id, new JsonObject()),
-                    "tools/list" => JsonRpc.Result(id, new JsonObject { ["tools"] = await owner.AggregateToolsAsync(ct, sessionCreatedAtUtc: CreatedAtUtc).ConfigureAwait(false) }),
-                    "tools/call" => await owner.CallToolAsync(id, @params, CreatedAtUtc, ct).ConfigureAwait(false),
+                    "tools/list" => JsonRpc.Result(id, new JsonObject { ["tools"] = await owner.AggregateToolsAsync(ct, sessionCreatedAtUtc: CreatedAtUtc, sessionSequence: Sequence).ConfigureAwait(false) }),
+                    "tools/call" => await owner.CallToolAsync(id, @params, CreatedAtUtc, Sequence, ct).ConfigureAwait(false),
                     _ => JsonRpc.Error(id, JsonRpc.MethodNotFound, $"Method not found: {method}")
                 };
             }

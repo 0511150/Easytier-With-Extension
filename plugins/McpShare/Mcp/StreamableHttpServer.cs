@@ -23,6 +23,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
     private readonly IMcpBackend _backend;
     private readonly string _path;
     private readonly Func<IPEndPoint, HttpHead, CancellationToken, Task<(AccessDecision Decision, McpCaller Caller)>> _authorize;
+    private readonly Action<IMcpSession>? _onGetStreamClosed;
     private readonly ConcurrentDictionary<string, Session> _sessions = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _cts = new();
     private readonly Timer _sweeper;
@@ -30,11 +31,12 @@ public sealed class StreamableHttpServer : IAsyncDisposable
 
     public StreamableHttpServer(IMcpBackend backend, string path,
         Func<IPEndPoint, HttpHead, CancellationToken, Task<(AccessDecision, McpCaller)>> authorize,
-        int maxSessions = 8, TimeSpan? idleTimeout = null)
+        int maxSessions = 8, TimeSpan? idleTimeout = null, Action<IMcpSession>? onGetStreamClosed = null)
     {
         _backend = backend;
         _path = path;
         _authorize = authorize;
+        _onGetStreamClosed = onGetStreamClosed;
         MaxSessions = maxSessions;
         IdleTimeout = idleTimeout ?? TimeSpan.FromMinutes(10);
         _sweeper = new Timer(_ => Sweep(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
@@ -255,21 +257,42 @@ public sealed class StreamableHttpServer : IAsyncDisposable
             return true;
         }
         var get = session.OpenGet();
+        using var disconnectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var disconnectWatcher = Task.Run(async () =>
+        {
+            var probe = new byte[1];
+            try
+            {
+                while (!disconnectCts.IsCancellationRequested)
+                {
+                    int n = await stream.ReadAsync(probe, disconnectCts.Token).ConfigureAwait(false);
+                    if (n == 0) break;
+                }
+            }
+            catch
+            {
+            }
+            try { disconnectCts.Cancel(); } catch (ObjectDisposedException) { }
+        }, CancellationToken.None);
         try
         {
-            var sse = await SseWriter.StartAsync(stream, null, ct).ConfigureAwait(false);
-            await foreach (var msg in get.ReadAllAsync(KeepAliveInterval, ct).ConfigureAwait(false))
+            var sse = await SseWriter.StartAsync(stream, null, disconnectCts.Token).ConfigureAwait(false);
+            await foreach (var msg in get.ReadAllAsync(KeepAliveInterval, disconnectCts.Token).ConfigureAwait(false))
             {
-                if (msg is null) await sse.WriteCommentAsync("ping", ct).ConfigureAwait(false);
-                else await sse.WriteMessageAsync(msg.ToJsonString(), ct).ConfigureAwait(false);
+                if (msg is null) await sse.WriteCommentAsync("ping", disconnectCts.Token).ConfigureAwait(false);
+                else await sse.WriteMessageAsync(msg.ToJsonString(), disconnectCts.Token).ConfigureAwait(false);
                 session.Touch();
             }
-            await sse.EndAsync(ct).ConfigureAwait(false);
+            await sse.EndAsync(disconnectCts.Token).ConfigureAwait(false);
             return false;
         }
         finally
         {
+            try { disconnectCts.Cancel(); } catch (ObjectDisposedException) { }
             session.CloseGet(get);
+            if (!session.Ended && !session.HasOpenStreams)
+                _onGetStreamClosed?.Invoke(session.Backend);
+            _ = disconnectWatcher;
         }
     }
 
@@ -302,6 +325,22 @@ public sealed class StreamableHttpServer : IAsyncDisposable
     {
         if (s.Backend.ExitReason is { } reason) LastError = reason;
         _sessions.TryRemove(s.Id, out _);
+    }
+
+    /// <summary>清理满足条件且当前没有活跃流连接的空闲会话。</summary>
+    public async Task<int> PruneIdleSessionsAsync(Func<IMcpSession, bool> predicate)
+    {
+        int removedCount = 0;
+        foreach (var s in _sessions.Values.ToArray())
+        {
+            if (s.Ended || s.HasOpenStreams || !predicate(s.Backend)) continue;
+            if (_sessions.TryRemove(s.Id, out var removed))
+            {
+                await removed.DisposeAsync().ConfigureAwait(false);
+                removedCount++;
+            }
+        }
+        return removedCount;
     }
 
     /// <summary>结束全部会话（服务停止发布时）。</summary>

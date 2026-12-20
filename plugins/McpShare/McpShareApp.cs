@@ -333,12 +333,26 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         if (agy is null) return;
 
         bool alreadyConfigured = false;
+        HashSet<string>? existingNative = null;
         try
         {
-            alreadyConfigured = agy.Read().Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
+            var nativeEntries = agy.Read();
+            alreadyConfigured = nativeEntries.Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
+            existingNative = nativeEntries.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
         }
         catch (InvalidDataException)
         {
+        }
+
+        // 兼容旧版只写网关未双写原生配置的条目：启动时补齐到原生配置，确保会话切换清理网关后正式工具仍在
+        if (existingNative is not null && backends.Count > 0)
+        {
+            foreach (var (name, def) in backends)
+            {
+                if (AntigravityMcpGateway.IsGatewayServerName(name) || existingNative.Contains(name)) continue;
+                try { agy.Upsert(name, def); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
+            }
         }
 
         if (backends.Count == 0 && !alreadyConfigured) return;
@@ -367,12 +381,26 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         if (codex is null) return;
 
         bool alreadyConfigured = false;
+        HashSet<string>? existingNative = null;
         try
         {
-            alreadyConfigured = codex.Read().Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
+            var nativeEntries = codex.Read();
+            alreadyConfigured = nativeEntries.Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
+            existingNative = nativeEntries.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
         }
         catch (InvalidDataException)
         {
+        }
+
+        // 兼容旧版只写网关未双写原生配置的条目：启动时补齐到原生 config.toml，确保会话切换清理网关后正式工具仍在
+        if (existingNative is not null && backends.Count > 0)
+        {
+            foreach (var (name, def) in backends)
+            {
+                if (AntigravityMcpGateway.IsGatewayServerName(name) || existingNative.Contains(name)) continue;
+                try { codex.Upsert(name, def); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
+            }
         }
 
         if (backends.Count == 0 && !alreadyConfigured) return;
@@ -651,7 +679,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 Quietly.Fire(async () =>
                 {
                     if (await codex.TryReloadControlSocketAsync(_cts.Token).ConfigureAwait(false))
-                        _codexGateway.MarkNativeReloadVerified(DateTimeOffset.UtcNow);
+                        _codexGateway.MarkNativeReloadVerified(DateTimeOffset.UtcNow, currentSessionsReloaded: true);
                 });
                 return true;
             }

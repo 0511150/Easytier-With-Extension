@@ -346,6 +346,154 @@ public sealed class McpShareAntigravityGatewayTests : IDisposable
         Assert.True(gateway.HasBackend("svc-new-3"));
     }
 
+    [Fact]
+    public async Task AntigravityGateway_SessionChange_AutoPrunesBackends_AndKeepsNewOnes()
+    {
+        await using var backendA = StartMockMcpBackend("echo", "Echo from A");
+        await using var backendB = StartMockMcpBackend("ping", "Ping from B");
+        await using var gateway = new AntigravityMcpGateway("antigravity", compatTools: false);
+        Assert.True(gateway.EnsureStarted());
+
+        var prunedHistory = new List<string>();
+        gateway.BackendsPruned += list => prunedHistory.AddRange(list);
+
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(15) };
+
+        // 1. 会话 S1 建立并添加后端 A
+        var (s1, _) = await PostJsonRpcAsync(http, gateway.Url, null, 1, "initialize", new JsonObject
+        {
+            ["protocolVersion"] = "2025-11-25",
+            ["capabilities"] = new JsonObject(),
+            ["clientInfo"] = new JsonObject { ["name"] = "antigravity-client", ["version"] = "v1.0.0" }
+        });
+        gateway.UpsertBackend("svc-a", McpDefinition.ForUrl(backendA.Url));
+        var (_, listS1) = await PostJsonRpcAsync(http, gateway.Url, s1, 2, "tools/list", new JsonObject());
+        Assert.Equal(["svc-a__echo"], ((JsonArray)listS1["tools"]!).Select(t => JsonRpc.GetString(t, "name")).ToList());
+
+        // 2. 模拟 Antigravity 重启/切换会话（不发 DELETE /mcp，直接建立新会话 S2）
+        var (s2, _) = await PostJsonRpcAsync(http, gateway.Url, null, 3, "initialize", new JsonObject
+        {
+            ["protocolVersion"] = "2025-11-25",
+            ["capabilities"] = new JsonObject(),
+            ["clientInfo"] = new JsonObject { ["name"] = "antigravity-client", ["version"] = "v1.0.0" }
+        });
+        Assert.NotEqual(s1, s2);
+        Assert.False(gateway.HasBackend("svc-a"));
+        Assert.Contains("svc-a", prunedHistory);
+
+        var (_, listS2) = await PostJsonRpcAsync(http, gateway.Url, s2, 4, "tools/list", new JsonObject());
+        Assert.Empty((JsonArray)listS2["tools"]!);
+
+        // 3. 在 S2 期间新加入后端 B -> S2 立即可见，直到 S3 到来再自动清理
+        gateway.UpsertBackend("svc-b", McpDefinition.ForUrl(backendB.Url));
+        var (_, listS2WithB) = await PostJsonRpcAsync(http, gateway.Url, s2, 5, "tools/list", new JsonObject());
+        Assert.Equal(["svc-b__ping"], ((JsonArray)listS2WithB["tools"]!).Select(t => JsonRpc.GetString(t, "name")).ToList());
+
+        var (s3, _) = await PostJsonRpcAsync(http, gateway.Url, null, 6, "initialize", new JsonObject
+        {
+            ["protocolVersion"] = "2025-11-25",
+            ["capabilities"] = new JsonObject(),
+            ["clientInfo"] = new JsonObject { ["name"] = "antigravity-client", ["version"] = "v1.0.0" }
+        });
+        Assert.False(gateway.HasBackend("svc-b"));
+        var (_, listS3) = await PostJsonRpcAsync(http, gateway.Url, s3, 7, "tools/list", new JsonObject());
+        Assert.Empty((JsonArray)listS3["tools"]!);
+    }
+
+    [Fact]
+    public async Task AntigravityGateway_ConcurrentSessions_HidesForNewSession_AndPrunesWhenOldSseCloses()
+    {
+        await using var backendA = StartMockMcpBackend("echo", "Echo from A");
+        await using var gateway = new AntigravityMcpGateway("antigravity", compatTools: false);
+        Assert.True(gateway.EnsureStarted());
+
+        var prunedTcs = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        gateway.BackendsPruned += list => prunedTcs.TrySetResult(list);
+
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(15) };
+
+        // 1. 窗口 1（S1）建立并持有 GET SSE 长连接
+        var (s1, _) = await PostJsonRpcAsync(http, gateway.Url, null, 1, "initialize", new JsonObject
+        {
+            ["protocolVersion"] = "2025-11-25",
+            ["capabilities"] = new JsonObject(),
+            ["clientInfo"] = new JsonObject { ["name"] = "antigravity-client", ["version"] = "v1.0.0" }
+        });
+
+        using var sseCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var sseReq = new HttpRequestMessage(HttpMethod.Get, gateway.Url);
+        sseReq.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+        sseReq.Headers.TryAddWithoutValidation(StreamableHttpServer.SessionHeader, s1);
+        using var sseResp = await http.SendAsync(sseReq, HttpCompletionOption.ResponseHeadersRead, sseCts.Token);
+        Assert.Equal(HttpStatusCode.OK, sseResp.StatusCode);
+        await using var sseStream = await sseResp.Content.ReadAsStreamAsync(sseCts.Token);
+
+        gateway.UpsertBackend("svc-a", McpDefinition.ForUrl(backendA.Url));
+
+        // 2. 窗口 2（S2）在 S1 仍在线时建立 -> S2 不再看到 svc-a，但 S1 仍可见
+        var (s2, _) = await PostJsonRpcAsync(http, gateway.Url, null, 2, "initialize", new JsonObject
+        {
+            ["protocolVersion"] = "2025-11-25",
+            ["capabilities"] = new JsonObject(),
+            ["clientInfo"] = new JsonObject { ["name"] = "antigravity-client", ["version"] = "v1.0.0" }
+        });
+        var (_, listS2) = await PostJsonRpcAsync(http, gateway.Url, s2, 3, "tools/list", new JsonObject());
+        Assert.Empty((JsonArray)listS2["tools"]!);
+
+        var (_, listS1) = await PostJsonRpcAsync(http, gateway.Url, s1, 4, "tools/list", new JsonObject());
+        Assert.Equal(["svc-a__echo"], ((JsonArray)listS1["tools"]!).Select(t => JsonRpc.GetString(t, "name")).ToList());
+        Assert.True(gateway.HasBackend("svc-a"));
+
+        // 3. 窗口 1 关闭（断开 GET SSE 流）-> 自动淘汰 S1 并彻底清理 svc-a
+        sseCts.Cancel();
+        await sseStream.DisposeAsync();
+        sseResp.Dispose();
+        var pruned = await prunedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains("svc-a", pruned);
+        Assert.False(gateway.HasBackend("svc-a"));
+    }
+
+    [Fact]
+    public async Task CodexGateway_SessionChange_AutoPrunesBackends()
+    {
+        await using var backendA = StartMockMcpBackend("echo", "Echo from Codex");
+        await using var gateway = new AntigravityMcpGateway("codex", compatTools: true);
+        Assert.True(gateway.EnsureStarted());
+
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(15) };
+
+        var (s1, _) = await PostJsonRpcAsync(http, gateway.Url, null, 1, "initialize", new JsonObject
+        {
+            ["protocolVersion"] = "2025-06-18",
+            ["capabilities"] = new JsonObject(),
+            ["clientInfo"] = new JsonObject { ["name"] = "codex-desktop", ["version"] = "1.0.0" }
+        });
+        gateway.UpsertBackend("svc-codex", McpDefinition.ForUrl(backendA.Url));
+
+        // S2 到来 -> 自动清理 svc-codex，仅保留 3 个元工具且 search 结果为空
+        var (s2, _) = await PostJsonRpcAsync(http, gateway.Url, null, 2, "initialize", new JsonObject
+        {
+            ["protocolVersion"] = "2025-06-18",
+            ["capabilities"] = new JsonObject(),
+            ["clientInfo"] = new JsonObject { ["name"] = "codex-desktop", ["version"] = "1.0.0" }
+        });
+        Assert.False(gateway.HasBackend("svc-codex"));
+
+        var (_, listS2) = await PostJsonRpcAsync(http, gateway.Url, s2, 3, "tools/list", new JsonObject());
+        Assert.Equal(
+            ["search_unlisted_tools", "describe_unlisted_tool", "call_unlisted_tool"],
+            ((JsonArray)listS2["tools"]!).Select(t => JsonRpc.GetString(t, "name")).ToList());
+
+        var (_, searchS2) = await PostJsonRpcAsync(http, gateway.Url, s2, 4, "tools/call", new JsonObject
+        {
+            ["name"] = "search_unlisted_tools",
+            ["arguments"] = new JsonObject()
+        });
+        var searchJson = (JsonObject)JsonNode.Parse(JsonRpc.GetString(searchS2["content"]?[0], "text")!)!;
+        Assert.Empty((JsonArray)searchJson["servers"]!);
+        Assert.Empty((JsonArray)searchJson["tools"]!);
+    }
+
     private static async Task<(string? SessionId, JsonObject Result)> PostJsonRpcAsync(
         HttpClient http, string url, string? sessionId, int id, string method, JsonObject @params)
     {
