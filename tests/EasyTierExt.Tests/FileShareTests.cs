@@ -459,4 +459,42 @@ public sealed class FileShareLoopbackTests : IAsyncLifetime
         Assert.Equal(Path.Combine(Path.GetFullPath(_downloadDir), "outside.txt"), path);
         Assert.False(File.Exists(Path.Combine(_root.FullName, "outside.txt")));
     }
+
+    [Fact]
+    public async Task ParallelRangeDownload_TransfersMultiChunkFile_AndResumesCleanly()
+    {
+        // 192 KiB 文件，按 16 KiB 分段、4 路并发下载（阈值设为 32 KiB 以便快速测试）
+        var src = MakeFile("big.bin", 192 * 1024 + 321);
+        byte[] expectedBytes = File.ReadAllBytes(src);
+        _store.Add([src], true, []);
+        var f = Assert.Single(await ListReadyAsync(Allowed));
+
+        int deliveredCount = 0;
+        _server.Delivered += (_, _, _) => Interlocked.Increment(ref deliveredCount);
+
+        var progresses = new List<DownloadProgress>();
+        var saved = await FileShareClient.DownloadAsync(
+            _addr, Allowed, "recv", "sharer-id", f, _downloadDir,
+            p => { lock (progresses) progresses.Add(p); },
+            parallelStreams: 4, parallelThresholdBytes: 32 * 1024, rangeChunkBytes: 16 * 1024,
+            CancellationToken.None);
+
+        Assert.Equal(expectedBytes, File.ReadAllBytes(saved));
+        Assert.True(deliveredCount >= 1);
+        Assert.All(progresses, p => Assert.Equal(f.Size, p.Total));
+        Assert.Contains(progresses, p => p.Verifying);
+
+        // 预写 40 KiB 连续前缀 .part 后再用多路并发续传，结果同样完整一致
+        var resumeDir = Path.Combine(_root.FullName, "resume-parallel");
+        Directory.CreateDirectory(resumeDir);
+        string partPath = SafeFileNames.Combine(resumeDir, SafeFileNames.PartFileName(SafeFileNames.Sanitize(f.Name), "sharer-id", f.Id, f.Sha256!));
+        File.WriteAllBytes(partPath, expectedBytes[..(40 * 1024)]);
+
+        var resumed = await FileShareClient.DownloadAsync(
+            _addr, Allowed, "recv", "sharer-id", f, resumeDir, null,
+            parallelStreams: 4, parallelThresholdBytes: 32 * 1024, rangeChunkBytes: 16 * 1024,
+            CancellationToken.None);
+
+        Assert.Equal(expectedBytes, File.ReadAllBytes(resumed));
+    }
 }

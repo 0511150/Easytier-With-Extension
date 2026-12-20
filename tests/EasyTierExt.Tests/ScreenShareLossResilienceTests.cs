@@ -395,7 +395,7 @@ public class ScreenShareLossResilienceTests
             clock.Us += 1000;
             pacer.Pump();
         }
-        Assert.Equal(VideoFec.ParityCount(10, VideoFec.RatioFor(0.2, false)), sent.Count(s => s.Id == "new" && s.P[2] == VideoFec.PacketType));
+        Assert.Equal(VideoFec.ParityCountForTail(10, 0.2, keyFrame: false), sent.Count(s => s.Id == "new" && s.P[2] == VideoFec.PacketType));
         Assert.Equal(10, sent.Count(s => s.Id == "old"));
     }
 
@@ -749,5 +749,113 @@ public class ScreenShareLossResilienceTests
         Assert.True(EasyTierExt.PluginKit.HostNetworks.HasUdpFecForAddress(nets, IPAddress.Parse("10.10.0.42")));
         Assert.False(EasyTierExt.PluginKit.HostNetworks.HasUdpFecForAddress(nets, IPAddress.Parse("10.20.0.42")));
         Assert.False(EasyTierExt.PluginKit.HostNetworks.HasUdpFecForAddress(nets, IPAddress.Parse("10.30.0.42")));
+    }
+
+    // ---------------- 3.0.0：尾部目标 FEC、HARQ 增量补发与单向排队延迟 ----------------
+
+    [Fact]
+    public void TailFec_ProtectsSmallGroupsAndHighLossWithWilsonBound()
+    {
+        // 无丢包时普通帧 0 校验，关键帧保持最低 10% 保底
+        Assert.Equal(0, VideoFec.ParityCountForTail(16, 0, keyFrame: false));
+        Assert.Equal(VideoFec.ParityCount(16, VideoFec.KeyFrameRatio), VideoFec.ParityCountForTail(16, 0, keyFrame: true));
+
+        // 15% 丢包下小分组（8 片）：线性旧公式只给 3 片，尾部目标法给出更高保护
+        int smallTail = VideoFec.ParityCountForTail(8, 0.15, keyFrame: true);
+        Assert.True(smallTail >= 4, $"Expected >= 4 parity for 8-slice keyframe at 15% loss, got {smallTail}");
+
+        // 15% 丢包下大分组（32 片）：关键帧目标 0.1% 残余丢包，且不超过 MaxTailRatio (65%)
+        int bigKey = VideoFec.ParityCountForTail(32, 0.15, keyFrame: true);
+        int bigDelta = VideoFec.ParityCountForTail(32, 0.15, keyFrame: false);
+        Assert.InRange(bigKey, 12, 21);
+        Assert.True(bigKey >= bigDelta);
+
+        // 样本量少时 Wilson 95% 上界比大样本更保守
+        double lowSampleBound = VideoFec.UpperBoundLoss(0.05, samples: 20);
+        double highSampleBound = VideoFec.UpperBoundLoss(0.05, samples: 2000);
+        Assert.True(lowSampleBound > highSampleBound);
+        Assert.True(highSampleBound >= 0.05);
+    }
+
+    [Fact]
+    public void Harq_GeneratesFreshCauchyParityOnRepeatedNack_AndRecoversFrame()
+    {
+        var clock = new Clock();
+        var sent = new List<byte[]>();
+        using var pacer = new MediaPacer((p, _) => sent.Add(p), clock.Now, startThread: false) { BitrateMbps = 20 };
+        pacer.AddViewer("v", new IPEndPoint(IPAddress.Loopback, 1));
+        pacer.SetViewerFec("v", true);
+        pacer.SetViewerLoss("v", 0.05); // 5% 丢包：首次 NACK 不触发 HARQ，二次 NACK 触发增量校验包
+
+        var packets = Packets(10 * 1160 - 50, 7, seed: 13);
+        pacer.SendFrame(7, packets, keyFrame: false);
+        for (int i = 0; i < 100; i++) { clock.Us += 1_000; pacer.Pump(); }
+
+        var initialParity = sent.Where(p => p[2] == VideoFec.PacketType).ToList();
+        Assert.True(initialParity.Count > 0);
+        int initialMaxParityIdx = initialParity.Select(p => (int)p[12]).Max();
+
+        // 模拟观众丢失的片数超过首轮校验包数（首轮 FEC 不足以还原）
+        var assembler = new FrameAssembler(clock.Now);
+        int dropCount = initialParity.Count + 1;
+        for (int i = dropCount; i < packets.Length; i++) Deliver(assembler, packets[i]);
+        foreach (var p in initialParity) Deliver(assembler, p);
+        Assert.False(assembler.TryTake(out _));
+
+        // 第 1 次 NACK：仅重发数据片，不发 HARQ 增量校验包
+        sent.Clear();
+        pacer.Resend("v", 7, [0]);
+        for (int i = 0; i < 50; i++) { clock.Us += 1_000; pacer.Pump(); }
+        Assert.Equal(0, pacer.HarqRepairSent);
+
+        // 第 2 次 NACK：触发 HARQ 增量校验包（序号紧接首轮之后）
+        sent.Clear();
+        pacer.Resend("v", 7, [0]);
+        for (int i = 0; i < 50; i++) { clock.Us += 1_000; pacer.Pump(); }
+        Assert.Equal(1, pacer.HarqRepairSent);
+        var harqParity = Assert.Single(sent, p => p[2] == VideoFec.PacketType);
+        Assert.Equal(initialMaxParityIdx + 1, harqParity[12]);
+
+        // 假设重发的数据片又丢了，但 HARQ 新校验包到达 → 整帧立刻还原！
+        Deliver(assembler, harqParity);
+        Assert.True(assembler.TryTake(out var frame));
+        Assert.Equal(Frame(10 * 1160 - 50, 13), frame.Data);
+    }
+
+    [Fact]
+    public void QueueDelay_TracksOneWayInflation_AndDrivesBitrateAdapter()
+    {
+        var clock = new Clock { Us = 1_000_000 };
+        var assembler = new FrameAssembler(clock.Now);
+
+        // 两端时钟偏移很大（ptsUs 从 500_000 起），只要延迟稳定，排队延迟保持为 0
+        for (uint f = 1; f <= 5; f++)
+        {
+            long pts = 500_000 + f * 33_000;
+            clock.Us = 1_000_000 + f * 33_000;
+            assembler.Add(f, 0, 1, pts, VideoCodec.Hevc, [1, 2, 3]);
+            Assert.True(assembler.TryTake(out _));
+        }
+        Assert.InRange(assembler.QueueDelayMs, 0, 1);
+
+        // 模拟缓冲区膨胀：到达时间比 pts 滞后 200ms
+        for (uint f = 6; f <= 20; f++)
+        {
+            long pts = 500_000 + f * 33_000;
+            clock.Us = 1_000_000 + f * 33_000 + 200_000;
+            assembler.Add(f, 0, 1, pts, VideoCodec.Hevc, [1, 2, 3]);
+            Assert.True(assembler.TryTake(out _));
+        }
+        Assert.True(assembler.QueueDelayMs >= 150, $"Expected QueueDelayMs >= 150, got {assembler.QueueDelayMs}");
+
+        // BitrateAdapter：即使 0% 丢包，持续单向排队延迟 ≥ 120ms 也触发降档（Copa 拥塞信号）
+        var adapter = new BitrateAdapter(12, clock.Now);
+        clock.Us += BitrateAdapter.DecreaseHoldUs;
+        adapter.Report("v", expected: 100, lost: 0, lostFrames: 0, backlogMs: 0, fecRecovered: 0, queueDelayMs: 150);
+        Assert.False(adapter.Evaluate()); // 需连续两次
+        clock.Us += 1_000_000;
+        adapter.Report("v", expected: 100, lost: 0, lostFrames: 0, backlogMs: 0, fecRecovered: 0, queueDelayMs: 150);
+        Assert.True(adapter.Evaluate());
+        Assert.Equal(BitrateAdapter.StepDown(12), adapter.Effective);
     }
 }

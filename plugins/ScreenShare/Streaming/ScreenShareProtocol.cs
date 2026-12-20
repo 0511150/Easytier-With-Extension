@@ -327,4 +327,8 @@ internal sealed class ControlMsg
     /// <summary>rx_stats：平滑后的重传往返时间（毫秒，0 = 还没测到）。</summary>
     [JsonPropertyName("rtt_ms"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? RttMs { get; set; }
+
+    /// <summary>rx_stats：相对最小基准的单向排队延迟（毫秒，Copa 风格拥塞信号；0 = 尚未测到或无明显排队）。</summary>
+    [JsonPropertyName("queue_delay_ms"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? QueueDelayMs { get; set; }
 }

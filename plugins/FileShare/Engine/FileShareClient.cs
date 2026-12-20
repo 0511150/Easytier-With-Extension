@@ -41,11 +41,19 @@ public static class FileShareClient
 
     /// <summary>
     /// 下载 <paramref name="file"/> 到 <paramref name="directory"/>，返回最终文件路径。
-    /// 中途失败或取消时保留 .part 临时文件，下次下载同一版本自动续传。
+    /// 中途失败或取消时保留 .part 临时文件，下次下载同一版本自动续传；弱网瞬断时自动重试续传，大文件自动启用多路并发分段下载。
     /// </summary>
-    public static async Task<string> DownloadAsync(
+    public static Task<string> DownloadAsync(
         IReadOnlyList<PeerAddress> addresses, string myDeviceId, string myName, string sharerDeviceId,
-        RemoteFileInfo file, string directory, Action<DownloadProgress>? progress, CancellationToken ct)
+        RemoteFileInfo file, string directory, Action<DownloadProgress>? progress, CancellationToken ct) =>
+        DownloadAsync(addresses, myDeviceId, myName, sharerDeviceId, file, directory, progress,
+            FileShareProtocol.DefaultParallelStreams, FileShareProtocol.ParallelThresholdBytes, FileShareProtocol.RangeChunkBytes, ct);
+
+    /// <summary>支持自定义并发参数（便于单元测试验证多路分段与旧版回退）。</summary>
+    internal static async Task<string> DownloadAsync(
+        IReadOnlyList<PeerAddress> addresses, string myDeviceId, string myName, string sharerDeviceId,
+        RemoteFileInfo file, string directory, Action<DownloadProgress>? progress,
+        int parallelStreams, long parallelThresholdBytes, int rangeChunkBytes, CancellationToken ct)
     {
         if (file.Sha256 is not { } sha || !FileShareProtocol.IsValidSha256(sha))
         {
@@ -55,7 +63,9 @@ public static class FileShareClient
         string safeName = SafeFileNames.Sanitize(file.Name);
         string partPath = SafeFileNames.Combine(directory, SafeFileNames.PartFileName(safeName, sharerDeviceId, file.Id, sha));
 
-        for (int attempt = 0; ; attempt++)
+        int transientRetries = 0;
+        bool resetOnce = false;
+        while (true)
         {
             long offset = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
             if (offset > file.Size)
@@ -65,12 +75,14 @@ public static class FileShareClient
             }
             try
             {
-                await ReceiveAsync(addresses, myDeviceId, myName, file, sha, partPath, offset, progress, ct).ConfigureAwait(false);
+                await ReceiveAsync(addresses, myDeviceId, myName, file, sha, partPath, offset, progress,
+                    parallelStreams, parallelThresholdBytes, rangeChunkBytes, ct).ConfigureAwait(false);
                 break;
             }
-            catch (FileShareException ex) when (ex.Code == FileShareProtocol.ErrorRange && offset > 0 && attempt == 0)
+            catch (FileShareException ex) when (ex.Code == FileShareProtocol.ErrorRange && offset > 0 && !resetOnce)
             {
                 // 续传位置不被接受：丢弃临时文件从头下载一次
+                resetOnce = true;
                 TryDelete(partPath);
             }
             catch (FileShareException ex) when (ex.Code is FileShareProtocol.ErrorChanged or FileShareProtocol.ErrorNotFound)
@@ -78,6 +90,14 @@ public static class FileShareClient
                 // 这个版本已经不存在，临时文件不可能再续传
                 TryDelete(partPath);
                 throw;
+            }
+            catch (FileShareException ex) when (ex.Code is null && !ct.IsCancellationRequested && transientRetries < FileShareProtocol.MaxAutoRetries)
+            {
+                // 弱网瞬断或空闲超时：保留已落盘进度，指数退避后自动续传
+                long afterOffset = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
+                if (afterOffset > offset) transientRetries = 0; // 有实质进展则重置重试计数
+                else transientRetries++;
+                await Task.Delay(300 * (1 << Math.Min(transientRetries - 1, 2)), ct).ConfigureAwait(false);
             }
         }
 
@@ -94,9 +114,19 @@ public static class FileShareClient
 
     private static async Task ReceiveAsync(
         IReadOnlyList<PeerAddress> addresses, string myDeviceId, string myName, RemoteFileInfo file, string sha,
-        string partPath, long offset, Action<DownloadProgress>? progress, CancellationToken ct)
+        string partPath, long offset, Action<DownloadProgress>? progress,
+        int parallelStreams, long parallelThresholdBytes, int rangeChunkBytes, CancellationToken ct)
     {
-        EnsureFreeSpace(partPath, file.Size - offset);
+        long remaining = file.Size - offset;
+        EnsureFreeSpace(partPath, remaining);
+        if (remaining == 0)
+        {
+            progress?.Invoke(new DownloadProgress(file.Size, file.Size, false));
+            return;
+        }
+
+        bool tryParallel = parallelStreams > 1 && rangeChunkBytes > 0 && remaining >= Math.Max(parallelThresholdBytes, (long)rangeChunkBytes * 2);
+        long? probeLength = tryParallel ? Math.Min(rangeChunkBytes, remaining) : null;
 
         using var hs = CancellationTokenSource.CreateLinkedTokenSource(ct);
         hs.CancelAfter(FileShareProtocol.HandshakeTimeoutMs + FileShareProtocol.ConnectTimeoutMs);
@@ -106,6 +136,7 @@ public static class FileShareClient
         request.FileId = file.Id;
         request.Sha256 = sha;
         request.Offset = offset;
+        request.Length = probeLength;
         await FileShareProtocol.WriteAsync(stream, request, hs.Token).ConfigureAwait(false);
         var reply = await FileShareProtocol.ReadAsync(stream, FileShareProtocol.MaxRequestFrameBytes, hs.Token).ConfigureAwait(false)
             ?? throw new FileShareException(null, Tr("对方关闭了连接", "The other device closed the connection"));
@@ -119,15 +150,37 @@ public static class FileShareClient
         fs.SetLength(offset);
         fs.Seek(offset, SeekOrigin.Begin);
 
-        long received = offset;
-        progress?.Invoke(new DownloadProgress(received, file.Size, false));
+        // 服务端不支持范围请求（旧版 v1）或不需要并发时，直接用当前连接读完整个文件
+        if (probeLength is null || reply.Length != probeLength)
+        {
+            await ReadStreamToFileAsync(stream, fs, offset, file.Size, file.Size, progress, ct).ConfigureAwait(false);
+            await fs.FlushAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
+        // 首段已握手且服务端确认支持范围请求：先读完首段落盘，再启动多路并发分段拉取剩余部分
+        long firstEnd = offset + probeLength.Value;
+        await ReadStreamToFileAsync(stream, fs, offset, firstEnd, file.Size, progress, ct).ConfigureAwait(false);
+        client.Dispose();
+
+        await ReceiveRangesParallelAsync(
+            addresses, myDeviceId, myName, file, sha, fs, firstEnd,
+            parallelStreams, rangeChunkBytes, progress, ct).ConfigureAwait(false);
+        await fs.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task ReadStreamToFileAsync(
+        NetworkStream stream, FileStream fs, long startOffset, long targetEnd, long totalSize, Action<DownloadProgress>? progress, CancellationToken ct)
+    {
+        long received = startOffset;
+        progress?.Invoke(new DownloadProgress(received, totalSize, false));
         var buffer = new byte[FileShareProtocol.ChunkBytes];
         using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
         long lastReport = Environment.TickCount64;
-        while (received < file.Size)
+        while (received < targetEnd)
         {
             idle.CancelAfter(FileShareProtocol.IdleTimeoutMs);
-            int want = (int)Math.Min(buffer.Length, file.Size - received);
+            int want = (int)Math.Min(buffer.Length, targetEnd - received);
             int n;
             try
             {
@@ -145,13 +198,169 @@ public static class FileShareClient
             await fs.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
             received += n;
             long now = Environment.TickCount64;
-            if (now - lastReport >= 200 || received == file.Size)
+            if (now - lastReport >= 200 || received == targetEnd)
             {
                 lastReport = now;
-                progress?.Invoke(new DownloadProgress(received, file.Size, false));
+                progress?.Invoke(new DownloadProgress(received, totalSize, false));
             }
         }
-        await fs.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 多路并发分段拉取 [<paramref name="startOffset"/>, file.Size)：
+    /// 使用有界滑动窗口（最多 2 × parallelStreams 段驻留内存）按顺序连续落盘，
+    /// 保证 .part 始终是合法连续前缀（随时中断都能无缝断点续传），单段弱网掉线可独立重试不拖垮其他路。
+    /// </summary>
+    private static async Task ReceiveRangesParallelAsync(
+        IReadOnlyList<PeerAddress> addresses, string myDeviceId, string myName, RemoteFileInfo file, string sha,
+        FileStream fs, long startOffset, int parallelStreams, int chunkSize, Action<DownloadProgress>? progress, CancellationToken ct)
+    {
+        long total = file.Size;
+        if (startOffset >= total) return;
+
+        int workerCount = Math.Clamp(parallelStreams, 1, 8);
+        long maxWindowBytes = (long)chunkSize * workerCount * 2;
+        long nextAssign = startOffset;
+        long committed = startOffset;
+        long lastReport = Environment.TickCount64;
+        var completed = new Dictionary<long, byte[]>();
+        var stateLock = new object();
+        var windowSignal = new SemaphoreSlim(0, int.MaxValue);
+        var writeGate = new SemaphoreSlim(1, 1);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+        async Task WorkerAsync()
+        {
+            while (!linked.Token.IsCancellationRequested)
+            {
+                long chunkOffset;
+                int chunkLen;
+                while (true)
+                {
+                    lock (stateLock)
+                    {
+                        if (nextAssign >= total) return;
+                        if (nextAssign - committed < maxWindowBytes)
+                        {
+                            chunkOffset = nextAssign;
+                            chunkLen = (int)Math.Min(chunkSize, total - chunkOffset);
+                            nextAssign += chunkLen;
+                            break;
+                        }
+                    }
+                    await windowSignal.WaitAsync(linked.Token).ConfigureAwait(false);
+                }
+
+                byte[] data = await FetchChunkWithRetryAsync(
+                    addresses, myDeviceId, myName, file, sha, chunkOffset, chunkLen, linked.Token).ConfigureAwait(false);
+
+                await writeGate.WaitAsync(linked.Token).ConfigureAwait(false);
+                try
+                {
+                    lock (stateLock)
+                    {
+                        completed[chunkOffset] = data;
+                    }
+                    while (true)
+                    {
+                        byte[]? nextData;
+                        lock (stateLock)
+                        {
+                            if (!completed.Remove(committed, out nextData)) break;
+                        }
+                        await fs.WriteAsync(nextData, linked.Token).ConfigureAwait(false);
+                        int released = 0;
+                        lock (stateLock)
+                        {
+                            committed += nextData.Length;
+                            released = workerCount;
+                        }
+                        if (released > 0) windowSignal.Release(released);
+                        long now = Environment.TickCount64;
+                        if (now - lastReport >= 200 || committed == total)
+                        {
+                            lastReport = now;
+                            progress?.Invoke(new DownloadProgress(committed, total, false));
+                        }
+                    }
+                }
+                finally
+                {
+                    writeGate.Release();
+                }
+            }
+        }
+
+        var workers = new Task[workerCount];
+        for (int i = 0; i < workerCount; i++) workers[i] = Task.Run(WorkerAsync, CancellationToken.None);
+        try
+        {
+            await Task.WhenAll(workers).ConfigureAwait(false);
+        }
+        catch
+        {
+            linked.Cancel();
+            try { await Task.WhenAll(workers).ConfigureAwait(false); } catch { }
+            throw;
+        }
+    }
+
+    private static async Task<byte[]> FetchChunkWithRetryAsync(
+        IReadOnlyList<PeerAddress> addresses, string myDeviceId, string myName, RemoteFileInfo file, string sha,
+        long offset, int length, CancellationToken ct)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var hs = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                hs.CancelAfter(FileShareProtocol.HandshakeTimeoutMs + FileShareProtocol.ConnectTimeoutMs);
+                using var client = await ConnectAsync(addresses, hs.Token).ConfigureAwait(false);
+                var stream = client.GetStream();
+                var request = NewRequest(FileShareProtocol.TypeGet, myDeviceId, myName);
+                request.FileId = file.Id;
+                request.Sha256 = sha;
+                request.Offset = offset;
+                request.Length = length;
+                await FileShareProtocol.WriteAsync(stream, request, hs.Token).ConfigureAwait(false);
+                var reply = await FileShareProtocol.ReadAsync(stream, FileShareProtocol.MaxRequestFrameBytes, hs.Token).ConfigureAwait(false)
+                    ?? throw new FileShareException(null, ConnectionLostText);
+                ThrowIfError(reply);
+                if (reply.Type != FileShareProtocol.TypeFile || reply.Size != file.Size || reply.Sha256 != sha ||
+                    reply.Offset != offset || reply.Length != length)
+                {
+                    throw new FileShareException(FileShareProtocol.ErrorChanged, FileShareProtocol.DescribeError(FileShareProtocol.ErrorChanged, null));
+                }
+
+                var data = new byte[length];
+                int read = 0;
+                using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                while (read < length)
+                {
+                    idle.CancelAfter(FileShareProtocol.ChunkIdleTimeoutMs);
+                    int n;
+                    try
+                    {
+                        n = await stream.ReadAsync(data.AsMemory(read, length - read), idle.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        throw new FileShareException(null, Tr("分段传输超时", "Chunk transfer timed out"));
+                    }
+                    catch (IOException)
+                    {
+                        throw new FileShareException(null, ConnectionLostText);
+                    }
+                    if (n == 0) throw new FileShareException(null, ConnectionLostText);
+                    read += n;
+                }
+                return data;
+            }
+            catch (FileShareException ex) when (ex.Code is null && !ct.IsCancellationRequested && attempt < FileShareProtocol.MaxAutoRetries)
+            {
+                await Task.Delay(250 * (1 << Math.Min(attempt, 2)), ct).ConfigureAwait(false);
+            }
+        }
     }
 
     /// <summary>把校验通过的临时文件改成最终文件名；重名时加序号（与其他程序同时创建同名文件也不会覆盖）。</summary>

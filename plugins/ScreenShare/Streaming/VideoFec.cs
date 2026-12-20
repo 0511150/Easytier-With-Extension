@@ -30,14 +30,38 @@ public static class VideoFec
 
     public const int MaxParityPerGroup = 64;
 
-    /// <summary>冗余比例上限（校验包数 / 数据片数）。</summary>
+    /// <summary>冗余比例上限（校验包数 / 数据片数，用于旧版线性公式）。</summary>
     public const double MaxRatio = 0.5;
+
+    /// <summary>尾部目标自适应 FEC 的冗余比例上限（高丢包 15%~20% 时允许到 65%）。</summary>
+    public const double MaxTailRatio = 0.65;
 
     /// <summary>关键帧的最低冗余：关键帧丢一片就要整帧重传或重新请求关键帧，代价远大于这点带宽。</summary>
     public const double KeyFrameRatio = 0.1;
 
     /// <summary>丢包率低于它时普通帧不加校验包（只靠重传）。</summary>
     public const double LossThreshold = 0.01;
+
+    /// <summary>尾部目标自适应 FEC 启用普通帧校验的丢包阈值（0.5%）。</summary>
+    public const double TailLossThreshold = 0.005;
+
+    /// <summary>关键帧尾部残余丢包率目标（0.1%）。</summary>
+    public const double KeyFrameTargetResidual = 0.001;
+
+    /// <summary>普通帧尾部残余丢包率目标（0.5%）。</summary>
+    public const double DeltaTargetResidual = 0.005;
+
+    /// <summary>单侧 95% 置信区间 z 值。</summary>
+    private const double Z95 = 1.6448536269514722;
+
+    private static readonly double[] LogFact = BuildLogFact(MaxGroupSize + MaxParityPerGroup + 2);
+
+    private static double[] BuildLogFact(int max)
+    {
+        var table = new double[max + 1];
+        for (int i = 2; i <= max; i++) table[i] = table[i - 1] + Math.Log(i);
+        return table;
+    }
 
     /// <summary>
     /// 按观众的丢包率（重传、纠错之前的分片丢失比例，0~1）给出冗余比例：丢包率低于 1% 时普通帧为 0；
@@ -54,6 +78,63 @@ public static class VideoFec
     {
         if (groupSize <= 0 || !(ratio > 0)) return 0;
         return Math.Clamp((int)Math.Ceiling(groupSize * Math.Min(ratio, MaxRatio)), 1, Math.Min(groupSize, MaxParityPerGroup));
+    }
+
+    /// <summary>
+    /// 样本较少时用单侧 95% Wilson 置信上界保守估计真实丢包率，避免刚开播或画面刚变化时低估冗余。
+    /// </summary>
+    public static double UpperBoundLoss(double loss, long samples)
+    {
+        if (!double.IsFinite(loss) || loss <= 0) return 0;
+        double p = Math.Clamp(loss, 0, 0.99);
+        if (samples <= 0) return p;
+        double n = Math.Min(samples, 2000);
+        double z2 = Z95 * Z95;
+        double denom = 1.0 + z2 / n;
+        double center = p + z2 / (2.0 * n);
+        double margin = Z95 * Math.Sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n);
+        return Math.Clamp((center + margin) / denom, p, 0.60);
+    }
+
+    /// <summary>
+    /// 基于二项分布尾概率的精确校验包数：为一组 <paramref name="groupSize"/> 片求最小校验包数 m，
+    /// 使总包数 (k + m) 在丢包率 p 下不可还原的概率 P(Binomial(k + m, p) &gt; m) ≤ 目标残余丢包率。
+    /// 小分组（如 3~8 片）在高丢包下不再欠保护，大分组也不浪费冗余。
+    /// </summary>
+    public static int ParityCountForTail(int groupSize, double loss, bool keyFrame, long samples = 0)
+    {
+        if (groupSize <= 0) return 0;
+        int k = Math.Min(groupSize, MaxGroupSize);
+        double raw = double.IsFinite(loss) && loss > 0 ? Math.Clamp(loss, 0, 0.60) : 0;
+        int minParity = keyFrame ? ParityCount(k, KeyFrameRatio) : 0;
+        if (raw < TailLossThreshold) return minParity;
+
+        double p = samples > 0 ? UpperBoundLoss(raw, samples) : raw;
+        double target = keyFrame ? KeyFrameTargetResidual : DeltaTargetResidual;
+        int maxM = Math.Clamp((int)Math.Ceiling(k * MaxTailRatio), Math.Max(1, minParity), Math.Min(k, MaxParityPerGroup));
+        int startM = Math.Max(1, minParity);
+        for (int m = startM; m <= maxM; m++)
+        {
+            if (BinomialTailExceeds(k + m, p, m) <= target) return m;
+        }
+        return maxM;
+    }
+
+    /// <summary>计算 P(X &gt; m)，其中 X ~ Binomial(n, p)。</summary>
+    private static double BinomialTailExceeds(int n, double p, int m)
+    {
+        if (p <= 0) return 0;
+        if (p >= 1) return 1;
+        if (m >= n) return 0;
+        double logP = Math.Log(p);
+        double logQ = Math.Log(1.0 - p);
+        double cdf = 0;
+        for (int i = 0; i <= m; i++)
+        {
+            double logProb = LogFact[n] - LogFact[i] - LogFact[n - i] + i * logP + (n - i) * logQ;
+            cdf += Math.Exp(logProb);
+        }
+        return Math.Clamp(1.0 - cdf, 0, 1);
     }
 
     /// <summary>把 <paramref name="sliceCount"/> 片均匀分组（每组不超过 <see cref="SendGroupSize"/>，相邻组大小最多差 1）。</summary>
@@ -113,6 +194,41 @@ public static class VideoFec
             }
         }
         return parity;
+    }
+
+    /// <summary>
+    /// 为指定分组按需生成单个增量校验包（序号 <paramref name="parityIndex"/>，用于 HARQ 二次补发）。
+    /// Cauchy 矩阵的任意子集均可逆，接收端已有的校验包与新补发的校验包可直接联合解码。
+    /// </summary>
+    public static byte[]? BuildSingleParity(byte[][] dataPackets, int groupStart, int groupSize, int parityIndex, uint frameId, byte dataType, long ptsUs)
+    {
+        if (groupSize <= 0 || groupSize > MaxGroupSize || parityIndex < 0 || parityIndex >= MaxParityPerGroup ||
+            groupStart < 0 || groupStart + groupSize > dataPackets.Length || dataPackets.Length > ushort.MaxValue)
+        {
+            return null;
+        }
+        int maxLen = 0;
+        for (int i = 0; i < groupSize; i++) maxLen = Math.Max(maxLen, dataPackets[groupStart + i].Length - DataHeaderSize);
+        int symbolLen = 2 + maxLen;
+        var packet = new byte[HeaderSize + symbolLen];
+        var symbol = new byte[symbolLen];
+        packet[0] = 0x45;
+        packet[1] = 0x54;
+        packet[2] = PacketType;
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(3, 4), frameId);
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(7, 2), (ushort)dataPackets.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(9, 2), (ushort)groupStart);
+        packet[11] = (byte)groupSize;
+        packet[12] = (byte)parityIndex;
+        packet[13] = (byte)(parityIndex + 1);
+        packet[14] = dataType;
+        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(15, 8), ptsUs);
+        for (int i = 0; i < groupSize; i++)
+        {
+            FillSymbol(dataPackets[groupStart + i].AsSpan(DataHeaderSize), symbol);
+            Gf.MulAdd(packet.AsSpan(HeaderSize), symbol, Coefficient(parityIndex, i));
+        }
+        return packet;
     }
 
     /// <summary>校验包头。</summary>

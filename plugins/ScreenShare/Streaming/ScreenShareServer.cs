@@ -1224,10 +1224,11 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         lock (_bitrateLock)
         {
             double backlogMs = _pacer.QueuedMs(sessionId);
-            _adapter.Report(sessionId, expected, lost, lostFrames, backlogMs, msg.FecRecovered ?? 0);
-            _pacer.SetViewerLoss(sessionId, _adapter.LossOf(sessionId));
+            double queueDelayMs = msg.QueueDelayMs ?? 0;
+            _adapter.Report(sessionId, expected, lost, lostFrames, backlogMs, msg.FecRecovered ?? 0, queueDelayMs);
+            _pacer.SetViewerLoss(sessionId, _adapter.LossOf(sessionId), _adapter.SamplesOf(sessionId));
             changed = _adapter.Evaluate() &&
-                      ApplyAdaptedBitrateLocked($"观众 {sessionId} 丢包 {_adapter.LossOf(sessionId):P1}、积压 {backlogMs:F0}ms");
+                      ApplyAdaptedBitrateLocked($"观众 {sessionId} 丢包 {_adapter.LossOf(sessionId):P1}、积压 {backlogMs:F0}ms、排队 {queueDelayMs:F0}ms");
         }
         if (changed) StateChanged?.Invoke();
     }

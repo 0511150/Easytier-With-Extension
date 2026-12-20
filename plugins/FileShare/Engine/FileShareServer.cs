@@ -218,7 +218,12 @@ public sealed class FileShareServer : IAsyncDisposable
         switch (request.Type)
         {
             case FileShareProtocol.TypeList:
-                await TrySendAsync(stream, new FileMessage { Type = FileShareProtocol.TypeFiles, Files = _store.ListFor(request.DeviceId) }, ct).ConfigureAwait(false);
+                await TrySendAsync(stream, new FileMessage
+                {
+                    Type = FileShareProtocol.TypeFiles,
+                    Files = _store.ListFor(request.DeviceId),
+                    Capabilities = [FileShareProtocol.CapabilityRange]
+                }, ct).ConfigureAwait(false);
                 return;
             case FileShareProtocol.TypeGet:
                 await SendFileAsync(stream, request, ct).ConfigureAwait(false);
@@ -263,6 +268,21 @@ public sealed class FileShareServer : IAsyncDisposable
                 _store.Refresh();
                 return;
             }
+            long? requestedLength = request.Length;
+            long toSend;
+            if (requestedLength is { } len)
+            {
+                if (len <= 0 || offset > share.Size || len > share.Size - offset)
+                {
+                    await TrySendAsync(stream, FileMessage.Error(FileShareProtocol.ErrorRange), ct).ConfigureAwait(false);
+                    return;
+                }
+                toSend = len;
+            }
+            else
+            {
+                toSend = share.Size - offset;
+            }
             await FileShareProtocol.WriteAsync(stream, new FileMessage
             {
                 Type = FileShareProtocol.TypeFile,
@@ -270,11 +290,12 @@ public sealed class FileShareServer : IAsyncDisposable
                 Name = share.Name,
                 Size = share.Size,
                 Sha256 = share.Sha256,
-                Offset = offset
+                Offset = offset,
+                Length = requestedLength
             }, ct).ConfigureAwait(false);
 
             fs.Seek(offset, SeekOrigin.Begin);
-            long remaining = share.Size - offset;
+            long remaining = toSend;
             var buffer = new byte[FileShareProtocol.ChunkBytes];
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
             while (remaining > 0)
@@ -289,8 +310,11 @@ public sealed class FileShareServer : IAsyncDisposable
             await stream.FlushAsync(ct).ConfigureAwait(false);
             // 等对方读完并关闭连接（避免关闭过早导致最后的数据被重置）
             ShutdownSend(stream);
-            _store.RecordDownload(share.Id, request.DeviceId!, request.Name ?? string.Empty);
-            Delivered?.Invoke(share.Id, request.DeviceId!, request.Name ?? string.Empty);
+            if (offset + toSend == share.Size)
+            {
+                _store.RecordDownload(share.Id, request.DeviceId!, request.Name ?? string.Empty);
+                Delivered?.Invoke(share.Id, request.DeviceId!, request.Name ?? string.Empty);
+            }
             using var linger = CancellationTokenSource.CreateLinkedTokenSource(ct);
             linger.CancelAfter(5000);
             try { await stream.ReadAsync(new byte[1], linger.Token).ConfigureAwait(false); } catch { }

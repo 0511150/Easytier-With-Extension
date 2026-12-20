@@ -32,11 +32,29 @@ public static class FileShareProtocol
     /// <summary>传输中超过该时长没有任何进展即视为断开。</summary>
     public const int IdleTimeoutMs = 30_000;
 
-    /// <summary>同时处理的入站连接上限（总数 / 每个来源 IP）。</summary>
-    public const int MaxConnections = 32;
-    public const int MaxConnectionsPerIp = 8;
+    /// <summary>同时处理的入站连接上限（总数 / 每个来源 IP；3.0 起支持多路并发分段下载）。</summary>
+    public const int MaxConnections = 64;
+    public const int MaxConnectionsPerIp = 16;
 
     public const int ChunkBytes = 256 * 1024;
+
+    /// <summary>启用多路并发分段下载的剩余大小阈值（2 MiB）。</summary>
+    public const long ParallelThresholdBytes = 2 * 1024 * 1024;
+
+    /// <summary>多路并发分段下载的默认并发连接数。</summary>
+    public const int DefaultParallelStreams = 4;
+
+    /// <summary>每个并发分段的长度（1 MiB）。</summary>
+    public const int RangeChunkBytes = 1024 * 1024;
+
+    /// <summary>单个并发分段的空闲超时（毫秒，早于 30s 发现卡死连接并自动重连）。</summary>
+    public const int ChunkIdleTimeoutMs = 12_000;
+
+    /// <summary>弱网瞬断时的自动重试次数。</summary>
+    public const int MaxAutoRetries = 3;
+
+    /// <summary>服务端能力标识：支持 <c>get</c> 带 <c>length</c> 范围请求。</summary>
+    public const string CapabilityRange = "range";
 
     public const string TypeList = "list";
     public const string TypeFiles = "files";
@@ -156,8 +174,11 @@ public sealed class FileMessage
     [JsonPropertyName("file_id")] public string? FileId { get; set; }
     [JsonPropertyName("sha256")] public string? Sha256 { get; set; }
     [JsonPropertyName("offset")] public long? Offset { get; set; }
+    /// <summary>3.0 起：范围请求长度（字节；缺省表示从 offset 到文件末尾）。服务端支持时在 file 回复中原样回显。</summary>
+    [JsonPropertyName("length")] public long? Length { get; set; }
     [JsonPropertyName("size")] public long? Size { get; set; }
     [JsonPropertyName("files")] public List<RemoteFileInfo>? Files { get; set; }
+    [JsonPropertyName("capabilities")] public List<string>? Capabilities { get; set; }
     [JsonPropertyName("code")] public string? Code { get; set; }
     [JsonPropertyName("message")] public string? Message { get; set; }
 

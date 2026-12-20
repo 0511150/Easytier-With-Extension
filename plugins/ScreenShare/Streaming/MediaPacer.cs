@@ -97,6 +97,13 @@ public sealed class MediaPacer : IDisposable
     public long ParitySent => Interlocked.Read(ref _paritySent);
     private long _paritySent;
 
+    /// <summary>累计按需补发的 HARQ 增量校验包数（二次 NACK 或高丢包时生成新校验包，诊断用）。</summary>
+    public long HarqRepairSent => Interlocked.Read(ref _harqRepairSent);
+    private long _harqRepairSent;
+
+    /// <summary>触发单次 NACK 即附加 HARQ 增量校验包的丢包率阈值。</summary>
+    public const double HarqImmediateLossThreshold = 0.10;
+
     /// <summary>该观众是否接收校验包（观众 hello 声明支持时打开）。</summary>
     public void SetViewerFec(string id, bool enabled)
     {
@@ -106,12 +113,16 @@ public sealed class MediaPacer : IDisposable
         }
     }
 
-    /// <summary>该观众最近的丢包率（0~1，重传、纠错之前），决定发给它的校验包比例。</summary>
-    public void SetViewerLoss(string id, double loss)
+    /// <summary>该观众最近的丢包率（0~1，重传、纠错之前）与累计样本数，决定发给它的尾部目标校验包数。</summary>
+    public void SetViewerLoss(string id, double loss, long samples = 0)
     {
         lock (_lock)
         {
-            if (_lanes.TryGetValue(id, out var lane)) lane.Loss = double.IsFinite(loss) ? Math.Clamp(loss, 0, 1) : 0;
+            if (_lanes.TryGetValue(id, out var lane))
+            {
+                lane.Loss = double.IsFinite(loss) ? Math.Clamp(loss, 0, 1) : 0;
+                lane.Samples = Math.Max(0, samples);
+            }
         }
     }
 
@@ -158,31 +169,39 @@ public sealed class MediaPacer : IDisposable
         }
     }
 
-    /// <summary>一帧的全部分片：留存供重传，并排进每位观众的队列（支持纠错的观众每组数据片后跟校验包）。</summary>
+    /// <summary>一帧的全部分片：留存供重传，并排进每位观众的队列（支持纠错的观众每组数据片后跟尾部目标校验包）。</summary>
     public void SendFrame(uint frameId, byte[][] packets, bool keyFrame = false)
     {
         if (packets.Length == 0) return;
-        double maxRatio = 0;
+        List<(int Start, int Count)>? groups = null;
+        int[]? maxParityPerGroup = null;
         lock (_lock)
         {
             foreach (var lane in _lanes.Values)
             {
-                if (lane.Fec) maxRatio = Math.Max(maxRatio, VideoFec.RatioFor(lane.Loss, keyFrame));
+                if (!lane.Fec) continue;
+                groups ??= VideoFec.Groups(packets.Length);
+                maxParityPerGroup ??= new int[groups.Count];
+                for (int g = 0; g < groups.Count; g++)
+                {
+                    int m = VideoFec.ParityCountForTail(groups[g].Count, lane.Loss, keyFrame, lane.Samples);
+                    if (m > maxParityPerGroup[g]) maxParityPerGroup[g] = m;
+                }
             }
         }
         // 校验包在锁外生成（编码线程上，关键帧约 1~2ms）
-        List<(int Start, int Count)>? groups = null;
         byte[][][]? parity = null;
-        if (maxRatio > 0 && packets[0].Length > VideoFec.DataHeaderSize)
+        if (groups is not null && maxParityPerGroup is not null && packets[0].Length > VideoFec.DataHeaderSize && maxParityPerGroup.Any(m => m > 0))
         {
-            groups = VideoFec.Groups(packets.Length);
             parity = new byte[groups.Count][][];
             byte dataType = packets[0][2];
             long ptsUs = BinaryPrimitives.ReadInt64LittleEndian(packets[0].AsSpan(11, 8));
             for (int g = 0; g < groups.Count; g++)
             {
                 var (start, count) = groups[g];
-                parity[g] = VideoFec.BuildParity(packets, start, count, VideoFec.ParityCount(count, maxRatio), frameId, dataType, ptsUs);
+                parity[g] = maxParityPerGroup[g] > 0
+                    ? VideoFec.BuildParity(packets, start, count, maxParityPerGroup[g], frameId, dataType, ptsUs)
+                    : [];
             }
         }
         lock (_lock)
@@ -199,24 +218,25 @@ public sealed class MediaPacer : IDisposable
                     {
                         foreach (var p in removed) _historyBytes -= p.Length;
                     }
+                    foreach (var l in _lanes.Values) l.ForgetFrame(old);
                 }
             }
             foreach (var lane in _lanes.Values)
             {
-                double ratio = lane.Fec && parity is not null ? VideoFec.RatioFor(lane.Loss, keyFrame) : 0;
-                if (ratio <= 0)
+                if (!lane.Fec || parity is null || groups is null)
                 {
                     foreach (var p in packets) lane.Enqueue(p, priority: false);
                 }
                 else
                 {
-                    // 一组数据片后紧跟该组的校验包：组内丢的片在这组的校验包到达时就能还原
-                    for (int g = 0; g < groups!.Count; g++)
+                    // 一组数据片后紧跟该组的尾部目标校验包：组内丢的片在这组的校验包到达时就能还原
+                    for (int g = 0; g < groups.Count; g++)
                     {
                         var (start, count) = groups[g];
                         for (int i = start; i < start + count; i++) lane.Enqueue(packets[i], priority: false);
-                        int m = Math.Min(VideoFec.ParityCount(count, ratio), parity![g].Length);
+                        int m = Math.Min(VideoFec.ParityCountForTail(count, lane.Loss, keyFrame, lane.Samples), parity[g].Length);
                         for (int j = 0; j < m; j++) lane.Enqueue(parity[g][j], priority: false);
+                        lane.RecordInitialParity(frameId, start, m);
                         Interlocked.Add(ref _paritySent, m);
                     }
                 }
@@ -228,14 +248,19 @@ public sealed class MediaPacer : IDisposable
 
     /// <summary>
     /// 观众 <paramref name="viewerId"/> 请求重传 <paramref name="frameId"/> 的分片（null 或空为全部）。插到该观众队列的最前面；
-    /// 已不在留存里的帧忽略。返回排入的分片数。
+    /// 已不在留存里的帧忽略。对支持 FEC 的观众，若同一帧二次及以上请求重传（或丢包率 ≥ 10%），
+    /// 额外为受影响的分组按需生成新的增量校验包（HARQ），即使重传数据片再次丢失也能立即还原。
+    /// 返回排入的分片数（含增量校验包）。
     /// </summary>
     public int Resend(string viewerId, uint frameId, IReadOnlyCollection<int>? slices)
     {
         int count = 0;
+        List<(int Start, int Count, int ParityIndex, byte[][] Packets)>? harqRequests = null;
         lock (_lock)
         {
             if (!_lanes.TryGetValue(viewerId, out var lane) || !_history.TryGetValue(frameId, out var packets)) return 0;
+            int nackAttempt = lane.IncrementFrameNack(frameId);
+            HashSet<int>? affectedSlices = null;
             if (slices is null || slices.Count == 0)
             {
                 foreach (var p in packets)
@@ -251,9 +276,63 @@ public sealed class MediaPacer : IDisposable
                     if (i < 0 || i >= packets.Length) continue;
                     if (!lane.EnqueueResend(packets[i])) continue;
                     count++;
+                    (affectedSlices ??= []).Add(i);
+                }
+            }
+            bool wantHarq = lane.Fec && packets.Length > 0 && packets[0].Length > VideoFec.DataHeaderSize &&
+                            (nackAttempt >= 2 || lane.Loss >= HarqImmediateLossThreshold);
+            if (wantHarq && (affectedSlices is { Count: > 0 } || (slices is null || slices.Count == 0)))
+            {
+                var groups = VideoFec.Groups(packets.Length);
+                foreach (var (start, groupSize) in groups)
+                {
+                    bool hit = affectedSlices is null;
+                    if (!hit)
+                    {
+                        foreach (int idx in affectedSlices!)
+                        {
+                            if (idx >= start && idx < start + groupSize) { hit = true; break; }
+                        }
+                    }
+                    if (!hit) continue;
+                    int nextIdx = lane.TakeNextParityIndex(frameId, start);
+                    if (nextIdx >= 0)
+                    {
+                        (harqRequests ??= []).Add((start, groupSize, nextIdx, packets));
+                    }
                 }
             }
             TrimLocked(lane);
+        }
+        if (harqRequests is not null)
+        {
+            var generated = new List<byte[]>(harqRequests.Count);
+            foreach (var (start, groupSize, parityIdx, packets) in harqRequests)
+            {
+                byte dataType = packets[0][2];
+                long ptsUs = BinaryPrimitives.ReadInt64LittleEndian(packets[0].AsSpan(11, 8));
+                if (VideoFec.BuildSingleParity(packets, start, groupSize, parityIdx, frameId, dataType, ptsUs) is { } repair)
+                {
+                    generated.Add(repair);
+                }
+            }
+            if (generated.Count > 0)
+            {
+                lock (_lock)
+                {
+                    if (_lanes.TryGetValue(viewerId, out var lane))
+                    {
+                        foreach (var repair in generated)
+                        {
+                            lane.Enqueue(repair, priority: true);
+                            count++;
+                        }
+                        TrimLocked(lane);
+                        Interlocked.Add(ref _harqRepairSent, generated.Count);
+                        Interlocked.Add(ref _paritySent, generated.Count);
+                    }
+                }
+            }
         }
         Interlocked.Add(ref _retransmitted, count);
         if (count > 0) _wake.Set();
@@ -369,9 +448,47 @@ public sealed class MediaPacer : IDisposable
         public IPEndPoint EndPoint { get; } = endPoint;
         public bool Fec { get; set; }
         public double Loss { get; set; }
+        public long Samples { get; set; }
         public long LastRefillUs { get; set; } = nowUs;
         public double Tokens { get; set; }
         public long Bytes { get; private set; }
+        private readonly Dictionary<uint, int> _frameNacks = [];
+        private readonly Dictionary<(uint FrameId, int GroupStart), int> _nextParityIndex = [];
+
+        public int IncrementFrameNack(uint frameId)
+        {
+            int next = _frameNacks.GetValueOrDefault(frameId) + 1;
+            _frameNacks[frameId] = next;
+            return next;
+        }
+
+        public void RecordInitialParity(uint frameId, int groupStart, int count)
+        {
+            _nextParityIndex[(frameId, groupStart)] = count;
+        }
+
+        public int TakeNextParityIndex(uint frameId, int groupStart)
+        {
+            int idx = _nextParityIndex.GetValueOrDefault((frameId, groupStart));
+            if (idx >= VideoFec.MaxParityPerGroup) return -1;
+            _nextParityIndex[(frameId, groupStart)] = idx + 1;
+            return idx;
+        }
+
+        public void ForgetFrame(uint frameId)
+        {
+            _frameNacks.Remove(frameId);
+            if (_nextParityIndex.Count == 0) return;
+            List<(uint, int)>? stale = null;
+            foreach (var key in _nextParityIndex.Keys)
+            {
+                if (key.FrameId == frameId) (stale ??= []).Add(key);
+            }
+            if (stale is not null)
+            {
+                foreach (var key in stale) _nextParityIndex.Remove(key);
+            }
+        }
 
         public void Enqueue(byte[] packet, bool priority)
         {
