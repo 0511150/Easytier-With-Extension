@@ -470,7 +470,12 @@ public sealed class FileShareLoopbackTests : IAsyncLifetime
         var f = Assert.Single(await ListReadyAsync(Allowed));
 
         int deliveredCount = 0;
-        _server.Delivered += (_, _, _) => Interlocked.Increment(ref deliveredCount);
+        var deliveredOnce = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _server.Delivered += (_, _, _) =>
+        {
+            Interlocked.Increment(ref deliveredCount);
+            deliveredOnce.TrySetResult();
+        };
 
         var progresses = new List<DownloadProgress>();
         var saved = await FileShareClient.DownloadAsync(
@@ -480,7 +485,9 @@ public sealed class FileShareLoopbackTests : IAsyncLifetime
             CancellationToken.None);
 
         Assert.Equal(expectedBytes, File.ReadAllBytes(saved));
-        Assert.True(deliveredCount >= 1);
+        // 客户端收到末段即返回，服务端触发 Delivered 事件可能晚几毫秒
+        await deliveredOnce.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(Volatile.Read(ref deliveredCount) >= 1);
         Assert.All(progresses, p => Assert.Equal(f.Size, p.Total));
         Assert.Contains(progresses, p => p.Verifying);
 
