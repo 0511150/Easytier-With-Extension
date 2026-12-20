@@ -799,7 +799,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
                         Lost = assembler.LostSlices - sentLost,
                         FecRecovered = assembler.FecRecoveredSlices - sentFec,
                         LostFrames = assembler.LostFrames - sentLostFrames,
-                        RttMs = assembler.SmoothedRttUs / 1000
+                        RttMs = assembler.SmoothedRttUs / 1000,
+                        QueueDelayMs = Math.Round(assembler.QueueDelayMs, 1)
                     };
                     sentExpected = assembler.ExpectedSlices;
                     sentLost = assembler.LostSlices;

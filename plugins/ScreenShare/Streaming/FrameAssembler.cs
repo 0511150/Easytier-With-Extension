@@ -28,6 +28,13 @@ public sealed class FrameAssembler
     private bool _started;
     private uint _next;
     private bool _resyncLost;
+    // 单向排队延迟追踪：记录滑动窗口内 (arrivalUs - ptsUs) 的最小基准，自动抵消两端时钟偏移
+    private const long DelayWindowUs = 30_000_000;
+    private bool _hasDelayBase;
+    private long _minDeltaUs;
+    private long _windowMinDeltaUs;
+    private long _delayWindowStartUs;
+    private double _smoothedQueueDelayMs;
 
     public FrameAssembler(Func<long>? nowUs = null)
     {
@@ -79,6 +86,38 @@ public sealed class FrameAssembler
     /// <summary>已交出或判丢的帧中靠校验包还原的分片累计数。</summary>
     public long FecRecoveredSlices { get; private set; }
 
+    /// <summary>平滑后的单向排队延迟（毫秒，相对最近滑动窗口的最小延迟基准；0 = 尚未测到或无明显排队）。</summary>
+    public double QueueDelayMs => _smoothedQueueDelayMs;
+
+    /// <summary>用首次到达帧的第一个分片更新单向排队延迟估计（排除重传分片，避免把重传等待算进排队）。</summary>
+    private void SampleOneWayDelay(long nowUs, long ptsUs)
+    {
+        if (ptsUs <= 0) return;
+        long delta = nowUs - ptsUs;
+        if (!_hasDelayBase)
+        {
+            _hasDelayBase = true;
+            _minDeltaUs = _windowMinDeltaUs = delta;
+            _delayWindowStartUs = nowUs;
+            _smoothedQueueDelayMs = 0;
+            return;
+        }
+        if (nowUs - _delayWindowStartUs >= DelayWindowUs)
+        {
+            // 滑动窗口滚转：允许基准随慢速时钟漂移或路由切换缓慢上移
+            _minDeltaUs = _windowMinDeltaUs;
+            _windowMinDeltaUs = delta;
+            _delayWindowStartUs = nowUs;
+        }
+        else if (delta < _windowMinDeltaUs)
+        {
+            _windowMinDeltaUs = delta;
+        }
+        if (delta < _minDeltaUs) _minDeltaUs = delta;
+        double sampleMs = Math.Clamp((delta - _minDeltaUs) / 1000.0, 0, 2000);
+        _smoothedQueueDelayMs = _smoothedQueueDelayMs * 0.8 + sampleMs * 0.2;
+    }
+
     /// <summary>收到一个分片（<paramref name="payload"/> 归本对象所有）。</summary>
     public void Add(uint frameId, ushort sliceIndex, ushort sliceCount, long ptsUs, VideoCodec codec, byte[] payload)
     {
@@ -87,6 +126,7 @@ public sealed class FrameAssembler
         if (FrameFor(frameId, sliceCount, ptsUs, codec, now) is not { } frame) return;
         frame.LastUs = now;
         if (frame.Slices![sliceIndex] is not null) return;
+        if (frame.Received == 0 && frame.Nacks == 0) SampleOneWayDelay(now, ptsUs);
         frame.Slices[sliceIndex] = payload;
         frame.Received++;
         if (frame.Nacks == 1 && !frame.RttSampled)

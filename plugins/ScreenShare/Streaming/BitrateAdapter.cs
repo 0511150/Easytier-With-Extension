@@ -27,6 +27,10 @@ public sealed class BitrateAdapter
     public const double CleanLoss = 0.02;
     public const double CongestedBacklogMs = 400;
     public const double CleanBacklogMs = 100;
+    /// <summary>单向排队延迟（相对最小延迟基准）持续高于此值时视为早期拥塞（在缓冲区溢出成片丢包前降档）。</summary>
+    public const double CongestedQueueDelayMs = 120;
+    /// <summary>单向排队延迟低于此值才视为健康可升档。</summary>
+    public const double CleanQueueDelayMs = 50;
     /// <summary>一次回报的分片数少于它时不更新丢包率（画面静止时样本太少，不可信）。</summary>
     public const long MinSamples = 10;
     /// <summary>丢包率的平滑系数（新样本的权重）。</summary>
@@ -75,16 +79,20 @@ public sealed class BitrateAdapter
     /// <summary>该观众平滑后的丢包率（0~1；还没有可信样本时为 0）。</summary>
     public double LossOf(string id) => _viewers.TryGetValue(id, out var v) ? v.Loss : 0;
 
+    /// <summary>该观众累计的有效分片样本数（用于尾部 FEC 的单侧置信上界）。</summary>
+    public long SamplesOf(string id) => _viewers.TryGetValue(id, out var v) ? v.Samples : 0;
+
     /// <summary>
     /// 记录一次回报（区间内应收 <paramref name="expected"/> 片、首次传输丢 <paramref name="lost"/> 片、丢 <paramref name="lostFrames"/> 帧），
-    /// <paramref name="backlogMs"/> 为此刻共享端给这位观众的发送积压。
+    /// <paramref name="backlogMs"/> 为此刻共享端给这位观众的发送积压，<paramref name="queueDelayMs"/> 为相对最小基准的单向排队延迟。
     /// </summary>
-    public void Report(string id, long expected, long lost, long lostFrames, double backlogMs, long fecRecovered = 0)
+    public void Report(string id, long expected, long lost, long lostFrames, double backlogMs, long fecRecovered = 0, double queueDelayMs = 0)
     {
         expected = Math.Max(0, expected);
         lost = Math.Clamp(lost, 0, expected);
         lostFrames = Math.Max(0, lostFrames);
         if (!double.IsFinite(backlogMs) || backlogMs < 0) backlogMs = 0;
+        if (!double.IsFinite(queueDelayMs) || queueDelayMs < 0) queueDelayMs = 0;
         long now = _nowUs();
         if (!_viewers.TryGetValue(id, out var v) || now - v.LastReportUs > StaleUs)
         {
@@ -100,13 +108,15 @@ public sealed class BitrateAdapter
         if (sampled)
         {
             v.Loss = v.HasLoss ? v.Loss * (1 - Alpha) + raw * Alpha : raw;
+            v.Samples = Math.Min(2000, v.Samples + expected);
             v.HasLoss = true;
         }
         bool congested = backlogMs >= CongestedBacklogMs ||
+            queueDelayMs >= CongestedQueueDelayMs ||
             (raw >= CongestedLoss && residual >= LossWithFrameDrops) ||
             (lostFrames > 0 && raw >= LossWithFrameDrops);
         v.BadReports = congested ? Math.Min(2, v.BadReports + 1) : 0;
-        v.Healthy = sampled && residual < CleanLoss && backlogMs < CleanBacklogMs && lostFrames == 0;
+        v.Healthy = sampled && residual < CleanLoss && backlogMs < CleanBacklogMs && queueDelayMs < CleanQueueDelayMs && lostFrames == 0;
     }
 
     /// <summary>观众离开。返回是否因此改变了 <see cref="Effective"/>（最后一位回报统计的观众离开时恢复到上限，自动时恢复到起步值）。</summary>
@@ -184,6 +194,7 @@ public sealed class BitrateAdapter
     private sealed class Viewer
     {
         public double Loss;
+        public long Samples;
         public bool HasLoss;
         public bool Healthy;
         public long LastReportUs;
