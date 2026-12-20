@@ -1,0 +1,735 @@
+using System.Text.Json;
+using EasyTierExt.Contracts.Models;
+using EasyTierExt.PluginKit;
+using LanOptimizer.Engine;
+
+namespace LanOptimizer;
+
+internal enum ActiveOverlay
+{
+    None,
+    Firewall,
+    Settings,
+    Peers
+}
+
+/// <summary>联机优化插件的声明式 UI 构建器（支持新主程序浮层/标签/紧凑列表，并自动降级兼容旧主程序）。</summary>
+internal static class OptimizerUi
+{
+    public const string SectionToolbar = "toolbar";
+    public const string SectionHealth = "health";
+    public const string SectionAdapters = "adapters";
+    public const string SectionFirewall = "firewall_panel";
+    public const string SectionSettings = "settings_panel";
+    public const string SectionPeers = "peers_panel";
+
+    public const string KeyChips = "status_chips";
+    public const string KeyStatusSummary = "status_summary";
+    public const string KeyPrimaryAdapter = "primary_adapter";
+    public const string KeyApplyAll = "apply_all";
+    public const string KeyRestoreAll = "restore_all";
+    public const string KeyRefresh = "refresh";
+    public const string KeyOpenFirewall = "open_firewall";
+    public const string KeyOpenPeers = "open_peers";
+    public const string KeyOpenSettings = "open_settings";
+    public const string KeyApplyMetrics = "apply_metrics";
+
+    public const string KeyHealthList = "health_list";
+    public const string KeyHealthTable = "health_table";
+    public const string KeyAdaptersTable = "adapters_table";
+    public const string KeyAdapterCountBadge = "adapter_count_badge";
+
+    public const string KeyAddGameExe = "add_game_exe";
+    public const string KeyManualGamePath = "manual_game_path";
+    public const string KeyAddGameManual = "add_game_manual";
+    public const string KeyGameRulesTable = "game_rules_table";
+
+    public const string KeyPrimaryMetric = "primary_metric";
+    public const string KeyOtherMetric = "other_metric";
+    public const string KeyOptimizeIpv6 = "optimize_ipv6";
+    public const string KeyAutoGuard = "auto_guard";
+    public const string KeyAutoRestoreExit = "auto_restore_exit";
+    public const string KeyDisableNagle = "disable_nagle";
+    public const string KeyDisableThrottling = "disable_throttling";
+    public const string KeyApplyStack = "apply_stack";
+
+    public const string KeyPeersTable = "peers_table";
+
+    public const string ActionSetPrimary = "set_primary";
+    public const string ActionRemoveGame = "remove_game";
+    public const string ActionHealthFix = "fix";
+
+    public static UiPageSchema BuildSchema(
+        SystemNetworkState state,
+        AdapterInfo? primaryAdapter,
+        IReadOnlyList<HostPeerInfo> peers,
+        OptimizerSettings settings,
+        OptimizerSnapshot snapshot,
+        ActiveOverlay overlay,
+        bool busy,
+        Func<string, bool> hasUiFeature,
+        bool canPickFiles)
+    {
+        bool useSectionHeader = hasUiFeature(UiFeatures.SectionHeader);
+        bool useChips = hasUiFeature(UiFeatures.Chips);
+        bool useItemList = hasUiFeature(UiFeatures.ItemList);
+        bool useOverlay = hasUiFeature(UiFeatures.Overlay);
+        bool useFill = hasUiFeature(UiFeatures.SectionFill);
+
+        var healthItems = AdapterClassifier.BuildHealthChecks(state, primaryAdapter, peers, settings);
+
+        var sections = new List<UiSection>
+        {
+            BuildToolbarSection(state, primaryAdapter, peers, settings, snapshot, busy, useSectionHeader, useChips),
+            BuildHealthSection(healthItems, busy, useItemList),
+            BuildAdaptersSection(state, primaryAdapter, snapshot, busy, useSectionHeader, useFill)
+        };
+
+        if (overlay == ActiveOverlay.Firewall && state.Platform == "windows")
+        {
+            sections.Add(BuildFirewallSection(state, busy, useOverlay, canPickFiles));
+        }
+        else if (overlay == ActiveOverlay.Settings)
+        {
+            sections.Add(BuildSettingsSection(state, settings, busy, useOverlay));
+        }
+        else if (overlay == ActiveOverlay.Peers)
+        {
+            sections.Add(BuildPeersSection(peers, useOverlay));
+        }
+
+        return new UiPageSchema { Sections = sections };
+    }
+
+    private static UiSection BuildToolbarSection(
+        SystemNetworkState state,
+        AdapterInfo? primaryAdapter,
+        IReadOnlyList<HostPeerInfo> peers,
+        OptimizerSettings settings,
+        OptimizerSnapshot snapshot,
+        bool busy,
+        bool useSectionHeader,
+        bool useChips)
+    {
+        var items = new List<UiItem>();
+
+        if (useChips)
+        {
+            items.Add(new UiItem
+            {
+                Key = KeyChips,
+                Type = "chips",
+                Value = UiValues.Json(BuildStatusChips(state, primaryAdapter, peers, settings, snapshot))
+            });
+        }
+        else
+        {
+            items.Add(new UiItem
+            {
+                Key = KeyStatusSummary,
+                Type = "status",
+                Label = "状态",
+                Value = UiValues.Json(BuildPlainStatusSummary(state, primaryAdapter, settings, snapshot))
+            });
+        }
+
+        var adapterOptions = state.Adapters.Select(a =>
+        {
+            string tag = a.Kind switch
+            {
+                AdapterKind.EasyTier => "[EasyTier] ",
+                AdapterKind.ConflictVirtual => "[冲突] ",
+                AdapterKind.Physical => "[物理] ",
+                _ => "[虚拟] "
+            };
+            string metricText = a.Ipv4Metric.HasValue ? $" · 跃点 {a.Ipv4Metric}" : "";
+            string ipText = a.Ipv4Addresses.Count > 0 ? $" ({a.PrimaryIpv4})" : "";
+            return UiValues.Option($"{tag}{a.Name}{ipText}{metricText}", a.Id);
+        }).ToList();
+
+        if (adapterOptions.Count == 0)
+        {
+            adapterOptions.Add(UiValues.Option("未检测到可用网卡", ""));
+        }
+
+        items.Add(new UiItem
+        {
+            Key = KeyPrimaryAdapter,
+            Type = "select",
+            Label = "",
+            Placeholder = "选择联机主网卡（默认自动识别 EasyTier 虚拟网卡）",
+            Value = UiValues.Json(primaryAdapter?.Id ?? ""),
+            Options = adapterOptions,
+            Disabled = busy || state.Adapters.Count == 0
+        });
+
+        items.Add(new UiItem
+        {
+            Key = KeyApplyAll,
+            Type = "button",
+            Label = busy ? "处理中…" : "一键优化",
+            Style = UiItemStyles.Accent,
+            Disabled = busy || primaryAdapter is null
+        });
+
+        items.Add(new UiItem
+        {
+            Key = KeyRestoreAll,
+            Type = "button",
+            Label = "一键还原",
+            Danger = snapshot.HasAnyChanges,
+            Style = snapshot.HasAnyChanges ? UiItemStyles.Danger : null,
+            Disabled = busy || !snapshot.HasAnyChanges
+        });
+
+        if (state.Platform == "windows")
+        {
+            items.Add(new UiItem
+            {
+                Key = KeyOpenFirewall,
+                Type = "button",
+                Label = state.GameFirewallRules.Count > 0 ? $"游戏放行 ({state.GameFirewallRules.Count})" : "游戏放行",
+                Disabled = busy
+            });
+        }
+
+        items.Add(new UiItem
+        {
+            Key = KeyOpenPeers,
+            Type = "button",
+            Label = "联机链路",
+            Disabled = busy
+        });
+
+        items.Add(useSectionHeader
+            ? new UiItem
+            {
+                Key = KeyRefresh,
+                Type = "icon_button",
+                Icon = UiIconNames.Refresh,
+                Label = "刷新联机体检",
+                Disabled = busy
+            }
+            : new UiItem
+            {
+                Key = KeyRefresh,
+                Type = "button",
+                Label = "刷新",
+                Disabled = busy
+            });
+
+        items.Add(useSectionHeader
+            ? new UiItem
+            {
+                Key = KeyOpenSettings,
+                Type = "icon_button",
+                Icon = UiIconNames.Settings,
+                Label = "高级调优与设置",
+                Disabled = busy
+            }
+            : new UiItem
+            {
+                Key = KeyOpenSettings,
+                Type = "button",
+                Label = "高级调优",
+                Disabled = busy
+            });
+
+        return new UiSection
+        {
+            Id = SectionToolbar,
+            Compact = true,
+            Items = items
+        };
+    }
+
+    private static UiSection BuildHealthSection(IReadOnlyList<HealthCheckItem> checks, bool busy, bool useItemList)
+    {
+        if (useItemList)
+        {
+            var rows = checks.Select(c => new Dictionary<string, object?>
+            {
+                ["id"] = c.Id,
+                ["title"] = c.Title,
+                ["subtitle"] = c.Subtitle,
+                ["dot"] = c.Tone,
+                ["status"] = new { text = c.StatusText, tone = c.Tone },
+                ["has_action"] = !string.IsNullOrEmpty(c.ActionId) ? "true" : "false",
+                ["action_label"] = c.ActionLabel ?? ""
+            }).ToList();
+
+            return new UiSection
+            {
+                Id = SectionHealth,
+                Title = "联机体检",
+                Items =
+                [
+                    new UiItem
+                    {
+                        Key = KeyHealthList,
+                        Type = "item_list",
+                        Placeholder = "正在检测本机联机环境…",
+                        Value = UiValues.Json(rows),
+                        RowActions =
+                        [
+                            new UiRowAction
+                            {
+                                Id = ActionHealthFix,
+                                Label = "优化",
+                                WhenKey = "has_action",
+                                WhenEquals = UiValues.Json("true")
+                            }
+                        ],
+                        Disabled = busy
+                    }
+                ]
+            };
+        }
+
+        // 旧主程序降级为表格
+        var tableRows = checks.Select(c => new Dictionary<string, JsonElement>
+        {
+            ["row_id"] = UiValues.Json(c.Id),
+            ["item"] = UiValues.Json(c.Title),
+            ["status"] = UiValues.Json(c.StatusText),
+            ["detail"] = UiValues.Json(c.Subtitle),
+            ["has_action"] = UiValues.Json(!string.IsNullOrEmpty(c.ActionId) ? "true" : "false")
+        }).ToList();
+
+        return new UiSection
+        {
+            Id = SectionHealth,
+            Title = "联机体检",
+            Items =
+            [
+                new UiItem
+                {
+                    Key = KeyHealthTable,
+                    Type = "table",
+                    Columns =
+                    [
+                        new UiTableColumn { Key = "item", Label = "检查项" },
+                        new UiTableColumn { Key = "status", Label = "状态" },
+                        new UiTableColumn { Key = "detail", Label = "说明" }
+                    ],
+                    Rows = tableRows,
+                    RowActions =
+                    [
+                        new UiRowAction
+                        {
+                            Id = ActionHealthFix,
+                            Label = "优化",
+                            WhenKey = "has_action",
+                            WhenEquals = UiValues.Json("true")
+                        }
+                    ],
+                    Disabled = busy
+                }
+            ]
+        };
+    }
+
+    private static UiSection BuildAdaptersSection(
+        SystemNetworkState state,
+        AdapterInfo? primaryAdapter,
+        OptimizerSnapshot snapshot,
+        bool busy,
+        bool useSectionHeader,
+        bool useFill)
+    {
+        var rows = state.Adapters.Select(a =>
+        {
+            bool isPrimary = primaryAdapter is not null &&
+                             string.Equals(a.Id, primaryAdapter.Id, StringComparison.OrdinalIgnoreCase);
+
+            string nameText = isPrimary ? $"★ {a.Name}" : a.Name;
+            if (!string.IsNullOrWhiteSpace(a.MatchedNetworkName))
+                nameText += $" ({a.MatchedNetworkName})";
+
+            string kindText = a.Kind == AdapterKind.ConflictVirtual && !string.IsNullOrWhiteSpace(a.ConflictReason)
+                ? $"⚠ {a.ConflictReason}"
+                : a.KindLabel;
+
+            string metricText = a.Ipv4Metric.HasValue
+                ? $"{a.Ipv4Metric}" + (a.Ipv4AutomaticMetric == true ? " (自动)" : a.Ipv4AutomaticMetric == false ? " (手动)" : "")
+                : "-";
+
+            string catText = a.NetworkCategory switch
+            {
+                "Private" => "专用",
+                "Public" => "公用",
+                "DomainAuthenticated" => "域",
+                _ => a.IsUp ? "已连接" : "已断开"
+            };
+
+            return new Dictionary<string, JsonElement>
+            {
+                ["row_id"] = UiValues.Json(a.Id),
+                ["name"] = UiValues.Json(nameText),
+                ["kind"] = UiValues.Json(kindText),
+                ["ipv4"] = UiValues.Json(a.PrimaryIpv4),
+                ["metric"] = UiValues.Json(metricText),
+                ["category"] = UiValues.Json(catText),
+                ["can_select"] = UiValues.Json(isPrimary ? "false" : "true")
+            };
+        }).ToList();
+
+        var section = new UiSection
+        {
+            Id = SectionAdapters,
+            Title = "网卡跃点与状态",
+            Fill = useFill,
+            Items =
+            [
+                new UiItem
+                {
+                    Key = KeyAdaptersTable,
+                    Type = "table",
+                    Placeholder = "未检测到网络适配器",
+                    Columns =
+                    [
+                        new UiTableColumn { Key = "name", Label = "网卡名称" },
+                        new UiTableColumn { Key = "kind", Label = "类型" },
+                        new UiTableColumn { Key = "ipv4", Label = "IPv4 地址" },
+                        new UiTableColumn { Key = "metric", Label = "IPv4 跃点" },
+                        new UiTableColumn { Key = "category", Label = "网络状态" }
+                    ],
+                    Rows = rows,
+                    RowActions =
+                    [
+                        new UiRowAction
+                        {
+                            Id = ActionSetPrimary,
+                            Label = "设为主网卡",
+                            WhenKey = "can_select",
+                            WhenEquals = UiValues.Json("true")
+                        }
+                    ],
+                    Disabled = busy
+                }
+            ]
+        };
+
+        if (useSectionHeader)
+        {
+            string badgeText = snapshot.HasAnyChanges ? $"共 {state.Adapters.Count} 张 · 已保存还原快照" : $"共 {state.Adapters.Count} 张网卡";
+            section.HeaderItems =
+            [
+                new UiItem
+                {
+                    Key = KeyAdapterCountBadge,
+                    Type = "badge",
+                    Severity = snapshot.HasAnyChanges ? "success" : "info",
+                    Value = UiValues.Json(badgeText)
+                },
+                new UiItem
+                {
+                    Key = KeyApplyMetrics,
+                    Type = "button",
+                    Label = "仅优化跃点",
+                    Style = UiItemStyles.Accent,
+                    Disabled = busy || primaryAdapter is null
+                }
+            ];
+        }
+
+        return section;
+    }
+
+    private static UiSection BuildFirewallSection(SystemNetworkState state, bool busy, bool useOverlay, bool canPickFiles)
+    {
+        var items = new List<UiItem>();
+
+        if (canPickFiles)
+        {
+            items.Add(new UiItem
+            {
+                Key = KeyAddGameExe,
+                Type = "button",
+                Label = "选择游戏程序 (.exe) 放行",
+                Icon = UiIconNames.Plus,
+                Style = UiItemStyles.Accent,
+                Disabled = busy
+            });
+        }
+        else
+        {
+            items.Add(new UiItem
+            {
+                Key = KeyManualGamePath,
+                Type = "input",
+                Label = "游戏程序路径",
+                Placeholder = @"例如 C:\Games\MyGame\game.exe",
+                Disabled = busy
+            });
+            items.Add(new UiItem
+            {
+                Key = KeyAddGameManual,
+                Type = "button",
+                Label = "添加到防火墙放行",
+                Style = UiItemStyles.Accent,
+                Disabled = busy
+            });
+        }
+
+        var rows = state.GameFirewallRules.Select(r => new Dictionary<string, JsonElement>
+        {
+            ["row_id"] = UiValues.Json(r.RuleName),
+            ["name"] = UiValues.Json(r.DisplayName),
+            ["program"] = UiValues.Json(r.ProgramPath)
+        }).ToList();
+
+        items.Add(new UiItem
+        {
+            Key = KeyGameRulesTable,
+            Type = "table",
+            Placeholder = "暂未添加游戏放行规则，点击上方按钮选择游戏 .exe",
+            Columns =
+            [
+                new UiTableColumn { Key = "name", Label = "规则名称" },
+                new UiTableColumn { Key = "program", Label = "程序路径" }
+            ],
+            Rows = rows,
+            RowActions =
+            [
+                new UiRowAction { Id = ActionRemoveGame, Label = "移除" }
+            ],
+            Disabled = busy
+        });
+
+        return new UiSection
+        {
+            Id = SectionFirewall,
+            Title = "游戏防火墙放行",
+            Overlay = useOverlay ? KeyOpenFirewall : null,
+            Items = items
+        };
+    }
+
+    private static UiSection BuildSettingsSection(SystemNetworkState state, OptimizerSettings settings, bool busy, bool useOverlay)
+    {
+        var items = new List<UiItem>
+        {
+            new()
+            {
+                Key = KeyPrimaryMetric,
+                Type = "number",
+                Label = "主网卡目标跃点",
+                Subtitle = "越低优先级越高（推荐 1 ~ 5）",
+                Min = 1,
+                Max = 50,
+                Step = 1,
+                Value = UiValues.Json(settings.PrimaryMetric),
+                Disabled = busy
+            },
+            new()
+            {
+                Key = KeyOtherMetric,
+                Type = "number",
+                Label = "其他网卡目标跃点",
+                Subtitle = "调高非主网卡跃点，冲突虚拟网卡会自动再 +100（不影响正常上网）",
+                Min = 10,
+                Max = 9999,
+                Step = 10,
+                Value = UiValues.Json(settings.OtherMetric),
+                Disabled = busy
+            },
+            new()
+            {
+                Key = KeyOptimizeIpv6,
+                Type = "switch",
+                Label = "同步优化 IPv6 跃点",
+                Value = UiValues.Json(settings.OptimizeIpv6Metric),
+                Disabled = busy
+            },
+            new()
+            {
+                Key = KeyAutoGuard,
+                Type = "switch",
+                Label = "网卡重建后自动守护跃点",
+                Subtitle = "EasyTier 网络重启重建 WinTun 网卡时自动重新应用跃点",
+                Value = UiValues.Json(settings.AutoGuardMetrics),
+                Disabled = busy
+            },
+            new()
+            {
+                Key = KeyAutoRestoreExit,
+                Type = "switch",
+                Label = "退出插件时自动还原修改",
+                Subtitle = "停用插件或关闭主程序时恢复修改前的跃点与系统设置",
+                Value = UiValues.Json(settings.AutoRestoreOnExit),
+                Disabled = busy
+            }
+        };
+
+        if (state.Platform == "windows")
+        {
+            items.Add(new UiItem { Key = "div_stack", Type = "divider" });
+            items.Add(new UiItem
+            {
+                Key = KeyDisableNagle,
+                Type = "switch",
+                Label = "关闭主网卡 Nagle 算法",
+                Subtitle = "写入 TcpAckFrequency=1 与 TCPNoDelay=1，降低小包联机游戏延迟",
+                Value = UiValues.Json(settings.DisableNagle),
+                Disabled = busy
+            });
+            items.Add(new UiItem
+            {
+                Key = KeyDisableThrottling,
+                Type = "switch",
+                Label = "关闭 Windows 多媒体网络节流",
+                Subtitle = "设置 NetworkThrottlingIndex=0xFFFFFFFF，减少后台限速引起的抖动",
+                Value = UiValues.Json(settings.DisableNetworkThrottling),
+                Disabled = busy
+            });
+            items.Add(new UiItem
+            {
+                Key = KeyApplyStack,
+                Type = "button",
+                Label = "立即应用低延迟网络栈调优",
+                Style = UiItemStyles.Accent,
+                Disabled = busy
+            });
+        }
+
+        return new UiSection
+        {
+            Id = SectionSettings,
+            Title = "高级调优与设置",
+            Overlay = useOverlay ? KeyOpenSettings : null,
+            Items = items
+        };
+    }
+
+    private static UiSection BuildPeersSection(IReadOnlyList<HostPeerInfo> peers, bool useOverlay)
+    {
+        var remotePeers = peers.Where(p => !p.IsSelf).ToList();
+        var rows = remotePeers.Select(p =>
+        {
+            bool isP2p = string.Equals(p.RouteType, "p2p", StringComparison.OrdinalIgnoreCase);
+            return new Dictionary<string, JsonElement>
+            {
+                ["row_id"] = UiValues.Json($"{p.NetworkId}|{p.PeerId}"),
+                ["hostname"] = UiValues.Json(string.IsNullOrWhiteSpace(p.Hostname) ? p.PeerId : p.Hostname),
+                ["ipv4"] = UiValues.Json(string.IsNullOrWhiteSpace(p.Ipv4) ? "-" : p.Ipv4),
+                ["network"] = UiValues.Json(string.IsNullOrWhiteSpace(p.NetworkName) ? p.NetworkId : p.NetworkName),
+                ["route"] = UiValues.Json(isP2p ? "直连 (P2P)" : $"中转 ({p.RouteType})"),
+                ["latency"] = UiValues.Json(string.IsNullOrWhiteSpace(p.LatencyMs) || p.LatencyMs == "-" ? "-" : $"{p.LatencyMs} ms"),
+                ["loss"] = UiValues.Json(string.IsNullOrWhiteSpace(p.LossRate) ? "-" : p.LossRate),
+                ["nat"] = UiValues.Json(string.IsNullOrWhiteSpace(p.NatType) ? "-" : p.NatType)
+            };
+        }).ToList();
+
+        return new UiSection
+        {
+            Id = SectionPeers,
+            Title = "EasyTier 联机链路详情",
+            Overlay = useOverlay ? KeyOpenPeers : null,
+            Items =
+            [
+                new UiItem
+                {
+                    Key = KeyPeersTable,
+                    Type = "table",
+                    Placeholder = "当前暂无其他在线队友节点",
+                    Columns =
+                    [
+                        new UiTableColumn { Key = "hostname", Label = "节点名" },
+                        new UiTableColumn { Key = "ipv4", Label = "虚拟 IP" },
+                        new UiTableColumn { Key = "route", Label = "连接方式" },
+                        new UiTableColumn { Key = "latency", Label = "延迟" },
+                        new UiTableColumn { Key = "loss", Label = "丢包" },
+                        new UiTableColumn { Key = "nat", Label = "NAT" }
+                    ],
+                    Rows = rows
+                }
+            ]
+        };
+    }
+
+    private static List<object> BuildStatusChips(
+        SystemNetworkState state,
+        AdapterInfo? primaryAdapter,
+        IReadOnlyList<HostPeerInfo> peers,
+        OptimizerSettings settings,
+        OptimizerSnapshot snapshot)
+    {
+        var chips = new List<object>();
+
+        bool metricOk = AdapterClassifier.IsMetricOptimized(state.Adapters, primaryAdapter, settings);
+        chips.Add(new
+        {
+            text = metricOk ? $"跃点已优化 (#{primaryAdapter?.Ipv4Metric})" : "跃点待优化",
+            severity = metricOk ? "success" : "warning",
+            tip = primaryAdapter is null ? "未检测到主网卡" : $"当前主网卡：{primaryAdapter.Name}"
+        });
+
+        if (state.Platform == "windows")
+        {
+            bool isPriv = string.Equals(primaryAdapter?.NetworkCategory, "Private", StringComparison.OrdinalIgnoreCase);
+            chips.Add(new
+            {
+                text = isPriv ? "专用网络" : "公用网络",
+                severity = isPriv ? "success" : "warning",
+                tip = isPriv ? "主网卡已设为专用网络" : "建议切换为专用网络以免拦截局域网联机"
+            });
+
+            chips.Add(new
+            {
+                text = state.Discovery.IsHealthy ? "网络发现正常" : "网络发现需修复",
+                severity = state.Discovery.IsHealthy ? "success" : "warning",
+                tip = "包含 FDResPub / SSDP 服务、网络发现防火墙组与 ICMPv4 Ping"
+            });
+        }
+
+        int conflicts = state.Adapters.Count(a => a.Kind == AdapterKind.ConflictVirtual && a.IsUp);
+        if (conflicts > 0)
+        {
+            chips.Add(new
+            {
+                text = $"{conflicts} 个冲突网卡",
+                severity = "warning",
+                tip = "检测到活跃代理 TUN 或虚拟网卡，建议调高跃点"
+            });
+        }
+
+        int remoteCount = peers.Count(p => !p.IsSelf);
+        if (remoteCount > 0)
+        {
+            int p2p = peers.Count(p => !p.IsSelf && string.Equals(p.RouteType, "p2p", StringComparison.OrdinalIgnoreCase));
+            chips.Add(new
+            {
+                text = p2p == remoteCount ? $"{remoteCount} 队友全直连" : $"直连 {p2p}/{remoteCount}",
+                severity = p2p == remoteCount ? "success" : "info",
+                tip = "EasyTier 虚拟网在线队友链路状态"
+            });
+        }
+
+        if (snapshot.HasAnyChanges)
+        {
+            chips.Add(new
+            {
+                text = "可一键还原",
+                severity = "info",
+                tip = "已保存修改前的系统网络快照"
+            });
+        }
+
+        return chips;
+    }
+
+    private static string BuildPlainStatusSummary(
+        SystemNetworkState state,
+        AdapterInfo? primaryAdapter,
+        OptimizerSettings settings,
+        OptimizerSnapshot snapshot)
+    {
+        bool metricOk = AdapterClassifier.IsMetricOptimized(state.Adapters, primaryAdapter, settings);
+        string metricStr = metricOk ? $"跃点已优化(#{primaryAdapter?.Ipv4Metric})" : "跃点待优化";
+        string snapStr = snapshot.HasAnyChanges ? " · 已保存还原快照" : "";
+        return primaryAdapter is null
+            ? "未检测到可用网卡"
+            : $"主网卡：{primaryAdapter.Name} · {metricStr}{snapStr}";
+    }
+}
