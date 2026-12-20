@@ -11,7 +11,7 @@ namespace EasyTierExt.Tests;
 public class PublishedPeerSpeedTestSmokeTest
 {
     private const string PluginId = "peer-speedtest";
-    private const string ManifestEntry = "PeerSpeedTest.exe";
+    private const string ManifestEntry = "PeerSpeedTest.dll";
 
     [Fact]
     public async Task PublishedPeerSpeedTestExe_Connects_RegistersSchemaAndTables_And_StopsCleanly()
@@ -30,7 +30,10 @@ public class PublishedPeerSpeedTestSmokeTest
             await using var discovery = new DiscoveryService(() => networks, _ => [], listenPort: 0);
             var bridge = new SmokeBridge();
             await using var pm = new PluginManager(guard, () => networks, _ => [], discovery, bridge,
-                PublishedPluginSmoke.NewPipeName(), tempDataRoot);
+                PublishedPluginSmoke.NewPipeName(), tempDataRoot)
+            {
+                HostRunnerExecutable = PublishedPluginSmoke.ResolveHostRunner()
+            };
             pm.StartServer();
 
             var installed = new MarketplaceService(root).ScanInstalledPlugins(new Dictionary<string, bool> { [PluginId] = true });

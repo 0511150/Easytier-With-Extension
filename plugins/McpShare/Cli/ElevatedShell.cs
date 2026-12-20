@@ -48,7 +48,10 @@ public sealed class ElevatedShell : IAsyncDisposable
             Process? helper;
             try
             {
-                helper = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, $"{HelperArg} {pipeName} {secret} {Environment.ProcessId}")
+                var (exe, prefix) = EasyTierExt.PluginKit.PluginSelfLaunch.Resolve("McpShare");
+                var allArgs = new List<string>(prefix) { HelperArg, pipeName, secret, Environment.ProcessId.ToString() };
+                var argLine = string.Join(' ', allArgs.Select(EasyTierExt.PluginKit.PluginSelfLaunch.QuoteArgument));
+                helper = Process.Start(new ProcessStartInfo(exe, argLine)
                 {
                     UseShellExecute = true,
                     Verb = "runas",

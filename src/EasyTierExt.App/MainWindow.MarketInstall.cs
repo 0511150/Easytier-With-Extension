@@ -4,6 +4,7 @@ using Avalonia.Threading;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Plugins;
+using EasyTierExt.HostCore.Update;
 using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
@@ -98,8 +99,25 @@ public sealed partial class MainWindow
     internal async Task MarketUpdateAllAsync()
     {
         if (_marketUpdatingAll) return;
-        var targets = MarketUpdatableItems().Where(i => !_marketJobs.ContainsKey(i.Entry.Id)).ToList();
-        if (targets.Count == 0) return;
+        var allCandidates = MarketUpdatableItems().Where(i => !_marketJobs.ContainsKey(i.Entry.Id)).ToList();
+        if (allCandidates.Count == 0) return;
+
+        string currentHostVersion = ClientUpdateService.GetCurrentVersion();
+        var blockedByHost = allCandidates.Where(i => !MarketplaceService.IsHostVersionSatisfied(i.Entry.MinHostVersion, currentHostVersion)).ToList();
+        var targets = allCandidates.Where(i => MarketplaceService.IsHostVersionSatisfied(i.Entry.MinHostVersion, currentHostVersion)).ToList();
+        if (targets.Count == 0)
+        {
+            var required = blockedByHost.Select(i => i.Entry.MinHostVersion).FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? string.Empty;
+            ShowNotification(Tr(
+                $"有 {blockedByHost.Count} 个插件更新需要主程序 v{required} 或更高版本，请先更新主程序",
+                $"{blockedByHost.Count} plugin update(s) require app v{required} or later. Please update the app first"),
+                UiNotifySeverities.Warning);
+            if (_latestUpdate is { HasUpdate: true })
+                await StartClientUpdateAsync();
+            else
+                await CheckForClientUpdateAsync(manual: true);
+            return;
+        }
         _marketUpdatingAll = true;
         _marketUpdateAllDone = 0;
         _marketUpdateAllTotal = targets.Count;
@@ -143,9 +161,17 @@ public sealed partial class MainWindow
         }
 
         int ok = targets.Count - failures.Count;
-        if (failures.Count == 0)
+        if (failures.Count == 0 && blockedByHost.Count == 0)
         {
             ShowNotification(Tr($"已更新 {ok} 个插件", ok == 1 ? "Updated 1 plugin" : $"Updated {ok} plugins"), UiNotifySeverities.Success);
+        }
+        else if (failures.Count == 0 && blockedByHost.Count > 0)
+        {
+            var required = blockedByHost.Select(i => i.Entry.MinHostVersion).FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? string.Empty;
+            ShowNotification(Tr(
+                $"已更新 {ok} 个插件；另有 {blockedByHost.Count} 个插件需要主程序 v{required} 或更高版本，请先更新主程序",
+                $"Updated {ok} plugin(s); {blockedByHost.Count} more require app v{required} or later. Please update the app first"),
+                UiNotifySeverities.Warning);
         }
         else
         {

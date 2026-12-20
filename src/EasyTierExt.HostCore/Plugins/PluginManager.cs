@@ -65,6 +65,11 @@ public sealed class PluginManager : IAsyncDisposable
     /// </summary>
     public Func<string, string, Task>? BeforeLaunchProgram { get; set; }
 
+    /// <summary>
+    /// 共享 .NET 运行时插件的宿主启动器路径（缺省为当前主程序 <see cref="Environment.ProcessPath"/>；测试可指定已发布主程序或 <c>dotnet</c>）。
+    /// </summary>
+    public string? HostRunnerExecutable { get; set; }
+
     /// <summary>传给插件的 <c>--pipe</c> 参数（所有平台都是 <c>\\.\pipe\&lt;name&gt;</c>，见 <see cref="PipeEndpoint"/>）。</summary>
     public string PipeFullName => PipeEndpoint.ToArgument(_pipeName);
 
@@ -179,6 +184,9 @@ public sealed class PluginManager : IAsyncDisposable
     internal static string DescribeExit(int exitCode) =>
         exitCode == 0 ? Tr("插件已退出", "Plugin exited") : Tr($"插件已退出（退出代码 0x{exitCode:X8}）", $"Plugin exited (exit code 0x{exitCode:X8})");
 
+    private static bool IsDotnetMuxer(string executablePath) =>
+        string.Equals(Path.GetFileNameWithoutExtension(executablePath), "dotnet", StringComparison.OrdinalIgnoreCase);
+
     private async Task StartPluginCoreAsync(string pluginId)
     {
         if (!_installed.TryGetValue(pluginId, out var info))
@@ -198,26 +206,40 @@ public sealed class PluginManager : IAsyncDisposable
             throw new PlatformNotSupportedException(Tr($"插件“{info.Manifest.Name}”暂不支持当前平台（{rid}），插件声明支持：{declared}。", $"Plugin \"{info.Manifest.Name}\" doesn't support this platform ({rid}) yet. Supported: {declared}."));
         }
 
-        // entry 是文件名，可写 X.exe：非 Windows 平台启动插件目录内的 X
-        var entryExe = PluginEntryResolver.ResolveFullPath(info.DirectoryPath, info.Manifest.Entry, rid);
-        if (!File.Exists(entryExe))
+        // entry 是文件名，可写 X.exe（非 Windows 启动 X）或框架依赖插件的 X.dll
+        var entryPath = PluginEntryResolver.ResolveFullPath(info.DirectoryPath, info.Manifest.Entry, rid);
+        if (!File.Exists(entryPath))
         {
-            throw new FileNotFoundException(Tr($"插件入口程序不存在: {entryExe}", $"Plugin entry program not found: {entryExe}"));
+            throw new FileNotFoundException(Tr($"插件入口程序不存在: {entryPath}", $"Plugin entry program not found: {entryPath}"));
         }
-        try
+
+        bool useHostDotnet = PluginRuntimes.UsesHostDotnet(info.Manifest.Runtime, info.Manifest.Entry);
+        string launchExecutable;
+        if (useHostDotnet)
         {
-            PlatformInfo.EnsureExecutable(entryExe);
+            launchExecutable = !string.IsNullOrWhiteSpace(HostRunnerExecutable)
+                ? HostRunnerExecutable
+                : Environment.ProcessPath
+                    ?? throw new InvalidOperationException(Tr("无法确定主程序路径以启动插件。", "Can't determine host executable path to start the plugin."));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        else
         {
-            // 不是本人所有的文件无法修改权限；若确实缺少可执行位，下面的 Process.Start 会给出明确错误
+            launchExecutable = entryPath;
+            try
+            {
+                PlatformInfo.EnsureExecutable(entryPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 不是本人所有的文件无法修改权限；若确实缺少可执行位，下面的 Process.Start 会给出明确错误
+            }
         }
 
         if (BeforeLaunchProgram is { } beforeLaunch)
         {
             try
             {
-                await beforeLaunch(entryExe, info.Manifest.Name).ConfigureAwait(false);
+                await beforeLaunch(launchExecutable, info.Manifest.Name).ConfigureAwait(false);
             }
             catch
             {
@@ -231,7 +253,7 @@ public sealed class PluginManager : IAsyncDisposable
 
         var psi = new ProcessStartInfo
         {
-            FileName = entryExe,
+            FileName = launchExecutable,
             WorkingDirectory = info.DirectoryPath,
             UseShellExecute = false,
             CreateNoWindow = true
@@ -240,6 +262,20 @@ public sealed class PluginManager : IAsyncDisposable
         psi.Environment[EasyTierExt.Contracts.Localization.Lang.EnvVar] = EasyTierExt.Contracts.Localization.Lang.Current;
         var pluginDataDir = AppDataPaths.PluginDataDirectory(_dataRootDirectory, pluginId);
         Directory.CreateDirectory(pluginDataDir);
+
+        if (useHostDotnet)
+        {
+            if (IsDotnetMuxer(launchExecutable))
+            {
+                psi.ArgumentList.Add(entryPath);
+            }
+            else
+            {
+                psi.ArgumentList.Add(PluginRuntimes.RunPluginArg);
+                psi.ArgumentList.Add(entryPath);
+                psi.ArgumentList.Add("--");
+            }
+        }
 
         psi.ArgumentList.Add("--pipe");
         psi.ArgumentList.Add(PipeFullName);

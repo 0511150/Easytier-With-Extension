@@ -82,6 +82,9 @@ public static class NetworkConfigToml
     /// <summary>核心默认的 DHCP 网段（没有指定网段、网络里也没有其他节点时从这里分配）。</summary>
     public const string DefaultDhcpSubnet = "10.126.126.0/24";
 
+    /// <summary>新建网络时默认的 DHCP 网段（界面显示为 <c>10.10.10.x</c>）。</summary>
+    public const string DefaultNewNetworkDhcpSubnet = "10.10.10.0/24";
+
     /// <summary><c>dhcp</c> 写成网段字符串时的网段；写成布尔值或没写时为 null。</summary>
     private static string? ReadDhcpSubnet(TomlDocumentEditor doc) =>
         doc.GetRaw("", "dhcp") is { } raw && (raw.StartsWith('"') || raw.StartsWith('\'')) ? doc.GetString("", "dhcp") : null;
@@ -541,7 +544,9 @@ public static class NetworkConfigToml
         if (!noTun)
         {
             bool isStatic = p.Ipv4Mode == "static" && !string.IsNullOrWhiteSpace(p.StaticIpv4);
-            sb.Append(isStatic ? $"ipv4 = {Q(NormalizeIpv4(p.StaticIpv4))}\ndhcp = false\n" : "dhcp = true\n");
+            // 新建网络默认以 DHCP 10.10.10.x（10.10.10.0/24）分配地址；从旧版迁移的网络沿用 dhcp = true
+            string dhcpValue = legacy is null ? Q(DefaultNewNetworkDhcpSubnet) : "true";
+            sb.Append(isStatic ? $"ipv4 = {Q(NormalizeIpv4(p.StaticIpv4))}\ndhcp = false\n" : $"dhcp = {dhcpValue}\n");
         }
         sb.Append($"listeners = [{string.Join(", ", listeners.Select(Q))}]\n");
 

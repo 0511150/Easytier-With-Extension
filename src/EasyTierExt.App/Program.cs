@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Avalonia;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Core;
+using EasyTierExt.HostCore.Plugins;
 using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
@@ -11,6 +12,12 @@ internal static partial class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        // 共享 .NET 运行时插件子进程：不初始化界面、不抢单实例锁、不触发 UAC
+        if (PluginRunnerEntry.IsRunnerInvocation(args))
+        {
+            return PluginRunnerEntry.Run(args);
+        }
+
         // 被提权启动的特权助手（Linux pkexec / macOS osascript）：不初始化界面
         if (CoreHelperEntry.IsHelperInvocation(args))
         {

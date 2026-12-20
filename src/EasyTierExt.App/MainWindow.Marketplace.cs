@@ -13,6 +13,7 @@ using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Plugins;
+using EasyTierExt.HostCore.Update;
 using static EasyTierExt.Contracts.Localization.Lang;
 
 namespace EasyTierExt.App;
@@ -536,6 +537,20 @@ public sealed partial class MainWindow
         bool entrySupported = resolvedPackage is not null;
         bool hasUpdate = inst is not null && !isLocalOnly && entrySupported &&
                          MarketplaceService.IsUpdateAvailable(inst.Manifest.Version, entry.Version);
+        string currentHostVersion = ClientUpdateService.GetCurrentVersion();
+        bool hostVersionOk = isLocalOnly || MarketplaceService.IsHostVersionSatisfied(entry.MinHostVersion, currentHostVersion);
+        if ((inst is null || hasUpdate) && entrySupported && !hostVersionOk)
+        {
+            info.Children.Add(new TextBlock
+            {
+                Text = Tr($"⚠ 需要主程序 v{entry.MinHostVersion} 或更高版本（当前 v{currentHostVersion}），请先更新主程序",
+                    $"⚠ Requires app v{entry.MinHostVersion} or later (current: v{currentHostVersion}). Please update the app first."),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = MarketBrush(251, 191, 36),
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+        }
         var shownVersion = inst?.Manifest.Version is { Length: > 0 } installedVersion ? installedVersion : entry.Version;
         metaBlock.Inlines!.Add(new Run(metaPrefix));
         if (hasUpdate)
@@ -570,6 +585,31 @@ public sealed partial class MainWindow
             ToolTip.SetTip(unsupportedBtn, MarketplaceService.UnsupportedPlatformMessage(_marketplace.Rid));
             ToolTip.SetShowOnDisabled(unsupportedBtn, true);
             actions.Children.Add(unsupportedBtn);
+        }
+        else if ((inst is null || hasUpdate) && !installing && !hostVersionOk)
+        {
+            var updateHostBtn = new Button
+            {
+                Content = Tr("更新主程序", "Update app"),
+                MinWidth = 108,
+                HorizontalContentAlignment = HorizontalAlignment.Center
+            };
+            MarketApplyAccent(updateHostBtn);
+            ToolTip.SetTip(updateHostBtn, Tr(
+                $"“{entry.Name}” v{entry.Version} 需要主程序 v{entry.MinHostVersion} 或更高版本（当前 v{currentHostVersion}），点击检查主程序更新",
+                $"\"{entry.DisplayName}\" v{entry.Version} requires app v{entry.MinHostVersion} or later (current: v{currentHostVersion}). Click to check for app updates"));
+            updateHostBtn.Click += async (_, _) =>
+            {
+                ShowNotification(Tr(
+                    $"“{entry.Name}” v{entry.Version} 需要主程序 v{entry.MinHostVersion} 或更高版本，请先更新主程序",
+                    $"\"{entry.DisplayName}\" v{entry.Version} requires app v{entry.MinHostVersion} or later. Please update the app first"),
+                    UiNotifySeverities.Warning);
+                if (_latestUpdate is { HasUpdate: true })
+                    await StartClientUpdateAsync();
+                else
+                    await CheckForClientUpdateAsync(manual: true);
+            };
+            actions.Children.Add(updateHostBtn);
         }
         else if (inst is null || hasUpdate || installing)
         {

@@ -166,7 +166,8 @@ public class PluginPlatformsTests
         var path = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(SourceFile())!, "..", "..", "plugins", pluginDir, "manifest.json"));
         var manifest = JsonSerializer.Deserialize<PluginManifest>(File.ReadAllText(path))!;
         Assert.Equal(PluginPlatforms.Official, manifest.Platforms);
-        Assert.EndsWith(".exe", PluginPlatforms.ResolveEntryFileName(manifest.Entry, PluginPlatforms.WinArm64), StringComparison.Ordinal);
+        Assert.Equal(PluginRuntimes.HostDotnet, manifest.Runtime);
+        Assert.EndsWith(".dll", PluginPlatforms.ResolveEntryFileName(manifest.Entry, PluginPlatforms.WinArm64), StringComparison.Ordinal);
     }
 
     private static string SourceFile([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;

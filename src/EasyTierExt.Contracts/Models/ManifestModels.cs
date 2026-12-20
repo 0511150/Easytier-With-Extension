@@ -52,9 +52,16 @@ public sealed class PluginManifest
     [JsonIgnore]
     public string DisplayDescription => Localization.Lang.Pick(Description, DescriptionEn);
 
-    /// <summary>入口程序文件名。可写 <c>Name.exe</c> 或不带扩展名；非 Windows 平台自动去掉 .exe（见 <see cref="PluginPlatforms.ResolveEntryFileName"/>）。</summary>
+    /// <summary>入口程序文件名。可写 <c>Name.exe</c>、不带扩展名，或框架依赖插件的 <c>Name.dll</c>；非 Windows 平台自动去掉 .exe（见 <see cref="PluginPlatforms.ResolveEntryFileName"/>）。</summary>
     [JsonPropertyName("entry")]
     public string Entry { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 运行方式（3.2.0 起，可选）：<c>host-dotnet</c> 表示框架依赖的 .NET 插件，由主程序以共享运行时子进程启动；
+    /// 省略时直接启动入口可执行文件（兼容旧版自包含插件及第三方原生插件）。
+    /// </summary>
+    [JsonPropertyName("runtime")]
+    public string? Runtime { get; set; }
 
     /// <summary>
     /// 插件包支持的平台（必填）：win-x64 / win-arm64 / linux-x64 / linux-arm64 / osx-x64 / osx-arm64。

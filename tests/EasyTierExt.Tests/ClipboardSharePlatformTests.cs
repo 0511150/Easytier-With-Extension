@@ -710,12 +710,13 @@ public class ClipboardShareManifestTests
         var path = Path.GetFullPath(Path.Combine(SourceDirectory(), "..", "..", "plugins", "ClipboardShare", "manifest.json"));
         var manifest = System.Text.Json.JsonSerializer.Deserialize<PluginManifest>(File.ReadAllText(path))!;
         Assert.Equal("clipboard-share", manifest.Id);
-        Assert.Equal("2.0.0", manifest.MinHostVersion);
+        Assert.Equal("3.2.0", manifest.MinHostVersion);
         Assert.Equal(PluginPlatforms.Official.OrderBy(p => p, StringComparer.Ordinal), manifest.Platforms!.OrderBy(p => p, StringComparer.Ordinal));
         Assert.Equal(typeof(global::ClipboardShare.Engine.ClipHistory).Assembly.GetName().Version?.ToString(3), manifest.Version);
-        Assert.Equal("ClipboardShare.exe", PluginPlatforms.ResolveEntryFileName(manifest.Entry, PluginPlatforms.WinX64));
-        Assert.Equal("ClipboardShare", PluginPlatforms.ResolveEntryFileName(manifest.Entry, PluginPlatforms.LinuxX64));
-        Assert.Equal("ClipboardShare", PluginPlatforms.ResolveEntryFileName(manifest.Entry, PluginPlatforms.OsxX64));
+        Assert.Equal(PluginRuntimes.HostDotnet, manifest.Runtime);
+        Assert.Equal("ClipboardShare.dll", PluginPlatforms.ResolveEntryFileName(manifest.Entry, PluginPlatforms.WinX64));
+        Assert.Equal("ClipboardShare.dll", PluginPlatforms.ResolveEntryFileName(manifest.Entry, PluginPlatforms.LinuxX64));
+        Assert.Equal("ClipboardShare.dll", PluginPlatforms.ResolveEntryFileName(manifest.Entry, PluginPlatforms.OsxX64));
     }
 
     private static string SourceDirectory([System.Runtime.CompilerServices.CallerFilePath] string callerPath = "") =>

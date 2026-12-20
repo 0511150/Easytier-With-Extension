@@ -11,6 +11,7 @@ namespace EasyTierExt.Tests;
 internal static class PublishedPluginSmoke
 {
     public const string RootEnvironmentVariable = "EASYTIER_SMOKE_PLUGIN_ROOT";
+    public const string HostRunnerEnvironmentVariable = "EASYTIER_SMOKE_HOST_RUNNER";
 
     /// <summary>
     /// 宿主管道名。保持简短：Unix 上套接字路径为 $TMPDIR/CoreFxPipe_&lt;name&gt;，
@@ -24,6 +25,17 @@ internal static class PublishedPluginSmoke
         var envRoot = Environment.GetEnvironmentVariable(RootEnvironmentVariable);
         if (!string.IsNullOrWhiteSpace(envRoot) && Directory.Exists(envRoot)) return envRoot;
         return Path.GetFullPath(Path.Combine(Path.GetDirectoryName(callerPath)!, "..", "..", "dist"));
+    }
+
+    /// <summary>共享运行时插件的宿主启动器：优先环境变量（已发布的 EasyTierClient），否则回退到 dotnet。</summary>
+    public static string ResolveHostRunner([CallerFilePath] string callerPath = "")
+    {
+        var envRunner = Environment.GetEnvironmentVariable(HostRunnerEnvironmentVariable);
+        if (!string.IsNullOrWhiteSpace(envRunner) && File.Exists(envRunner)) return envRunner;
+        var exeName = OperatingSystem.IsWindows() ? "EasyTierClient.exe" : "EasyTierClient";
+        var distClient = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(callerPath)!, "..", "..", "dist", PluginPlatforms.CurrentRid, exeName));
+        if (File.Exists(distClient)) return distClient;
+        return "dotnet";
     }
 
     /// <summary>

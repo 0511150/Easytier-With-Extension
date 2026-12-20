@@ -251,6 +251,45 @@ function Copy-CoreFiles {
     }
 }
 
+function Remove-RuntimePackFiles {
+    param([string]$PublishDir)
+    $depsFile = Get-ChildItem -Path $PublishDir -File -Filter '*.deps.json' | Select-Object -First 1
+    if (-not $depsFile) { return }
+    $doc = Get-Content $depsFile.FullName -Raw -Encoding utf8 | ConvertFrom-Json
+    $runtimePacks = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    if ($doc.libraries) {
+        foreach ($prop in $doc.libraries.PSObject.Properties) {
+            if ($prop.Value.type -eq 'runtimepack') { [void]$runtimePacks.Add($prop.Name) }
+        }
+    }
+    $runtimeFiles = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    if ($doc.targets) {
+        foreach ($targetProp in $doc.targets.PSObject.Properties) {
+            foreach ($libProp in $targetProp.Value.PSObject.Properties) {
+                if (-not $runtimePacks.Contains($libProp.Name)) { continue }
+                foreach ($group in @('runtime', 'native', 'resources')) {
+                    $g = $libProp.Value.$group
+                    if (-not $g) { continue }
+                    foreach ($f in $g.PSObject.Properties) {
+                        $leaf = ($f.Name -replace '\\', '/').Split('/')[-1]
+                        if ($leaf) { [void]$runtimeFiles.Add($leaf) }
+                    }
+                }
+            }
+        }
+    }
+    [void]$runtimeFiles.Add('createdump.exe')
+    [void]$runtimeFiles.Add('createdump')
+    # ScreenShare Windows 需要 --self-contained true + UseAppHost=true 才能运行 ILLink 裁剪，发布后顺带移除多余的 apphost
+    $appHostName = ($depsFile.Name -replace '\.deps\.json$', '') + '.exe'
+    [void]$runtimeFiles.Add($appHostName)
+    foreach ($file in Get-ChildItem -Path $PublishDir -File) {
+        if ($runtimeFiles.Contains($file.Name) -or $file.Extension -eq '.pdb') {
+            Remove-Item -LiteralPath $file.FullName -Force
+        }
+    }
+}
+
 function Remove-DirectorySafe {
     param([string]$Path)
     if (Test-Path $Path) { Remove-Item $Path -Recurse -Force }
@@ -454,13 +493,35 @@ try {
                 Remove-DirectorySafe $PluginOut
                 New-Item -ItemType Directory -Path $PluginOut -Force | Out-Null
                 Write-Host "[插件 $($Plugin.Id) $Rid] 发布..."
+                $CsprojPath = Join-Path $PluginSrc ($Plugin.Dir + '.csproj')
+                $IsHostDotnet = ($Manifest.runtime -eq 'host-dotnet') -or ($Manifest.entry -like '*.dll')
                 # 插件 csproj 按 -r 自动选择目标框架，不要加 -f
-                & $Dotnet publish (Join-Path $PluginSrc ($Plugin.Dir + '.csproj')) `
-                    -c Release -r $Rid --self-contained true -p:PublishReadyToRun=true @TagProps -o $PluginOut
+                if ($IsHostDotnet) {
+                    # ScreenShare Windows 目标需要 ILLink 定向裁剪 65 MB 的 Microsoft.Windows.SDK.NET.dll，
+                    # ILLink 要求 --self-contained true，发布后再剥离 deps.json 里的 runtimepack 文件以复用宿主运行时
+                    $NeedsTrimThenStrip = ($Plugin.Id -eq 'screen-share') -and ($Rid -like 'win-*')
+                    if ($NeedsTrimThenStrip) {
+                        & $Dotnet publish $CsprojPath `
+                            -c Release -r $Rid --self-contained true -p:PublishReadyToRun=false -p:UseAppHost=true `
+                            -p:DebugType=none -p:DebugSymbols=false -p:SatelliteResourceLanguages=en%3Bzh-Hans @TagProps -o $PluginOut
+                    }
+                    else {
+                        & $Dotnet publish $CsprojPath `
+                            -c Release -r $Rid --self-contained false -p:UseAppHost=false `
+                            -p:DebugType=none -p:DebugSymbols=false -p:SatelliteResourceLanguages=en%3Bzh-Hans @TagProps -o $PluginOut
+                    }
+                }
+                else {
+                    & $Dotnet publish $CsprojPath `
+                        -c Release -r $Rid --self-contained true -p:PublishReadyToRun=true @TagProps -o $PluginOut
+                }
                 if ($LASTEXITCODE -ne 0) {
                     $PluginFailures += "$($Plugin.Id)/$Rid 发布失败（退出码 $LASTEXITCODE）"
                     Write-Warning $PluginFailures[-1]
                     continue
+                }
+                if ($IsHostDotnet -and ($Plugin.Id -eq 'screen-share') -and ($Rid -like 'win-*')) {
+                    Remove-RuntimePackFiles -PublishDir $PluginOut
                 }
                 Copy-Item $ManifestPath (Join-Path $PluginOut 'manifest.json') -Force
                 if ($Rid -like 'win-*') {
@@ -485,6 +546,7 @@ try {
         if (-not $SkipTests -and $IsWindows -and ($HostRid -in $Rids)) {
             Write-Host '[冒烟] 用已发布的插件运行完整测试（含 Published* 冒烟测试）...'
             $env:EASYTIER_SMOKE_PLUGIN_ROOT = Join-Path $Stage "plugins-$HostRid"
+            $env:EASYTIER_SMOKE_HOST_RUNNER = Join-Path (Join-Path $Dist $HostRid) 'EasyTierClient.exe'
             Invoke-Dotnet test (Join-Path $Root 'tests\EasyTierExt.Tests\EasyTierExt.Tests.csproj') -c Release @TestPlatformProps @TagProps --no-build
         }
     }
@@ -500,5 +562,6 @@ try {
 }
 finally {
     Remove-Item Env:EASYTIER_SMOKE_PLUGIN_ROOT -ErrorAction SilentlyContinue
+    Remove-Item Env:EASYTIER_SMOKE_HOST_RUNNER -ErrorAction SilentlyContinue
     if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force -ErrorAction SilentlyContinue }
 }

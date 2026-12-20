@@ -610,9 +610,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private McpDefinition DefinitionForApp(IAppAdapter adapter, McpDefinition def)
     {
         if (!def.IsRemote || adapter.SupportsRemote) return def.Clone();
-        var exe = Environment.ProcessPath ?? "McpShare";
+        var (exe, args) = PluginSelfLaunch.Resolve("McpShare");
         // 请求头（组网服务的配对密钥等）经 --header 交给桥
-        List<string> args = ["--stdio-bridge", def.Url ?? string.Empty];
+        args.AddRange(["--stdio-bridge", def.Url ?? string.Empty]);
         foreach (var (k, v) in def.Headers.OrderBy(h => h.Key, StringComparer.OrdinalIgnoreCase)) args.AddRange(["--header", $"{k}: {v}"]);
         return McpDefinition.ForCommand(exe, args);
     }

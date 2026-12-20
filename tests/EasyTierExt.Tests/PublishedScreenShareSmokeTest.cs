@@ -12,7 +12,7 @@ namespace EasyTierExt.Tests;
 public class PublishedScreenShareSmokeTest
 {
     private const string PluginId = "screen-share";
-    private const string ManifestEntry = "ScreenShare.exe";
+    private const string ManifestEntry = "ScreenShare.dll";
 
     [Fact]
     public async Task PublishedScreenShareExe_Connects_RegistersUnifiedMainSchema_ResizesViewport_And_StopsCleanly()
@@ -43,7 +43,10 @@ public class PublishedScreenShareSmokeTest
             await using var discovery = new DiscoveryService(() => networks, _ => [], listenPort: 0);
             var bridge = new SmokeBridge(hostHwnd);
             var pipeName = PublishedPluginSmoke.NewPipeName();
-            await using var pm = new PluginManager(guard, () => networks, _ => [], discovery, bridge, pipeName, tempDataRoot);
+            await using var pm = new PluginManager(guard, () => networks, _ => [], discovery, bridge, pipeName, tempDataRoot)
+            {
+                HostRunnerExecutable = PublishedPluginSmoke.ResolveHostRunner()
+            };
             pm.StartServer();
 
             var mkt = new MarketplaceService(distRoot);

@@ -11,7 +11,7 @@ namespace EasyTierExt.Tests;
 public class PublishedMouseShareSmokeTest
 {
     private const string PluginId = "mouse-share";
-    private const string ManifestEntry = "MouseShare.exe";
+    private const string ManifestEntry = "MouseShare.dll";
 
     [Fact]
     public async Task PublishedMouseShareExe_Connects_RegistersLayoutAndDevices_And_StopsCleanly()
@@ -30,7 +30,10 @@ public class PublishedMouseShareSmokeTest
             await using var discovery = new DiscoveryService(() => networks, _ => [], listenPort: 0);
             var bridge = new SmokeBridge();
             await using var pm = new PluginManager(guard, () => networks, _ => [], discovery, bridge,
-                PublishedPluginSmoke.NewPipeName(), tempDataRoot);
+                PublishedPluginSmoke.NewPipeName(), tempDataRoot)
+            {
+                HostRunnerExecutable = PublishedPluginSmoke.ResolveHostRunner()
+            };
             pm.StartServer();
 
             var installed = new MarketplaceService(root).ScanInstalledPlugins(new Dictionary<string, bool> { [PluginId] = true });

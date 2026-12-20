@@ -11,7 +11,7 @@ namespace EasyTierExt.Tests;
 public class PublishedClipboardShareSmokeTest
 {
     private const string PluginId = "clipboard-share";
-    private const string ManifestEntry = "ClipboardShare.exe";
+    private const string ManifestEntry = "ClipboardShare.dll";
 
     [Fact]
     public async Task PublishedClipboardShareExe_Connects_RegistersSchemaAndLists_And_StopsCleanly()
@@ -30,7 +30,10 @@ public class PublishedClipboardShareSmokeTest
             await using var discovery = new DiscoveryService(() => networks, _ => [], listenPort: 0);
             var bridge = new SmokeBridge();
             await using var pm = new PluginManager(guard, () => networks, _ => [], discovery, bridge,
-                PublishedPluginSmoke.NewPipeName(), tempDataRoot);
+                PublishedPluginSmoke.NewPipeName(), tempDataRoot)
+            {
+                HostRunnerExecutable = PublishedPluginSmoke.ResolveHostRunner()
+            };
             pm.StartServer();
 
             var installed = new MarketplaceService(root).ScanInstalledPlugins(new Dictionary<string, bool> { [PluginId] = true });
