@@ -31,6 +31,22 @@ internal sealed partial class McpShareApp
     private const string ToneLocal = UiTones.Success;
     private const string ToneNetwork = UiTones.Accent;
 
+    /// <summary>本机与各组网设备的区分色（圆点、设备名与列头筛选芯片共用）。</summary>
+    internal const string SelfDeviceColor = "#34D399";
+    internal static readonly string[] RemoteDeviceColors =
+    [
+        "#60A5FA", // 蓝
+        "#C084FC", // 紫
+        "#FBBF24", // 琥珀
+        "#F472B6", // 粉
+        "#22D3EE", // 青
+        "#FB923C", // 橙
+        "#A3E635", // 黄绿
+        "#818CF8"  // 靛蓝
+    ];
+    internal static string DeviceColorForIndex(int remoteIndex) => RemoteDeviceColors[remoteIndex % RemoteDeviceColors.Length];
+    private string SelfDeviceLabel => string.IsNullOrWhiteSpace(SelfName) ? Tr("本机", "This device") : SelfName;
+
     /// <summary>列表筛选：全部（默认）/ 本机 / 组网；只影响列表，工具栏始终相同。</summary>
     private string _tab = TabAll;
     private string _search = string.Empty;
@@ -520,7 +536,7 @@ internal sealed partial class McpShareApp
             var def = row.Definition;
             if (!Matches(row.Name, def.Summary(), AppNames(row.Apps))) continue;
             string key = "l:" + row.Name;
-            var (text, tip, dot) = ToolsLine(key, "success");
+            var (text, tip, dot) = ToolsLine(key, SelfDeviceColor);
             if (IsServable(def) && ServeError(row.Service) is { } serveError)
             {
                 text = serveError;
@@ -550,7 +566,9 @@ internal sealed partial class McpShareApp
                 ["subtitle"] = text,
                 ["tip"] = tip.Length > 0 ? tip : null,
                 ["dot"] = dot,
-                ["dot_text"] = def.IsRemote ? "H" : "S",
+                ["group_id"] = "self",
+                ["group_label"] = SelfDeviceLabel,
+                ["group_color"] = SelfDeviceColor,
                 ["addr"] = AddressOf(IsServable(def) ? row.Service : null),
                 ["checks"] = ChecksFor(row.Apps).Checks,
                 ["checks_disabled"] = ChecksFor(row.Apps).Disabled,
@@ -622,7 +640,7 @@ internal sealed partial class McpShareApp
         var (_, _, shellName) = ShellAccess.Resolve();
         bool helperMissing = admin && OperatingSystem.IsWindows() && !ShellAccess.IsPrivileged && ElevatedShell is not { Running: true };
         string text = helperMissing ? Tr("管理员 shell 没有运行，在“⋯”中启动", "Admin shell isn't running. Start it from \"⋯\".") : $"{shellName} · {(admin ? "Admin" : "User")}";
-        string dot = helperMissing || admin ? "warning" : "success";
+        string dot = helperMissing || admin ? "warning" : SelfDeviceColor;
         if (ServeError(s) is { } serveError)
         {
             text = serveError;
@@ -650,6 +668,9 @@ internal sealed partial class McpShareApp
                 : Tr("完全信任网络中的设备可以在本机执行任意命令（支持管道与多条命令）。勾选应用列可把本机的 shell 写进本机的 AI 应用",
                     "Devices on fully trusted networks can run any command on this device (pipes and multiple commands are supported). Check an app column to add this device's shell to that AI app."),
             ["dot"] = dot,
+            ["group_id"] = "self",
+            ["group_label"] = SelfDeviceLabel,
+            ["group_color"] = SelfDeviceColor,
             ["addr"] = AddressOf(s),
             ["checks"] = ChecksFor(inApps).Checks,
             ["checks_disabled"] = ChecksFor(inApps).Disabled,
@@ -835,8 +856,10 @@ internal sealed partial class McpShareApp
                 ["title"] = c.DisplayName + (c.Version.Length > 0 ? " " + c.Version : string.Empty),
                 ["subtitle"] = text,
                 ["tip"] = c.Path + (tip.Length > 0 ? "\n\n" + tip : string.Empty),
-                ["dot"] = dot,
-                ["dot_text"] = "C",
+                ["dot"] = dot == "success" ? SelfDeviceColor : dot,
+                ["group_id"] = "self",
+                ["group_label"] = SelfDeviceLabel,
+                ["group_color"] = SelfDeviceColor,
                 ["addr"] = AddressOf(s),
                 ["ra"] = "none",
                 ["menus"] = new Dictionary<string, object>
@@ -860,10 +883,14 @@ internal sealed partial class McpShareApp
         {
             devices = _remotes.Values.Where(d => d.Online && d.Version == CatalogProtocol.Version)
                 .Where(d => d.Catalog is { State: CatalogShareState.Shared } || d.Error is not null)
-                .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToList();
+                .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(d => d.Id, StringComparer.Ordinal)
+                .ToList();
         }
+        int remoteIndex = 0;
         foreach (var d in devices)
         {
+            string deviceColor = DeviceColorForIndex(remoteIndex++);
             var doc = d.Catalog;
             if (doc is null)
             {
@@ -874,6 +901,9 @@ internal sealed partial class McpShareApp
                     ["title"] = d.Name,
                     ["subtitle"] = d.NetworkName,
                     ["dot"] = "error",
+                    ["group_id"] = d.Id,
+                    ["group_label"] = d.Name,
+                    ["group_color"] = deviceColor,
                     ["addr"] = string.Empty,
                     ["status"] = new { text = Tr("读取失败：", "Read failed: ") + Shorten(d.Error ?? string.Empty, 30), tone = UiTones.Error },
                     ["ra"] = "none",
@@ -890,7 +920,7 @@ internal sealed partial class McpShareApp
                 string rowKey = $"r:{d.Id}/{s.Id}";
                 var fallback = s.Tools?.Select(t => (t.Name, t.Description)).ToList();
                 var (text, tip, dot) = s.Running
-                    ? ToolsLine(rowKey, "accent", fallback)
+                    ? ToolsLine(rowKey, deviceColor, fallback)
                     : (Tr("未运行", "Not running") + (s.Error is null ? string.Empty : Tr("：", ": ") + OneLine(s.Error)), s.Error ?? string.Empty, "error");
                 if (text.Length == 0) text = Tr("工具未读取", "Tools not read yet");
                 // shell 是特殊项：不显示工具数
@@ -899,10 +929,12 @@ internal sealed partial class McpShareApp
                 {
                     ["id"] = rowKey,
                     ["title"] = s.Kind == "shell" ? ShellAccess.DisplayName : s.Name,
-                    ["subtitle"] = $"{d.Name} · {text}",
+                    ["subtitle"] = text,
                     ["tip"] = tip.Length > 0 ? tip : null,
                     ["dot"] = dot,
-                    ["dot_text"] = DotTextForKind(s.Kind),
+                    ["group_id"] = d.Id,
+                    ["group_label"] = d.Name,
+                    ["group_color"] = deviceColor,
                     ["addr"] = d.Ip.Length > 0 ? $"{d.Ip}:{s.Port}" : string.Empty,
                     ["checks"] = ChecksFor(inApps).Checks,
                     ["checks_disabled"] = ChecksFor(inApps).Disabled,

@@ -49,6 +49,16 @@ public sealed class McpShareOrderTests
     [InlineData("", null)]
     public void DotTextForKind_ReturnsExpectedLetter(string kind, string? expected) =>
         Assert.Equal(expected, McpShare.McpShareApp.DotTextForKind(kind));
+
+    [Fact]
+    public void DeviceColors_AreDistinctBetweenSelfAndRemoteDevices()
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { McpShare.McpShareApp.SelfDeviceColor };
+        for (int i = 0; i < McpShare.McpShareApp.RemoteDeviceColors.Length; i++)
+        {
+            Assert.True(seen.Add(McpShare.McpShareApp.DeviceColorForIndex(i)));
+        }
+    }
 }
 
 public sealed class McpSharePortRangeTests

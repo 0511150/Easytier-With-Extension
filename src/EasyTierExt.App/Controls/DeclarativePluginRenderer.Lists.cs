@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Controls.Templates;
@@ -26,16 +27,23 @@ public sealed partial class DeclarativePluginRenderer
     private static readonly Color StripeBackground = Color.FromArgb(255, 30, 30, 35);
     private static readonly Color LinkColor = Color.FromArgb(255, 96, 165, 250);
 
-    /// <summary>指标 / 列表状态文字的颜色：accent 蓝、success 绿、warning 橙、error 红、muted 灰，其余为标题色。</summary>
-    private static Color MetricTone(string? tone) => tone?.ToLowerInvariant() switch
+    /// <summary>指标 / 列表状态文字的颜色：支持 #RRGGBB 十六进制色，以及 accent 蓝、success 绿、warning 橙、error 红、muted 灰，其余为标题色。</summary>
+    private static Color MetricTone(string? tone)
     {
-        UiTones.Accent or "info" => LinkColor,
-        UiTones.Success => Color.FromArgb(255, 52, 211, 153),
-        UiTones.Warning => WarningColor,
-        UiTones.Error => ErrorColor,
-        UiTones.Muted => TextSecondary,
-        _ => TextTitle
-    };
+        if (!string.IsNullOrWhiteSpace(tone) && tone.TrimStart().StartsWith('#') && Color.TryParse(tone.Trim(), out var parsed))
+        {
+            return parsed;
+        }
+        return tone?.ToLowerInvariant() switch
+        {
+            UiTones.Accent or "info" => LinkColor,
+            UiTones.Success => Color.FromArgb(255, 52, 211, 153),
+            UiTones.Warning => WarningColor,
+            UiTones.Error => ErrorColor,
+            UiTones.Muted => TextSecondary,
+            _ => TextTitle
+        };
+    }
 
     private static Control BuildDotControl(string dot, string? dotText)
     {
@@ -147,6 +155,9 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>带字母标记的行状态圆点（<c>dot_text</c>）的 Tag（测试用）。</summary>
     internal const string ItemListDotTextTag = "item-list-dot-text";
 
+    /// <summary>列头按设备/分组筛选切换芯片的 Tag（测试用）。</summary>
+    internal const string ItemListGroupFilterTag = "item-list-group-filter";
+
     /// <summary>可展开行的箭头与详情区的 Tag（测试用）。</summary>
     internal const string ItemListChevronTag = "item-list-chevron";
     internal const string ItemListDetailTag = "item-list-detail";
@@ -198,6 +209,24 @@ public sealed partial class DeclarativePluginRenderer
         var countTexts = new Dictionary<string, TextBlock>(StringComparer.Ordinal);
         // 可展开的行（item_list_expand）：展开状态按行 id 保存，行数据更新、重建后保持
         var expandedIds = new HashSet<string>(StringComparer.Ordinal);
+        // 按设备/分组筛选（在列头左侧以内联切换芯片呈现，不新增区域）
+        var hiddenGroups = new HashSet<string>(StringComparer.Ordinal);
+        string lastGroupFilterSig = string.Empty;
+        JsonElement? lastAppliedValue = null;
+        var groupFilterBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 5,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false
+        };
+        var groupFilterScroll = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalAlignment = VerticalAlignment.Center,
+            Content = groupFilterBar
+        };
         bool pinned = InFillSlot && HasPinnedListHeader(item);
         Border? header = null;
         TextBlock Caption(string text) => new()
@@ -266,8 +295,15 @@ public sealed partial class DeclarativePluginRenderer
                 ToolTip.SetTip(cell, col.Label);
                 badges.Children.Add(cell);
             }
-            var headerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            if (pinned) headerGrid.Children.Add(summary);
+            var headerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+            if (pinned)
+            {
+                var headerLeft = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10, VerticalAlignment = VerticalAlignment.Center };
+                headerLeft.Children.Add(summary);
+                Grid.SetColumn(groupFilterScroll, 1);
+                headerLeft.Children.Add(groupFilterScroll);
+                headerGrid.Children.Add(headerLeft);
+            }
             else if (!string.IsNullOrWhiteSpace(item.Label))
             {
                 headerGrid.Children.Add(new TextBlock { Text = item.Label, FontSize = 12.5, Foreground = Brush(TextSecondary), VerticalAlignment = VerticalAlignment.Center });
@@ -331,18 +367,39 @@ public sealed partial class DeclarativePluginRenderer
                 line.Children.Add(titleText);
                 Grid.SetColumn(titleLinks, 2);
                 line.Children.Add(titleLinks);
-                if (GetJsonString(row, "subtitle") is { Length: > 0 } sub)
+                var groupLabel = GetJsonString(row, "group_label");
+                var groupColor = GetJsonString(row, "group_color");
+                var sub = GetJsonString(row, "subtitle");
+                if (!string.IsNullOrEmpty(groupLabel) || !string.IsNullOrEmpty(sub))
                 {
                     var subText = new TextBlock
                     {
-                        Text = sub,
                         FontSize = 12.5,
                         Foreground = Brush(TextSecondary),
                         TextTrimming = TextTrimming.CharacterEllipsis,
                         VerticalAlignment = VerticalAlignment.Center,
                         Margin = new Thickness(10, 0, 0, 0)
                     };
-                    ToolTip.SetTip(subText, GetJsonString(row, "tip") is { Length: > 0 } tip ? tip : sub);
+                    if (!string.IsNullOrEmpty(groupLabel))
+                    {
+                        subText.Inlines!.Add(new Run(groupLabel)
+                        {
+                            Foreground = Brush(MetricTone(groupColor)),
+                            FontWeight = FontWeight.Medium
+                        });
+                        if (!string.IsNullOrEmpty(sub))
+                        {
+                            subText.Inlines.Add(new Run(" · " + sub));
+                        }
+                    }
+                    else
+                    {
+                        subText.Text = sub!;
+                    }
+                    var fallbackTip = !string.IsNullOrEmpty(groupLabel) && !string.IsNullOrEmpty(sub)
+                        ? $"{groupLabel} · {sub}"
+                        : (groupLabel ?? sub ?? string.Empty);
+                    ToolTip.SetTip(subText, GetJsonString(row, "tip") is { Length: > 0 } tip ? tip : fallbackTip);
                     Grid.SetColumn(subText, 3);
                     line.Children.Add(subText);
                 }
@@ -593,6 +650,7 @@ public sealed partial class DeclarativePluginRenderer
 
         void Apply(JsonElement? v)
         {
+            lastAppliedValue = v?.Clone();
             JsonElement? list = v switch
             {
                 { ValueKind: JsonValueKind.Array } arr => arr,
@@ -601,15 +659,94 @@ public sealed partial class DeclarativePluginRenderer
             };
             if (list is not { ValueKind: JsonValueKind.Array } rows) return;
 
+            // 收集按行顺序出现的不重复设备/分组（用于列头内联筛选芯片）
+            var groups = new List<(string Id, string Label, string? Color)>();
+            var seenGroups = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in rows.EnumerateArray())
+            {
+                if (row.ValueKind != JsonValueKind.Object) continue;
+                var gid = GetJsonString(row, "group_id");
+                var glabel = GetJsonString(row, "group_label");
+                if (!string.IsNullOrEmpty(gid) && !string.IsNullOrEmpty(glabel) && seenGroups.Add(gid))
+                {
+                    groups.Add((gid, glabel, GetJsonString(row, "group_color")));
+                }
+            }
+            if (pinned)
+            {
+                string filterSig = string.Join('|', groups.Select(g => $"{g.Id}:{g.Label}:{g.Color}:{(hiddenGroups.Contains(g.Id) ? 0 : 1)}"));
+                if (filterSig != lastGroupFilterSig)
+                {
+                    lastGroupFilterSig = filterSig;
+                    groupFilterBar.Children.Clear();
+                    groupFilterBar.IsVisible = groups.Count > 0;
+                    foreach (var g in groups)
+                    {
+                        bool hidden = hiddenGroups.Contains(g.Id);
+                        var c = MetricTone(g.Color);
+                        var chipDot = new Ellipse
+                        {
+                            Width = 6, Height = 6,
+                            Fill = Brush(c),
+                            VerticalAlignment = VerticalAlignment.Center
+                        };
+                        var chipText = new TextBlock
+                        {
+                            Text = g.Label,
+                            FontSize = 11.5,
+                            FontWeight = hidden ? FontWeight.Normal : FontWeight.Medium,
+                            Foreground = Brush(c),
+                            TextDecorations = hidden ? TextDecorations.Strikethrough : null,
+                            VerticalAlignment = VerticalAlignment.Center
+                        };
+                        var chipStack = new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 4,
+                            VerticalAlignment = VerticalAlignment.Center
+                        };
+                        chipStack.Children.Add(chipDot);
+                        chipStack.Children.Add(chipText);
+                        var chip = new Border
+                        {
+                            CornerRadius = new CornerRadius(10),
+                            Padding = new Thickness(7, 2, 7, 2),
+                            Background = new SolidColorBrush(hidden ? Color.FromArgb(18, 156, 163, 175) : Color.FromArgb(30, c.R, c.G, c.B)),
+                            BorderBrush = new SolidColorBrush(hidden ? Color.FromArgb(60, 156, 163, 175) : Color.FromArgb(115, c.R, c.G, c.B)),
+                            BorderThickness = new Thickness(1),
+                            Opacity = hidden ? 0.45 : 1.0,
+                            Cursor = new Cursor(StandardCursorType.Hand),
+                            Child = chipStack,
+                            Tag = ItemListGroupFilterTag
+                        };
+                        ToolTip.SetTip(chip, hidden
+                            ? Tr($"已隐藏“{g.Label}”，点击显示", $"\"{g.Label}\" is hidden. Click to show")
+                            : Tr($"点击隐藏“{g.Label}”", $"Click to hide \"{g.Label}\""));
+                        string capturedId = g.Id;
+                        chip.PointerPressed += (_, e) =>
+                        {
+                            if (!e.GetCurrentPoint(chip).Properties.IsLeftButtonPressed) return;
+                            if (!hiddenGroups.Add(capturedId)) hiddenGroups.Remove(capturedId);
+                            Apply(lastAppliedValue);
+                        };
+                        groupFilterBar.Children.Add(chip);
+                    }
+                }
+            }
+
             var wanted = new List<Control>();
             var kept = new HashSet<string>(StringComparer.Ordinal);
+            var visibleRows = new List<JsonElement>();
             int index = 0;
             foreach (var row in rows.EnumerateArray())
             {
                 if (row.ValueKind != JsonValueKind.Object) continue;
                 string id = GetJsonString(row, "id") ?? $"#{index}";
                 index++;
+                var gid = GetJsonString(row, "group_id");
+                if (!string.IsNullOrEmpty(gid) && hiddenGroups.Contains(gid)) continue;
                 if (!kept.Add(id)) continue;
+                visibleRows.Add(row);
                 string signature = row.GetRawText();
                 if (!cache.TryGetValue(id, out var entry) || entry.Signature != signature)
                 {
@@ -636,11 +773,11 @@ public sealed partial class DeclarativePluginRenderer
             listPanel.IsVisible = wanted.Count > 0;
             placeholder.IsVisible = wanted.Count == 0 && !string.IsNullOrWhiteSpace(item.Placeholder);
 
-            // 列头的勾选数量
+            // 列头的勾选数量（按当前显示的设备统计）
             foreach (var (key, text) in countTexts)
             {
-                int n = rows.EnumerateArray().Count(r => r.ValueKind == JsonValueKind.Object && r.TryGetProperty("checks", out var c)
-                                                         && c.ValueKind == JsonValueKind.Object && c.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True);
+                int n = visibleRows.Count(r => r.TryGetProperty("checks", out var c)
+                                               && c.ValueKind == JsonValueKind.Object && c.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True);
                 text.Text = n.ToString();
             }
         }
