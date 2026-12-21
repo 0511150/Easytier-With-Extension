@@ -151,4 +151,21 @@ public class SidebarFolderEditTests
         }
         finally { main.Close(); }
     }
+
+    [AvaloniaFact]
+    public void SidebarItemMenu_ContainsRestartPluginAction()
+    {
+        var main = Create(out _);
+        try
+        {
+            var menu = (ContextMenu)typeof(MainWindow)
+                .GetMethod("BuildSidebarItemMenu", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(main, ["screen-share:main", null])!;
+            var items = menu.Items.OfType<MenuItem>().ToList();
+            var restartItem = Assert.Single(items, i => Equals(i.Tag, MainWindow.SidebarRestartPluginMenuTag));
+            Assert.True(restartItem.IsEnabled);
+            Assert.True(restartItem.Header is "重启插件" or "Restart plugin");
+        }
+        finally { main.Close(); }
+    }
 }

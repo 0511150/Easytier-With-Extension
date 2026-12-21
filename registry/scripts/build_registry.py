@@ -462,6 +462,39 @@ def resolve_plugin_commit_time(
     return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def strip_runtimepack_files(pub_dir: pathlib.Path) -> None:
+    """剥离自包含发布目录中由主程序共享的 .NET 基础运行时文件，保留插件独有依赖（如 WinRT 投影 Microsoft.Windows.SDK.NET.Ref）。"""
+    deps_files = list(pub_dir.glob("*.deps.json"))
+    if not deps_files:
+        return
+    doc = json.loads(deps_files[0].read_text(encoding="utf-8-sig"))
+    runtime_packs = {
+        name
+        for name, meta in (doc.get("libraries") or {}).items()
+        if isinstance(meta, dict)
+        and meta.get("type") == "runtimepack"
+        and str(name).lower().startswith("runtimepack.microsoft.netcore.app.")
+    }
+    runtime_files: set[str] = {"createdump.exe", "createdump"}
+    apphost_stem = deps_files[0].name[:-len(".deps.json")] if deps_files[0].name.endswith(".deps.json") else ""
+    if apphost_stem:
+        runtime_files.add((apphost_stem + ".exe").lower())
+    for target_libs in (doc.get("targets") or {}).values():
+        if not isinstance(target_libs, dict):
+            continue
+        for lib_name, lib_meta in target_libs.items():
+            if lib_name not in runtime_packs or not isinstance(lib_meta, dict):
+                continue
+            for group in ("runtime", "native", "resources"):
+                for file_key in (lib_meta.get(group) or {}):
+                    leaf = str(file_key).replace("\\", "/").rsplit("/", 1)[-1]
+                    if leaf:
+                        runtime_files.add(leaf.lower())
+    for p in pub_dir.iterdir():
+        if p.is_file() and (p.name.lower() in runtime_files or p.suffix.lower() == ".pdb"):
+            p.unlink()
+
+
 def build_github_source_dotnet_plugin(
     desc: dict[str, Any],
     plugin_id: str,
@@ -526,35 +559,6 @@ def build_github_source_dotnet_plugin(
     )
     csproj_text = csproj_path.read_text(encoding="utf-8-sig")
     uses_windows_trim = "<PublishTrimmed>true</PublishTrimmed>" in csproj_text
-
-    def strip_runtimepack_files(pub_dir: pathlib.Path) -> None:
-        deps_files = list(pub_dir.glob("*.deps.json"))
-        if not deps_files:
-            return
-        doc = json.loads(deps_files[0].read_text(encoding="utf-8-sig"))
-        runtime_packs = {
-            name
-            for name, meta in (doc.get("libraries") or {}).items()
-            if isinstance(meta, dict) and meta.get("type") == "runtimepack"
-        }
-        runtime_files: set[str] = {"createdump.exe", "createdump"}
-        apphost_stem = deps_files[0].name[:-len(".deps.json")] if deps_files[0].name.endswith(".deps.json") else ""
-        if apphost_stem:
-            runtime_files.add((apphost_stem + ".exe").lower())
-        for target_libs in (doc.get("targets") or {}).values():
-            if not isinstance(target_libs, dict):
-                continue
-            for lib_name, lib_meta in target_libs.items():
-                if lib_name not in runtime_packs or not isinstance(lib_meta, dict):
-                    continue
-                for group in ("runtime", "native", "resources"):
-                    for file_key in (lib_meta.get(group) or {}):
-                        leaf = str(file_key).replace("\\", "/").rsplit("/", 1)[-1]
-                        if leaf:
-                            runtime_files.add(leaf.lower())
-        for p in pub_dir.iterdir():
-            if p.is_file() and (p.name.lower() in runtime_files or p.suffix.lower() == ".pdb"):
-                p.unlink()
 
     for rid in rids:
         pub_dir = tmp_dir / f"{plugin_id}_pub_{rid}"

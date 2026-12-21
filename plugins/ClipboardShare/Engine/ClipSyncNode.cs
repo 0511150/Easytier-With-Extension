@@ -396,6 +396,18 @@ public sealed class ClipSyncNode : IAsyncDisposable
         }
     }
 
+    /// <summary>唤醒处于退避等待中的发送重连循环（例如网络恢复或对端重新上线时立即重连，无需干等 10 秒）。</summary>
+    public void NudgeReconnect()
+    {
+        List<PeerLink> retrying;
+        lock (_lock)
+        {
+            if (_disposed) return;
+            retrying = _links.Values.Where(l => l.State == LinkState.Retrying).ToList();
+        }
+        foreach (var link in retrying) link.WakeRetry();
+    }
+
     // ---------------- 发送连接 ----------------
 
     private void Reconcile()
@@ -493,7 +505,17 @@ public sealed class ClipSyncNode : IAsyncDisposable
             if (retryMs == 0) retryMs = failures switch { 1 => 1_000, 2 => 3_000, 3 => 5_000, _ => 10_000 };
             try
             {
-                await Task.Delay(retryMs, ct);
+                using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var wakeTask = link.RetryWake.WaitAsync(waitCts.Token);
+                var delayTask = Task.Delay(retryMs, waitCts.Token);
+                var done = await Task.WhenAny(delayTask, wakeTask);
+                waitCts.Cancel();
+                ct.ThrowIfCancellationRequested();
+                if (done == wakeTask)
+                {
+                    // 外部（网络恢复 / 发现更新）主动唤醒重连：重置退避计数，立即重试
+                    failures = 0;
+                }
             }
             catch (OperationCanceledException)
             {
@@ -565,7 +587,7 @@ public sealed class ClipSyncNode : IAsyncDisposable
                 while (link.Queue.Reader.TryRead(out var entry))
                 {
                     if (IsTrustedPeer?.Invoke(ep.Address) == false) return;
-                    await ClipProtocol.WriteAsync(stream, ClipMessageFor(entry, merge: false), ct);
+                    await WriteWithTimeoutAsync(stream, ClipMessageFor(entry, merge: false), ct);
                 }
             }
 
@@ -580,12 +602,27 @@ public sealed class ClipSyncNode : IAsyncDisposable
             if (now - lastPing >= ClipProtocol.PingIntervalMs)
             {
                 lastPing = now;
-                await ClipProtocol.WriteAsync(stream, new ClipMessage { Type = ClipProtocol.TypePing }, ct);
+                await WriteWithTimeoutAsync(stream, new ClipMessage { Type = ClipProtocol.TypePing }, ct);
             }
             if (now - Volatile.Read(ref lastHeard) > ClipProtocol.IdleTimeoutMs)
             {
                 throw new ClipSyncException(Tr("连接超时", "Connection timed out"));
             }
+        }
+    }
+
+    /// <summary>带写入超时的发送：防止半开僵死 TCP 套接字在 WriteAsync 上无限期挂起导致无法触发重连。</summary>
+    private static async Task WriteWithTimeoutAsync(Stream stream, ClipMessage message, CancellationToken ct)
+    {
+        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        writeCts.CancelAfter(ClipProtocol.IdleTimeoutMs);
+        try
+        {
+            await ClipProtocol.WriteAsync(stream, message, writeCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new ClipSyncException(Tr("发送超时", "Send timed out"));
         }
     }
 
@@ -1193,8 +1230,19 @@ public sealed class ClipSyncNode : IAsyncDisposable
         public string DeviceId { get; } = deviceId;
         public Channel<ClipEntry> Queue { get; } = Channel.CreateUnbounded<ClipEntry>();
         public CancellationTokenSource Cts { get; } = new();
+        public SemaphoreSlim RetryWake { get; } = new(0, 1);
         public PeerEndpoint? ActiveEndpoint { get; set; }
         public volatile LinkState State = LinkState.Connecting;
         public Task? Task { get; set; }
+
+        public void WakeRetry()
+        {
+            try
+            {
+                if (RetryWake.CurrentCount == 0) RetryWake.Release();
+            }
+            catch (ObjectDisposedException) { }
+            catch (SemaphoreFullException) { }
+        }
     }
 }

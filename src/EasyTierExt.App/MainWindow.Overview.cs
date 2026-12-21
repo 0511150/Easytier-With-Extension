@@ -93,6 +93,7 @@ public sealed partial class MainWindow
             toggle.IsCheckedChanged += async (_, _) =>
             {
                 if (_suppressOverviewToggleEvents) return;
+                CancelCoreReconnect(net.NetworkId, resetFailures: true);
                 _togglingNetworkIds.Add(net.NetworkId);
                 toggle.IsEnabled = false;
                 try
@@ -130,6 +131,7 @@ public sealed partial class MainWindow
                     return;
                 }
                 if (!_config.Networks.Contains(net)) return;
+                CancelCoreReconnect(net.NetworkId, resetFailures: true);
                 if (!await _etManager.StopNetworkAsync(net.NetworkId, () => _config.Networks))
                 {
                     // 核心还在运行时不删除：删了就再也无法从界面停止它

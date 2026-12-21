@@ -809,6 +809,26 @@ public class ViewportInputTests
     }
 
     [AvaloniaFact]
+    public void TrayIconService_IncludesRestartMenuItemWhenCallbackProvided()
+    {
+        int restarts = 0;
+        var tray = new TrayIconService(() => { }, () => false, () => { }, () => { }, onRestart: () => restarts++);
+        try
+        {
+            if (tray.Menu is { } menu)
+            {
+                var headers = menu.Items.OfType<NativeMenuItem>().Select(i => i.Header).ToList();
+                Assert.Contains(headers, h => h is "重启软件" or "Restart");
+            }
+        }
+        finally
+        {
+            tray.Dispose();
+        }
+        Assert.Equal(0, restarts);
+    }
+
+    [AvaloniaFact]
     public void TrayIconService_RendersIconBitmapAtRequestedSize()
     {
         using var bitmap = TrayIconService.RenderIconBitmap(32);

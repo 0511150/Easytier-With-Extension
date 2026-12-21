@@ -29,6 +29,7 @@ internal static partial class Program
 
         App.IsAutoStartLaunch = args.Any(a => string.Equals(a, AutoStartService.AutoStartArg, StringComparison.OrdinalIgnoreCase));
         App.IsUiGallery = args.Any(a => string.Equals(a, App.UiGalleryArg, StringComparison.OrdinalIgnoreCase));
+        App.ReconnectNetworkIds = MainWindow.ParseReconnectNetworksArg(args);
         string dataRoot = ClientConfigStore.GetDefaultAppDataRoot();
         // 界面语言在创建任何界面之前确定，插件进程经环境变量继承
         EasyTierExt.Contracts.Localization.Lang.Set(ClientConfigStore.ReadLanguageSetting(dataRoot));

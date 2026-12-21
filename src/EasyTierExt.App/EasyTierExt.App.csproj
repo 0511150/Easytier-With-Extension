@@ -5,7 +5,8 @@
     <AssemblyName>EasyTierClient</AssemblyName>
     <RootNamespace>EasyTierExt.App</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
+    <!-- 必须开启内置 COM 互操作：host-dotnet 插件（如 ScreenShare 的 Media Foundation / WASAPI / WGC）在主程序运行时内执行，依赖 [ComImport] 与 Marshal.GetObjectForIUnknown -->
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <!-- Windows：清单声明 requireAdministrator（创建 WinTUN 网卡需要管理员权限）；其他平台忽略 -->
     <ApplicationManifest>app.manifest</ApplicationManifest>

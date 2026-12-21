@@ -547,10 +547,30 @@ public sealed partial class MainWindow
     private ContextMenu BuildSidebarItemMenu(string key, string? currentFolderId)
     {
         var menu = new ContextMenu { Placement = PlacementMode.Pointer };
+        var parts = key.Split(':', 2);
+        string? pluginId = parts.Length == 2 ? parts[0] : null;
+        string? menuId = parts.Length == 2 ? parts[1] : null;
+
         // 把插件页面分离到独立窗口 / 收回到主窗口
         var detach = BuildDetachMenuItem(key);
-        menu.Opening += (_, _) => RefreshDetachMenuItem(detach, key);
+        var restart = new MenuItem
+        {
+            Header = Tr("重启插件", "Restart plugin"),
+            Tag = SidebarRestartPluginMenuTag,
+            IsEnabled = !string.IsNullOrEmpty(pluginId)
+        };
+        if (!string.IsNullOrEmpty(pluginId))
+        {
+            restart.Click += (_, _) => Dispatcher.UIThread.Post(() => _ = RestartPluginFromUiAsync(pluginId, menuId));
+        }
+
+        menu.Opening += (_, _) =>
+        {
+            RefreshDetachMenuItem(detach, key);
+            restart.IsEnabled = !string.IsNullOrEmpty(pluginId) && !_restartingPlugins.Contains(pluginId);
+        };
         menu.Items.Add(detach);
+        menu.Items.Add(restart);
         menu.Items.Add(new Separator());
         var moveTo = new MenuItem { Header = Tr("移动到文件夹", "Move to folder") };
         var folders = SidebarLayout.Entries.Where(e => e.IsFolder).ToList();

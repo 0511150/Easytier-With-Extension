@@ -339,6 +339,31 @@ public sealed class PluginManager : IAsyncDisposable
         }
     }
 
+    /// <summary>在同一生命周期锁内先停止再启动插件，确保重启原子进行、不与其他启停操作交错。</summary>
+    public async Task RestartPluginAsync(string pluginId)
+    {
+        var gate = _lifecycleGates.GetOrAdd(pluginId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StopPluginCoreAsync(pluginId).ConfigureAwait(false);
+            _lastFailure.TryRemove(pluginId, out _);
+            try
+            {
+                await StartPluginCoreAsync(pluginId).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _lastFailure[pluginId] = Tr($"启动失败：{ex.Message}", $"Failed to start: {ex.Message}");
+                throw;
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
     private async Task StopPluginCoreAsync(string pluginId)
     {
         _desiredRunning.TryRemove(pluginId, out _);

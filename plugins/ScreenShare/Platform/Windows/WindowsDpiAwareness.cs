@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using EasyTierExt.Contracts.Models;
 
 namespace ScreenShare.Platform.Windows;
 
@@ -22,8 +23,33 @@ public static class WindowsDpiAwareness
 
     private const int PROCESS_PER_MONITOR_DPI_AWARE = 2;
 
-    /// <summary>当前进程是否就是屏幕共享插件（入口程序集为 ScreenShare）。测试宿主等其他进程里不修改进程级的 DPI 设置。</summary>
-    public static bool IsPluginProcess() => Assembly.GetEntryAssembly() is { } entry && entry == typeof(WindowsDpiAwareness).Assembly;
+    /// <summary>当前进程是否就是屏幕共享插件（入口程序集为 ScreenShare，或由主程序通过 <c>--run-plugin</c> 加载本程序集）。测试宿主等其他进程里不修改进程级的 DPI 设置。</summary>
+    public static bool IsPluginProcess()
+    {
+        var self = typeof(WindowsDpiAwareness).Assembly;
+        if (Assembly.GetEntryAssembly() is { } entry && entry == self)
+        {
+            return true;
+        }
+        var hostedDll = Environment.GetEnvironmentVariable(PluginRuntimes.HostPluginDllEnvVar);
+        if (string.IsNullOrWhiteSpace(hostedDll))
+        {
+            return false;
+        }
+        try
+        {
+            if (!string.IsNullOrEmpty(self.Location) &&
+                string.Equals(Path.GetFullPath(hostedDll), Path.GetFullPath(self.Location), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return string.Equals(Path.GetFileNameWithoutExtension(hostedDll), self.GetName().Name, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     /// <summary>当前线程（启动时即进程）是否为 Per-Monitor V2。系统不支持该查询（Windows 10 1607 之前）时返回 false。</summary>
     public static bool IsPerMonitorV2()

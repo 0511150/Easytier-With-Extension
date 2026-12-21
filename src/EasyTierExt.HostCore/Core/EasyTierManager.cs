@@ -324,7 +324,9 @@ public sealed class EasyTierManager : IAsyncDisposable
         if (unexpected && !_disposed)
         {
             var recent = GetLogs(networkId).TakeLast(UnexpectedExitLogLines + 1).SkipLast(1).ToList();
-            CoreExitedUnexpectedly?.Invoke(new UnexpectedCoreExit(networkId, inst.Profile.DisplayName, exitCode, recent));
+            var uptime = DateTime.UtcNow - inst.StartTimeUtc;
+            if (uptime < TimeSpan.Zero) uptime = TimeSpan.Zero;
+            CoreExitedUnexpectedly?.Invoke(new UnexpectedCoreExit(networkId, inst.Profile.DisplayName, exitCode, recent, uptime));
         }
     }
 
@@ -1128,13 +1130,41 @@ public sealed class EasyTierManager : IAsyncDisposable
 }
 
 /// <summary>
-/// 核心意外退出：网络、退出码与退出前的最后几行日志（不含“核心进程已退出”这一行）。
+/// 核心意外退出：网络、退出码、退出前的最后几行日志（不含“核心进程已退出”这一行）与本次运行时长。
 /// 退出码为 null 表示未知（接管的核心、特权助手已断开的核心不是本进程的子进程，取不到退出码）。
 /// </summary>
-public sealed record UnexpectedCoreExit(string NetworkId, string DisplayName, int? ExitCode, IReadOnlyList<string> RecentLogs)
+public sealed record UnexpectedCoreExit(string NetworkId, string DisplayName, int? ExitCode, IReadOnlyList<string> RecentLogs, TimeSpan Uptime = default)
 {
     /// <summary>提示文案里的退出码部分：“退出码 3”或“退出码未知”。</summary>
     public string ExitCodeText => DescribeExitCode(ExitCode);
 
     public static string DescribeExitCode(int? exitCode) => exitCode is { } code ? Tr($"退出码 {code}", $"exit code {code}") : Tr("退出码未知", "exit code unknown");
+}
+
+/// <summary>核心意外退出后的自动重连退避策略（纯函数，便于测试）。</summary>
+public static class CoreAutoReconnectPolicy
+{
+    /// <summary>连续退避上限次数。</summary>
+    public const int MaxAttempts = 3;
+
+    /// <summary>运行超过该时长后视为曾经稳定连接，再次意外退出时重置连续失败计数。</summary>
+    public static readonly TimeSpan HealthyUptimeThreshold = TimeSpan.FromSeconds(30);
+
+    /// <summary>决定下一次是否自动重连，以及等待时长与新的失败次数。</summary>
+    public static (bool ShouldRetry, int NextAttempt, TimeSpan Delay) Decide(int previousFailures, TimeSpan uptime)
+    {
+        int failures = uptime >= HealthyUptimeThreshold ? 0 : Math.Max(0, previousFailures);
+        if (failures >= MaxAttempts)
+        {
+            return (false, failures, TimeSpan.Zero);
+        }
+        int nextAttempt = failures + 1;
+        TimeSpan delay = nextAttempt switch
+        {
+            1 => TimeSpan.FromSeconds(2),
+            2 => TimeSpan.FromSeconds(5),
+            _ => TimeSpan.FromSeconds(10)
+        };
+        return (true, nextAttempt, delay);
+    }
 }

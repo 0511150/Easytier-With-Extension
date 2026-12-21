@@ -55,6 +55,9 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     private readonly TrayIconService? _trayIcon;
     private readonly ViewportHostController _viewportController;
 
+    private readonly Dictionary<string, CancellationTokenSource> _coreReconnectCts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _coreReconnectFailures = new(StringComparer.Ordinal);
+    private long _lastPeerDiscoveryNudgeTicks;
     private string _activeRoute = "core:overview";
     private string _selectedNetworkId;
     private bool _isExitingForReal;
@@ -146,7 +149,8 @@ public sealed partial class MainWindow : Window, IHostUiBridge
                 onShow: () => Dispatcher.UIThread.Post(RestoreFromTray),
                 isAutoStartEnabled: () => _config.RunOnStartup,
                 onToggleAutoStart: () => Dispatcher.UIThread.Post(() => _ = ApplyRunOnStartupAsync(!_config.RunOnStartup, showErrorDialog: false)),
-                onExit: () => Dispatcher.UIThread.Post(() => _ = ShutdownAndExitAsync()));
+                onExit: () => Dispatcher.UIThread.Post(() => _ = ShutdownAndExitAsync()),
+                onRestart: () => Dispatcher.UIThread.Post(() => _ = RestartApplicationAsync()));
 
             _desktopLifetime = Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime;
             if (_desktopLifetime is not null)
@@ -172,32 +176,50 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         // 探测能否向插件提供 shared_texture viewport（需要合成器已就绪）
         Opened += (_, _) => _ = Native.SharedTextureSupport.ProbeAsync(this);
 
-        _etManager.NetworksChanged += networks => Dispatcher.UIThread.Post(() =>
+        _etManager.NetworksChanged += networks =>
         {
-            UpdateNetworkIndicators(networks);
-            _ = _pluginManager.BroadcastNetworksChangedAsync(networks);
-            if (_activeRoute == "core:overview")
+            // 网络状态变化时立即同步统一端口网关并触发一次发现广播，避免网卡重建或短时重连时 65000 端口监听失效
+            _ = Task.Run(async () =>
             {
-                RefreshOverviewInPlace(networks);
-            }
-        });
-
-        _etManager.PeersUpdated += (netId, peers) => Dispatcher.UIThread.Post(() =>
-        {
-            _ = _pluginManager.BroadcastPeersUpdatedAsync(netId, peers);
-            if (_activeRoute == "core:overview")
+                try { _gateway.Sync(); } catch { }
+                try { await _discovery.BroadcastOnceAsync().ConfigureAwait(false); } catch { }
+            });
+            Dispatcher.UIThread.Post(() =>
             {
-                RefreshOverviewPeersRows();
-            }
-        });
+                UpdateNetworkIndicators(networks);
+                _ = _pluginManager.BroadcastNetworksChangedAsync(networks);
+                if (_activeRoute == "core:overview")
+                {
+                    RefreshOverviewInPlace(networks);
+                }
+            });
+        };
 
-        _etManager.CoreExitedUnexpectedly += exit => Dispatcher.UIThread.Post(async () =>
+        _etManager.PeersUpdated += (netId, peers) =>
         {
-            var logs = exit.RecentLogs.Count > 0 ? Tr("\n\n最近的日志：\n", "\n\nRecent logs:\n") + string.Join("\n", exit.RecentLogs) : string.Empty;
-            await ShowMessageAsync(Tr("网络已断开", "Network disconnected"),
-                Tr($"网络“{exit.DisplayName}”的核心进程意外退出（{exit.ExitCodeText}），连接已断开。{logs}",
-                    $"The core process of network \"{exit.DisplayName}\" exited unexpectedly ({exit.ExitCodeText}). The connection was lost.{logs}"));
-        });
+            if (peers.Count > 0)
+            {
+                long now = Environment.TickCount64;
+                long prev = Interlocked.Read(ref _lastPeerDiscoveryNudgeTicks);
+                if (now - prev >= 1500 && Interlocked.CompareExchange(ref _lastPeerDiscoveryNudgeTicks, now, prev) == prev)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try { await _discovery.BroadcastOnceAsync().ConfigureAwait(false); } catch { }
+                    });
+                }
+            }
+            Dispatcher.UIThread.Post(() =>
+            {
+                _ = _pluginManager.BroadcastPeersUpdatedAsync(netId, peers);
+                if (_activeRoute == "core:overview")
+                {
+                    RefreshOverviewPeersRows();
+                }
+            });
+        };
+
+        _etManager.CoreExitedUnexpectedly += exit => Dispatcher.UIThread.Post(() => _ = HandleUnexpectedCoreExitAsync(exit));
 
         _etManager.LogAppended += (netId, _) => Dispatcher.UIThread.Post(() =>
         {
@@ -362,8 +384,10 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             }
         }
 
-        // 已接管的网络保持运行，不重启
-        foreach (var net in _config.Networks.Where(n => n.AutoStart && !_etManager.IsNetworkRunning(n.NetworkId)))
+        // 已接管的网络保持运行，不重启；其余开机自启或完整重启前正在连接的网络自动启动
+        var reconnectIds = new HashSet<string>(App.ReconnectNetworkIds, StringComparer.Ordinal);
+        App.ReconnectNetworkIds = [];
+        foreach (var net in _config.Networks.Where(n => (n.AutoStart || reconnectIds.Contains(n.NetworkId)) && !_etManager.IsNetworkRunning(n.NetworkId)))
         {
             try { await _etManager.StartNetworkAsync(net, () => _config.Networks); }
             catch (Exception ex) { autoStartErrors.Add(ex is NetworkStartConflictException ? ex.Message : Tr($"网络“{net.DisplayName}”没有启动：{ex.Message}", $"Network \"{net.DisplayName}\" didn't start: {ex.Message}")); }
@@ -576,6 +600,110 @@ public sealed partial class MainWindow : Window, IHostUiBridge
         }
     }
 
+    private void CancelCoreReconnect(string networkId, bool resetFailures)
+    {
+        if (_coreReconnectCts.Remove(networkId, out var cts))
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+        if (resetFailures)
+        {
+            _coreReconnectFailures.Remove(networkId);
+        }
+    }
+
+    private void CancelAllCoreReconnects()
+    {
+        foreach (var cts in _coreReconnectCts.Values)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+        _coreReconnectCts.Clear();
+        _coreReconnectFailures.Clear();
+    }
+
+    /// <summary>
+    /// 核心意外退出后的自动重连：按退避策略重试最多 3 次，避免瞬断或休眠唤醒后网络永久离线；
+    /// 用户主动断开/删除网络或退出程序时立即取消重连；超过上限或遇到冲突时提示具体日志。
+    /// </summary>
+    private async Task HandleUnexpectedCoreExitAsync(UnexpectedCoreExit exit)
+    {
+        if (_isExitingForReal || _servicesDisposed) return;
+
+        var profile = _config.Networks.FirstOrDefault(n => n.NetworkId == exit.NetworkId);
+        if (profile is null) return;
+
+        _coreReconnectFailures.TryGetValue(exit.NetworkId, out int prevFailures);
+        var (shouldRetry, nextAttempt, delay) = CoreAutoReconnectPolicy.Decide(prevFailures, exit.Uptime);
+        if (!shouldRetry || _togglingNetworkIds.Contains(exit.NetworkId))
+        {
+            _coreReconnectFailures.Remove(exit.NetworkId);
+            var logs = exit.RecentLogs.Count > 0 ? Tr("\n\n最近的日志：\n", "\n\nRecent logs:\n") + string.Join("\n", exit.RecentLogs) : string.Empty;
+            await ShowMessageAsync(Tr("网络已断开", "Network disconnected"),
+                Tr($"网络“{exit.DisplayName}”的核心进程意外退出（{exit.ExitCodeText}），自动重连失败，连接已断开。{logs}",
+                    $"The core process of network \"{exit.DisplayName}\" exited unexpectedly ({exit.ExitCodeText}). Automatic reconnection failed and the connection was lost.{logs}"));
+            return;
+        }
+
+        CancelCoreReconnect(exit.NetworkId, resetFailures: false);
+        _coreReconnectFailures[exit.NetworkId] = nextAttempt;
+        var cts = new CancellationTokenSource();
+        _coreReconnectCts[exit.NetworkId] = cts;
+
+        int delaySec = Math.Max(1, (int)Math.Ceiling(delay.TotalSeconds));
+        ShowNotification(
+            Tr($"网络“{exit.DisplayName}”意外断开，{delaySec} 秒后自动重连（{nextAttempt}/{CoreAutoReconnectPolicy.MaxAttempts}）…",
+                $"Network \"{exit.DisplayName}\" disconnected unexpectedly. Reconnecting in {delaySec}s ({nextAttempt}/{CoreAutoReconnectPolicy.MaxAttempts})…"),
+            UiNotifySeverities.Warning);
+
+        try
+        {
+            await Task.Delay(delay, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        finally
+        {
+            if (_coreReconnectCts.TryGetValue(exit.NetworkId, out var current) && ReferenceEquals(current, cts))
+            {
+                _coreReconnectCts.Remove(exit.NetworkId);
+            }
+            cts.Dispose();
+        }
+
+        if (_isExitingForReal || _servicesDisposed || _togglingNetworkIds.Contains(exit.NetworkId)) return;
+        profile = _config.Networks.FirstOrDefault(n => n.NetworkId == exit.NetworkId);
+        if (profile is null || _etManager.IsNetworkRunning(exit.NetworkId)) return;
+
+        try
+        {
+            await _etManager.StartNetworkAsync(profile, () => _config.Networks);
+            ShowNotification(
+                Tr($"网络“{profile.DisplayName}”已自动重连", $"Network \"{profile.DisplayName}\" reconnected"),
+                UiNotifySeverities.Success);
+        }
+        catch (Exception ex)
+        {
+            if (ex is NetworkStartConflictException || nextAttempt >= CoreAutoReconnectPolicy.MaxAttempts)
+            {
+                _coreReconnectFailures.Remove(exit.NetworkId);
+                var logs = exit.RecentLogs.Count > 0 ? Tr("\n\n最近的日志：\n", "\n\nRecent logs:\n") + string.Join("\n", exit.RecentLogs) : string.Empty;
+                await ShowMessageAsync(Tr("网络自动重连失败", "Network auto-reconnect failed"),
+                    Tr($"网络“{exit.DisplayName}”自动重连失败：{ex.Message}{logs}",
+                        $"Automatic reconnection for network \"{exit.DisplayName}\" failed: {ex.Message}{logs}"));
+            }
+            else
+            {
+                // 启动阶段即失败（如网卡尚未释放）：继续走下一次退避重试
+                _ = HandleUnexpectedCoreExitAsync(exit with { Uptime = TimeSpan.Zero });
+            }
+        }
+    }
+
     /// <summary>真正退出：依次释放 viewport、插件、发现服务、网络、托盘与子进程托管，最后结束应用。</summary>
     internal async Task ShutdownAndExitAsync()
     {
@@ -596,6 +724,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
             return;
         }
         _servicesDisposed = true;
+        CancelAllCoreReconnects();
 
         try { CloseAllPluginWindows(); } catch { }
         try { _viewportController.Dispose(); } catch { }

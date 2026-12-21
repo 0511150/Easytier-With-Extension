@@ -199,10 +199,63 @@ public sealed class PortGateway : IAsyncDisposable
 
     private async Task SyncLoopAsync()
     {
+        var lastTickUtc = DateTime.UtcNow;
         while (!_cts.IsCancellationRequested)
         {
-            try { Sync(); } catch (Exception ex) { Log?.Invoke($"网关同步监听地址失败：{ex.Message}"); }
+            var nowUtc = DateTime.UtcNow;
+            bool resumed = nowUtc - lastTickUtc > TimeSpan.FromSeconds(20);
+            lastTickUtc = nowUtc;
+            try
+            {
+                if (resumed)
+                {
+                    // 系统从休眠/睡眠唤醒：虚拟网卡可能已重建，等 2 秒后重绑全部监听套接字，避免 65000 端口僵死
+                    await Task.Delay(2000, _cts.Token).ConfigureAwait(false);
+                    RebindAll();
+                    lastTickUtc = DateTime.UtcNow;
+                }
+                else
+                {
+                    Sync();
+                }
+            }
+            catch (OperationCanceledException) { break; }
+            catch (Exception ex) { Log?.Invoke($"网关同步监听地址失败：{ex.Message}"); }
             try { await Task.Delay(2000, _cts.Token).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
+        }
+    }
+
+    /// <summary>强制重建全部监听套接字（用于系统休眠唤醒或虚拟网卡重置后恢复 TCP / UDP 65000）。</summary>
+    public void RebindAll()
+    {
+        if (_disposed) return;
+        lock (_syncLock)
+        {
+            if (_disposed) return;
+            foreach (var ep in _endpoints.Values) ep.Dispose();
+            _endpoints.Clear();
+        }
+        Sync();
+    }
+
+    /// <summary>单个监听套接字连续异常时丢弃并尝试重新绑定（例如网卡重建、IP 闪断）。</summary>
+    private void RebindEndpoint(Endpoint failed)
+    {
+        if (_disposed) return;
+        bool removed = false;
+        lock (_syncLock)
+        {
+            if (_endpoints.TryGetValue(failed.Address, out var current) && ReferenceEquals(current, failed))
+            {
+                _endpoints.Remove(failed.Address);
+                failed.Dispose();
+                removed = true;
+            }
+        }
+        if (removed)
+        {
+            Log?.Invoke($"网关监听 {failed.Address}:{Port} 异常，正在重新绑定");
+            Sync();
         }
     }
 
@@ -302,19 +355,26 @@ public sealed class PortGateway : IAsyncDisposable
 
     private async Task AcceptLoopAsync(Endpoint ep)
     {
+        int errors = 0;
         while (!ep.IsDisposed && !_cts.IsCancellationRequested)
         {
             Socket client;
             try
             {
                 client = await ep.Tcp.AcceptAsync(_cts.Token).ConfigureAwait(false);
+                errors = 0;
             }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
             catch (SocketException)
             {
                 if (ep.IsDisposed) break;
-                try { await Task.Delay(50, _cts.Token).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
+                if (++errors >= 5)
+                {
+                    RebindEndpoint(ep);
+                    break;
+                }
+                try { await Task.Delay(50 * errors, _cts.Token).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
                 continue;
             }
 
@@ -417,7 +477,12 @@ public sealed class PortGateway : IAsyncDisposable
             catch (SocketException)
             {
                 if (ep.IsDisposed) break;
-                if (++errors >= 5)
+                if (++errors >= 10)
+                {
+                    RebindEndpoint(ep);
+                    break;
+                }
+                if (errors >= 5)
                 {
                     try { await Task.Delay(Math.Min(1000, 50 * errors), _cts.Token).ConfigureAwait(false); } catch (OperationCanceledException) { break; }
                 }

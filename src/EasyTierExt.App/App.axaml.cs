@@ -12,6 +12,8 @@ public partial class App : Application
 
     public static bool IsAutoStartLaunch { get; set; }
     public static bool IsUiGallery { get; set; }
+    /// <summary>托盘“重启软件”后需要恢复连接的网络 ID 列表（由 <see cref="Program"/> 解析命令行参数填入）。</summary>
+    public static List<string> ReconnectNetworkIds { get; set; } = [];
 
     public override void Initialize()
     {

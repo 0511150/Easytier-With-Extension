@@ -52,7 +52,7 @@ public static class PluginRunnerEntry
                 _ => throw new InvalidOperationException(Tr($"不支持的入口点签名：{entryPoint}", $"Unsupported entry point signature: {entryPoint}"))
             };
 
-            var result = entryPoint.Invoke(null, invokeArgs);
+            var result = InvokeEntryPoint(entryPoint, invokeArgs);
             return result switch
             {
                 int exitCode => exitCode,
@@ -73,6 +73,48 @@ public static class PluginRunnerEntry
         }
     }
 
+    internal static bool ShouldRunOnMtaThread(MethodInfo entryPoint, bool isWindows, ApartmentState currentApartment) =>
+        isWindows && currentApartment == ApartmentState.STA && entryPoint.GetCustomAttribute<STAThreadAttribute>() is null;
+
+    /// <summary>
+    /// 主程序入口带有 <see cref="STAThreadAttribute"/>；但普通插件入口默认在 MTA 线程运行。
+    /// 若直接在阻塞等待 <see cref="Task"/> 且不泵消息的 STA 线程调用插件入口，入口首个 await 之前初始化的 COM / WinRT 对象会绑定到该阻塞 STA，
+    /// 后续线程池线程访问时可能死锁或报 RPC_E_CHANGED_MODE。因此未标注 [STAThread] 的插件在 Windows 上切到专用 MTA 线程执行入口点。
+    /// </summary>
+    private static object? InvokeEntryPoint(MethodInfo entryPoint, object?[]? invokeArgs)
+    {
+        if (OperatingSystem.IsWindows() && ShouldRunOnMtaThread(entryPoint, true, Thread.CurrentThread.GetApartmentState()))
+        {
+            object? result = null;
+            Exception? error = null;
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    result = entryPoint.Invoke(null, invokeArgs);
+                }
+                catch (Exception ex)
+                {
+                    error = ex;
+                }
+            })
+            {
+                IsBackground = false,
+                Name = "PluginEntryMta"
+            };
+            thread.SetApartmentState(ApartmentState.MTA);
+            thread.Start();
+            thread.Join();
+            if (error is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+            }
+            return result;
+        }
+
+        return entryPoint.Invoke(null, invokeArgs);
+    }
+
     private static int WaitVoidTask(Task task)
     {
         task.GetAwaiter().GetResult();
@@ -82,6 +124,7 @@ public static class PluginRunnerEntry
     private sealed class PluginAssemblyLoadContext(string pluginPath) : AssemblyLoadContext(isCollectible: false)
     {
         private readonly AssemblyDependencyResolver _resolver = new(pluginPath);
+        private readonly string _pluginDirectory = Path.GetDirectoryName(pluginPath) ?? string.Empty;
 
         protected override Assembly? Load(AssemblyName assemblyName)
         {
@@ -89,6 +132,15 @@ public static class PluginRunnerEntry
             if (!string.IsNullOrEmpty(assemblyPath) && File.Exists(assemblyPath))
             {
                 return LoadFromAssemblyPath(assemblyPath);
+            }
+            // 兜底：deps.json 未命中时检查插件目录同级 DLL（如额外附带的原生封装或投影程序集）
+            if (!string.IsNullOrEmpty(assemblyName.Name) && !string.IsNullOrEmpty(_pluginDirectory))
+            {
+                var candidate = Path.Combine(_pluginDirectory, assemblyName.Name + ".dll");
+                if (File.Exists(candidate))
+                {
+                    return LoadFromAssemblyPath(candidate);
+                }
             }
             // 未在插件目录找到的程序集（如 System.* 等 BCL）交由 Default ALC 从主程序自带的 .NET 运行时加载
             return null;

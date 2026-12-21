@@ -259,7 +259,10 @@ function Remove-RuntimePackFiles {
     $runtimePacks = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     if ($doc.libraries) {
         foreach ($prop in $doc.libraries.PSObject.Properties) {
-            if ($prop.Value.type -eq 'runtimepack') { [void]$runtimePacks.Add($prop.Name) }
+            # 只剥离主程序共享的 .NET 基础运行时（Microsoft.NETCore.App），保留插件独有的 WinRT 投影等（如 Microsoft.Windows.SDK.NET.Ref）
+            if ($prop.Value.type -eq 'runtimepack' -and $prop.Name -like 'runtimepack.Microsoft.NETCore.App.*') {
+                [void]$runtimePacks.Add($prop.Name)
+            }
         }
     }
     $runtimeFiles = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)

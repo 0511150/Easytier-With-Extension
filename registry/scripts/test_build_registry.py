@@ -431,6 +431,59 @@ class CommitTimestampTests(TempDirTestCase):
         self.assertEqual(["git", "clone", "--filter=blob:none"], calls[0][:3])
         self.assertEqual(["git", "clone", "--depth", "1"], calls[1][:4])
 
+    def test_strip_runtimepack_files_keeps_windows_sdk_winrt_projection(self) -> None:
+        pub = self.root / "screen-share-pub"
+        pub.mkdir()
+        deps = {
+            "libraries": {
+                "ScreenShare/3.0.2": {"type": "project"},
+                "runtimepack.Microsoft.NETCore.App.Runtime.win-x64/10.0.16": {"type": "runtimepack"},
+                "runtimepack.Microsoft.Windows.SDK.NET.Ref/10.0.22621.87": {"type": "runtimepack"},
+                "Vortice.Direct3D11/3.8.3": {"type": "package"},
+            },
+            "targets": {
+                ".NETCoreApp,Version=v10.0/win-x64": {
+                    "runtimepack.Microsoft.NETCore.App.Runtime.win-x64/10.0.16": {
+                        "runtime": {"System.Private.CoreLib.dll": {}, "System.Console.dll": {}},
+                        "native": {"coreclr.dll": {}},
+                    },
+                    "runtimepack.Microsoft.Windows.SDK.NET.Ref/10.0.22621.87": {
+                        "runtime": {"Microsoft.Windows.SDK.NET.dll": {}, "WinRT.Runtime.dll": {}},
+                    },
+                    "Vortice.Direct3D11/3.8.3": {
+                        "runtime": {"Vortice.Direct3D11.dll": {}},
+                    },
+                }
+            },
+        }
+        (pub / "ScreenShare.deps.json").write_text(json.dumps(deps), encoding="utf-8")
+        for fname in [
+            "ScreenShare.dll",
+            "ScreenShare.exe",
+            "ScreenShare.pdb",
+            "createdump.exe",
+            "System.Private.CoreLib.dll",
+            "System.Console.dll",
+            "coreclr.dll",
+            "Microsoft.Windows.SDK.NET.dll",
+            "WinRT.Runtime.dll",
+            "Vortice.Direct3D11.dll",
+            "manifest.json",
+        ]:
+            (pub / fname).write_bytes(b"x")
+
+        br.strip_runtimepack_files(pub)
+
+        remaining = {p.name for p in pub.iterdir()}
+        self.assertIn("ScreenShare.dll", remaining)
+        self.assertIn("ScreenShare.deps.json", remaining)
+        self.assertIn("Microsoft.Windows.SDK.NET.dll", remaining)
+        self.assertIn("WinRT.Runtime.dll", remaining)
+        self.assertIn("Vortice.Direct3D11.dll", remaining)
+        self.assertIn("manifest.json", remaining)
+        for stripped in ("ScreenShare.exe", "ScreenShare.pdb", "createdump.exe", "System.Private.CoreLib.dll", "System.Console.dll", "coreclr.dll"):
+            self.assertNotIn(stripped, remaining)
+
 
 if __name__ == "__main__":
     unittest.main()

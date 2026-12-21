@@ -4,6 +4,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using EasyTierExt.App.Controls;
+using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Plugins;
 using static EasyTierExt.Contracts.Localization.Lang;
@@ -13,6 +14,7 @@ namespace EasyTierExt.App;
 public sealed partial class MainWindow
 {
     private readonly Dictionary<string, Border> _navButtons = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _restartingPlugins = new(StringComparer.OrdinalIgnoreCase);
     private DeclarativePluginRenderer? _activePluginRenderer;
 
     #region Sidebar Navigation
@@ -300,6 +302,46 @@ public sealed partial class MainWindow
     /// <summary>插件页面按钮“重新启动”的 Tag（测试用）。</summary>
     internal const string PluginRestartButtonTag = "plugin-restart";
 
+    /// <summary>侧栏右键菜单“重启插件”的 Tag（测试用）。</summary>
+    internal const string SidebarRestartPluginMenuTag = "sidebar-restart-plugin";
+
+    /// <summary>插件中心卡片“重启”按钮的 Tag（测试用）。</summary>
+    internal const string MarketRestartPluginButtonTag = "market-restart-plugin";
+
+    /// <summary>从界面重启指定插件（供侧栏右键菜单、插件中心与错误页共用）；同一插件并发点击自动防重入。</summary>
+    internal async Task RestartPluginFromUiAsync(string pluginId, string? preferredMenuId = null)
+    {
+        if (string.IsNullOrWhiteSpace(pluginId) || !_restartingPlugins.Add(pluginId))
+        {
+            return;
+        }
+        var displayName = PluginDisplayName(pluginId, pluginId);
+        try
+        {
+            ShowNotification(Tr($"正在重启插件“{displayName}”…", $"Restarting \"{displayName}\"…"), UiNotifySeverities.Info, 2000);
+            await _pluginManager.RestartPluginAsync(pluginId);
+            ShowNotification(Tr($"已重启插件“{displayName}”", $"Restarted \"{displayName}\""), UiNotifySeverities.Success);
+        }
+        catch (Exception ex)
+        {
+            ShowNotification(Tr($"重启插件“{displayName}”失败：{ex.Message}", $"Couldn't restart \"{displayName}\": {ex.Message}"), UiNotifySeverities.Error);
+        }
+        finally
+        {
+            _restartingPlugins.Remove(pluginId);
+        }
+
+        if (_activeRoute.StartsWith($"plugin:{pluginId}:", StringComparison.Ordinal) &&
+            _activeRoute.Split(':', 3) is [_, _, var activeMenuId])
+        {
+            RenderPluginPage(pluginId, activeMenuId);
+        }
+        else if (!string.IsNullOrWhiteSpace(preferredMenuId) && _activeRoute == $"plugin:{pluginId}:{preferredMenuId}")
+        {
+            RenderPluginPage(pluginId, preferredMenuId);
+        }
+    }
+
     /// <summary>
     /// 插件还没有界面时的页面：插件在运行且未超时时显示“正在等待”（超时后自动刷新）；
     /// 插件已退出 / 启动失败 / 长时间没有响应时显示原因和“重新启动”，不再一直停在“正在等待”。
@@ -338,16 +380,7 @@ public sealed partial class MainWindow
         restart.Click += async (_, _) =>
         {
             restart.IsEnabled = false;
-            try
-            {
-                await _pluginManager.StopPluginAsync(pluginId);
-                await _pluginManager.StartPluginAsync(pluginId);
-            }
-            catch (Exception ex)
-            {
-                ShowNotification(ex.Message, EasyTierExt.Contracts.Ipc.UiNotifySeverities.Error);
-            }
-            if (_activeRoute == $"plugin:{pluginId}:{menuId}") RenderPluginPage(pluginId, menuId);
+            await RestartPluginFromUiAsync(pluginId, menuId);
         };
         panel.Children.Add(restart);
         return panel;

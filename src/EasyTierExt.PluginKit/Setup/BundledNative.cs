@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using EasyTierExt.Contracts.Models;
 
 namespace EasyTierExt.PluginKit.Setup;
 
@@ -11,15 +12,32 @@ namespace EasyTierExt.PluginKit.Setup;
 /// </summary>
 public static class BundledNative
 {
-    public static string BinDirectory => Path.Combine(AppContext.BaseDirectory, "native", "bin");
+    /// <summary>
+    /// 插件根目录：通过宿主共享运行时（<c>--run-plugin</c>）启动时 <see cref="AppContext.BaseDirectory"/> 指向主程序目录，
+    /// 因此优先取 <see cref="PluginRuntimes.HostPluginDllEnvVar"/> 所在目录，独立启动时回退 <see cref="AppContext.BaseDirectory"/>。
+    /// </summary>
+    public static string PluginBaseDirectory
+    {
+        get
+        {
+            var pluginDll = Environment.GetEnvironmentVariable(PluginRuntimes.HostPluginDllEnvVar);
+            if (!string.IsNullOrWhiteSpace(pluginDll) && Path.GetDirectoryName(pluginDll) is { Length: > 0 } dir)
+            {
+                return dir;
+            }
+            return AppContext.BaseDirectory;
+        }
+    }
 
-    public static string LibDirectory => Path.Combine(AppContext.BaseDirectory, "native", "lib");
+    public static string BinDirectory => Path.Combine(PluginBaseDirectory, "native", "bin");
+
+    public static string LibDirectory => Path.Combine(PluginBaseDirectory, "native", "lib");
 
     /// <summary>在插件目录的 <c>native/bin</c> 中查找随包分发的可执行工具；找不到返回 null。</summary>
     public static string? FindTool(string toolName, string? baseDirectory = null, Func<string, bool>? isUsable = null)
     {
         if (string.IsNullOrWhiteSpace(toolName)) return null;
-        string root = string.IsNullOrWhiteSpace(baseDirectory) ? AppContext.BaseDirectory : baseDirectory;
+        string root = string.IsNullOrWhiteSpace(baseDirectory) ? PluginBaseDirectory : baseDirectory;
         if (string.IsNullOrWhiteSpace(root)) return null;
 
         var check = isUsable ?? IsExecutableFile;
@@ -37,7 +55,7 @@ public static class BundledNative
         if (string.IsNullOrWhiteSpace(libraryName)) return false;
         if (NativeLibrary.TryLoad(libraryName, out handle)) return true;
 
-        string root = string.IsNullOrWhiteSpace(baseDirectory) ? AppContext.BaseDirectory : baseDirectory;
+        string root = string.IsNullOrWhiteSpace(baseDirectory) ? PluginBaseDirectory : baseDirectory;
         if (string.IsNullOrWhiteSpace(root)) return false;
 
         string bundled = Path.Combine(root, "native", "lib", libraryName);

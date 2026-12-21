@@ -9,7 +9,7 @@ using static EasyTierExt.Contracts.Localization.Lang;
 namespace EasyTierExt.App.Native;
 
 /// <summary>
-/// 系统托盘图标（Avalonia TrayIcon）：单击图标显示主窗口，菜单提供“打开主窗口”、“开机自启动”与“彻底退出”。
+/// 系统托盘图标（Avalonia TrayIcon）：单击图标显示主窗口，菜单提供“打开主窗口”、“开机自启动”、“重启软件”与“彻底退出”。
 /// Windows 为通知区域图标，macOS 为菜单栏图标，Linux 通过 StatusNotifierItem（D-Bus）显示。
 /// </summary>
 public sealed class TrayIconService : IDisposable
@@ -31,7 +31,7 @@ public sealed class TrayIconService : IDisposable
     private readonly TrayAvailabilityMonitor? _linuxAvailability;
     private volatile bool _disposed;
 
-    public TrayIconService(Action onShow, Func<bool> isAutoStartEnabled, Action onToggleAutoStart, Action onExit)
+    public TrayIconService(Action onShow, Func<bool> isAutoStartEnabled, Action onToggleAutoStart, Action onExit, Action? onRestart = null)
     {
         ArgumentNullException.ThrowIfNull(onShow);
         ArgumentNullException.ThrowIfNull(isAutoStartEnabled);
@@ -75,6 +75,12 @@ public sealed class TrayIconService : IDisposable
             menu.Add(showItem);
             menu.Add(autoStartItem);
             menu.Add(new NativeMenuItemSeparator());
+            if (onRestart is not null)
+            {
+                var restartItem = new NativeMenuItem(Tr("重启软件", "Restart"));
+                restartItem.Click += (_, _) => onRestart();
+                menu.Add(restartItem);
+            }
             menu.Add(exitItem);
             // 与原版一样，弹出菜单时读取最新的开机自启动状态
             menu.Opening += (_, _) => UpdateAutoStartState();
@@ -113,6 +119,9 @@ public sealed class TrayIconService : IDisposable
             _autoStartItem = null;
         }
     }
+
+    /// <summary>托盘菜单（测试用）。</summary>
+    internal NativeMenu? Menu => _trayIcon?.Menu;
 
     /// <summary>托盘菜单里“开机自启动”的勾选状态与 isAutoStartEnabled() 同步。</summary>
     public void UpdateAutoStartState()

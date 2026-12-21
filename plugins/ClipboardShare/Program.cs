@@ -86,6 +86,7 @@ internal static partial class Program
                 _networks = ev.Networks;
                 ApplyBindings();
                 _node?.UpdateEndpoints(BuildEndpoints());
+                _node?.NudgeReconnect();
                 AutoPairTrusted();
                 return Task.CompletedTask;
             },
@@ -93,6 +94,7 @@ internal static partial class Program
             {
                 _servicePeers = ev.ServicePeers;
                 _node?.UpdateEndpoints(BuildEndpoints());
+                _node?.NudgeReconnect();
                 AutoPairTrusted();
                 return Task.CompletedTask;
             },
@@ -435,7 +437,8 @@ internal static partial class Program
         foreach (var peer in node.GetPeers())
         {
             var remote = peer.Endpoints.FirstOrDefault()?.Address;
-            if (!TrustedPairing.ShouldAutoPair(_networks, remote, peer.Online, peer.Pairing is not null, peer.PairingInProgress, false)) continue;
+            // 完全信任的网络中，即使旧配对曾因对端重装/重置被标为 Revoked，也允许自动重新配对恢复同步
+            if (!TrustedPairing.ShouldAutoPair(_networks, remote, peer.Online, peer.Pairing is { Revoked: false }, peer.PairingInProgress, false)) continue;
             lock (StateLock)
                 if (!PairRetryAt.TryAdd(peer.DeviceId, now + 30_000)) continue;
             var id = peer.DeviceId;

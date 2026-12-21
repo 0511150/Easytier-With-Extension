@@ -659,6 +659,26 @@ public sealed partial class MainWindow
                 ToolTip.SetShowOnDisabled(toggle, true);
             }
 
+            var restartBtn = new Button
+            {
+                Content = Tr("重启", "Restart"),
+                Tag = MarketRestartPluginButtonTag,
+                IsEnabled = inst.Enabled && platformSupportedByInstalled && !installing && !_restartingPlugins.Contains(pluginId)
+            };
+            ToolTip.SetTip(restartBtn, Tr("重新启动此插件进程", "Restart this plugin process"));
+            restartBtn.Click += async (_, _) =>
+            {
+                restartBtn.IsEnabled = false;
+                try
+                {
+                    await RestartPluginFromUiAsync(pluginId);
+                }
+                finally
+                {
+                    restartBtn.IsEnabled = inst.Enabled && platformSupportedByInstalled && !_marketJobs.ContainsKey(pluginId) && !_restartingPlugins.Contains(pluginId);
+                }
+            };
+
             bool suppressToggle = false;
             toggle.IsCheckedChanged += async (_, _) =>
             {
@@ -667,6 +687,7 @@ public sealed partial class MainWindow
                 _pluginStates[pluginId] = on;
                 _configStore.SavePluginStates(_pluginStates);
                 inst.Enabled = on;
+                restartBtn.IsEnabled = false;
                 try
                 {
                     if (on)
@@ -685,10 +706,12 @@ public sealed partial class MainWindow
                         suppressToggle = true;
                         try { toggle.IsChecked = false; } finally { suppressToggle = false; }
                     }
+                    restartBtn.IsEnabled = inst.Enabled && platformSupportedByInstalled && !_marketJobs.ContainsKey(pluginId);
                     RebuildPluginMenus();
                     await ShowErrorAsync(on ? Tr("启用插件失败", "Couldn't enable the plugin") : Tr("停用插件失败", "Couldn't disable the plugin"), ex);
                     return;
                 }
+                restartBtn.IsEnabled = inst.Enabled && platformSupportedByInstalled && !_marketJobs.ContainsKey(pluginId);
                 RebuildPluginMenus();
             };
 
@@ -696,6 +719,7 @@ public sealed partial class MainWindow
             uninstBtn.Click += async (_, _) =>
             {
                 uninstBtn.IsEnabled = false;
+                restartBtn.IsEnabled = false;
                 toggle.IsEnabled = false;
                 if (installBtn is not null) installBtn.IsEnabled = false;
                 try
@@ -714,6 +738,7 @@ public sealed partial class MainWindow
                     if (inst.Enabled) { try { await _pluginManager.StartPluginAsync(pluginId); } catch { } }
                     uninstBtn.IsEnabled = true;
                     toggle.IsEnabled = platformSupportedByInstalled && !_marketJobs.ContainsKey(pluginId);
+                    restartBtn.IsEnabled = inst.Enabled && platformSupportedByInstalled && !_marketJobs.ContainsKey(pluginId);
                     if (installBtn is not null) installBtn.IsEnabled = !_marketJobs.ContainsKey(pluginId);
                     await ShowErrorAsync(Tr("卸载失败", "Uninstall failed"), ex);
                 }
@@ -724,6 +749,7 @@ public sealed partial class MainWindow
             };
 
             actions.Children.Add(toggle);
+            actions.Children.Add(restartBtn);
             actions.Children.Add(uninstBtn);
         }
 

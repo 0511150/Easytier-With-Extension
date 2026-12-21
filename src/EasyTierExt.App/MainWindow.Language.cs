@@ -23,8 +23,27 @@ public partial class MainWindow
     /// <summary>新进程等待旧进程退出的参数：<c>--wait-pid &lt;pid&gt;</c>。</summary>
     internal const string WaitPidArg = "--wait-pid";
 
+    /// <summary>完整重启软件后需要自动恢复连接的网络 ID 列表：<c>--reconnect-networks &lt;id1,id2,...&gt;</c>。</summary>
+    internal const string ReconnectNetworksArg = "--reconnect-networks";
+
     /// <summary>切换语言后重启（测试中替换，不真正重启）。</summary>
     internal Func<Task>? RestartForLanguageOverride { get; set; }
+
+    /// <summary>托盘“重启软件”完整重启（测试中替换，不真正重启）。</summary>
+    internal Func<Task>? RestartAppOverride { get; set; }
+
+    internal static List<string> ParseReconnectNetworksArg(string[] args)
+    {
+        int i = Array.IndexOf(args, ReconnectNetworksArg);
+        if (i < 0 || i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]))
+        {
+            return [];
+        }
+        return args[i + 1]
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+    }
 
     private static readonly (string Value, string Label)[] LanguageOptions =
     [
@@ -144,24 +163,65 @@ public partial class MainWindow
             await over();
             return;
         }
-        if (Environment.ProcessPath is not { Length: > 0 } exe)
+        await RestartSelfProcessAsync(keepCoresRunning: true);
+    }
+
+    /// <summary>
+    /// 完整重启整个软件（托盘“重启软件”）：彻底停止全部插件、统一端口网关、发现服务与 EasyTier 核心进程后重新启动；
+    /// 重启前正在连接的网络会通过 <see cref="ReconnectNetworksArg"/> 在新进程启动时自动恢复连接。
+    /// </summary>
+    internal async Task RestartApplicationAsync()
+    {
+        if (RestartAppOverride is { } over)
         {
-            ShowNotification(Tr("无法自动重启，请手动重新打开程序", "Couldn't restart automatically. Please reopen the app."));
+            await over();
             return;
         }
+        await RestartSelfProcessAsync(keepCoresRunning: false);
+    }
+
+    private async Task RestartSelfProcessAsync(bool keepCoresRunning)
+    {
+        if (_isExitingForReal && _servicesDisposed)
+        {
+            return;
+        }
+        if (Environment.ProcessPath is not { Length: > 0 } exe)
+        {
+            ShowNotification(Tr("无法自动重启，请手动重新打开程序", "Couldn't restart automatically. Please reopen the app."), EasyTierExt.Contracts.Ipc.UiNotifySeverities.Error);
+            return;
+        }
+
+        List<string> runningNetworkIds = [];
+        if (!keepCoresRunning)
+        {
+            runningNetworkIds = _config.Networks
+                .Where(n => _etManager.IsNetworkRunning(n.NetworkId))
+                .Select(n => n.NetworkId)
+                .ToList();
+        }
+
         _isExitingForReal = true;
-        _etManager.KeepCoresRunningOnDispose();
+        if (keepCoresRunning)
+        {
+            _etManager.KeepCoresRunningOnDispose();
+        }
         await DisposeServicesAsync();
         try
         {
             var psi = new ProcessStartInfo { FileName = exe, UseShellExecute = false };
             psi.ArgumentList.Add(WaitPidArg);
             psi.ArgumentList.Add(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            if (runningNetworkIds.Count > 0)
+            {
+                psi.ArgumentList.Add(ReconnectNetworksArg);
+                psi.ArgumentList.Add(string.Join(",", runningNetworkIds));
+            }
             Process.Start(psi);
         }
         catch
         {
-            // 启动失败：照常退出，用户手动打开时按新语言显示
+            // 启动失败：照常退出，避免旧实例僵死
         }
         Close();
         ExitApplication();
