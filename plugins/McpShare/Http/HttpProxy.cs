@@ -21,7 +21,7 @@ public readonly record struct AccessDecision(bool Allowed, int Status = 403, str
 public sealed class HttpProxy
 {
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
 
     private readonly Func<(string Host, int Port)?> _target;
     private readonly Func<IPEndPoint, HttpHead, CancellationToken, Task<AccessDecision>>? _authorize;

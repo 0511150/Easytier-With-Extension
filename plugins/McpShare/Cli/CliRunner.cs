@@ -48,7 +48,12 @@ public static class CliRunner
         bool timedOut = false;
         using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
-            cts.CancelAfter(timeout);
+            if (timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan)
+            {
+                // CancellationTokenSource.CancelAfter 上限为 uint.MaxValue - 1 毫秒（约 49.7 天）
+                var clamped = timeout.TotalMilliseconds > int.MaxValue ? TimeSpan.FromMilliseconds(int.MaxValue) : timeout;
+                cts.CancelAfter(clamped);
+            }
             try
             {
                 await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);

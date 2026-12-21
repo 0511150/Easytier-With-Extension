@@ -15,10 +15,8 @@ public sealed class FileShareServer : IAsyncDisposable
     private readonly int _port;
     private readonly object _lock = new();
     private readonly Dictionary<IPAddress, TcpListener> _listeners = new();
-    private readonly Dictionary<IPAddress, int> _perIp = new();
     private readonly CancellationTokenSource _cts = new();
     private GatewayTcpListener? _gateway;
-    private int _connections;
     private int _activeUploads;
 
     public FileShareServer(ShareStore store, int port = FileShareProtocol.DefaultPort)
@@ -72,7 +70,7 @@ public sealed class FileShareServer : IAsyncDisposable
                 try
                 {
                     var listener = new TcpListener(ip, _port);
-                    listener.Start(32);
+                    listener.Start();
                     _listeners[ip] = listener;
                     _ = Task.Run(() => AcceptLoopAsync(listener, _cts.Token));
                 }
@@ -134,12 +132,6 @@ public sealed class FileShareServer : IAsyncDisposable
     /// <summary>处理一条已接入的连接（旧端口与网关共用）：<paramref name="remote"/> 是对端真实地址。</summary>
     private void Serve(TcpClient client, IPEndPoint remote, CancellationToken ct)
     {
-        var ip = remote.Address;
-        if (!TryEnter(ip))
-        {
-            client.Dispose();
-            return;
-        }
         LastRemoteEndPoint = remote;
         _ = Task.Run(async () =>
         {
@@ -154,34 +146,8 @@ public sealed class FileShareServer : IAsyncDisposable
             finally
             {
                 client.Dispose();
-                Leave(ip);
             }
         });
-    }
-
-    private bool TryEnter(IPAddress ip)
-    {
-        lock (_lock)
-        {
-            int n = _perIp.GetValueOrDefault(ip);
-            if (_connections >= FileShareProtocol.MaxConnections || n >= FileShareProtocol.MaxConnectionsPerIp) return false;
-            _perIp[ip] = n + 1;
-            _connections++;
-            return true;
-        }
-    }
-
-    private void Leave(IPAddress ip)
-    {
-        lock (_lock)
-        {
-            _connections--;
-            if (_perIp.TryGetValue(ip, out var n))
-            {
-                if (n <= 1) _perIp.Remove(ip);
-                else _perIp[ip] = n - 1;
-            }
-        }
     }
 
     private async Task HandleAsync(TcpClient client, CancellationToken ct)

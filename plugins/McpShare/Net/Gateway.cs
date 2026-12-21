@@ -53,8 +53,6 @@ public sealed record ExposureStatus(bool Running, bool Direct, string? Error, in
 /// </summary>
 public sealed class Gateway : IAsyncDisposable
 {
-    private const int MaxCatalogConnections = 128;
-
     private readonly IGatewayHost _host;
     private readonly object _lock = new();
     private readonly Dictionary<string, Exposure> _exposures = new(StringComparer.Ordinal);
@@ -64,13 +62,12 @@ public sealed class Gateway : IAsyncDisposable
     private bool _catalogPending;
     private GatewayTcpListener? _catalogGateway;
     private string? _catalogGatewayError;
-    private int _catalogGatewayConnections;
 
     /// <param name="deferCatalog">先不监听目录，等 <see cref="StartCatalogAsync"/> 决定经网关还是直接监听（插件启动时用，免得抢在主程序网关之前占用 65000）。</param>
     public Gateway(IGatewayHost host, int catalogPort = CatalogProtocol.Port, bool deferCatalog = false)
     {
         _host = host;
-        _catalog = new TcpListenerSet(catalogPort, HandleCatalogAsync, MaxCatalogConnections);
+        _catalog = new TcpListenerSet(catalogPort, HandleCatalogAsync);
         _catalogPending = deferCatalog;
     }
 
@@ -119,12 +116,6 @@ public sealed class Gateway : IAsyncDisposable
             {
                 return;
             }
-            if (Interlocked.Increment(ref _catalogGatewayConnections) > MaxCatalogConnections)
-            {
-                Interlocked.Decrement(ref _catalogGatewayConnections);
-                accepted.Client.Dispose();
-                continue;
-            }
             _ = Task.Run(async () =>
             {
                 try
@@ -137,10 +128,6 @@ public sealed class Gateway : IAsyncDisposable
                 }
                 catch
                 {
-                }
-                finally
-                {
-                    Interlocked.Decrement(ref _catalogGatewayConnections);
                 }
             });
         }
@@ -343,22 +330,25 @@ public sealed class Gateway : IAsyncDisposable
     {
         var stream = client.GetStream();
         var reader = new HttpReader(stream);
-        using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        idle.CancelAfter(TimeSpan.FromMinutes(2));
-        while (true)
+        while (!ct.IsCancellationRequested)
         {
             HttpHead? request;
             byte[] body;
-            try
+            using (var idle = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                request = await reader.ReadHeadAsync(idle.Token).ConfigureAwait(false);
-                if (request is null) return;
-                body = await HttpBody.ReadAllAsync(reader, request, 64 * 1024, idle.Token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is InvalidDataException)
-            {
-                await HttpResponses.WriteErrorAsync(stream, 400, ex.Message, ct, close: true).ConfigureAwait(false);
-                return;
+                // 按单次请求 30 秒空闲回收目录长连接，避免空置连接占用过久，同时不中断活跃复用连接
+                idle.CancelAfter(TimeSpan.FromSeconds(30));
+                try
+                {
+                    request = await reader.ReadHeadAsync(idle.Token).ConfigureAwait(false);
+                    if (request is null) return;
+                    body = await HttpBody.ReadAllAsync(reader, request, 64 * 1024, idle.Token).ConfigureAwait(false);
+                }
+                catch (InvalidDataException ex)
+                {
+                    await HttpResponses.WriteErrorAsync(stream, 400, ex.Message, ct, close: true).ConfigureAwait(false);
+                    return;
+                }
             }
             string? claimedId = request.Get(CatalogProtocol.DeviceIdHeader) is { } id && CatalogProtocol.IsValidDeviceId(id) ? id : null;
             string claimedName = CatalogClient.DecodeName(request.Get(CatalogProtocol.DeviceNameHeader));

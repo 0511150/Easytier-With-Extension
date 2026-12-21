@@ -34,7 +34,7 @@ public static class McpClient
     public static readonly HttpClient Http = new(new SocketsHttpHandler
     {
         UseProxy = false,
-        ConnectTimeout = TimeSpan.FromSeconds(8),
+        ConnectTimeout = TimeSpan.FromSeconds(15),
         PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
         AutomaticDecompression = DecompressionMethods.All,
         ConnectCallback = ConnectAsync
@@ -50,7 +50,7 @@ public static class McpClient
     public static readonly HttpClient GatewayHttp = new(new SocketsHttpHandler
     {
         UseProxy = false,
-        ConnectTimeout = TimeSpan.FromSeconds(8),
+        ConnectTimeout = TimeSpan.FromSeconds(15),
         PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
         AutomaticDecompression = DecompressionMethods.All,
         ConnectCallback = ConnectAsync

@@ -18,8 +18,18 @@ public sealed class StreamableHttpServer : IAsyncDisposable
 {
     public const string SessionHeader = "Mcp-Session-Id";
     public static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromHours(6);
-    private const int MaxBodyBytes = 8 * 1024 * 1024;
+    /// <summary>按可用内存自适应单次请求体上限（64 MiB ~ 512 MiB），避免大工具返回/参数误触 413 且防止畸形头打爆内存。</summary>
+    internal static int MaxBodyBytes { get; } = ComputeAdaptiveMaxBodyBytes();
     private static readonly TimeSpan KeepAliveInterval = TimeSpan.FromSeconds(20);
+
+    private static int ComputeAdaptiveMaxBodyBytes()
+    {
+        const long minBytes = 64L * 1024 * 1024;
+        const long maxBytes = 512L * 1024 * 1024;
+        long total = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        if (total <= 0) return (int)minBytes;
+        return (int)Math.Clamp(total / 32, minBytes, maxBytes);
+    }
 
     private readonly IMcpBackend _backend;
     private readonly string _path;

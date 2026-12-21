@@ -36,8 +36,9 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         string.Equals(name, ServerName, StringComparison.Ordinal) ||
         string.Equals(name, LegacyServerName, StringComparison.Ordinal);
 
-    private static readonly TimeSpan HttpBackendTimeout = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan StdioBackendTimeout = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan HttpBackendTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan StdioColdStartTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan StdioWarmTimeout = TimeSpan.FromSeconds(30);
 
     private readonly string _appId;
     private readonly bool _compatTools;
@@ -117,6 +118,22 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         for (int p = DefaultStartPort; p < DefaultStartPort + 200; p++)
         {
             if (Allowed(p) && Gateway.IsPortFree(p)) return p;
+        }
+        // 默认区间全被占用或被系统保留（如 Hyper-V/WinNAT 排除端口段）时，自适应向操作系统申请任意可用回环端口
+        for (int attempt = 0; attempt < 16; attempt++)
+        {
+            try
+            {
+                using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+                probe.Start();
+                int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+                probe.Stop();
+                if (Allowed(port)) return port;
+            }
+            catch
+            {
+                break;
+            }
         }
         return 0;
     }
@@ -428,7 +445,9 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
 
     private async Task<List<JsonObject>> FetchToolsSafeAsync(BackendSlot slot, CancellationToken ct)
     {
-        var timeout = slot.Definition.IsRemote ? HttpBackendTimeout : StdioBackendTimeout;
+        var timeout = slot.Definition.IsRemote
+            ? HttpBackendTimeout
+            : (slot.IsConnected ? StdioWarmTimeout : StdioColdStartTimeout);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
         linked.CancelAfter(timeout);
         try
@@ -756,6 +775,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         public McpDefinition Definition { get; } = definition;
         public DateTimeOffset AddedAtUtc { get; } = addedAtUtc;
         public string Fingerprint { get; } = definition.Fingerprint();
+        public bool IsConnected => Volatile.Read(ref _transport) is not null;
 
         public Task<List<JsonObject>> ListToolsAsync(CancellationToken ct) =>
             RunWithRetryAsync(async transport =>

@@ -12,7 +12,7 @@ namespace FileSharePlugin;
 internal static class Program
 {
     private const string MenuId = "main";
-    private const int MaxConcurrentDownloads = 3;
+    private static readonly int MaxConcurrentDownloads = Math.Clamp(Environment.ProcessorCount, 4, 16);
 
     private static readonly object Lock = new();
     private static readonly SemaphoreSlim RefreshGate = new(1, 1);
@@ -371,7 +371,7 @@ internal static class Program
         await RebuildSchemaAsync();
     }
 
-    /// <summary>开始下载所有“待下载 / 有新版本 / 已下载一部分”的文件（同时最多下载 3 个，其余排队）。</summary>
+    /// <summary>开始下载所有“待下载 / 有新版本 / 已下载一部分”的文件（按 CPU 核数自适应并发，其余排队）。</summary>
     private static void DownloadAll()
     {
         List<(RemotePeer Peer, RemoteFileInfo File)> targets;

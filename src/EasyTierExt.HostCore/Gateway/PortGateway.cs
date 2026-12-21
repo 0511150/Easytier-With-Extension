@@ -16,11 +16,11 @@ namespace EasyTierExt.HostCore.Gateway;
 /// </summary>
 public sealed class PortGateway : IAsyncDisposable
 {
-    /// <summary>同时转发的 TCP 连接上限。</summary>
-    public const int MaxConnections = 512;
+    /// <summary>当前正在转发的 TCP 连接数（不再硬编码 512 上限静默丢弃）。</summary>
+    public int ActiveConnections => Volatile.Read(ref _connections);
 
     /// <summary>对端连上后必须在这段时间内发完前导一行。</summary>
-    public static readonly TimeSpan PreambleTimeout = TimeSpan.FromSeconds(10);
+    public static readonly TimeSpan PreambleTimeout = TimeSpan.FromSeconds(15);
 
     private const int UdpBufferBytes = 64 * 1024;
     private const int SioUdpConnReset = -1744830452;
@@ -304,7 +304,7 @@ public sealed class PortGateway : IAsyncDisposable
             tcp = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
             if (OperatingSystem.IsWindows()) tcp.ExclusiveAddressUse = true;
             tcp.Bind(new IPEndPoint(ip, Port));
-            tcp.Listen(128);
+            tcp.Listen(int.MaxValue);
             udp = new Socket(ip.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
             if (OperatingSystem.IsWindows()) udp.ExclusiveAddressUse = true;
             DisableConnReset(udp);
@@ -378,12 +378,7 @@ public sealed class PortGateway : IAsyncDisposable
                 continue;
             }
 
-            if (Interlocked.Increment(ref _connections) > MaxConnections)
-            {
-                Interlocked.Decrement(ref _connections);
-                client.Dispose();
-                continue;
-            }
+            Interlocked.Increment(ref _connections);
             _ = Task.Run(async () =>
             {
                 try { await HandleTcpAsync(client).ConfigureAwait(false); }
@@ -414,7 +409,7 @@ public sealed class PortGateway : IAsyncDisposable
         using var upstream = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token))
         {
-            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
             await upstream.ConnectAsync(new IPEndPoint(IPAddress.Loopback, reg.TcpPort), timeout.Token).ConfigureAwait(false);
         }
         await upstream.SendAsync(PortGatewayProtocol.BuildForwardHeader(reg.Secret, remote, local), SocketFlags.None, _cts.Token).ConfigureAwait(false);

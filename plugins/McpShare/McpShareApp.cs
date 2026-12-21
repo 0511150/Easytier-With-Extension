@@ -964,8 +964,8 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                     if (extraHeaders is not null) foreach (var kv in extraHeaders) headers[kv.Key] = kv.Value;
                     if (extraHeaders is null && await FreshAuthorizationAsync(def, _cts.Token) is { } auth) headers["Authorization"] = auth;
                     _probes[key] = def.IsRemote
-                        ? await McpClient.ProbeHttpAsync(def.Url ?? string.Empty, headers, def.Transport, TimeSpan.FromSeconds(15), _cts.Token, localBind)
-                        : await McpClient.ProbeStdioAsync(def, TimeSpan.FromSeconds(45), _cts.Token);
+                        ? await McpClient.ProbeHttpAsync(def.Url ?? string.Empty, headers, def.Transport, TimeSpan.FromSeconds(30), _cts.Token, localBind)
+                        : await McpClient.ProbeStdioAsync(def, TimeSpan.FromSeconds(60), _cts.Token);
                 }
                 finally
                 {

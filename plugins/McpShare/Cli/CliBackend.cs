@@ -22,8 +22,7 @@ public sealed record CliTarget(string Name, string DisplayName, string Path, str
 /// </summary>
 public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? audit = null, Func<ElevatedShell?>? elevated = null) : IMcpBackend
 {
-    public const int DefaultTimeoutSec = 120;
-    public const int MaxTimeoutSec = 1800;
+    public const int DefaultTimeoutSec = 300;
 
     public Task<IMcpSession> StartSessionAsync(McpCaller caller, CancellationToken ct) =>
         Task.FromResult<IMcpSession>(new CliSession(target, caller, audit, elevated));
@@ -52,7 +51,7 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
                         ["args"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = Tr("参数数组，例如 [\"zones\", \"list\"]", "Argument array, e.g. [\"zones\", \"list\"]") },
                         ["cwd"] = new JsonObject { ["type"] = "string", ["description"] = Tr("工作目录（远端设备上的路径，可选）", "Working directory (a path on the remote device, optional)") },
                         ["stdin"] = new JsonObject { ["type"] = "string", ["description"] = Tr("写入标准输入的文本（可选）", "Text to write to standard input (optional)") },
-                        ["timeout_sec"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = MaxTimeoutSec, ["description"] = Tr($"超时秒数，默认 {DefaultTimeoutSec}", $"Timeout in seconds, default {DefaultTimeoutSec}") }
+                        ["timeout_sec"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["description"] = Tr($"超时秒数（默认 {DefaultTimeoutSec}，0 表示不限时长直至退出）", $"Timeout in seconds (default {DefaultTimeoutSec}; 0 means no timeout)") }
                     },
                     ["required"] = new JsonArray("args")
                 }
@@ -192,11 +191,12 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
                 default:
                     return JsonRpc.Error(id, JsonRpc.InvalidParams, Tr("未知工具 ", "Unknown tool ") + name);
             }
-            int timeoutSec = input["timeout_sec"] is JsonValue tv && tv.TryGetValue<int>(out var ts) ? Math.Clamp(ts, 1, MaxTimeoutSec) : DefaultTimeoutSec;
+            int timeoutSec = input["timeout_sec"] is JsonValue tv && tv.TryGetValue<int>(out var ts) ? Math.Max(0, ts) : DefaultTimeoutSec;
+            var timeout = timeoutSec <= 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(timeoutSec);
             string? cwd = JsonRpc.GetString(input, "cwd") is { Length: > 0 } c ? c : t.Cwd;
             string? stdin = name == "run" ? JsonRpc.GetString(input, "stdin") : null;
 
-            var result = await CliRunner.RunAsync(t.Path, args, cwd, stdin, TimeSpan.FromSeconds(timeoutSec), null, ct).ConfigureAwait(false);
+            var result = await CliRunner.RunAsync(t.Path, args, cwd, stdin, timeout, null, ct).ConfigureAwait(false);
             audit?.Invoke(new CliCallRecord(DateTime.Now, t.Name, caller.DeviceName, caller.RemoteIp, args, result.ExitCode, result.TimedOut, result.DurationMs));
             return ToResult(id, result, timeoutSec, isError: name == "run" && (result.ExitCode != 0 || result.TimedOut));
         }
@@ -206,9 +206,10 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
             if (name != ShellAccess.ToolName) return JsonRpc.Error(id, JsonRpc.InvalidParams, Tr("未知工具 ", "Unknown tool ") + name);
             var command = JsonRpc.GetString(input, "command");
             if (string.IsNullOrWhiteSpace(command)) return JsonRpc.Error(id, JsonRpc.InvalidParams, Tr("缺少 command", "Missing command"));
-            int timeoutSec = input["timeout_sec"] is JsonValue tv && tv.TryGetValue<int>(out var ts) ? Math.Clamp(ts, 1, MaxTimeoutSec) : DefaultTimeoutSec;
+            int timeoutSec = input["timeout_sec"] is JsonValue tv && tv.TryGetValue<int>(out var ts) ? Math.Max(0, ts) : DefaultTimeoutSec;
+            var timeout = timeoutSec <= 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(timeoutSec);
             string? cwd = JsonRpc.GetString(input, "cwd") is { Length: > 0 } c ? c : t.Cwd;
-            var result = await ShellAccess.RunAsync(t.Admin, command, cwd, JsonRpc.GetString(input, "stdin"), TimeSpan.FromSeconds(timeoutSec), elevated?.Invoke(), ct).ConfigureAwait(false);
+            var result = await ShellAccess.RunAsync(t.Admin, command, cwd, JsonRpc.GetString(input, "stdin"), timeout, elevated?.Invoke(), ct).ConfigureAwait(false);
             audit?.Invoke(new CliCallRecord(DateTime.Now, t.Name + (t.Admin ? "(admin)" : string.Empty), caller.DeviceName, caller.RemoteIp, [command], result.ExitCode, result.TimedOut, result.DurationMs));
             return ToResult(id, result, timeoutSec, isError: result.ExitCode != 0 || result.TimedOut);
         }

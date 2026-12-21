@@ -82,14 +82,11 @@ public sealed record GatewayTcpAccepted(TcpClient Client, IPEndPoint RemoteEndPo
 /// </summary>
 public sealed class GatewayTcpListener : IAsyncDisposable
 {
-    private const int MaxPendingHeaders = 64;
-
     private readonly TcpListener _listener;
     private readonly IGatewayRegistrar _registrar;
-    private readonly Channel<GatewayTcpAccepted> _accepted = Channel.CreateBounded<GatewayTcpAccepted>(128);
+    private readonly Channel<GatewayTcpAccepted> _accepted = Channel.CreateUnbounded<GatewayTcpAccepted>();
     private readonly CancellationTokenSource _cts = new();
     private string _secret = string.Empty;
-    private int _pending;
     private bool _disposed;
 
     private GatewayTcpListener(IGatewayRegistrar registrar, string service)
@@ -110,7 +107,7 @@ public sealed class GatewayTcpListener : IAsyncDisposable
         var l = new GatewayTcpListener(registrar, service);
         try
         {
-            l._listener.Start(128);
+            l._listener.Start();
             var result = await registrar.RegisterGatewayAsync(service, l.LoopbackPort, 0).ConfigureAwait(false);
             l._secret = result.Secret;
             _ = Task.Run(l.AcceptLoopAsync);
@@ -144,12 +141,6 @@ public sealed class GatewayTcpListener : IAsyncDisposable
                 continue;
             }
 
-            if (Interlocked.Increment(ref _pending) > MaxPendingHeaders)
-            {
-                Interlocked.Decrement(ref _pending);
-                client.Dispose();
-                continue;
-            }
             _ = Task.Run(() => ReadHeaderAsync(client));
         }
     }
@@ -175,10 +166,6 @@ public sealed class GatewayTcpListener : IAsyncDisposable
         catch (Exception)
         {
             client.Dispose();
-        }
-        finally
-        {
-            Interlocked.Decrement(ref _pending);
         }
     }
 

@@ -18,7 +18,7 @@ public sealed class ElevatedShell : IAsyncDisposable
 {
     public const string HelperArg = "--elevated-shell";
 
-    private sealed record Request(int Id, string Path, List<string> Args, string? Cwd, string? Stdin, int TimeoutMs, bool Cancel = false);
+    private sealed record Request(int Id, string Path, List<string> Args, string? Cwd, string? Stdin, long TimeoutMs, bool Cancel = false);
     private sealed record Response(int Id, int ExitCode, string Stdout, string Stderr, bool TimedOut, bool Truncated, long DurationMs);
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -69,10 +69,17 @@ public sealed class ElevatedShell : IAsyncDisposable
                 return Tr("无法启动管理员助手", "Can't start the admin helper");
             }
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            wait.CancelAfter(TimeSpan.FromSeconds(60));
+            wait.CancelAfter(TimeSpan.FromMinutes(5));
             try
             {
-                await pipe.WaitForConnectionAsync(wait.Token).ConfigureAwait(false);
+                var connectTask = pipe.WaitForConnectionAsync(wait.Token);
+                var exitTask = helper.WaitForExitAsync(wait.Token);
+                var first = await Task.WhenAny(connectTask, exitTask).ConfigureAwait(false);
+                if (first == exitTask && !connectTask.IsCompletedSuccessfully)
+                {
+                    throw new InvalidOperationException(Tr("管理员助手启动后意外退出", "The admin helper exited unexpectedly after starting"));
+                }
+                await connectTask.ConfigureAwait(false);
                 var reader = new StreamReader(pipe, new UTF8Encoding(false), false, 4096, leaveOpen: true);
                 var hello = await reader.ReadLineAsync(wait.Token).ConfigureAwait(false);
                 if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(hello ?? string.Empty), Encoding.ASCII.GetBytes(secret)))
@@ -127,7 +134,8 @@ public sealed class ElevatedShell : IAsyncDisposable
         int id = Interlocked.Increment(ref _nextId);
         var tcs = new TaskCompletionSource<CliResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = tcs;
-        await SendAsync(writer, new Request(id, path, args, cwd, stdin, (int)timeout.TotalMilliseconds)).ConfigureAwait(false);
+        long timeoutMs = timeout <= TimeSpan.Zero || timeout == Timeout.InfiniteTimeSpan ? 0 : (long)timeout.TotalMilliseconds;
+        await SendAsync(writer, new Request(id, path, args, cwd, stdin, timeoutMs)).ConfigureAwait(false);
         using var reg = ct.Register(() =>
         {
             _ = SendAsync(writer, new Request(id, string.Empty, [], null, null, 0, Cancel: true));
@@ -211,7 +219,8 @@ public sealed class ElevatedShell : IAsyncDisposable
                     Response resp;
                     try
                     {
-                        var r = await CliRunner.RunAsync(req.Path, req.Args, req.Cwd, req.Stdin, TimeSpan.FromMilliseconds(Math.Max(1000, req.TimeoutMs)), null, cts.Token).ConfigureAwait(false);
+                        var cmdTimeout = req.TimeoutMs <= 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromMilliseconds(Math.Max(1000L, req.TimeoutMs));
+                        var r = await CliRunner.RunAsync(req.Path, req.Args, req.Cwd, req.Stdin, cmdTimeout, null, cts.Token).ConfigureAwait(false);
                         resp = new Response(req.Id, r.ExitCode, r.Stdout, r.Stderr, r.TimedOut, r.Truncated, r.DurationMs);
                     }
                     catch (Exception ex)

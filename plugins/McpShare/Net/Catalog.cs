@@ -131,15 +131,16 @@ public static class CatalogClient
     public static async Task<CatalogDocument> GetAsync(string ip, bool viaGateway, string selfId, string selfName, IPAddress? localBind, string? key, CancellationToken ct)
     {
         Exception? lastError = null;
-        // 最多尝试 2 次：首轮超时或瞬态网络异常时，延迟片刻并用新连接（Connection: close）重试，避免复用到半开连接
-        for (int attempt = 0; attempt < 2; attempt++)
+        // 最多尝试 3 次，超时自适应递增（10s / 15s / 20s），重试时强制新连接（Connection: close）以绕过半开连接与高延迟中继抖动
+        int[] timeoutsSec = [10, 15, 20];
+        for (int attempt = 0; attempt < timeoutsSec.Length; attempt++)
         {
             if (attempt > 0)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(600), ct).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromMilliseconds(600 * attempt), ct).ConfigureAwait(false);
             }
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(attempt == 0 ? 6 : 8));
+            cts.CancelAfter(TimeSpan.FromSeconds(timeoutsSec[attempt]));
             try
             {
                 using var req = NewRequest(HttpMethod.Get, ip, viaGateway, "/v1/catalog", selfId, selfName, localBind, key);
@@ -153,7 +154,7 @@ public static class CatalogClient
             {
                 lastError = new TimeoutException(Tr("连接超时", "Connection timed out"));
             }
-            catch (Exception ex) when (attempt == 0 && !ct.IsCancellationRequested && ex is HttpRequestException or IOException or System.Net.Sockets.SocketException)
+            catch (Exception ex) when (attempt + 1 < timeoutsSec.Length && !ct.IsCancellationRequested && ex is HttpRequestException or IOException or System.Net.Sockets.SocketException)
             {
                 lastError = ex;
             }

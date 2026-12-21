@@ -61,7 +61,7 @@ public static class ShellAccess
                         ["command"] = new JsonObject { ["type"] = "string", ["description"] = Tr("要执行的命令", "The command to run") },
                         ["cwd"] = new JsonObject { ["type"] = "string", ["description"] = Tr("工作目录（远端设备上的路径，可选，默认用户主目录）", "Working directory (a path on the remote device, optional, defaults to the user's home directory)") },
                         ["stdin"] = new JsonObject { ["type"] = "string", ["description"] = Tr("写入标准输入的文本（可选）", "Text to write to standard input (optional)") },
-                        ["timeout_sec"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = CliBackend.MaxTimeoutSec, ["description"] = Tr($"超时秒数，默认 {CliBackend.DefaultTimeoutSec}", $"Timeout in seconds, default {CliBackend.DefaultTimeoutSec}") }
+                        ["timeout_sec"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["description"] = Tr($"超时秒数（默认 {CliBackend.DefaultTimeoutSec}，0 表示不限时长直至退出）", $"Timeout in seconds (default {CliBackend.DefaultTimeoutSec}; 0 means no timeout)") }
                     },
                     ["required"] = new JsonArray("command")
                 },
