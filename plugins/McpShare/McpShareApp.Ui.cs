@@ -319,9 +319,17 @@ internal sealed partial class McpShareApp
 
     private async Task ShowGatewayHintOnceAsync()
     {
-        if (_overlay is not null) return;
-        _overlay = "gateway_hint";
-        await RebuildSchemaAsync();
+        await _uiGate.WaitAsync();
+        try
+        {
+            if (_overlay is not null) return;
+            _overlay = "gateway_hint";
+            await RebuildSchemaAsync();
+        }
+        finally
+        {
+            _uiGate.Release();
+        }
     }
 
     private static UiSection GatewayHintSection() => new()
@@ -1552,7 +1560,7 @@ internal sealed partial class McpShareApp
         {
             foreach (var a in _adapters) ReloadApp(a.Id);
             var probes = new List<(string Key, Task Task)>();
-            var work = new List<Task>();
+            var work = new List<Task> { Quietly.RunAsync(EnsureInstalledGatewaysRegisteredAsync) };
             if (_tab != TabNetwork)
             {
                 probes.AddRange(LocalRows().Select(r => ("l:" + r.Name, ProbeRow(r))));

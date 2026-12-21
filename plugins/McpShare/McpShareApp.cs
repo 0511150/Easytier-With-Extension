@@ -68,6 +68,8 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private readonly Gateway _gateway;
     private readonly AntigravityMcpGateway _antigravityGateway = new("antigravity", compatTools: false);
     private readonly AntigravityMcpGateway _codexGateway = new("codex", compatTools: true);
+    private readonly object _antigravityConfigLock = new();
+    private readonly object _codexConfigLock = new();
     private readonly CancellationTokenSource _cts = new();
     private AppConfigWatcher? _watcher;
     private List<CliInfo> _clis = [];
@@ -145,6 +147,8 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         ReconcileServices();
 
         await RebuildSchemaAsync();
+        // 启动后立即在后台为已安装的 Antigravity / Codex 注册 use-unlisted-tools-here，不阻塞页面与发现初始化
+        Quietly.Fire(EnsureInstalledGatewaysRegisteredAsync);
         // 主程序有统一端口网关时目录经网关（65000 属于主程序），旧主程序上插件自己监听 65000；先登记网关再登记发现
         await _gateway.StartCatalogAsync(_host.SupportsGateway ? _host : null);
         await SyncGatewayAsync();
@@ -334,34 +338,33 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 
         bool alreadyConfigured = false;
         HashSet<string>? existingNative = null;
-        try
+        lock (_antigravityConfigLock)
         {
-            var nativeEntries = agy.Read();
-            alreadyConfigured = nativeEntries.Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
-            existingNative = nativeEntries.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
-        }
-        catch (InvalidDataException)
-        {
-        }
-
-        // 兼容旧版只写网关未双写原生配置的条目：启动时补齐到原生配置，确保会话切换清理网关后正式工具仍在
-        if (existingNative is not null && backends.Count > 0)
-        {
-            foreach (var (name, def) in backends)
+            try
             {
-                if (AntigravityMcpGateway.IsGatewayServerName(name) || existingNative.Contains(name)) continue;
-                try { agy.Upsert(name, def); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
+                var nativeEntries = agy.Read();
+                alreadyConfigured = nativeEntries.Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
+                existingNative = nativeEntries.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+            }
+            catch (InvalidDataException)
+            {
+            }
+
+            // 兼容旧版只写网关未双写原生配置的条目：启动时补齐到原生配置，确保会话切换清理网关后正式工具仍在
+            if (existingNative is not null && backends.Count > 0)
+            {
+                foreach (var (name, def) in backends)
+                {
+                    if (AntigravityMcpGateway.IsGatewayServerName(name) || existingNative.Contains(name)) continue;
+                    try { agy.Upsert(name, def); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
+                }
             }
         }
 
-        if (backends.Count == 0 && !alreadyConfigured) return;
+        if (!agy.IsInstalled() && backends.Count == 0 && !alreadyConfigured) return;
 
-        if (EnsureAntigravityGatewayStarted(preferredPort))
-        {
-            try { agy.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _antigravityGateway.Url); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
-        }
+        EnsureAntigravityGatewayStarted(preferredPort);
     }
 
     private void InitializeCodexGateway()
@@ -382,33 +385,195 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
 
         bool alreadyConfigured = false;
         HashSet<string>? existingNative = null;
-        try
+        lock (_codexConfigLock)
         {
-            var nativeEntries = codex.Read();
-            alreadyConfigured = nativeEntries.Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
-            existingNative = nativeEntries.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
-        }
-        catch (InvalidDataException)
-        {
-        }
-
-        // 兼容旧版只写网关未双写原生配置的条目：启动时补齐到原生 config.toml，确保会话切换清理网关后正式工具仍在
-        if (existingNative is not null && backends.Count > 0)
-        {
-            foreach (var (name, def) in backends)
+            try
             {
-                if (AntigravityMcpGateway.IsGatewayServerName(name) || existingNative.Contains(name)) continue;
-                try { codex.Upsert(name, def); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
+                var nativeEntries = codex.Read();
+                alreadyConfigured = nativeEntries.Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
+                existingNative = nativeEntries.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+            }
+            catch (InvalidDataException)
+            {
+            }
+
+            // 兼容旧版只写网关未双写原生配置的条目：启动时补齐到原生 config.toml，确保会话切换清理网关后正式工具仍在
+            if (existingNative is not null && backends.Count > 0)
+            {
+                foreach (var (name, def) in backends)
+                {
+                    if (AntigravityMcpGateway.IsGatewayServerName(name) || existingNative.Contains(name)) continue;
+                    try { codex.Upsert(name, def); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
+                }
             }
         }
 
-        if (backends.Count == 0 && !alreadyConfigured) return;
+        if (!codex.IsInstalled() && backends.Count == 0 && !alreadyConfigured) return;
 
-        if (EnsureCodexGatewayStarted(preferredPort))
+        EnsureCodexGatewayStarted(preferredPort);
+    }
+
+    /// <summary>
+    /// 插件安装/启动或手动刷新时，自动为本机已安装的 Antigravity 与 Codex 注册 <c>use-unlisted-tools-here</c>，
+    /// 使已有会话在首次勾选 MCP 时即可直接热加载；未安装的应用不创建多余配置。
+    /// </summary>
+    private async Task EnsureInstalledGatewaysRegisteredAsync()
+    {
+        bool newlyRegistered = false;
+        bool codexUpdated = false;
+        CodexAdapter? codexAdapter = null;
+
+        await Task.Run(() =>
         {
-            try { codex.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _codexGateway.Url); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
+            if (_cts.IsCancellationRequested) return;
+
+            var agy = _adapters.OfType<AntigravityAdapter>().FirstOrDefault();
+            if (agy is not null)
+            {
+                var (updated, added) = EnsureAntigravityRegisteredCore(agy);
+                newlyRegistered |= added;
+                if (updated) ReloadApp(agy.Id);
+            }
+
+            var codex = _adapters.OfType<CodexAdapter>().FirstOrDefault();
+            if (codex is not null)
+            {
+                var (updated, added) = EnsureCodexRegisteredCore(codex);
+                newlyRegistered |= added;
+                codexUpdated = updated;
+                codexAdapter = codex;
+                if (updated) ReloadApp(codex.Id);
+            }
+        }, _cts.Token).ConfigureAwait(false);
+
+        if (codexUpdated && codexAdapter is not null)
+        {
+            Quietly.Fire(() => codexAdapter.TryReloadControlSocketAsync(_cts.Token));
+        }
+
+        if (newlyRegistered)
+        {
+            bool showHint = false;
+            lock (_lock)
+            {
+                if (!_settings.GatewayHintShown)
+                {
+                    _settings.GatewayHintShown = true;
+                    showHint = true;
+                }
+            }
+            if (showHint)
+            {
+                SaveSettings();
+                await ShowGatewayHintOnceAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private (bool Updated, bool NewlyRegistered) EnsureAntigravityRegisteredCore(AntigravityAdapter agy)
+    {
+        bool hasBackends;
+        lock (_lock) hasBackends = _settings.AntigravityBackends.Count > 0;
+
+        bool wasConfigured = false;
+        lock (_antigravityConfigLock)
+        {
+            try
+            {
+                wasConfigured = agy.Read().Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
+            }
+            catch (InvalidDataException)
+            {
+            }
+        }
+
+        if (!agy.IsInstalled() && !hasBackends && !wasConfigured) return (false, false);
+        if (!EnsureAntigravityGatewayStarted()) return (false, false);
+
+        string targetUrl = _antigravityGateway.Url;
+        lock (_antigravityConfigLock)
+        {
+            bool hasLegacy = false;
+            bool exactMatch = false;
+            try
+            {
+                var entries = agy.Read();
+                wasConfigured = entries.Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
+                hasLegacy = entries.Any(e => string.Equals(e.Name, AntigravityMcpGateway.LegacyServerName, StringComparison.Ordinal));
+                exactMatch = entries.Any(e =>
+                    string.Equals(e.Name, AntigravityMcpGateway.ServerName, StringComparison.Ordinal)
+                    && e.Definition.IsRemote
+                    && string.Equals(e.Definition.Url, targetUrl, StringComparison.Ordinal));
+            }
+            catch (InvalidDataException)
+            {
+            }
+
+            if (exactMatch && !hasLegacy) return (false, false);
+
+            try
+            {
+                agy.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, targetUrl);
+                return (true, !wasConfigured);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                return (false, false);
+            }
+        }
+    }
+
+    private (bool Updated, bool NewlyRegistered) EnsureCodexRegisteredCore(CodexAdapter codex)
+    {
+        bool hasBackends;
+        lock (_lock) hasBackends = _settings.CodexBackends.Count > 0;
+
+        bool wasConfigured = false;
+        lock (_codexConfigLock)
+        {
+            try
+            {
+                wasConfigured = codex.Read().Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
+            }
+            catch (InvalidDataException)
+            {
+            }
+        }
+
+        if (!codex.IsInstalled() && !hasBackends && !wasConfigured) return (false, false);
+        if (!EnsureCodexGatewayStarted()) return (false, false);
+
+        string targetUrl = _codexGateway.Url;
+        lock (_codexConfigLock)
+        {
+            bool hasLegacy = false;
+            bool exactMatch = false;
+            try
+            {
+                var entries = codex.Read();
+                wasConfigured = entries.Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
+                hasLegacy = entries.Any(e => string.Equals(e.Name, AntigravityMcpGateway.LegacyServerName, StringComparison.Ordinal));
+                exactMatch = entries.Any(e =>
+                    string.Equals(e.Name, AntigravityMcpGateway.ServerName, StringComparison.Ordinal)
+                    && e.Definition.IsRemote
+                    && string.Equals(e.Definition.Url, targetUrl, StringComparison.Ordinal));
+            }
+            catch (InvalidDataException)
+            {
+            }
+
+            if (exactMatch && !hasLegacy) return (false, false);
+
+            try
+            {
+                codex.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, targetUrl);
+                return (true, !wasConfigured);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                return (false, false);
+            }
         }
     }
 
@@ -629,10 +794,13 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 if (!EnsureAntigravityGatewayStarted())
                     throw new IOException(Tr("无法启动 Antigravity 本地 MCP Gateway", "Failed to start the local Antigravity MCP Gateway"));
                 // 双写：原生配置（重启后直连转正）+ 网关热加载（当前会话立即生效）
-                if (!AntigravityMcpGateway.IsGatewayServerName(name))
-                    agy.Upsert(name, written);
+                lock (_antigravityConfigLock)
+                {
+                    if (!AntigravityMcpGateway.IsGatewayServerName(name))
+                        agy.Upsert(name, written);
+                    agy.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _antigravityGateway.Url);
+                }
                 var addedAt = _antigravityGateway.UpsertBackend(name, written);
-                agy.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _antigravityGateway.Url);
                 bool showHint = false;
                 lock (_lock)
                 {
@@ -656,10 +824,13 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 if (!EnsureCodexGatewayStarted())
                     throw new IOException(Tr("无法启动 Codex 本地 MCP Gateway", "Failed to start the local Codex MCP Gateway"));
                 // 双写：原生 config.toml（重启/重载后直连转正）+ 网关热加载（当前会话立即生效）
-                if (!AntigravityMcpGateway.IsGatewayServerName(name))
-                    codex.Upsert(name, written);
+                lock (_codexConfigLock)
+                {
+                    if (!AntigravityMcpGateway.IsGatewayServerName(name))
+                        codex.Upsert(name, written);
+                    codex.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _codexGateway.Url);
+                }
                 var addedAt = _codexGateway.UpsertBackend(name, written);
-                codex.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _codexGateway.Url);
                 bool showHint = false;
                 lock (_lock)
                 {
@@ -709,7 +880,10 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             {
                 bool removedFromGateway = _antigravityGateway.RemoveBackend(name);
                 bool removedFromFile = false;
-                try { removedFromFile = agy.Remove(name); } catch (InvalidDataException) { }
+                lock (_antigravityConfigLock)
+                {
+                    try { removedFromFile = agy.Remove(name); } catch (InvalidDataException) { }
+                }
                 lock (_lock)
                 {
                     _settings.AntigravityBackends.Remove(name);
@@ -724,7 +898,10 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             {
                 bool removedFromGateway = _codexGateway.RemoveBackend(name);
                 bool removedFromFile = false;
-                try { removedFromFile = codex.Remove(name); } catch (InvalidDataException) { }
+                lock (_codexConfigLock)
+                {
+                    try { removedFromFile = codex.Remove(name); } catch (InvalidDataException) { }
+                }
                 lock (_lock)
                 {
                     _settings.CodexBackends.Remove(name);

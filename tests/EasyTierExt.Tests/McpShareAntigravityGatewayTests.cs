@@ -494,6 +494,109 @@ public sealed class McpShareAntigravityGatewayTests : IDisposable
         Assert.Empty((JsonArray)searchJson["tools"]!);
     }
 
+    [Fact]
+    public async Task McpShareStartup_AutoRegistersGatewayForInstalledApps_AndSkipsUninstalled()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        string exe = Path.Combine(
+            Path.GetDirectoryName(typeof(Settings).Assembly.Location)!,
+            "McpShare.exe");
+        Assert.True(File.Exists(exe), exe);
+
+        // 1. 已安装 Antigravity 与 Codex 的设备：插件首次启动即自动注册 use-unlisted-tools-here（无需勾选任何 MCP）
+        string installedRoot = Path.Combine(_root, "startup-installed");
+        await using (var host = new McpShareFakeHost("devInstall", "127.0.0.4", installedRoot))
+        {
+            var agyConfigDir = Path.Combine(host.AppHome, ".gemini", "config");
+            var agyConfigPath = Path.Combine(agyConfigDir, "mcp_config.json");
+            var codexDir = Path.Combine(host.AppHome, ".codex");
+            var codexPath = Path.Combine(codexDir, "config.toml");
+            Directory.CreateDirectory(agyConfigDir);
+            Directory.CreateDirectory(codexDir);
+
+            await host.StartAsync(exe);
+
+            var env = new AppEnvironment(host.AppHome, Path.Combine(host.AppHome, "AppData"), Path.Combine(host.AppHome, ".config"), null);
+            var agy = (AntigravityAdapter)AppAdapters.CreateAll(env).Single(a => a.Id == "antigravity");
+            var codex = (CodexAdapter)AppAdapters.CreateAll(env).Single(a => a.Id == "codex");
+
+            string? agyUrl = null;
+            string? codexUrl = null;
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (DateTime.UtcNow < deadline)
+            {
+                try
+                {
+                    agyUrl = agy.Read().FirstOrDefault(e => e.Name == AntigravityMcpGateway.ServerName)?.Definition.Url;
+                    codexUrl = codex.Read().FirstOrDefault(e => e.Name == AntigravityMcpGateway.ServerName)?.Definition.Url;
+                    if (!string.IsNullOrEmpty(agyUrl) && !string.IsNullOrEmpty(codexUrl) && host.HasSection("gateway_hint"))
+                        break;
+                }
+                catch
+                {
+                }
+                await Task.Delay(100);
+            }
+
+            Assert.True(File.Exists(agyConfigPath), $"Antigravity config not written; stderr={host.StdErr}");
+            Assert.True(File.Exists(codexPath), $"Codex config not written; stderr={host.StdErr}");
+            Assert.StartsWith("http://127.0.0.1:", agyUrl);
+            Assert.StartsWith("http://127.0.0.1:", codexUrl);
+            Assert.NotEqual(agyUrl, codexUrl);
+            Assert.True(host.HasSection("gateway_hint"));
+            Assert.Null(host.Row("l:" + AntigravityMcpGateway.ServerName));
+
+            // 两个已注册的网关地址立即可响应 initialize 与 tools/list
+            using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
+            var (agySid, agyInit) = await PostJsonRpcAsync(http, agyUrl!, null, 1, "initialize", new JsonObject
+            {
+                ["protocolVersion"] = "2025-11-25",
+                ["capabilities"] = new JsonObject(),
+                ["clientInfo"] = new JsonObject { ["name"] = "antigravity-client", ["version"] = "1.0.0" }
+            });
+            Assert.Equal(AntigravityMcpGateway.ServerName, JsonRpc.GetString(agyInit["serverInfo"], "name"));
+            var (_, agyTools) = await PostJsonRpcAsync(http, agyUrl!, agySid, 2, "tools/list", new JsonObject());
+            Assert.Empty((JsonArray)agyTools["tools"]!);
+
+            var (codexSid, codexInit) = await PostJsonRpcAsync(http, codexUrl!, null, 1, "initialize", new JsonObject
+            {
+                ["protocolVersion"] = "2025-06-18",
+                ["capabilities"] = new JsonObject(),
+                ["clientInfo"] = new JsonObject { ["name"] = "codex-desktop", ["version"] = "1.0.0" }
+            });
+            Assert.Equal(AntigravityMcpGateway.ServerName, JsonRpc.GetString(codexInit["serverInfo"], "name"));
+            var (_, codexTools) = await PostJsonRpcAsync(http, codexUrl!, codexSid, 2, "tools/list", new JsonObject());
+            Assert.Equal(
+                ["search_unlisted_tools", "describe_unlisted_tool", "call_unlisted_tool"],
+                ((JsonArray)codexTools["tools"]!).Select(t => JsonRpc.GetString(t, "name")).ToList());
+        }
+
+        // 2. 再次启动同一插件实例：已注册且提示已展示过，不重复弹出 gateway_hint
+        await using (var host2 = new McpShareFakeHost("devInstall", "127.0.0.4", installedRoot))
+        {
+            await host2.StartAsync(exe);
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (DateTime.UtcNow < deadline && host2.Schema is null) await Task.Delay(100);
+            await Task.Delay(500);
+            Assert.NotNull(host2.Schema);
+            Assert.False(host2.HasSection("gateway_hint"));
+        }
+
+        // 3. 未安装 Antigravity 与 Codex 的设备：启动时不会创建多余配置目录或文件
+        string cleanRoot = Path.Combine(_root, "startup-clean");
+        await using (var cleanHost = new McpShareFakeHost("devClean", "127.0.0.5", cleanRoot))
+        {
+            await cleanHost.StartAsync(exe);
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (DateTime.UtcNow < deadline && cleanHost.Schema is null) await Task.Delay(100);
+            await Task.Delay(500);
+            Assert.False(File.Exists(Path.Combine(cleanHost.AppHome, ".gemini", "config", "mcp_config.json")));
+            Assert.False(File.Exists(Path.Combine(cleanHost.AppHome, ".codex", "config.toml")));
+            Assert.False(cleanHost.HasSection("gateway_hint"));
+        }
+    }
+
     private static async Task<(string? SessionId, JsonObject Result)> PostJsonRpcAsync(
         HttpClient http, string url, string? sessionId, int id, string method, JsonObject @params)
     {

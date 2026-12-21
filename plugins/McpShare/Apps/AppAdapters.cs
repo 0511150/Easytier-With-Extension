@@ -183,6 +183,7 @@ internal sealed class AntigravityAdapter(AppEnvironment env)
             var psi = McpShare.Mcp.ProcessLauncher.Create("agy", ["mcp", "add", "--type", "http", serverName, url], null, null);
             using var proc = System.Diagnostics.Process.Start(psi);
             if (proc is null) return false;
+            try { proc.StandardInput.Close(); } catch { }
             if (!proc.WaitForExit(8000))
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
