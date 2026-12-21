@@ -543,9 +543,27 @@ public sealed class McpShareAntigravityGatewayTests : IDisposable
             Assert.True(File.Exists(codexPath), $"Codex config not written; stderr={host.StdErr}");
             Assert.StartsWith("http://127.0.0.1:", agyUrl);
             Assert.StartsWith("http://127.0.0.1:", codexUrl);
+            var agyUri = new Uri(agyUrl!);
+            var codexUri = new Uri(codexUrl!);
+            // Antigravity (/mcp) 与 Codex (/codex) 共用同一个 65001+ 热加载端口
+            Assert.Equal(agyUri.Port, codexUri.Port);
+            Assert.InRange(agyUri.Port, 65001, 65535);
+            Assert.Equal("/mcp", agyUri.AbsolutePath);
+            Assert.Equal("/codex", codexUri.AbsolutePath);
             Assert.NotEqual(agyUrl, codexUrl);
             Assert.True(host.HasSection("gateway_hint"));
             Assert.Null(host.Row("l:" + AntigravityMcpGateway.ServerName));
+
+            // 组网 MCP 服务（如 shell）从热加载端口之外的其余端口（65002+）分配，绝不与热加载端口冲突
+            var settingsText = File.ReadAllText(Path.Combine(host.DataDir, "settings.json"));
+            var settingsDoc = JsonNode.Parse(settingsText)!;
+            var servicePorts = settingsDoc["services"]!.AsArray()
+                .Select(s => s?["port"]?.GetValue<int>() ?? 0)
+                .Where(p => p > 0)
+                .ToList();
+            Assert.NotEmpty(servicePorts);
+            Assert.DoesNotContain(agyUri.Port, servicePorts);
+            Assert.All(servicePorts, p => Assert.InRange(p, 65002, 65535));
 
             // 两个已注册的网关地址立即可响应 initialize 与 tools/list
             using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };

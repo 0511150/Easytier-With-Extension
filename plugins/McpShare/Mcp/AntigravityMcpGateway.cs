@@ -23,7 +23,8 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     public const string ServerName = "use-unlisted-tools-here";
     public const string LegacyServerName = "easytier-mcp-gateway";
     public const string EndpointPath = "/mcp";
-    public const int DefaultStartPort = 19870;
+    public const string CodexEndpointPath = "/codex";
+    public const int DefaultStartPort = CatalogProtocol.DefaultFirstServicePort;
     public const string ViaGatewayHeader = "X-EasyTier-Via-Gateway";
     public const string CompatSearchTool = "search_unlisted_tools";
     public const string CompatDescribeTool = "describe_unlisted_tool";
@@ -41,6 +42,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     private static readonly TimeSpan StdioWarmTimeout = TimeSpan.FromSeconds(30);
 
     private readonly string _appId;
+    private readonly string _path;
     private readonly bool _compatTools;
     private readonly object _lifecycleLock = new();
     private readonly ConcurrentDictionary<string, BackendSlot> _backends = new(StringComparer.Ordinal);
@@ -50,6 +52,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     private readonly StreamableHttpServer _server;
     private readonly CancellationTokenSource _cts = new();
     private TcpListenerSet? _listener;
+    private LocalMcpGatewayHost? _sharedHost;
     private long _verifiedReloadAtTicks;
     private long _verifiedReloadSessionSeq;
     private long _sessionSequence;
@@ -66,22 +69,34 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         }
     }
 
-    public AntigravityMcpGateway(string appId = "antigravity", bool compatTools = false)
+    public AntigravityMcpGateway(string appId = "antigravity", bool compatTools = false, string endpointPath = EndpointPath)
     {
         _appId = string.IsNullOrWhiteSpace(appId) ? "antigravity" : appId;
+        _path = string.IsNullOrWhiteSpace(endpointPath) ? EndpointPath : endpointPath;
         _compatTools = compatTools;
-        _server = new StreamableHttpServer(this, EndpointPath, AuthorizeLoopbackAsync, onGetStreamClosed: OnGetStreamClosed);
+        _server = new StreamableHttpServer(this, _path, AuthorizeLoopbackAsync, onGetStreamClosed: OnGetStreamClosed);
     }
 
     public string AppId => _appId;
 
+    public string Path => _path;
+
     public bool CompatToolsEnabled => _compatTools;
 
-    public int Port { get; private set; }
+    public int Port => _sharedHost is { } shared ? shared.Port : _ownPort;
+    private int _ownPort;
 
-    public string Url => Port > 0 ? $"http://127.0.0.1:{Port}{EndpointPath}" : string.Empty;
+    public string Url => Port > 0 ? $"http://127.0.0.1:{Port}{_path}" : string.Empty;
 
-    public bool Listening => _listener is { Addresses.Count: > 0 } && Port > 0;
+    public bool Listening => _sharedHost is { } shared ? shared.Listening : (_listener is { Addresses.Count: > 0 } && _ownPort > 0);
+
+    internal void AttachSharedHost(LocalMcpGatewayHost host)
+    {
+        lock (_lifecycleLock) _sharedHost = host;
+    }
+
+    internal Task<bool> HandleRequestAsync(Stream stream, IPEndPoint remote, HttpHead request, byte[] body, CancellationToken ct) =>
+        _server.HandleRequestAsync(stream, remote, request, body, ct);
 
     public int SessionCount => _server.SessionCount;
 
@@ -106,7 +121,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
                 return false;
             }
             _listener = listener;
-            Port = port;
+            _ownPort = listener.Port;
             return true;
         }
     }
@@ -675,7 +690,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         {
             listener = _listener;
             _listener = null;
-            Port = 0;
+            _ownPort = 0;
         }
         if (listener is not null) await listener.DisposeAsync().ConfigureAwait(false);
         await _server.DisposeAsync().ConfigureAwait(false);
@@ -907,5 +922,162 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
                 _gate.Dispose();
             }
         }
+    }
+}
+
+/// <summary>
+/// 共享的本机热加载 MCP 网关监听器：在 127.0.0.1 上锁定单一端口（默认 65001），按路径路由到多个
+/// <see cref="AntigravityMcpGateway"/>（如 <c>/mcp</c> 给 Antigravity、<c>/codex</c> 给 Codex），
+/// 把其余端口（65002+）全部留给组网 MCP 服务分配。
+/// </summary>
+public sealed class LocalMcpGatewayHost : IAsyncDisposable
+{
+    private readonly Dictionary<string, AntigravityMcpGateway> _routes;
+    private readonly object _lock = new();
+    private readonly CancellationTokenSource _cts = new();
+    private TcpListenerSet? _listener;
+    private int _disposed;
+
+    public LocalMcpGatewayHost(params AntigravityMcpGateway[] gateways)
+    {
+        _routes = new Dictionary<string, AntigravityMcpGateway>(StringComparer.Ordinal);
+        foreach (var gw in gateways)
+        {
+            _routes[NormalizePath(gw.Path)] = gw;
+            gw.AttachSharedHost(this);
+        }
+    }
+
+    public int Port { get; private set; }
+
+    public bool Listening => _listener is { Addresses.Count: > 0 } && Port > 0;
+
+    /// <summary>
+    /// 在 127.0.0.1 上启动监听：优先锁定 <paramref name="lockedPort"/>（默认 65001），
+    /// 被外部占用时在 [<paramref name="rangeStart"/>, <paramref name="rangeEnd"/>] 内顺延，仍不可用时由系统分配临时端口。
+    /// </summary>
+    public bool EnsureStarted(int lockedPort, int rangeStart, int rangeEnd, Func<int, bool>? isPortAllowed = null)
+    {
+        lock (_lock)
+        {
+            if (Volatile.Read(ref _disposed) == 1) return false;
+            if (Listening) return true;
+            return TryBindLocked(lockedPort, rangeStart, rangeEnd, isPortAllowed);
+        }
+    }
+
+    /// <summary>端口段变更且当前监听端口不在目标位置时，重新绑定到新的锁定端口。</summary>
+    public async Task<bool> RebindAsync(int lockedPort, int rangeStart, int rangeEnd, Func<int, bool>? isPortAllowed = null)
+    {
+        TcpListenerSet? oldListener;
+        lock (_lock)
+        {
+            if (Volatile.Read(ref _disposed) == 1) return false;
+            oldListener = _listener;
+            _listener = null;
+            Port = 0;
+        }
+        if (oldListener is not null) await oldListener.DisposeAsync().ConfigureAwait(false);
+        lock (_lock)
+        {
+            if (Volatile.Read(ref _disposed) == 1) return false;
+            return TryBindLocked(lockedPort, rangeStart, rangeEnd, isPortAllowed);
+        }
+    }
+
+    private bool TryBindLocked(int lockedPort, int rangeStart, int rangeEnd, Func<int, bool>? isPortAllowed)
+    {
+        bool Allowed(int p) => p is >= 1024 and <= 65535 && p != CatalogProtocol.Port && (isPortAllowed?.Invoke(p) ?? true);
+
+        bool TryBindPort(int port)
+        {
+            var listener = new TcpListenerSet(port, HandleAsync);
+            listener.SetAddresses([IPAddress.Loopback]);
+            if (listener.Addresses.Count > 0 && listener.Port > 0)
+            {
+                _listener = listener;
+                Port = listener.Port;
+                return true;
+            }
+            _ = listener.DisposeAsync();
+            return false;
+        }
+
+        if (Allowed(lockedPort) && Gateway.IsPortFree(lockedPort) && TryBindPort(lockedPort)) return true;
+
+        int lo = Math.Clamp(rangeStart, 1024, 65535);
+        int hi = Math.Clamp(rangeEnd, lo, 65535);
+        for (int p = lo; p <= hi; p++)
+        {
+            if (p == lockedPort || !Allowed(p) || !Gateway.IsPortFree(p)) continue;
+            if (TryBindPort(p)) return true;
+        }
+
+        // 区间全被外部占用或受系统保留端口段影响时，自适应向操作系统申请任意可用回环端口
+        return TryBindPort(0);
+    }
+
+    private static string NormalizePath(string path) => path.TrimEnd('/');
+
+    private async Task HandleAsync(System.Net.Sockets.TcpClient client, CancellationToken ct)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
+        ct = linked.Token;
+        var remote = client.Client.RemoteEndPoint as IPEndPoint ?? new IPEndPoint(IPAddress.None, 0);
+        var stream = client.GetStream();
+        var reader = new HttpReader(stream);
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                HttpHead? request;
+                using (var idle = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    idle.CancelAfter(TimeSpan.FromMinutes(5));
+                    request = await reader.ReadHeadAsync(idle.Token).ConfigureAwait(false);
+                }
+                if (request is null) return;
+                byte[] body;
+                try
+                {
+                    body = await HttpBody.ReadAllAsync(reader, request, StreamableHttpServer.MaxBodyBytes, ct).ConfigureAwait(false);
+                }
+                catch (InvalidDataException ex)
+                {
+                    await HttpResponses.WriteErrorAsync(stream, 413, ex.Message, ct, close: true).ConfigureAwait(false);
+                    return;
+                }
+
+                bool keep;
+                if (_routes.TryGetValue(NormalizePath(request.Path), out var target))
+                {
+                    keep = await target.HandleRequestAsync(stream, remote, request, body, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await HttpResponses.WriteErrorAsync(stream, 404, "Not found", ct).ConfigureAwait(false);
+                    keep = true;
+                }
+                if (!keep || !request.KeepAlive) return;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or OperationCanceledException or InvalidDataException or ObjectDisposedException)
+        {
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        _cts.Cancel();
+        TcpListenerSet? listener;
+        lock (_lock)
+        {
+            listener = _listener;
+            _listener = null;
+            Port = 0;
+        }
+        if (listener is not null) await listener.DisposeAsync().ConfigureAwait(false);
+        _cts.Dispose();
     }
 }

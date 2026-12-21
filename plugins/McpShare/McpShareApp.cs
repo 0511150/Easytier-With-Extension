@@ -66,8 +66,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private readonly SemaphoreSlim _probeGate = new(3, 3);
     private int _metaDirty;
     private readonly Gateway _gateway;
-    private readonly AntigravityMcpGateway _antigravityGateway = new("antigravity", compatTools: false);
-    private readonly AntigravityMcpGateway _codexGateway = new("codex", compatTools: true);
+    private readonly AntigravityMcpGateway _antigravityGateway = new("antigravity", compatTools: false, endpointPath: AntigravityMcpGateway.EndpointPath);
+    private readonly AntigravityMcpGateway _codexGateway = new("codex", compatTools: true, endpointPath: AntigravityMcpGateway.CodexEndpointPath);
+    private readonly LocalMcpGatewayHost _hotReloadHost;
     private readonly object _antigravityConfigLock = new();
     private readonly object _codexConfigLock = new();
     private readonly CancellationTokenSource _cts = new();
@@ -89,6 +90,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         _settings.Normalize();
         _deviceId = LoadOrCreateDeviceId();
         _adapters = AppAdapters.CreateAll(AppEnvironment.Current());
+        _hotReloadHost = new LocalMcpGatewayHost(_antigravityGateway, _codexGateway);
         _gateway = new Gateway(this, deferCatalog: true);
         _host = new PluginHost(launch, new PluginHostEvents
         {
@@ -577,53 +579,80 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }
     }
 
-    private bool EnsureAntigravityGatewayStarted(int preferredPort = 0)
+    /// <summary>端口段内锁定给本机热加载网关的端口（默认 65001，跳过 65000 目录端口）。须持有 _lock。</summary>
+    private int LockedHotReloadPortLocked()
     {
-        if (preferredPort <= 0)
+        for (int p = _settings.PortStart; p <= _settings.PortEnd; p++)
         {
-            lock (_lock) preferredPort = _settings.AntigravityGatewayPort;
+            if (p != CatalogProtocol.Port) return p;
         }
-        bool started = _antigravityGateway.EnsureStarted(preferredPort, p =>
-        {
-            lock (_lock) return !_settings.InPortRange(p) && p != _codexGateway.Port && p != _settings.CodexGatewayPort;
-        });
-        if (!started) return false;
-        bool portChanged = false;
+        return CatalogProtocol.DefaultFirstServicePort;
+    }
+
+    /// <summary>该端口是否已保留给本机热加载网关（默认锁定 65001；组网 MCP 服务从其余端口分配）。须持有 _lock。</summary>
+    private bool IsReservedHotReloadPortLocked(int port)
+    {
+        if (port <= 0) return false;
+        int activePort = _hotReloadHost.Port;
+        if (activePort > 0 && _settings.InPortRange(activePort)) return port == activePort;
+        return _settings.PortEnd > _settings.PortStart && port == LockedHotReloadPortLocked();
+    }
+
+    private bool EnsureHotReloadGatewayStarted()
+    {
+        int locked, start, end;
         lock (_lock)
         {
-            if (_settings.AntigravityGatewayPort != _antigravityGateway.Port)
-            {
-                _settings.AntigravityGatewayPort = _antigravityGateway.Port;
-                portChanged = true;
-            }
+            locked = LockedHotReloadPortLocked();
+            start = _settings.PortStart;
+            end = _settings.PortEnd;
         }
-        if (portChanged) SaveSettings();
+        bool started = _hotReloadHost.EnsureStarted(locked, start, end);
+        if (!started) return false;
+        SyncHotReloadPortInSettings(_hotReloadHost.Port);
         return true;
     }
 
-    private bool EnsureCodexGatewayStarted(int preferredPort = 0)
+    private void SyncHotReloadPortInSettings(int port)
     {
-        if (preferredPort <= 0)
-        {
-            lock (_lock) preferredPort = _settings.CodexGatewayPort;
-        }
-        bool started = _codexGateway.EnsureStarted(preferredPort, p =>
-        {
-            lock (_lock) return !_settings.InPortRange(p) && p != _antigravityGateway.Port && p != _settings.AntigravityGatewayPort;
-        });
-        if (!started) return false;
         bool portChanged = false;
         lock (_lock)
         {
-            if (_settings.CodexGatewayPort != _codexGateway.Port)
+            if (_settings.AntigravityGatewayPort != port)
             {
-                _settings.CodexGatewayPort = _codexGateway.Port;
+                _settings.AntigravityGatewayPort = port;
+                portChanged = true;
+            }
+            if (_settings.CodexGatewayPort != port)
+            {
+                _settings.CodexGatewayPort = port;
                 portChanged = true;
             }
         }
         if (portChanged) SaveSettings();
-        return true;
     }
+
+    private async Task RebindHotReloadGatewayIfNeededAsync()
+    {
+        if (!_hotReloadHost.Listening) return;
+        int locked, start, end;
+        lock (_lock)
+        {
+            locked = LockedHotReloadPortLocked();
+            start = _settings.PortStart;
+            end = _settings.PortEnd;
+        }
+        if (_hotReloadHost.Port == locked) return;
+        if (await _hotReloadHost.RebindAsync(locked, start, end).ConfigureAwait(false))
+        {
+            SyncHotReloadPortInSettings(_hotReloadHost.Port);
+            await EnsureInstalledGatewaysRegisteredAsync().ConfigureAwait(false);
+        }
+    }
+
+    private bool EnsureAntigravityGatewayStarted(int preferredPort = 0) => EnsureHotReloadGatewayStarted();
+
+    private bool EnsureCodexGatewayStarted(int preferredPort = 0) => EnsureHotReloadGatewayStarted();
 
     private void ReloadApp(string appId)
     {
@@ -1105,14 +1134,14 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         lock (_lock) return HostNetworks.LocalAddressFor(_networks, d.NetworkId);
     }
 
-    /// <summary>在发布端口段里分配一个端口。</summary>
+    /// <summary>在发布端口段里分配一个端口（跳过 65000 目录端口与热加载锁定端口，默认从 65002 起分配）。</summary>
     private int AllocatePort(string? exceptServiceId = null)
     {
         lock (_lock)
         {
             for (int p = _settings.PortStart; p <= _settings.PortEnd; p++)
             {
-                if (p == CatalogProtocol.Port) continue;
+                if (p == CatalogProtocol.Port || IsReservedHotReloadPortLocked(p)) continue;
                 if (_settings.Services.Any(s => s.Id != exceptServiceId && s.Port == p)) continue;
                 if (!Gateway.IsPortFree(p)) continue;
                 return p;
@@ -1122,19 +1151,19 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     }
 
     /// <summary>
-    /// 给没有端口、端口不在段内或与其他服务冲突的服务在段内分配端口（HTTP 服务的原端口在段内时沿用）。须持有 _lock。
+    /// 给没有端口、端口不在段内、占用了热加载锁定端口或与其他服务冲突的服务在段内分配端口（HTTP 服务的原端口在段内且未冲突时沿用）。须持有 _lock。
     /// </summary>
     private bool AssignPortsLocked()
     {
         bool changed = false;
         foreach (var s in _settings.Services)
         {
-            bool bad = s.Port == 0 || s.Port == CatalogProtocol.Port || !_settings.InPortRange(s.Port)
+            bool bad = s.Port == 0 || s.Port == CatalogProtocol.Port || IsReservedHotReloadPortLocked(s.Port) || !_settings.InPortRange(s.Port)
                        || _settings.Services.Any(x => x.Id != s.Id && x.Port == s.Port);
             if (!bad) continue;
             int wanted = s.Kind == ServiceKind.Http && Uri.TryCreate(s.Definition.Url, UriKind.Absolute, out var u) ? u.Port : 0;
             s.Port = 0;
-            s.Port = wanted > 0 && wanted != CatalogProtocol.Port && _settings.InPortRange(wanted) && !_settings.Services.Any(x => x.Id != s.Id && x.Port == wanted)
+            s.Port = wanted > 0 && wanted != CatalogProtocol.Port && !IsReservedHotReloadPortLocked(wanted) && _settings.InPortRange(wanted) && !_settings.Services.Any(x => x.Id != s.Id && x.Port == wanted)
                 ? wanted
                 : AllocatePort(s.Id);
             changed = true;
@@ -1542,6 +1571,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     {
         _cts.Cancel();
         _watcher?.Dispose();
+        await _hotReloadHost.DisposeAsync();
         await _antigravityGateway.DisposeAsync();
         await _codexGateway.DisposeAsync();
         await _gateway.DisposeAsync();

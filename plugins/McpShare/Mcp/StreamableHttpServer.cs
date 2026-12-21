@@ -101,7 +101,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
     }
 
     /// <summary>处理一个请求；返回 false 时关闭连接。</summary>
-    private async Task<bool> HandleRequestAsync(Stream stream, IPEndPoint remote, HttpHead request, byte[] body, CancellationToken ct)
+    internal async Task<bool> HandleRequestAsync(Stream stream, IPEndPoint remote, HttpHead request, byte[] body, CancellationToken ct)
     {
         if (!string.Equals(request.Path.TrimEnd('/'), _path.TrimEnd('/'), StringComparison.Ordinal))
         {

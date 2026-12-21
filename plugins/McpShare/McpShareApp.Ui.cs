@@ -1609,6 +1609,8 @@ internal sealed partial class McpShareApp
         SaveSettings();
         EnsurePortsInRange();
         await SyncGatewayAsync();
-        await NotifyAsync(Tr($"组网端口段：{start}–{end}（{CatalogProtocol.Port} 保留给插件）", $"Network port range: {start}–{end} ({CatalogProtocol.Port} is reserved for the plugin)"));
+        await RebindHotReloadGatewayIfNeededAsync();
+        int hotPort = _hotReloadHost.Port > 0 ? _hotReloadHost.Port : (start != CatalogProtocol.Port ? start : start + 1);
+        await NotifyAsync(Tr($"组网端口段：{start}–{end}（{CatalogProtocol.Port} 保留给插件，{hotPort} 保留给热加载）", $"Network port range: {start}–{end} ({CatalogProtocol.Port} reserved for plugin, {hotPort} reserved for hot-reload)"));
     }
 }
