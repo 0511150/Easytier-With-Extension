@@ -1234,6 +1234,55 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }));
         SyncRemoteBindings();
         MarkDirty();
+        ScheduleRemoteRetryIfNeeded();
+    }
+
+    private int _remoteRetryScheduled;
+
+    /// <summary>若有在线且版本兼容的设备拉取目录失败，10 秒后自动重试一次，避免一直停在错误状态。</summary>
+    private void ScheduleRemoteRetryIfNeeded()
+    {
+        bool anyFailed;
+        lock (_lock)
+        {
+            anyFailed = _remotes.Values.Any(d => d.Online && d.Version == CatalogProtocol.Version && d.Catalog is null && d.Error is not null);
+        }
+        if (!anyFailed || _cts.IsCancellationRequested) return;
+        if (Interlocked.Exchange(ref _remoteRetryScheduled, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), _cts.Token).ConfigureAwait(false);
+                Interlocked.Exchange(ref _remoteRetryScheduled, 0);
+                await SyncHostNetworksAndPeersAsync().ConfigureAwait(false);
+                await RefreshRemotesAsync(onlyChanged: true).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch
+            {
+                Interlocked.Exchange(ref _remoteRetryScheduled, 0);
+            }
+        });
+    }
+
+    /// <summary>向宿主重新拉取最新的网络状态与发现节点，避免手动刷新或重试时仍沿用过期 IP / 节点列表。</summary>
+    private async Task SyncHostNetworksAndPeersAsync()
+    {
+        try
+        {
+            var networks = await _host.GetNetworksAsync().ConfigureAwait(false);
+            var peers = await _host.GetServicePeersAsync().ConfigureAwait(false);
+            lock (_lock)
+            {
+                _networks = networks;
+                _servicePeers = peers;
+            }
+        }
+        catch
+        {
+            // 测试或宿主管线暂不可用时沿用已有缓存
+        }
     }
 
     /// <summary>丢弃某台设备各服务上次读取工具的结果。</summary>

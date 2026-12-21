@@ -59,6 +59,15 @@ public sealed class McpShareOrderTests
             Assert.True(seen.Add(McpShare.McpShareApp.DeviceColorForIndex(i)));
         }
     }
+
+    [Fact]
+    public void McpClient_Describe_TranslatesCancellationAndTimeout()
+    {
+        var canceled = McpShare.Mcp.McpClient.Describe(new TaskCanceledException("A task was canceled."));
+        var timedOut = McpShare.Mcp.McpClient.Describe(new TimeoutException("timed out"));
+        Assert.DoesNotContain("task was canceled", canceled, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(timedOut, canceled);
+    }
 }
 
 public sealed class McpSharePortRangeTests

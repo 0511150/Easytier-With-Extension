@@ -130,13 +130,35 @@ public static class CatalogClient
 
     public static async Task<CatalogDocument> GetAsync(string ip, bool viaGateway, string selfId, string selfName, IPAddress? localBind, string? key, CancellationToken ct)
     {
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(TimeSpan.FromSeconds(8));
-        using var req = NewRequest(HttpMethod.Get, ip, viaGateway, "/v1/catalog", selfId, selfName, localBind, key);
-        using var resp = await ClientFor(viaGateway).SendAsync(req, cts.Token).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
-        return await resp.Content.ReadFromJsonAsync<CatalogDocument>(McpJson.Options, cts.Token).ConfigureAwait(false)
-               ?? throw new InvalidDataException(Tr("目录为空", "The catalog is empty"));
+        Exception? lastError = null;
+        // 最多尝试 2 次：首轮超时或瞬态网络异常时，延迟片刻并用新连接（Connection: close）重试，避免复用到半开连接
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            if (attempt > 0)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(600), ct).ConfigureAwait(false);
+            }
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(attempt == 0 ? 6 : 8));
+            try
+            {
+                using var req = NewRequest(HttpMethod.Get, ip, viaGateway, "/v1/catalog", selfId, selfName, localBind, key);
+                if (attempt > 0) req.Headers.ConnectionClose = true;
+                using var resp = await ClientFor(viaGateway).SendAsync(req, cts.Token).ConfigureAwait(false);
+                resp.EnsureSuccessStatusCode();
+                return await resp.Content.ReadFromJsonAsync<CatalogDocument>(McpJson.Options, cts.Token).ConfigureAwait(false)
+                       ?? throw new InvalidDataException(Tr("目录为空", "The catalog is empty"));
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                lastError = new TimeoutException(Tr("连接超时", "Connection timed out"));
+            }
+            catch (Exception ex) when (attempt == 0 && !ct.IsCancellationRequested && ex is HttpRequestException or IOException or System.Net.Sockets.SocketException)
+            {
+                lastError = ex;
+            }
+        }
+        throw lastError ?? new TimeoutException(Tr("连接超时", "Connection timed out"));
     }
 
     public static string DecodeName(string? raw)

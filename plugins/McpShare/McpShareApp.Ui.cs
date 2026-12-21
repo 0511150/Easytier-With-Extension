@@ -907,7 +907,7 @@ internal sealed partial class McpShareApp
                     ["addr"] = string.Empty,
                     ["status"] = new { text = Tr("读取失败：", "Read failed: ") + Shorten(d.Error ?? string.Empty, 30), tone = UiTones.Error },
                     ["ra"] = "none",
-                    ["menus"] = new Dictionary<string, object> { ["more"] = Array.Empty<object>() }
+                    ["menus"] = new Dictionary<string, object> { ["more"] = new object[] { new { id = "retry", label = Tr("重试", "Retry") } } }
                 });
                 continue;
             }
@@ -1151,6 +1151,14 @@ internal sealed partial class McpShareApp
         else if (rowId.StartsWith("s:", StringComparison.Ordinal))
         {
             await HandleShellRowAsync(action, menuItem);
+        }
+        else if (rowId.StartsWith("d:", StringComparison.Ordinal))
+        {
+            if (menuItem == "retry")
+            {
+                await SyncHostNetworksAndPeersAsync();
+                await RefreshRemotesAsync(onlyChanged: false);
+            }
         }
         else if (rowId.StartsWith("c:", StringComparison.Ordinal))
         {
@@ -1507,7 +1515,8 @@ internal sealed partial class McpShareApp
                 probes.AddRange(LocalRows().Select(r => ("l:" + r.Name, ProbeRow(r))));
                 work.Add(Quietly.RunAsync(ScanClisAsync));
             }
-            // 先重新读取其他设备的目录，再按最新目录读取各服务的工具（不读已不再共享的服务）
+            // 先向宿主拉取最新网络与发现节点，再重新读取其他设备的目录，最后按最新目录读取各服务的工具
+            await SyncHostNetworksAndPeersAsync();
             await Quietly.RunAsync(() => RefreshRemotesAsync(onlyChanged: false));
             if (_tab != TabLocal) probes.AddRange(ProbeRemoteServices(null));
             await Task.WhenAll(work.Concat(probes.Select(p => p.Task)));

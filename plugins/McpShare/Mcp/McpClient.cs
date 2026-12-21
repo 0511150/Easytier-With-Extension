@@ -166,6 +166,7 @@ public static class McpClient
             System.Net.Sockets.SocketError.HostUnreachable or System.Net.Sockets.SocketError.NetworkUnreachable => Tr("网络不可达", "Network unreachable"),
             _ => se.Message
         },
+        TimeoutException or OperationCanceledException => Tr("连接超时", "Connection timed out"),
         FileNotFoundException => ex.Message,
         McpRpcException rpc => rpc.Message,
         _ => ex.Message
