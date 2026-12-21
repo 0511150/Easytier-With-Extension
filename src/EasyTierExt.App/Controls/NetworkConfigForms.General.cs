@@ -99,12 +99,20 @@ internal static partial class NetworkConfigForms
         var ipModeCombo = new ComboBox { MinWidth = 150 };
         ipModeCombo.Items.Add(new ComboBoxItem { Content = Tr("DHCP 自动获取", "DHCP (automatic)") });
         ipModeCombo.Items.Add(new ComboBoxItem { Content = Tr("静态 IPv4", "Static IPv4") });
+        var safeFallback = string.IsNullOrEmpty(staticIpFallback) ||
+                           NetworkConfigToml.ValidateStaticIpv4Error(staticIpFallback) is not null
+            ? NetworkConfigToml.DefaultStaticIpv4
+            : staticIpFallback;
         var staticIpBox = new TextBox
         {
-            Text = NetworkConfigToml.DisplayIpv4(string.IsNullOrEmpty(staticIpFallback) ? NetworkConfigToml.DefaultStaticIpv4 : staticIpFallback),
+            Text = NetworkConfigToml.DisplayIpv4(safeFallback),
             MinWidth = 162,
             Watermark = NetworkConfigToml.DisplayIpv4(NetworkConfigToml.DefaultStaticIpv4)
         };
+        var defaultStaticIpTip = Tr(
+            "静态虚拟 IPv4 地址（例如 10.10.10.1）；最后一位不能为 0 或 255。",
+            "Static virtual IPv4 address (for example 10.10.10.1). The last octet cannot be 0 or 255.");
+        ToolTip.SetTip(staticIpBox, defaultStaticIpTip);
         // DHCP 网段：只写前几段（10.10.10.x），留空用核心默认网段；网络里已有节点时核心跟随已有节点的网段
         var dhcpSubnetBox = new TextBox
         {
@@ -145,6 +153,15 @@ internal static partial class NetworkConfigForms
         stack.Children.Add(OptionRow(Tr("前向纠错", "FEC"), fecSwitch));
         stack.Children.Add(OptionRow(Tr("联机兼容", "Gaming compatibility"), compatSwitch));
 
+        var addressError = new TextBlock
+        {
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = RgbBrush(248, 113, 113),
+            IsVisible = false
+        };
+        stack.Children.Add(addressError);
+
         var tomlError = new TextBlock
         {
             FontSize = 12.5,
@@ -180,8 +197,16 @@ internal static partial class NetworkConfigForms
 
         void UpdateAddressBox()
         {
-            staticIpBox.IsVisible = ipModeCombo.SelectedIndex == 1;
-            dhcpSubnetBox.IsVisible = !staticIpBox.IsVisible;
+            bool isStatic = ipModeCombo.SelectedIndex == 1;
+            staticIpBox.IsVisible = isStatic;
+            dhcpSubnetBox.IsVisible = !isStatic;
+            string? ipErr = isStatic
+                ? NetworkConfigToml.ValidateStaticIpv4Error(staticIpBox.Text, compatSwitch.IsChecked == true)
+                : null;
+            MarkInvalid(staticIpBox, ipErr is not null);
+            ToolTip.SetTip(staticIpBox, ipErr ?? defaultStaticIpTip);
+            addressError.Text = ipErr ?? string.Empty;
+            addressError.IsVisible = ipErr is not null;
         }
 
         void WriteForm(NetworkFormValues v)

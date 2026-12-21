@@ -26,6 +26,7 @@ internal sealed partial class McpShareApp
     private const string KeySummary = "summary";
     private const string KeyVisibleApps = "st_apps";
     private const string KeyShowLocalClis = "st_show_local_clis";
+    private const string KeyCliDisplay = "st_cli_display";
 
     /// <summary>本机、组网在切换框与列表里的颜色。</summary>
     private const string ToneLocal = UiTones.Success;
@@ -393,12 +394,12 @@ internal sealed partial class McpShareApp
     private UiSection SettingsSection()
     {
         int start, end;
-        bool showLocalClis;
+        string cliDisplay;
         lock (_lock)
         {
             start = _settings.PortStart;
             end = _settings.PortEnd;
-            showLocalClis = _settings.ShowLocalClis;
+            cliDisplay = CliDisplayModes.Normalize(_settings.CliDisplay, _settings.ShowLocalClis);
         }
         return new UiSection
         {
@@ -409,7 +410,20 @@ internal sealed partial class McpShareApp
             [
                 // 一行：起始-结束（1.8.1 起；之前是两个数字框）
                 new UiItem { Key = "st_ports", Type = "input", Label = Tr("组网端口段", "Network port range"), Value = J($"{start}-{end}"), Placeholder = "65001-65535", Width = 140 },
-                new UiItem { Key = KeyShowLocalClis, Type = "switch", Label = Tr("显示本机命令行工具", "Show local CLI tools"), Value = J(showLocalClis) },
+                new UiItem
+                {
+                    Key = KeyCliDisplay,
+                    Type = "segmented",
+                    Label = Tr("CLI 显示", "CLI display"),
+                    Value = J(cliDisplay),
+                    Stacked = true,
+                    Options =
+                    [
+                        Opt(Tr("全部不显示", "Hide all"), CliDisplayModes.None),
+                        Opt(Tr("不显示本机", "Hide local"), CliDisplayModes.RemoteOnly),
+                        Opt(Tr("全部显示", "Show all"), CliDisplayModes.All)
+                    ]
+                },
                 AppToggles()
             ]
         };
@@ -437,6 +451,10 @@ internal sealed partial class McpShareApp
             ["label"] = refreshing ? Tr("正在刷新…", "Refreshing…") : Tr("刷新", "Refresh")
         };
         if (!UseTitleBar) values[KeySummary] = SummaryText();
+        if (_overlay == "settings")
+        {
+            lock (_lock) values[KeyCliDisplay] = CliDisplayModes.Normalize(_settings.CliDisplay, _settings.ShowLocalClis);
+        }
         if (_overlay == "tools" && _toolsRow is not null)
         {
             var view = ToolsView(_toolsRow);
@@ -464,9 +482,10 @@ internal sealed partial class McpShareApp
         int remote;
         lock (_lock)
         {
-            local += _clis.Count;
+            if (_settings.ShowLocalCliRows) local += _clis.Count;
+            bool showRemoteClis = _settings.ShowRemoteCliRows;
             remote = _remotes.Values.Where(d => d.Online && d.Catalog is { State: CatalogShareState.Shared })
-                .Sum(d => d.Catalog!.Services.Count);
+                .Sum(d => d.Catalog!.Services.Count(s => showRemoteClis || !string.Equals(s.Kind, "cli", StringComparison.OrdinalIgnoreCase)));
         }
         return Tr($"本机 {local} · 组网 {remote}",
             $"This device {local} · Network {remote}");
@@ -582,7 +601,7 @@ internal sealed partial class McpShareApp
             });
         }
         bool showLocalClis;
-        lock (_lock) showLocalClis = _settings.ShowLocalClis;
+        lock (_lock) showLocalClis = _settings.ShowLocalCliRows;
         if (showLocalClis) list.AddRange(CliRows());
         return list;
     }
@@ -912,8 +931,11 @@ internal sealed partial class McpShareApp
                 continue;
             }
             // 每台设备内排序：Full Shell Access 置顶，其次 HTTP → STDIO → CLI，同类按名称排序
+            bool showRemoteClis;
+            lock (_lock) showRemoteClis = _settings.ShowRemoteCliRows;
             foreach (var s in OrderDeviceServices(doc.Services, x => x.Kind, x => x.Name))
             {
+                if (!showRemoteClis && string.Equals(s.Kind, "cli", StringComparison.OrdinalIgnoreCase)) continue;
                 if (!Matches(s.Name, d.Name, d.Ip, s.ServerName, s.Kind == "cli" ? "命令行" : s.Kind, s.Kind)) continue;
                 string entry = RemoteEntryName(d, s);
                 var inApps = AppsContaining(entry);
@@ -1086,10 +1108,26 @@ internal sealed partial class McpShareApp
             case KeyRows when ev.RowId is { } rowId:
                 await HandleRowAsync(ev.Action, rowId, Str(ev.Value));
                 return;
+            case KeyCliDisplay when Str(ev.Value) is { } mode:
+            {
+                var normalized = CliDisplayModes.Normalize(mode);
+                lock (_lock)
+                {
+                    _settings.CliDisplay = normalized;
+                    _settings.ShowLocalClis = normalized == CliDisplayModes.All;
+                }
+                SaveSettings();
+                await RefreshValuesAsync(force: true);
+                return;
+            }
             case KeyShowLocalClis:
             {
                 bool show = ev.Value is { ValueKind: JsonValueKind.True };
-                lock (_lock) _settings.ShowLocalClis = show;
+                lock (_lock)
+                {
+                    _settings.ShowLocalClis = show;
+                    _settings.CliDisplay = show ? CliDisplayModes.All : CliDisplayModes.RemoteOnly;
+                }
                 SaveSettings();
                 await RefreshValuesAsync(force: true);
                 return;
@@ -1481,9 +1519,14 @@ internal sealed partial class McpShareApp
         List<(RemoteDevice Device, CatalogService Service)> targets;
         lock (_lock)
         {
+            bool showRemoteClis = _settings.ShowRemoteCliRows;
             targets = _remotes.Values
                 .Where(d => d.Online && (deviceId is null || d.Id == deviceId) && d.Catalog is { State: CatalogShareState.Shared })
-                .SelectMany(d => d.Catalog!.Services.Where(s => s.Running && (serviceId is null || s.Id == serviceId)).Select(s => (d, s)))
+                .SelectMany(d => d.Catalog!.Services
+                    .Where(s => s.Running && (serviceId is not null
+                        ? s.Id == serviceId
+                        : (showRemoteClis || !string.Equals(s.Kind, "cli", StringComparison.OrdinalIgnoreCase))))
+                    .Select(s => (d, s)))
                 .ToList();
         }
         // 用本机在该网络里的虚拟 IP 连接（与读取目录相同），对方据此识别本机；不绑定时同机测试的来源是 127.0.0.1，会被当作本机而拒绝 shell

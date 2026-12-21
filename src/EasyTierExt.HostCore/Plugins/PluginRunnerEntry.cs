@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using EasyTierExt.Contracts.Models;
 using static EasyTierExt.Contracts.Localization.Lang;
@@ -153,7 +154,53 @@ public static class PluginRunnerEntry
             {
                 return LoadUnmanagedDllFromPath(libraryPath);
             }
+            if (!string.IsNullOrEmpty(unmanagedDllName) && !string.IsNullOrEmpty(_pluginDirectory))
+            {
+                foreach (var dir in CandidateNativeDirectories(_pluginDirectory))
+                {
+                    foreach (var fileName in CandidateNativeFileNames(unmanagedDllName))
+                    {
+                        var candidate = Path.Combine(dir, fileName);
+                        if (File.Exists(candidate))
+                        {
+                            return LoadUnmanagedDllFromPath(candidate);
+                        }
+                    }
+                }
+            }
             return nint.Zero;
+        }
+
+        private static IEnumerable<string> CandidateNativeDirectories(string pluginDir)
+        {
+            yield return pluginDir;
+            var ridNative = Path.Combine(pluginDir, "runtimes", RuntimeInformation.RuntimeIdentifier, "native");
+            if (Directory.Exists(ridNative)) yield return ridNative;
+        }
+
+        private static IEnumerable<string> CandidateNativeFileNames(string name)
+        {
+            yield return name;
+            if (OperatingSystem.IsWindows())
+            {
+                if (!name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) yield return name + ".dll";
+            }
+            else if (OperatingSystem.IsMacOS())
+            {
+                if (!name.EndsWith(".dylib", StringComparison.OrdinalIgnoreCase))
+                {
+                    yield return name + ".dylib";
+                    if (!name.StartsWith("lib", StringComparison.Ordinal)) yield return "lib" + name + ".dylib";
+                }
+            }
+            else
+            {
+                if (!name.Contains(".so", StringComparison.OrdinalIgnoreCase))
+                {
+                    yield return name + ".so";
+                    if (!name.StartsWith("lib", StringComparison.Ordinal)) yield return "lib" + name + ".so";
+                }
+            }
         }
     }
 }

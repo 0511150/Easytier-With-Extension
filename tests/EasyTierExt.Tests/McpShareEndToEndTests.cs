@@ -115,10 +115,10 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await WaitAsync(() => a.Row("l:echo-stdio") is not null, "A 读到 echo-stdio（Claude Code、Codex 合并）", a);
         await WaitAsync(() => Str(a.Row("l:local-http"), "subtitle") == "2 个工具", "A 启动时读取 local-http 的工具", a);
         await WaitAsync(() => Str(a.Row("l:echo-stdio"), "subtitle") == "1 个工具", "A 启动时读取 echo-stdio（stdio）的工具", a);
-        // 默认不显示本机命令行工具，开启设置里的筛选开关后才显示
+        // 默认“不显示本机”（remote_only）：不显示本机命令行工具，切换到“全部显示”（all）后才显示
         Assert.Null(a.Row("c:node"));
-        await a.UiAsync("st_show_local_clis", "change", true);
-        await WaitAsync(() => Str(a.Row("c:node"), "subtitle") == "2 个工具", "A 开启显示本机 CLI 后列出 node", a, 40);
+        await a.UiAsync("st_cli_display", "change", "all");
+        await WaitAsync(() => Str(a.Row("c:node"), "subtitle") == "2 个工具", "A 切换 CLI 显示为全部显示后列出 node", a, 40);
         Assert.Null(a.Row("l:node_repl")); // Codex 内置项不列出
         Assert.Equal("success", Str(a.Row("l:echo-stdio"), "dot"));
         Assert.Equal("", Status(a.Row("l:local-http")));
@@ -290,10 +290,14 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         await b.UiAsync("btn_refresh");
         await WaitAsync(() => Str(b.Row($"r:{aid}/echo-stdio"), "ra") == "apps", "A 重新信任后 B 又能看到服务", b);
         b.Snapshot(ShotDir, "b-network-trusted");
-        // “全部”：本机（绿色）与组网（蓝色）在同一列表
+        // “全部”：本机（绿色）与组网（蓝色）在同一列表；验证 CLI 显示 3 档（全部不显示 / 不显示本机 / 全部显示）
         await b.UiAsync("tab", "change", "all");
-        await b.UiAsync("st_show_local_clis", "change", true);
-        await WaitAsync(() => Str(b.Row("c:node"), "dot") == "success" && Str(b.Row($"r:{aid}/echo-stdio"), "dot") == "accent", "B 的“全部”同时列出本机与组网", b);
+        await b.UiAsync("st_cli_display", "change", "none");
+        await WaitAsync(() => b.Row("c:node") is null && b.Row($"r:{aid}/node") is null && b.Row($"r:{aid}/{ShellAccess.ServiceId}") is not null, "B 设为全部不显示时隐藏本机与远端 CLI，但保留 ShellAccess", b);
+        await b.UiAsync("st_cli_display", "change", "remote_only");
+        await WaitAsync(() => b.Row("c:node") is null && b.Row($"r:{aid}/node") is not null, "B 设为不显示本机时只隐藏本机 CLI、显示远端 CLI", b);
+        await b.UiAsync("st_cli_display", "change", "all");
+        await WaitAsync(() => Str(b.Row("c:node"), "dot") == "success" && Str(b.Row($"r:{aid}/echo-stdio"), "dot") == "accent" && b.Row($"r:{aid}/node") is not null, "B 的“全部”同时列出本机与组网", b);
         b.Snapshot(ShotDir, "b-all");
 
         // ---- Full Shell Access（1.7.0 起始终共享、不能关闭）：B 不做任何操作就能看到 A 的 shell ----

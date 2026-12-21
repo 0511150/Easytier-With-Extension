@@ -92,7 +92,7 @@ public sealed partial class DeclarativePluginRenderer
         {
             try
             {
-                NetworkConfigToml.Read(currentToml);
+                NetworkConfigToml.ValidateForStart(currentToml);
             }
             catch (FormatException ex)
             {
@@ -168,7 +168,7 @@ public sealed partial class DeclarativePluginRenderer
                 {
                     try
                     {
-                        NetworkConfigToml.Read(toml);
+                        NetworkConfigToml.ValidateForStart(toml);
                     }
                     catch (FormatException ex)
                     {

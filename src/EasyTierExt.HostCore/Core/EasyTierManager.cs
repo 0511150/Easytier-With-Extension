@@ -221,6 +221,15 @@ public sealed class EasyTierManager : IAsyncDisposable
         }
 
         NetworkConfigToml.EnsureGenerated(profile);
+        try
+        {
+            NetworkConfigToml.ValidateForStart(profile.ConfigToml);
+        }
+        catch (FormatException ex)
+        {
+            AppendLog(profile.NetworkId, Tr($"[Host] 未启动：{ex.Message}", $"[Host] Not started: {ex.Message}"));
+            throw new InvalidOperationException(ex.Message, ex);
+        }
         ThrowIfConflicts(profile);
 
         if (!await StopNetworkAsync(profile.NetworkId, allProfilesProvider))

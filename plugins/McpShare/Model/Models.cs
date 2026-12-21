@@ -202,8 +202,16 @@ public sealed class Settings
     public Dictionary<string, DateTimeOffset> CodexBackendTimestamps { get; set; } = new(StringComparer.Ordinal);
     /// <summary>本机是否已展示过一次 use-unlisted-tools-here 简短说明。</summary>
     public bool GatewayHintShown { get; set; }
-    /// <summary>MCP 列表是否显示本机命令行工具（默认 false，不显示；仍照常共享给组网对端）。</summary>
+    /// <summary>MCP 列表是否显示本机命令行工具（旧字段，兼容读取；与 <see cref="CliDisplay"/> 同步）。</summary>
     public bool ShowLocalClis { get; set; }
+    /// <summary>CLI 显示模式：none（全部不显示，仅显示 MCP 与 ShellAccess）/ remote_only（不显示本机，默认）/ all（全部显示）。</summary>
+    public string? CliDisplay { get; set; }
+
+    [JsonIgnore]
+    public bool ShowLocalCliRows => CliDisplayModes.Normalize(CliDisplay, ShowLocalClis) == CliDisplayModes.All;
+
+    [JsonIgnore]
+    public bool ShowRemoteCliRows => CliDisplayModes.Normalize(CliDisplay, ShowLocalClis) is CliDisplayModes.RemoteOnly or CliDisplayModes.All;
 
     /// <summary>端口是否在发布端口段内（目录端口 CatalogProtocol.Port 除外）。</summary>
     public bool InPortRange(int port) => port >= PortStart && port <= PortEnd && port != Net.CatalogProtocol.Port;
@@ -227,6 +235,8 @@ public sealed class Settings
             ? new(StringComparer.Ordinal)
             : new Dictionary<string, DateTimeOffset>(CodexBackendTimestamps, StringComparer.Ordinal);
         ShellEnabled = true;
+        CliDisplay = CliDisplayModes.Normalize(CliDisplay, ShowLocalClis);
+        ShowLocalClis = CliDisplay == CliDisplayModes.All;
         if (!PairedDevice.IsValidKey(ShellLocalKey)) ShellLocalKey = PairedDevice.NewKey();
         if (PortStart is < 1024 or > 65535 || PortEnd is < 1024 or > 65535 || PortStart > PortEnd)
         {
@@ -260,6 +270,26 @@ public sealed class Settings
         }
         Services = Services.Where(s => ServiceIds.IsValid(s.Id)).GroupBy(s => s.Id).Select(g => g.First()).ToList();
     }
+}
+
+/// <summary>CLI 列表显示模式（不影响 Full Shell Access For CLI 与对端共享）。</summary>
+public static class CliDisplayModes
+{
+    /// <summary>全部不显示（隐藏本机与其他设备的 CLI，仅显示 MCP 与 ShellAccess）。</summary>
+    public const string None = "none";
+    /// <summary>不显示本机（隐藏本机 CLI，显示其他设备的 CLI；默认）。</summary>
+    public const string RemoteOnly = "remote_only";
+    /// <summary>全部显示（同时显示本机与其他设备的 CLI）。</summary>
+    public const string All = "all";
+
+    public static string Normalize(string? value, bool legacyShowLocalClis = false) =>
+        value?.Trim().ToLowerInvariant() switch
+        {
+            None => None,
+            RemoteOnly => RemoteOnly,
+            All => All,
+            _ => legacyShowLocalClis ? All : RemoteOnly
+        };
 }
 
 /// <summary>服务 id 的规则。</summary>

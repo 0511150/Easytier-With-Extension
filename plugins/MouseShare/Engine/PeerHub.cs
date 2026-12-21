@@ -203,7 +203,8 @@ public sealed class PeerHub : IAsyncDisposable
                 var auth = Protocol.ParseJson<AuthMsg>(payload);
                 if (auth is null || !Protocol.IsValidId(auth.Id) || auth.Id == _localId) return;
                 var key = _getKey(auth.Id);
-                if (key is null || Allowed?.Invoke(remote?.Address ?? IPAddress.None, auth.Id) == false)
+                var remoteIp = Normalize(remote?.Address ?? IPAddress.None);
+                if (key is null || Allowed?.Invoke(remoteIp, auth.Id) == false)
                 {
                     await WriteAsync(stream, Protocol.JsonFrame(MsgType.AuthFail, new AuthFailMsg { Reason = AuthFailMsg.Unpaired }), timeout.Token);
                     return;
@@ -286,7 +287,7 @@ public sealed class PeerHub : IAsyncDisposable
         if (req is null || !Protocol.IsValidId(req.Id) || req.Id == _localId || key.Length != Protocol.KeyBytes) return;
 
         bool ok;
-        var ip = remote?.Address ?? IPAddress.None;
+        var ip = Normalize(remote?.Address ?? IPAddress.None);
         // 显示与保存的都是清理后的名称（去掉控制字符、截断到 64 字）
         string name = SanitizeName(req.Name, ip.ToString());
         var existing = _getKey(req.Id);
@@ -537,6 +538,8 @@ public sealed class PeerHub : IAsyncDisposable
             }
         }
     }
+
+    private static IPAddress Normalize(IPAddress ip) => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
 
     public ValueTask DisposeAsync()
     {

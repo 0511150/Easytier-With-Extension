@@ -224,6 +224,9 @@ public sealed class NetworkProfile
     /// <summary>1.4.0 及以前的默认静态地址；从未用过静态地址的配置读取时换成新默认值。</summary>
     internal const string LegacyDefaultStaticIpv4 = "10.10.10.10/24";
 
+    /// <summary>3.2.2 及以前的默认静态地址（.255 在 /24 下为广播地址）；从未用过静态地址的配置读取时换成新默认值。</summary>
+    internal const string LegacyBroadcastDefaultStaticIpv4 = "10.10.10.255/32";
+
     [JsonPropertyName("hostname")]
     public string Hostname { get; set; } = Environment.MachineName;
 
@@ -460,7 +463,8 @@ public sealed partial class ClientConfigStore
         }
         cfg.EnsureSourcesNormalized();
         bool changed = false;
-        foreach (var n in cfg.Networks.Where(n => n.Ipv4Mode == "dhcp" && n.StaticIpv4 == NetworkProfile.LegacyDefaultStaticIpv4))
+        foreach (var n in cfg.Networks.Where(n => n.Ipv4Mode == "dhcp" &&
+            (n.StaticIpv4 == NetworkProfile.LegacyDefaultStaticIpv4 || n.StaticIpv4 == NetworkProfile.LegacyBroadcastDefaultStaticIpv4)))
         {
             n.StaticIpv4 = NetworkConfigToml.DefaultStaticIpv4;
             changed = true;

@@ -1154,25 +1154,27 @@ internal static partial class Program
             foreach (var stale in ThumbnailCache.Keys.Where(k => !liveKeys.Contains(k)).ToList()) ThumbnailCache.TryRemove(stale, out _);
             if (forceRefresh) await PushSourcePickerAsync();
 
+            foreach (var m in _capturableMonitors)
+            {
+                string key = $"mon:{m.Id}";
+                if (!forceRefresh && ThumbnailCache.TryGetValue(key, out var cached) && !string.IsNullOrEmpty(cached)) continue;
+                // 按屏幕比例取缩略图（不留黑边），界面上占满卡片宽度
+                var (tw, th) = ScreenShareUi.MonitorThumbnailSize(m.Width, m.Height);
+                var captured = await _platform.Sources.CaptureMonitorThumbnailAsync(m, tw, th);
+                if (!string.IsNullOrEmpty(captured)) ThumbnailCache[key] = captured;
+                else if (forceRefresh) ThumbnailCache.TryRemove(key, out _);
+            }
+
             if (Settings.CaptureSource == "window")
             {
                 var snapshot = _capturableWindows.Take(16).ToList();
                 foreach (var w in snapshot)
                 {
                     string key = $"win:{w.Id}";
-                    if (!forceRefresh && ThumbnailCache.ContainsKey(key)) continue;
-                    ThumbnailCache[key] = await _platform.Sources.CaptureWindowThumbnailAsync(w.Id, ThumbnailWidth, ThumbnailHeight);
-                }
-            }
-            else
-            {
-                foreach (var m in _capturableMonitors)
-                {
-                    string key = $"mon:{m.Id}";
-                    if (!forceRefresh && ThumbnailCache.ContainsKey(key)) continue;
-                    // 按屏幕比例取缩略图（不留黑边），界面上占满卡片宽度
-                    var (tw, th) = ScreenShareUi.MonitorThumbnailSize(m.Width, m.Height);
-                    ThumbnailCache[key] = await _platform.Sources.CaptureMonitorThumbnailAsync(m, tw, th);
+                    if (!forceRefresh && ThumbnailCache.TryGetValue(key, out var cached) && !string.IsNullOrEmpty(cached)) continue;
+                    var captured = await _platform.Sources.CaptureWindowThumbnailAsync(w.Id, ThumbnailWidth, ThumbnailHeight);
+                    if (!string.IsNullOrEmpty(captured)) ThumbnailCache[key] = captured;
+                    else if (forceRefresh) ThumbnailCache.TryRemove(key, out _);
                 }
             }
 

@@ -109,11 +109,11 @@ internal static partial class Program
         _history.Changed += ScheduleHistoryRefresh;
         _node = new ClipSyncNode(_deviceId, LocalName, new PairingStore(_store.PathOf("pairs.json")), _history, (_, _) => Task.FromResult(false))
         {
-            IsTrustedPeer = ip => HostNetworks.IsTrustedAddress(_networks, ip),
+            IsTrustedPeer = ip => HostNetworks.IsTrustedPeerAddress(_networks, _servicePeers, ip),
             CanReceive = id => _settings.Receive.Allows(id),
             IncomingFilter = e => e.Kind != ClipKind.Image || _settings.SyncImages
         };
-        _node.PairDecider = (remote, auto) => TrustedPairing.Decide(_networks, remote, auto);
+        _node.PairDecider = (remote, auto) => TrustedPairing.Decide(_networks, _servicePeers, remote, auto);
         _node.StateChanged += ScheduleDevicesRefresh;
         DevicesPanel.SetExpanded(false); // 没有共享设备时设备表照常显示在页面中，“管理设备”只用于打开浮层
         _node.ClipsReceived += e => _ = Quietly.RunAsync(() => OnClipsReceivedAsync(e));
@@ -438,7 +438,7 @@ internal static partial class Program
         {
             var remote = peer.Endpoints.FirstOrDefault()?.Address;
             // 完全信任的网络中，即使旧配对曾因对端重装/重置被标为 Revoked，也允许自动重新配对恢复同步
-            if (!TrustedPairing.ShouldAutoPair(_networks, remote, peer.Online, peer.Pairing is { Revoked: false }, peer.PairingInProgress, false)) continue;
+            if (!TrustedPairing.ShouldAutoPair(_networks, _servicePeers, remote, peer.Online, peer.Pairing is { Revoked: false }, peer.PairingInProgress, false)) continue;
             lock (StateLock)
                 if (!PairRetryAt.TryAdd(peer.DeviceId, now + 30_000)) continue;
             var id = peer.DeviceId;
@@ -460,12 +460,13 @@ internal static partial class Program
     private static List<PeerEndpoint> BuildEndpoints()
     {
         var networks = _networks;
+        var peers = _servicePeers;
         return ServicePeerMeta.OrderByRoute(
-                _servicePeers.Select(p => (Peer: p, Id: PeerDeviceId(p)))
+                peers.Select(p => (Peer: p, Id: PeerDeviceId(p)))
                     .Where(x => x.Id is not null && x.Id != _deviceId && PeerVersion(x.Peer) == ClipProtocol.Version
                         && PortGatewayClient.UsesGateway(x.Peer)
                         && HostNetworks.IsTrustedNetwork(networks, x.Peer.NetworkId)
-                        && IPAddress.TryParse(x.Peer.Ipv4, out var ip) && HostNetworks.IsTrustedAddress(networks, ip)),
+                        && IPAddress.TryParse(x.Peer.Ipv4, out var ip) && HostNetworks.IsTrustedPeerAddress(networks, peers, ip)),
                 x => x.Peer)
             .Select(x =>
             {

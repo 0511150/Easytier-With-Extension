@@ -20,11 +20,38 @@ public static class PluginSelfLaunch
         return (string.IsNullOrWhiteSpace(processPath) ? fallbackExecutable : processPath, []);
     }
 
-    /// <summary>将参数拼成适用于 <see cref="System.Diagnostics.ProcessStartInfo.Arguments"/> 的命令行字符串。</summary>
+    /// <summary>按 Windows CommandLineToArgvW 规则转义单个参数（仅在双引号或闭合引号前加倍反斜杠，不破坏含空格路径中的目录分隔符）。</summary>
     public static string QuoteArgument(string arg)
     {
         if (arg.Length == 0) return "\"\"";
         if (!arg.Any(c => char.IsWhiteSpace(c) || c == '"')) return arg;
-        return "\"" + arg.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        var sb = new System.Text.StringBuilder(arg.Length + 4);
+        sb.Append('"');
+        int backslashes = 0;
+        foreach (char c in arg)
+        {
+            if (c == '\\')
+            {
+                backslashes++;
+            }
+            else if (c == '"')
+            {
+                sb.Append('\\', backslashes * 2 + 1);
+                sb.Append('"');
+                backslashes = 0;
+            }
+            else
+            {
+                if (backslashes > 0)
+                {
+                    sb.Append('\\', backslashes);
+                    backslashes = 0;
+                }
+                sb.Append(c);
+            }
+        }
+        if (backslashes > 0) sb.Append('\\', backslashes * 2);
+        sb.Append('"');
+        return sb.ToString();
     }
 }

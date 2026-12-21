@@ -62,8 +62,8 @@ public static class NetworkConfigToml
 
     public const string AssistantUrl = "https://easytier.cn/assistant/";
 
-    /// <summary>新建网络时静态地址的默认值。</summary>
-    public const string DefaultStaticIpv4 = "10.10.10.255/32";
+    /// <summary>新建网络时静态地址的默认值（避免 .0 网段地址与 .255 广播地址）。</summary>
+    public const string DefaultStaticIpv4 = "10.10.10.1/32";
 
     /// <summary>静态地址未写掩码时按 /32 处理（与核心一致）。</summary>
     public static string NormalizeIpv4(string? value)
@@ -466,6 +466,85 @@ public static class NetworkConfigToml
         return true;
     }
 
+    /// <summary>启动网络前校验配置里的地址：拦截会导致 EasyTier / 系统无法连接的无效静态 IPv4（如末位 .0 / .255 或网段首尾地址）。</summary>
+    public static void ValidateForStart(string toml)
+    {
+        var values = Read(toml);
+        ValidateIpv4(values);
+    }
+
+    /// <summary>
+    /// 校验静态 IPv4 地址；有效或为空时返回 null，否则返回原因说明。
+    /// EasyTier 核心会将 /32 映射为 /24 挂载到虚拟网卡，且 smoltcp 用户态网络栈固定按 /24 处理；
+    /// 网段地址（如末位 .0）或广播地址（如末位 .255）会导致网卡分配或连接失败。
+    /// </summary>
+    public static string? ValidateStaticIpv4Error(string? value, bool smoltcpEnabled = true)
+    {
+        var normalized = NormalizeIpv4(value);
+        if (normalized.Length == 0) return null;
+
+        var parts = normalized.Split('/');
+        if (parts.Length != 2 || parts[0].Split('.').Length != 4 ||
+            !IPAddress.TryParse(parts[0], out var ip) || ip.AddressFamily != AddressFamily.InterNetwork ||
+            !int.TryParse(parts[1], out int prefix) || prefix is < 1 or > 32)
+        {
+            return Tr($"静态 IPv4 地址无效：{normalized}", $"Invalid static IPv4 address: {normalized}");
+        }
+
+        var octets = ip.GetAddressBytes();
+        var shown = DisplayIpv4(normalized);
+        if (octets[0] == 0)
+        {
+            return Tr($"静态 IPv4 地址无效（不能使用 0.x.x.x）：{shown}", $"Invalid static IPv4 address (0.x.x.x is not usable): {shown}");
+        }
+        if (octets[0] == 127)
+        {
+            return Tr($"静态 IPv4 地址不能使用回环网段 127.x.x.x：{shown}", $"Static IPv4 address cannot use loopback range 127.x.x.x: {shown}");
+        }
+        if (octets[0] >= 224)
+        {
+            return Tr($"静态 IPv4 地址不能使用组播或保留地址：{shown}", $"Static IPv4 address cannot use multicast or reserved addresses: {shown}");
+        }
+
+        // EasyTier 核心对 /32 统一按 /24 挂载网卡
+        int effectivePrefix = prefix == 32 ? 24 : prefix;
+        uint addr = (uint)((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]);
+        if (effectivePrefix <= 30)
+        {
+            uint hostMask = uint.MaxValue >> effectivePrefix;
+            uint hostBits = addr & hostMask;
+            if (hostBits == 0)
+            {
+                string example = $"{octets[0]}.{octets[1]}.{octets[2]}.{Math.Clamp(octets[3] + 1, 1, 254)}" + (prefix == 32 ? "" : $"/{prefix}");
+                return octets[3] == 0
+                    ? Tr($"静态 IPv4 地址 {shown} 最后一位不能为 0（该地址为网段地址，会导致无法连接），请改用 1 ~ 254（例如 {example}）",
+                        $"Static IPv4 address {shown} cannot end in .0 (it's a network address and cannot connect). Use 1–254 instead (for example {example}).")
+                    : Tr($"静态 IPv4 地址 {shown} 是 /{effectivePrefix} 的网段地址，无法用于连接，请改用网段内的主机地址（例如 {example}）",
+                        $"Static IPv4 address {shown} is the network address of /{effectivePrefix} and cannot connect. Use a host address in the subnet instead (for example {example}).");
+            }
+            if (hostBits == hostMask)
+            {
+                string example = $"{octets[0]}.{octets[1]}.{octets[2]}.{Math.Clamp(octets[3] - 1, 1, 254)}" + (prefix == 32 ? "" : $"/{prefix}");
+                return octets[3] == 255
+                    ? Tr($"静态 IPv4 地址 {shown} 最后一位不能为 255（该地址为广播地址，会导致无法连接），请改用 1 ~ 254（例如 {example}）",
+                        $"Static IPv4 address {shown} cannot end in .255 (it's a broadcast address and cannot connect). Use 1–254 instead (for example {example}).")
+                    : Tr($"静态 IPv4 地址 {shown} 是 /{effectivePrefix} 的广播地址，无法用于连接，请改用网段内的主机地址（例如 {example}）",
+                        $"Static IPv4 address {shown} is the broadcast address of /{effectivePrefix} and cannot connect. Use a host address in the subnet instead (for example {example}).");
+            }
+        }
+
+        // EasyTier 用户态网络栈（smoltcp）按 /24 挂载接口，开启联机兼容时末位 .0 / .255 同样会导致连接异常
+        if (smoltcpEnabled && octets[3] is 0 or 255)
+        {
+            string example = $"{octets[0]}.{octets[1]}.{octets[2]}.1" + (prefix == 32 ? "" : $"/{prefix}");
+            return Tr(
+                $"静态 IPv4 地址 {shown} 最后一位为 {octets[3]}，开启“联机兼容”（smoltcp）时会被视为网段/广播地址导致无法连接；请改用 1 ~ 254（例如 {example}）或关闭联机兼容",
+                $"Static IPv4 address {shown} ends in .{octets[3]}, which breaks connections when Gaming compatibility (smoltcp) is enabled. Use 1–254 (for example {example}) or disable Gaming compatibility.");
+        }
+
+        return null;
+    }
+
     private static void ValidateIpv4(NetworkFormValues values)
     {
         if (values.Dhcp)
@@ -474,13 +553,9 @@ public static class NetworkConfigToml
                 throw new FormatException(Tr($"DHCP 网段无效：{values.DhcpSubnet}（例如 10.10.10.x）", $"Invalid DHCP range: {values.DhcpSubnet} (for example 10.10.10.x)"));
             return;
         }
-        if (values.StaticIpv4.Length == 0) return;
-        var parts = values.StaticIpv4.Split('/');
-        if (parts.Length != 2 || parts[0].Split('.').Length != 4 ||
-            !IPAddress.TryParse(parts[0], out var ip) || ip.AddressFamily != AddressFamily.InterNetwork ||
-            !int.TryParse(parts[1], out int prefix) || prefix is < 0 or > 32)
+        if (ValidateStaticIpv4Error(values.StaticIpv4, values.GameCompat) is { } err)
         {
-            throw new FormatException(Tr($"静态 IPv4 地址无效：{values.StaticIpv4}", $"Invalid static IPv4 address: {values.StaticIpv4}"));
+            throw new FormatException(err);
         }
     }
 

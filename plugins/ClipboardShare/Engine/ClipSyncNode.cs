@@ -551,9 +551,9 @@ public sealed class ClipSyncNode : IAsyncDisposable
         foreach (var entry in _history.SelectForPeer(_deviceId, pairing.SendEnabledSinceUtc, remoteHas, current, pairing.PairedAtUtc))
         {
             if (IsTrustedPeer?.Invoke(ep.Address) == false) return;
-            await ClipProtocol.WriteAsync(stream, ClipMessageFor(entry, merge: true), ct);
+            await WriteWithTimeoutAsync(stream, ClipMessageFor(entry, merge: true), ct);
         }
-        await ClipProtocol.WriteAsync(stream, new ClipMessage { Type = ClipProtocol.TypeSyncDone }, ct);
+        await WriteWithTimeoutAsync(stream, new ClipMessage { Type = ClipProtocol.TypeSyncDone }, ct);
 
         long lastHeard = Environment.TickCount64;
         var reader = Task.Run(async () =>

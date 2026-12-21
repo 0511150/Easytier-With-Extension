@@ -60,7 +60,8 @@ public static class WindowEnumerator
                     if (!string.IsNullOrWhiteSpace(proc.ProcessName))
                     {
                         procName = proc.ProcessName;
-                        if (string.Equals(procName, "EasyTierClient", StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(procName, "EasyTierClient", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(procName, "EasyTier", StringComparison.OrdinalIgnoreCase))
                         {
                             isSelf = true;
                         }

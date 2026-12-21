@@ -35,6 +35,10 @@ public static class HostNetworks
     public static bool IsTrustedAddress(IEnumerable<HostNetworkStatus> networks, IPAddress? address) =>
         TrustedNetworkFor(networks, address) is not null;
 
+    /// <summary>该网络用于网段判断的 CIDR（优先取带前缀长度的 <see cref="HostNetworkStatus.Cidr"/>，缺省回退到 <see cref="HostNetworkStatus.Ipv4"/>）。</summary>
+    private static string EffectiveCidr(HostNetworkStatus network) =>
+        string.IsNullOrWhiteSpace(network.Cidr) ? network.Ipv4 : network.Cidr;
+
     /// <summary>地址所在的、本机完全信任的运行中网络；没有时为 null。</summary>
     public static HostNetworkStatus? TrustedNetworkFor(IEnumerable<HostNetworkStatus> networks, IPAddress? address)
     {
@@ -43,9 +47,24 @@ public static class HostNetworks
         foreach (var n in networks)
         {
             if (!n.Running || !n.Trusted) continue;
-            if (InSubnet(n.Ipv4, address)) return n;
+            if (InSubnet(EffectiveCidr(n), address)) return n;
         }
         return null;
+    }
+
+    /// <summary>
+    /// 地址属于本机完全信任的运行中网络（网段匹配，或属于在信任网络中发现的对端节点）时返回 true。
+    /// 兼容跨 /24 静态地址与 /16 等非 /24 虚拟网段。
+    /// </summary>
+    public static bool IsTrustedPeerAddress(IEnumerable<HostNetworkStatus> networks, IEnumerable<ServicePeerInfo>? servicePeers, IPAddress? address)
+    {
+        if (address is null) return false;
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        var list = networks as IReadOnlyCollection<HostNetworkStatus> ?? networks.ToList();
+        if (TrustedNetworkFor(list, address) is not null) return true;
+        if (servicePeers is null) return false;
+        var text = address.ToString();
+        return servicePeers.Any(p => string.Equals(StripPrefix(p.Ipv4), text, StringComparison.Ordinal) && IsTrustedNetwork(list, p.NetworkId));
     }
 
     /// <summary>网络 <paramref name="networkId"/> 正在运行且本机完全信任时返回 true。</summary>
@@ -60,7 +79,7 @@ public static class HostNetworks
         foreach (var n in networks)
         {
             if (!n.Running || !n.UdpFec) continue;
-            if (InSubnet(n.Ipv4, address)) return true;
+            if (InSubnet(EffectiveCidr(n), address)) return true;
         }
         return false;
     }

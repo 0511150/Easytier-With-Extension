@@ -13,13 +13,19 @@ public static class TrustedPairing
     /// 其余 → <see cref="PairRequestDecision.Ask"/>（照常询问用户）。
     /// </summary>
     public static PairRequestDecision Decide(IEnumerable<HostNetworkStatus> networks, IPAddress? remote, bool auto) =>
-        HostNetworks.IsTrustedAddress(networks, remote) ? PairRequestDecision.AutoAccept
+        Decide(networks, null, remote, auto);
+
+    public static PairRequestDecision Decide(IEnumerable<HostNetworkStatus> networks, IEnumerable<ServicePeerInfo>? servicePeers, IPAddress? remote, bool auto) =>
+        HostNetworks.IsTrustedPeerAddress(networks, servicePeers, remote) ? PairRequestDecision.AutoAccept
         : auto ? PairRequestDecision.SilentReject
         : PairRequestDecision.Ask;
 
     /// <summary>是否应向在线的同插件设备自动发起一次配对：对方地址在本机信任的网络中、尚未配对、也没有请求在进行中、本次运行还没自动发起过。</summary>
     public static bool ShouldAutoPair(IEnumerable<HostNetworkStatus> networks, IPAddress? remote, bool online, bool paired, bool inProgress, bool alreadyAttempted) =>
-        online && !paired && !inProgress && !alreadyAttempted && HostNetworks.IsTrustedAddress(networks, remote);
+        ShouldAutoPair(networks, null, remote, online, paired, inProgress, alreadyAttempted);
+
+    public static bool ShouldAutoPair(IEnumerable<HostNetworkStatus> networks, IEnumerable<ServicePeerInfo>? servicePeers, IPAddress? remote, bool online, bool paired, bool inProgress, bool alreadyAttempted) =>
+        online && !paired && !inProgress && !alreadyAttempted && HostNetworks.IsTrustedPeerAddress(networks, servicePeers, remote);
 }
 
 public enum PairRequestDecision

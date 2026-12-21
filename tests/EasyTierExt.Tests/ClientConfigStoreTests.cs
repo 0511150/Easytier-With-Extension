@@ -143,7 +143,7 @@ public class ClientConfigStoreTests
     }
 
     [Fact]
-    public void DefaultNetworkProfile_UsesDhcpAnd_10_10_10_255_32_StaticIpv4()
+    public void DefaultNetworkProfile_UsesDhcpAnd_10_10_10_1_32_StaticIpv4()
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), $"et_cfg_default_{Guid.NewGuid():N}");
         try
@@ -153,10 +153,10 @@ public class ClientConfigStoreTests
             var direct = new NetworkProfile();
 
             Assert.Equal("dhcp", direct.Ipv4Mode);
-            Assert.Equal("10.10.10.255/32", direct.StaticIpv4);
+            Assert.Equal("10.10.10.1/32", direct.StaticIpv4);
             Assert.Single(loaded.Networks);
             Assert.Equal("dhcp", loaded.Networks[0].Ipv4Mode);
-            Assert.Equal("10.10.10.255/32", loaded.Networks[0].StaticIpv4);
+            Assert.Equal("10.10.10.1/32", loaded.Networks[0].StaticIpv4);
         }
         finally
         {
@@ -173,13 +173,16 @@ public class ClientConfigStoreTests
             var store = new ClientConfigStore(tempRoot);
             var cfg = store.Load();
             cfg.Networks[0].StaticIpv4 = "10.10.10.10/24";
+            var broadcastDhcpNet = new NetworkProfile { Ipv4Mode = "dhcp", StaticIpv4 = "10.10.10.255/32" };
             var staticNet = new NetworkProfile { Ipv4Mode = "static", StaticIpv4 = "10.10.10.10/24" };
+            cfg.Networks.Add(broadcastDhcpNet);
             cfg.Networks.Add(staticNet);
             store.Save(cfg);
 
             var loaded = new ClientConfigStore(tempRoot).Load();
-            Assert.Equal("10.10.10.255/32", loaded.Networks[0].StaticIpv4);
-            Assert.Equal("10.10.10.10/24", loaded.Networks[1].StaticIpv4);
+            Assert.Equal("10.10.10.1/32", loaded.Networks[0].StaticIpv4);
+            Assert.Equal("10.10.10.1/32", loaded.Networks[1].StaticIpv4);
+            Assert.Equal("10.10.10.10/24", loaded.Networks[2].StaticIpv4);
         }
         finally
         {
@@ -188,13 +191,42 @@ public class ClientConfigStoreTests
     }
 
     [Theory]
-    [InlineData("10.10.10.255", "10.10.10.255/32", "10.10.10.255")]
-    [InlineData(" 10.10.10.255/32 ", "10.10.10.255/32", "10.10.10.255")]
+    [InlineData("10.10.10.1", "10.10.10.1/32", "10.10.10.1")]
+    [InlineData(" 10.10.10.1/32 ", "10.10.10.1/32", "10.10.10.1")]
     [InlineData("10.10.10.8/24", "10.10.10.8/24", "10.10.10.8/24")]
     [InlineData("", "", "")]
     public void StaticIpv4_DefaultsTo32_AndHides32(string input, string normalized, string shown)
     {
         Assert.Equal(normalized, NetworkConfigToml.NormalizeIpv4(input));
         Assert.Equal(shown, NetworkConfigToml.DisplayIpv4(input));
+    }
+
+    [Theory]
+    [InlineData("10.10.10.0", true)]
+    [InlineData("10.10.10.0/32", true)]
+    [InlineData("10.10.10.0/24", true)]
+    [InlineData("10.10.10.255", true)]
+    [InlineData("10.10.10.255/24", true)]
+    [InlineData("10.10.0.0/16", false)]
+    [InlineData("10.10.255.255/16", false)]
+    [InlineData("10.10.1.0/16", true)]
+    [InlineData("10.10.10.4/30", true)]
+    [InlineData("10.10.10.7/30", true)]
+    [InlineData("127.0.0.1/24", false)]
+    [InlineData("0.0.0.0/24", false)]
+    [InlineData("224.0.0.1/24", false)]
+    public void StaticIpv4_RejectsUnusableNetworkBroadcastOrEndingZeroAddresses(string ipv4, bool smoltcp)
+    {
+        Assert.NotNull(NetworkConfigToml.ValidateStaticIpv4Error(ipv4, smoltcp));
+    }
+
+    [Theory]
+    [InlineData("10.10.10.1", true)]
+    [InlineData("10.10.10.254/24", true)]
+    [InlineData("10.10.1.0/16", false)]
+    [InlineData("10.10.10.5/30", true)]
+    public void StaticIpv4_AcceptsUsableHostAddresses(string ipv4, bool smoltcp)
+    {
+        Assert.Null(NetworkConfigToml.ValidateStaticIpv4Error(ipv4, smoltcp));
     }
 }

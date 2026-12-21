@@ -97,7 +97,7 @@ public static class FileShareClient
                 long afterOffset = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
                 if (afterOffset > offset) transientRetries = 0; // 有实质进展则重置重试计数
                 else transientRetries++;
-                await Task.Delay(300 * (1 << Math.Min(transientRetries - 1, 2)), ct).ConfigureAwait(false);
+                await Task.Delay(300 * (1 << Math.Clamp(transientRetries - 1, 0, 2)), ct).ConfigureAwait(false);
             }
         }
 
@@ -225,8 +225,8 @@ public static class FileShareClient
         long lastReport = Environment.TickCount64;
         var completed = new Dictionary<long, byte[]>();
         var stateLock = new object();
-        var windowSignal = new SemaphoreSlim(0, int.MaxValue);
-        var writeGate = new SemaphoreSlim(1, 1);
+        using var windowSignal = new SemaphoreSlim(0, int.MaxValue);
+        using var writeGate = new SemaphoreSlim(1, 1);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         async Task WorkerAsync()

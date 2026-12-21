@@ -105,7 +105,7 @@ internal static partial class Program
         // 2.1.0 起只在完全信任的网络中共享：其中的设备自动互相添加（不询问），本机在“设备”里选择接受哪些设备
         _hub = new PeerHub(LocalId, LocalName, GetKey)
         {
-            PairDecider = (remote, _) => HostNetworks.IsTrustedAddress(_networks, remote) ? PairRequestDecision.AutoAccept : PairRequestDecision.SilentReject,
+            PairDecider = (remote, _) => HostNetworks.IsTrustedPeerAddress(_networks, _servicePeers, remote) ? PairRequestDecision.AutoAccept : PairRequestDecision.SilentReject,
             Allowed = IsAllowed,
             Paired = OnPairedByRemote,
             RemoteUnpaired = id => RemovePeer(id, notify: false)
@@ -249,7 +249,7 @@ internal static partial class Program
     /// <summary>本机有正在运行、完全信任的网络（没有时共享鼠标不可用）。</summary>
     private static bool AnyTrustedNetwork => _networks.Any(n => n.Running && n.Trusted);
 
-    private static bool IsAllowed(IPAddress remote, string id) => HostNetworks.IsTrustedAddress(_networks, remote);
+    private static bool IsAllowed(IPAddress remote, string id) => HostNetworks.IsTrustedPeerAddress(_networks, _servicePeers, remote);
 
     /// <summary>信任的网络变化后：断开来源已不在信任网络中的连接。</summary>
     private static void EnforceTrust() =>
