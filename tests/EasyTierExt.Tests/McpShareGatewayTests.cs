@@ -272,7 +272,7 @@ public sealed class McpShareGatewayTests
         public int Port => Listener.Port;
         public string Url => $"http://127.0.0.1:{Port}/mcp";
 
-        public McpHarness(IMcpBackend backend, int maxSessions = 8)
+        public McpHarness(IMcpBackend backend, int maxSessions = 0)
         {
             Server = new StreamableHttpServer(backend, "/mcp", AllowAll, maxSessions);
             Listener = new TcpListenerSet(0, Server.HandleAsync);
@@ -287,7 +287,7 @@ public sealed class McpShareGatewayTests
         }
     }
 
-    private static McpHarness CliHarness(Action<CliCallRecord>? audit = null, int maxSessions = 8) =>
+    private static McpHarness CliHarness(Action<CliCallRecord>? audit = null, int maxSessions = 0) =>
         new(new CliBackend(ShellTarget, audit), maxSessions);
 
     private static HttpRequestMessage Post(string url, string json, string accept, string? sessionId = null)
@@ -1126,6 +1126,44 @@ public sealed class McpShareGatewayTests
         await foreach (var ev in SseParser.ReadAsync(reader, cts.Token)) events.Add(ev);
         var ev0 = Assert.Single(events);
         Assert.Equal(1, JsonNode.Parse(ev0.Data)!["id"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task Server_DefaultUnlimitedSessions_And_EvictsAfter6HoursIncludingIdleSse()
+    {
+        using var cts = Timeout();
+        await using var h = CliHarness();
+        Assert.Equal(0, h.Server.MaxSessions);
+        Assert.Equal(TimeSpan.FromHours(6), h.Server.IdleTimeout);
+
+        // 超过旧的 8 / 16 上限：24 个并发会话全部成功
+        var sids = new List<string>();
+        for (int i = 0; i < 24; i++)
+        {
+            using var resp = await McpClient.Http.SendAsync(Post(h.Url, InitializeJson(i + 1), "application/json"), cts.Token);
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            sids.Add(Assert.Single(resp.Headers.GetValues(StreamableHttpServer.SessionHeader)));
+        }
+        Assert.Equal(24, h.Server.SessionCount);
+
+        // 在第 1 个会话上挂起 GET /mcp SSE 流，验证满 6h 后即使仍挂着空转 SSE 流也会被淘汰并关闭流
+        using var getReq = new HttpRequestMessage(HttpMethod.Get, h.Url);
+        getReq.Headers.TryAddWithoutValidation("Accept", "text/event-stream");
+        getReq.Headers.TryAddWithoutValidation(StreamableHttpServer.SessionHeader, sids[0]);
+        using var getResp = await McpClient.Http.SendAsync(getReq, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        Assert.Equal(HttpStatusCode.OK, getResp.StatusCode);
+        await using var sseStream = await getResp.Content.ReadAsStreamAsync(cts.Token);
+        using var sseReader = new StreamReader(sseStream);
+
+        // 5 小时 59 分时不淘汰
+        h.Server.Sweep(DateTime.UtcNow.AddHours(5).AddMinutes(59));
+        Assert.Equal(24, h.Server.SessionCount);
+
+        // 满 6 小时后全部淘汰，并正常结束空转的 GET SSE 流
+        h.Server.Sweep(DateTime.UtcNow.AddHours(6).AddSeconds(1));
+        Assert.Equal(0, h.Server.SessionCount);
+        var tail = await sseReader.ReadToEndAsync(cts.Token);
+        Assert.NotNull(tail);
     }
 
     [Fact]

@@ -280,7 +280,7 @@ public sealed class Gateway : IAsyncDisposable
                     _listener = new TcpListenerSet(service.Port, _server.HandleAsync);
                     break;
                 default:
-                    _server = new StreamableHttpServer(new CliBackend(() => host.CliTargetFor(_service), host.OnCliCall, () => host.ElevatedShell), "/mcp", AuthorizeMcpAsync, maxSessions: 16);
+                    _server = new StreamableHttpServer(new CliBackend(() => host.CliTargetFor(_service), host.OnCliCall, () => host.ElevatedShell), "/mcp", AuthorizeMcpAsync);
                     _listener = new TcpListenerSet(service.Port, _server.HandleAsync);
                     break;
             }

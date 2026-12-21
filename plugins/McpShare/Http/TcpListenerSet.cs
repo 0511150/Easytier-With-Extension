@@ -16,7 +16,7 @@ public sealed class TcpListenerSet : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly HashSet<TcpClient> _clients = [];
 
-    public TcpListenerSet(int port, Func<TcpClient, CancellationToken, Task> handler, int maxConnections = 64)
+    public TcpListenerSet(int port, Func<TcpClient, CancellationToken, Task> handler, int maxConnections = 0)
     {
         Port = port;
         _handler = handler;
@@ -89,7 +89,7 @@ public sealed class TcpListenerSet : IAsyncDisposable
             }
             lock (_lock)
             {
-                if (_clients.Count >= _maxConnections)
+                if (_maxConnections > 0 && _clients.Count >= _maxConnections)
                 {
                     client.Dispose();
                     continue;

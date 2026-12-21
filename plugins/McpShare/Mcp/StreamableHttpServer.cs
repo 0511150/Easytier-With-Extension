@@ -17,6 +17,7 @@ namespace McpShare.Mcp;
 public sealed class StreamableHttpServer : IAsyncDisposable
 {
     public const string SessionHeader = "Mcp-Session-Id";
+    public static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromHours(6);
     private const int MaxBodyBytes = 8 * 1024 * 1024;
     private static readonly TimeSpan KeepAliveInterval = TimeSpan.FromSeconds(20);
 
@@ -27,18 +28,17 @@ public sealed class StreamableHttpServer : IAsyncDisposable
     private readonly ConcurrentDictionary<string, Session> _sessions = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _cts = new();
     private readonly Timer _sweeper;
-    private long _lastSweepTicks = DateTime.UtcNow.Ticks;
 
     public StreamableHttpServer(IMcpBackend backend, string path,
         Func<IPEndPoint, HttpHead, CancellationToken, Task<(AccessDecision, McpCaller)>> authorize,
-        int maxSessions = 8, TimeSpan? idleTimeout = null, Action<IMcpSession>? onGetStreamClosed = null)
+        int maxSessions = 0, TimeSpan? idleTimeout = null, Action<IMcpSession>? onGetStreamClosed = null)
     {
         _backend = backend;
         _path = path;
         _authorize = authorize;
         _onGetStreamClosed = onGetStreamClosed;
         MaxSessions = maxSessions;
-        IdleTimeout = idleTimeout ?? TimeSpan.FromMinutes(10);
+        IdleTimeout = idleTimeout ?? DefaultIdleTimeout;
         _sweeper = new Timer(_ => Sweep(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
     }
 
@@ -158,7 +158,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
                 await WriteRpcErrorAsync(stream, 400, -32000, Tr("缺少 Mcp-Session-Id：请先发送 initialize", "Missing Mcp-Session-Id: send initialize first"), ct).ConfigureAwait(false);
                 return true;
             }
-            if (_sessions.Count >= MaxSessions)
+            if (MaxSessions > 0 && _sessions.Count >= MaxSessions)
             {
                 Sweep();
                 if (_sessions.Count >= MaxSessions)
@@ -279,9 +279,16 @@ public sealed class StreamableHttpServer : IAsyncDisposable
             var sse = await SseWriter.StartAsync(stream, null, disconnectCts.Token).ConfigureAwait(false);
             await foreach (var msg in get.ReadAllAsync(KeepAliveInterval, disconnectCts.Token).ConfigureAwait(false))
             {
-                if (msg is null) await sse.WriteCommentAsync("ping", disconnectCts.Token).ConfigureAwait(false);
-                else await sse.WriteMessageAsync(msg.ToJsonString(), disconnectCts.Token).ConfigureAwait(false);
-                session.Touch();
+                if (msg is null)
+                {
+                    // 保活心跳不刷新活跃时间，避免空转的僵尸 SSE 流永远无法满 6 小时淘汰
+                    await sse.WriteCommentAsync("ping", disconnectCts.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    await sse.WriteMessageAsync(msg.ToJsonString(), disconnectCts.Token).ConfigureAwait(false);
+                    session.Touch();
+                }
             }
             await sse.EndAsync(disconnectCts.Token).ConfigureAwait(false);
             return false;
@@ -301,20 +308,13 @@ public sealed class StreamableHttpServer : IAsyncDisposable
 
     private static string NewSessionId() => Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
 
-    private void Sweep()
+    internal void Sweep(DateTime? nowUtc = null)
     {
-        var now = DateTime.UtcNow;
-        var prev = new DateTime(Interlocked.Exchange(ref _lastSweepTicks, now.Ticks), DateTimeKind.Utc);
-        bool resumedFromSleep = now - prev > TimeSpan.FromMinutes(2);
+        var now = nowUtc ?? DateTime.UtcNow;
         foreach (var s in _sessions.Values)
         {
-            if (resumedFromSleep && !s.Ended)
-            {
-                // 系统刚从休眠/睡眠唤醒：给存活会话一个全新空闲窗口，避免唤醒瞬间被统一清理
-                s.Touch();
-                continue;
-            }
-            if (s.Ended || (!s.HasOpenStreams && now - s.LastActive > IdleTimeout))
+            // 不打断正在执行的 POST 请求；其余会话（含仅空挂 GET SSE 流的僵尸会话）满 IdleTimeout（默认 6h）自动淘汰
+            if (s.Ended || (!s.HasActivePosts && now - s.LastActive >= IdleTimeout))
             {
                 if (_sessions.TryRemove(s.Id, out var removed)) _ = removed.DisposeAsync().AsTask();
             }
@@ -438,6 +438,11 @@ public sealed class StreamableHttpServer : IAsyncDisposable
 
         public DateTime LastActive => new(Interlocked.Read(ref _lastActive), DateTimeKind.Utc);
 
+        public bool HasActivePosts
+        {
+            get { lock (_lock) return _posts.Count > 0; }
+        }
+
         public bool HasOpenStreams
         {
             get { lock (_lock) return _posts.Count > 0 || _get is not null; }
@@ -485,7 +490,6 @@ public sealed class StreamableHttpServer : IAsyncDisposable
                 if (_get == g) _get = null;
             }
             g.Complete();
-            Touch();
         }
 
         private async Task PumpAsync()

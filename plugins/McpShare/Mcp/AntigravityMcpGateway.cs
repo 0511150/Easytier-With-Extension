@@ -69,7 +69,7 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     {
         _appId = string.IsNullOrWhiteSpace(appId) ? "antigravity" : appId;
         _compatTools = compatTools;
-        _server = new StreamableHttpServer(this, EndpointPath, AuthorizeLoopbackAsync, maxSessions: 16, idleTimeout: TimeSpan.FromHours(12), onGetStreamClosed: OnGetStreamClosed);
+        _server = new StreamableHttpServer(this, EndpointPath, AuthorizeLoopbackAsync, onGetStreamClosed: OnGetStreamClosed);
     }
 
     public string AppId => _appId;
