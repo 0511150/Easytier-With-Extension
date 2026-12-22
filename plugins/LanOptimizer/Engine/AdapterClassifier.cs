@@ -8,16 +8,24 @@ namespace LanOptimizer.Engine;
 /// </summary>
 public static class AdapterClassifier
 {
-    private static readonly (string Keyword, string Reason)[] ConflictKeywords =
+    private static readonly (string Keyword, string Reason)[] ProxyTunKeywords =
     [
         ("mihomo", "Mihomo / Clash TUN 代理网卡"),
         ("clash", "Clash TUN 代理网卡"),
+        ("meta tunnel", "Clash Meta / Mihomo TUN 代理网卡"),
         ("sing-box", "sing-box TUN 代理网卡"),
         ("v2ray", "V2Ray TUN 代理网卡"),
         ("nekoray", "NekoRay TUN 代理网卡"),
         ("nekobox", "NekoBox TUN 代理网卡"),
         ("flclash", "FlClash TUN 代理网卡"),
         ("metacubex", "MetaCubeX TUN 代理网卡"),
+        ("hiddify", "Hiddify TUN 代理网卡"),
+        ("karing", "Karing TUN 代理网卡")
+    ];
+
+    private static readonly (string Keyword, string Reason)[] ConflictKeywords =
+    [
+        ..ProxyTunKeywords,
         ("zerotier", "ZeroTier 虚拟局域网网卡"),
         ("tailscale", "Tailscale 虚拟网卡"),
         ("radmin", "Radmin VPN 虚拟网卡"),
@@ -115,23 +123,40 @@ public static class AdapterClassifier
         adapter.ConflictReason = null;
     }
 
-    /// <summary>选择主网卡：优先用户手动选择，否则优先在线 EasyTier 网卡，再退回首个活动物理网卡。</summary>
+    /// <summary>判断是否在联机主网卡黑名单中（如 Clash/Mihomo/sing-box/V2Ray 等代理 TUN 网卡，仅用于冲突检测与调高跃点，禁止选为主网卡）。</summary>
+    public static bool IsPrimaryBlacklisted(AdapterInfo adapter)
+    {
+        if (adapter.Kind == AdapterKind.EasyTier)
+            return false;
+
+        string combined = $"{adapter.Name} {adapter.Description}".ToLowerInvariant();
+        foreach (var (keyword, _) in ProxyTunKeywords)
+        {
+            if (combined.Contains(keyword, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>选择主网卡：优先用户手动选择，否则优先在线 EasyTier 网卡，再退回首个活动物理网卡（自动跳过代理 TUN 黑名单）。</summary>
     public static AdapterInfo? ResolvePrimaryAdapter(IReadOnlyList<AdapterInfo> adapters, string? preferredAdapterId)
     {
+        var eligible = adapters.Where(a => !IsPrimaryBlacklisted(a)).ToList();
+
         if (!string.IsNullOrWhiteSpace(preferredAdapterId))
         {
-            var matched = adapters.FirstOrDefault(a =>
+            var matched = eligible.FirstOrDefault(a =>
                 string.Equals(a.Id, preferredAdapterId, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(a.Name, preferredAdapterId, StringComparison.OrdinalIgnoreCase));
             if (matched is not null)
                 return matched;
         }
 
-        return adapters.FirstOrDefault(a => a.Kind == AdapterKind.EasyTier && a.IsUp)
-            ?? adapters.FirstOrDefault(a => a.Kind == AdapterKind.EasyTier)
-            ?? adapters.FirstOrDefault(a => a.Kind == AdapterKind.Physical && a.IsUp)
-            ?? adapters.FirstOrDefault(a => a.IsUp)
-            ?? adapters.FirstOrDefault();
+        return eligible.FirstOrDefault(a => a.Kind == AdapterKind.EasyTier && a.IsUp)
+            ?? eligible.FirstOrDefault(a => a.Kind == AdapterKind.EasyTier)
+            ?? eligible.FirstOrDefault(a => a.Kind == AdapterKind.Physical && a.IsUp)
+            ?? eligible.FirstOrDefault(a => a.IsUp)
+            ?? eligible.FirstOrDefault();
     }
 
     /// <summary>生成跃点调整计划：主网卡设为低跃点，其他活动网卡（或冲突虚拟网卡）调高跃点。</summary>

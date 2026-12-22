@@ -41,13 +41,14 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
         var adapters = EnumerateBaseAdapters();
 
         // 2. 单次 PowerShell 批处理采集全部 Windows 网络配置
+        WindowsProbeDto? lastProbe = null;
         var res = await ProcessRunner.RunPowerShellAsync(InspectScript, 20000, ct).ConfigureAwait(false);
         if (res.ExitCode == 0 && !string.IsNullOrWhiteSpace(res.StdOut))
         {
             try
             {
-                var probe = ParseInspectJson(res.StdOut);
-                ApplyWindowsProbe(state, adapters, probe);
+                lastProbe = ParseInspectJson(res.StdOut);
+                ApplyWindowsProbe(state, adapters, lastProbe);
             }
             catch (Exception ex)
             {
@@ -61,8 +62,9 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
                 : res.StdErr.Trim();
         }
 
-        // 3. 网卡分类与排序（EasyTier -> 物理 -> 冲突虚拟 -> 其他虚拟）
+        // 3. 网卡分类、过滤系统伪接口/隐藏/未连接噪声网卡，并按优先级排序（EasyTier -> 物理 -> 冲突虚拟 -> 其他虚拟）
         AdapterClassifier.ClassifyAll(adapters, hostNetworks);
+        adapters = FilterEffectiveAdapters(adapters, lastProbe, primaryAdapterId);
         state.Adapters = adapters
             .OrderBy(a => a.Kind switch
             {
@@ -498,12 +500,94 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
 
     // ---------------- 内部辅助与 JSON 解析 ----------------
 
+    private static readonly string[] SystemNoiseKeywords =
+    [
+        "qos packet scheduler",
+        "wfp native mac layer",
+        "wfp 802.3 mac layer",
+        "lightweight filter",
+        "filter driver",
+        "ndis capture",
+        "wan miniport",
+        "kernel debug",
+        "teredo",
+        "6to4",
+        "isatap",
+        "ip-https",
+        "wi-fi direct virtual adapter"
+    ];
+
+    internal static bool IsSystemNoiseAdapter(string? name, string? description)
+    {
+        string combined = $"{name} {description}".ToLowerInvariant();
+        foreach (var kw in SystemNoiseKeywords)
+        {
+            if (combined.Contains(kw, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    internal static List<AdapterInfo> FilterEffectiveAdapters(
+        List<AdapterInfo> adapters,
+        WindowsProbeDto? probe,
+        string? primaryAdapterId)
+    {
+        var visibleSet = probe?.VisibleAdapterIndices is { Count: > 0 } vis
+            ? new HashSet<int>(vis.Where(i => i > 0))
+            : null;
+
+        var ipv4IfSet = probe?.IpInterfaces is { Count: > 0 } ipIfs
+            ? new HashSet<int>(ipIfs
+                .Where(i => i.InterfaceIndex > 0 && string.Equals(i.AddressFamily, "IPv4", StringComparison.OrdinalIgnoreCase))
+                .Select(i => i.InterfaceIndex))
+            : null;
+
+        bool IsPreferred(AdapterInfo a) =>
+            !string.IsNullOrWhiteSpace(primaryAdapterId) &&
+            (string.Equals(a.Id, primaryAdapterId, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(a.Name, primaryAdapterId, StringComparison.OrdinalIgnoreCase));
+
+        var candidates = adapters.Where(a =>
+        {
+            if (a.InterfaceIndex <= 0)
+                return false;
+
+            if (IsSystemNoiseAdapter(a.Name, a.Description))
+                return false;
+
+            // EasyTier 网卡或用户显式选定的主网卡始终保留
+            if (a.Kind == AdapterKind.EasyTier || IsPreferred(a))
+                return true;
+
+            // 若 Get-NetAdapter 返回了系统可见网卡列表，过滤掉隐藏伪网卡（如 WAN Miniport / Wi-Fi Direct 等）
+            if (visibleSet is not null && !visibleSet.Contains(a.InterfaceIndex))
+                return false;
+
+            // 必须具备有效的 IPv4 接口或 IPv4 地址，否则无法参与跃点/路由优化
+            if (ipv4IfSet is not null && !ipv4IfSet.Contains(a.InterfaceIndex) && a.Ipv4Addresses.Count == 0)
+                return false;
+
+            return true;
+        }).ToList();
+
+        // 优先仅保留已连接的活动网卡（以及 EasyTier / 用户选定的主网卡），避免未插线或未启用的蓝牙等网卡干扰列表
+        var active = candidates
+            .Where(a => a.IsUp || a.Kind == AdapterKind.EasyTier || IsPreferred(a))
+            .ToList();
+
+        return active.Count > 0 ? active : candidates;
+    }
+
     private static List<AdapterInfo> EnumerateBaseAdapters()
     {
         var list = new List<AdapterInfo>();
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
         {
             if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                continue;
+
+            if (IsSystemNoiseAdapter(nic.Name, nic.Description))
                 continue;
 
             int ifIndex = 0;
@@ -532,7 +616,8 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
                 // 某些断开的虚拟适配器可能抛异常，跳过 IP 读取
             }
 
-            if (ifIndex <= 0 && ipv4s.Count == 0 && nic.OperationalStatus != OperationalStatus.Up)
+            // 无有效 IPv4 接口索引的均为 NDIS 过滤驱动 / 纯 IPv6 伪接口，无法进行跃点与路由优化
+            if (ifIndex <= 0)
                 continue;
 
             list.Add(new AdapterInfo
@@ -709,6 +794,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
 
     private const string InspectScript = $$"""
         $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        $visibleAdapterIdxs = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'Not Present' } | ForEach-Object { [int]$_.ifIndex })
         $ipIfs = @(Get-NetIPInterface -ErrorAction SilentlyContinue | ForEach-Object {
             [ordered]@{
                 interface_index = [int]$_.InterfaceIndex
@@ -778,6 +864,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
 
         [ordered]@{
             is_elevated = $isAdmin
+            visible_adapter_indices = $visibleAdapterIdxs
             ip_interfaces = $ipIfs
             profiles = $profiles
             services = $services
@@ -794,6 +881,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
     internal sealed class WindowsProbeDto
     {
         [JsonPropertyName("is_elevated")] public bool IsElevated { get; set; }
+        [JsonPropertyName("visible_adapter_indices")] public List<int>? VisibleAdapterIndices { get; set; }
         [JsonPropertyName("ip_interfaces")] public List<IpInterfaceDto>? IpInterfaces { get; set; }
         [JsonPropertyName("profiles")] public List<ProfileDto>? Profiles { get; set; }
         [JsonPropertyName("services")] public List<ServiceDto>? Services { get; set; }

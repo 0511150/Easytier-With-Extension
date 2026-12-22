@@ -203,6 +203,16 @@ internal static class Program
             case OptimizerUi.KeyPrimaryAdapter when ev.Action == "change":
             {
                 string? selected = ParseString(ev.Value);
+                if (!string.IsNullOrWhiteSpace(selected))
+                {
+                    AdapterInfo? target;
+                    lock (StateLock) target = _state.Adapters.FirstOrDefault(a => string.Equals(a.Id, selected, StringComparison.OrdinalIgnoreCase));
+                    if (target is not null && AdapterClassifier.IsPrimaryBlacklisted(target))
+                    {
+                        _notices?.Show($"{target.Name} 属于代理 TUN 网卡，已加入联机主网卡黑名单", UiNotifySeverities.Warning);
+                        break;
+                    }
+                }
                 lock (StateLock)
                 {
                     _settings.PrimaryAdapterId = string.IsNullOrWhiteSpace(selected) ? null : selected;
@@ -214,6 +224,13 @@ internal static class Program
 
             case OptimizerUi.KeyAdaptersTable when ev.Action == OptimizerUi.ActionSetPrimary && !string.IsNullOrEmpty(ev.RowId):
             {
+                AdapterInfo? target;
+                lock (StateLock) target = _state.Adapters.FirstOrDefault(a => string.Equals(a.Id, ev.RowId, StringComparison.OrdinalIgnoreCase));
+                if (target is not null && AdapterClassifier.IsPrimaryBlacklisted(target))
+                {
+                    _notices?.Show($"{target.Name} 属于代理 TUN 网卡，已加入联机主网卡黑名单", UiNotifySeverities.Warning);
+                    break;
+                }
                 lock (StateLock)
                 {
                     _settings.PrimaryAdapterId = ev.RowId;

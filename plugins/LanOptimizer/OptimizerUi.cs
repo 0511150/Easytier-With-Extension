@@ -133,19 +133,21 @@ internal static class OptimizerUi
             });
         }
 
-        var adapterOptions = state.Adapters.Select(a =>
-        {
-            string tag = a.Kind switch
+        var adapterOptions = state.Adapters
+            .Where(a => !AdapterClassifier.IsPrimaryBlacklisted(a))
+            .Select(a =>
             {
-                AdapterKind.EasyTier => "[EasyTier] ",
-                AdapterKind.ConflictVirtual => "[冲突] ",
-                AdapterKind.Physical => "[物理] ",
-                _ => "[虚拟] "
-            };
-            string metricText = a.Ipv4Metric.HasValue ? $" · 跃点 {a.Ipv4Metric}" : "";
-            string ipText = a.Ipv4Addresses.Count > 0 ? $" ({a.PrimaryIpv4})" : "";
-            return UiValues.Option($"{tag}{a.Name}{ipText}{metricText}", a.Id);
-        }).ToList();
+                string tag = a.Kind switch
+                {
+                    AdapterKind.EasyTier => "[EasyTier] ",
+                    AdapterKind.ConflictVirtual => "[冲突] ",
+                    AdapterKind.Physical => "[物理] ",
+                    _ => "[虚拟] "
+                };
+                string metricText = a.Ipv4Metric.HasValue ? $" · 跃点 {a.Ipv4Metric}" : "";
+                string ipText = a.Ipv4Addresses.Count > 0 ? $" ({a.PrimaryIpv4})" : "";
+                return UiValues.Option($"{tag}{a.Name}{ipText}{metricText}", a.Id);
+            }).ToList();
 
         if (adapterOptions.Count == 0)
         {
@@ -362,6 +364,8 @@ internal static class OptimizerUi
                 _ => a.IsUp ? "已连接" : "已断开"
             };
 
+            bool isBlacklisted = AdapterClassifier.IsPrimaryBlacklisted(a);
+
             return new Dictionary<string, JsonElement>
             {
                 ["row_id"] = UiValues.Json(a.Id),
@@ -370,7 +374,7 @@ internal static class OptimizerUi
                 ["ipv4"] = UiValues.Json(a.PrimaryIpv4),
                 ["metric"] = UiValues.Json(metricText),
                 ["category"] = UiValues.Json(catText),
-                ["can_select"] = UiValues.Json(isPrimary ? "false" : "true")
+                ["can_select"] = UiValues.Json(isPrimary || isBlacklisted ? "false" : "true")
             };
         }).ToList();
 
