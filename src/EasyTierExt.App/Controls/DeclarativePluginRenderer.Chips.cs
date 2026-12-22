@@ -1,6 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Shapes;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using System.Text.Json;
@@ -10,31 +12,57 @@ using static EasyTierExt.Contracts.Localization.Lang;
 namespace EasyTierExt.App.Controls;
 
 /// <summary>
-/// <c>chips</c> 紧凑标签行（<see cref="UiFeatures.Chips"/>）：value 为 <c>[{ text, tip?, icon?, severity? }]</c>，
-/// 每个标签宽度随文字，自动换行；<c>tip</c> 为悬停提示（完整说明）。用 <c>ui.updateValues</c> 整体替换。
+/// <c>chips</c> 紧凑标签行（<see cref="UiFeatures.Chips"/>）：value 为 <c>[{ text, tip?, icon?, severity?, id?, pill?, disabled? }]</c>，
+/// 每个标签宽度随文字，自动换行；<c>tip</c> 为悬停提示（完整说明）；<c>id</c> 非空且未禁用时可点击，回传 <c>action: "click"</c> + <c>row_id</c>。
+/// 用 <c>ui.updateValues</c> 整体替换。
 /// </summary>
 public sealed partial class DeclarativePluginRenderer
 {
-    private Control CreateChips(UiItem item, JsonElement? initial, bool onVideo = false)
+    private Control CreateChips(UiItem item, JsonElement? initial, bool onVideo = false, string? pluginId = null, string? menuId = null)
     {
         var panel = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
         void Rebuild(JsonElement v)
         {
             panel.Children.Clear();
-            if (v.ValueKind != JsonValueKind.Array) return;
-            foreach (var c in v.EnumerateArray())
-            {
-                if (c.ValueKind != JsonValueKind.Object) continue;
-                string text = c.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "";
-                string? tip = c.TryGetProperty("tip", out var tp) && tp.ValueKind == JsonValueKind.String ? tp.GetString() : null;
-                string? icon = c.TryGetProperty("icon", out var ic) && ic.ValueKind == JsonValueKind.String ? ic.GetString() : null;
-                string? severity = c.TryGetProperty("severity", out var sv) && sv.ValueKind == JsonValueKind.String ? sv.GetString() : null;
-                panel.Children.Add(CreateChip(text, tip, icon, severity, onVideo));
-            }
+            foreach (var chip in BuildChipControls(pluginId, menuId, item.Key, v, onVideo))
+                panel.Children.Add(chip);
+            panel.IsVisible = panel.Children.Count > 0;
         }
         if (initial is { } init) Rebuild(init);
+        else panel.IsVisible = false;
         _updaters[item.Key] = Rebuild;
         return WithOptionalHeader(item, panel);
+    }
+
+    private List<Control> BuildChipControls(string? pluginId, string? menuId, string itemKey, JsonElement v, bool onVideo = false)
+    {
+        var result = new List<Control>();
+        if (v.ValueKind != JsonValueKind.Array) return result;
+        foreach (var c in v.EnumerateArray())
+        {
+            if (c.ValueKind != JsonValueKind.Object) continue;
+            string text = c.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "";
+            string? tip = c.TryGetProperty("tip", out var tp) && tp.ValueKind == JsonValueKind.String ? tp.GetString() : null;
+            string? icon = c.TryGetProperty("icon", out var ic) && ic.ValueKind == JsonValueKind.String ? ic.GetString() : null;
+            string? severity = c.TryGetProperty("severity", out var sv) && sv.ValueKind == JsonValueKind.String ? sv.GetString() : null;
+            string? id = c.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : null;
+            bool pill = c.TryGetProperty("pill", out var pillEl) && pillEl.ValueKind == JsonValueKind.True;
+            bool disabled = c.TryGetProperty("disabled", out var disEl) && disEl.ValueKind == JsonValueKind.True;
+            var chip = CreateChip(text, tip, icon, severity, onVideo, pill, disabled);
+            if (!string.IsNullOrEmpty(id) && !disabled && pluginId is not null && menuId is not null)
+            {
+                string capturedId = id;
+                chip.Cursor = new Cursor(StandardCursorType.Hand);
+                chip.PointerPressed += (_, e) =>
+                {
+                    if (_suppressEvents || !e.GetCurrentPoint(chip).Properties.IsLeftButtonPressed) return;
+                    e.Handled = true;
+                    RaiseRow(pluginId, menuId, itemKey, "click", capturedId, null);
+                };
+            }
+            result.Add(chip);
+        }
+        return result;
     }
 
 
@@ -273,32 +301,47 @@ public sealed partial class DeclarativePluginRenderer
             o.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
     }
 
-    private static Border CreateChip(string text, string? tip, string? icon, string? severity, bool onVideo = false)
+    private static Border CreateChip(string text, string? tip, string? icon, string? severity, bool onVideo = false, bool pill = false, bool disabled = false)
     {
         var color = SeverityColor(severity);
-        var foreground = Brush(severity is null ? onVideo ? Colors.White : TextNormal : color);
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        if (UiIcons.Create(icon, 12, onVideo ? foreground : Brush(color)) is { } iconControl) row.Children.Add(iconControl);
+        var foreground = Brush(severity is null ? onVideo ? Colors.White : pill ? TextSecondary : TextNormal : color);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = pill ? 5 : 4, VerticalAlignment = VerticalAlignment.Center };
+        if (pill && string.IsNullOrEmpty(icon))
+        {
+            row.Children.Add(new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = Brush(color),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+        else if (UiIcons.Create(icon, 12, onVideo ? foreground : Brush(color)) is { } iconControl)
+        {
+            row.Children.Add(iconControl);
+        }
         if (text.Length > 0)
         {
             row.Children.Add(new TextBlock
             {
                 Text = text,
-                FontSize = 11.5,
-                FontWeight = FontWeight.SemiBold,
+                FontSize = pill ? 12 : 11.5,
+                FontWeight = pill ? FontWeight.Medium : FontWeight.SemiBold,
                 Foreground = foreground,
                 VerticalAlignment = VerticalAlignment.Center
             });
         }
         var chip = new Border
         {
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(7, 2, 7, 2),
-            MinHeight = 22,
+            CornerRadius = new CornerRadius(pill ? 10 : 6),
+            Padding = pill ? new Thickness(8, 3, 9, 3) : new Thickness(7, 2, 7, 2),
+            MinHeight = pill ? 24 : 22,
             BorderThickness = new Thickness(1),
-            Background = Brush(Color.FromArgb(severity is null ? (byte)20 : (byte)36, color.R, color.G, color.B)),
-            BorderBrush = Brush(Color.FromArgb(severity is null ? (byte)70 : (byte)100, color.R, color.G, color.B)),
+            Background = Brush(Color.FromArgb(pill ? (severity is null ? (byte)22 : (byte)32) : (severity is null ? (byte)20 : (byte)36), color.R, color.G, color.B)),
+            BorderBrush = Brush(Color.FromArgb(pill ? (severity is null ? (byte)75 : (byte)115) : (severity is null ? (byte)70 : (byte)100), color.R, color.G, color.B)),
             HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Opacity = disabled ? 0.5 : 1.0,
             Child = row
         };
         if (onVideo)
@@ -318,6 +361,7 @@ public sealed partial class DeclarativePluginRenderer
         if (!string.IsNullOrWhiteSpace(tip))
         {
             ToolTip.SetTip(chip, tip);
+            ToolTip.SetShowOnDisabled(chip, true);
             Avalonia.Automation.AutomationProperties.SetName(chip, tip);
         }
         return chip;

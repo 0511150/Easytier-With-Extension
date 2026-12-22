@@ -63,13 +63,20 @@ public sealed class MonitorSetting
     public MonitorSetting Clone() => (MonitorSetting)MemberwiseClone();
 }
 
-/// <summary>排列中的一台设备。位置与显示器设置由任一设备修改（rev），显示器几何只由设备自己上报（mrev）。</summary>
+/// <summary>排列中的一台设备。位置、是否加入画布与显示器设置由任一设备修改（rev），显示器几何只由设备自己上报（mrev）。</summary>
 public sealed class DeviceEntry
 {
     [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
     /// <summary>主显示器左上角在排列中的位置（布局单位，约 1/96 英寸）。</summary>
     [JsonPropertyName("x")] public double X { get; set; }
     [JsonPropertyName("y")] public double Y { get; set; }
+    /// <summary>
+    /// 是否已加入屏幕排列画布：false 表示停留在标题栏“未加入设备”标签区；null 为旧版本数据（兼容视为已加入）。
+    /// 随 <see cref="Rev"/> 在网络内同步。
+    /// </summary>
+    [JsonPropertyName("joined"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Joined { get; set; }
+    [JsonIgnore] public bool IsJoined => Joined ?? true;
     [JsonPropertyName("rev")] public long Rev { get; set; }
     [JsonPropertyName("mrev")] public long MRev { get; set; }
     [JsonPropertyName("monitors")] public List<MonitorInfo> Monitors { get; set; } = [];
@@ -80,6 +87,7 @@ public sealed class DeviceEntry
         Name = Name,
         X = X,
         Y = Y,
+        Joined = Joined,
         Rev = Rev,
         MRev = MRev,
         Monitors = Monitors.Select(m => m.Clone()).ToList(),
@@ -90,23 +98,57 @@ public sealed class DeviceEntry
         Settings.TryGetValue(monitorId, out var s) ? s : new MonitorSetting();
 }
 
+/// <summary>一台设备对其所在连通域的控制权声明（随排列文档在网络内同步，按 rev 后写者胜）。</summary>
+public sealed class ControlClaim
+{
+    [JsonPropertyName("active")] public bool Active { get; set; }
+    [JsonPropertyName("rev")] public long Rev { get; set; }
+    /// <summary>首次获得当前控制权时的逻辑版本（用于单屏桥接两个有控域时保留较早获得控制权的一方）。</summary>
+    [JsonPropertyName("since")] public long Since { get; set; }
+
+    public ControlClaim Clone() => (ControlClaim)MemberwiseClone();
+}
+
 /// <summary>所有已配对设备共享的排列文档，按设备逐项“后写者胜”合并。</summary>
 public sealed class LayoutDoc
 {
     [JsonPropertyName("devices")] public Dictionary<string, DeviceEntry> Devices { get; set; } = new(StringComparer.Ordinal);
 
+    /// <summary>各设备的域控制权声明（仅运行时同步，不在磁盘持久恢复为旧控制权）。</summary>
+    [JsonPropertyName("controls"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, ControlClaim>? Controls { get; set; }
+
+    public Dictionary<string, ControlClaim> EnsureControls() => Controls ??= new(StringComparer.Ordinal);
+
     public LayoutDoc Clone() => new()
     {
-        Devices = Devices.ToDictionary(kv => kv.Key, kv => kv.Value.Clone(), StringComparer.Ordinal)
+        Devices = Devices.ToDictionary(kv => kv.Key, kv => kv.Value.Clone(), StringComparer.Ordinal),
+        Controls = Controls is null ? null : Controls.ToDictionary(kv => kv.Key, kv => kv.Value.Clone(), StringComparer.Ordinal)
+    };
+
+    /// <summary>只保留布局几何的副本（持久化到磁盘时剥离运行期控制权状态）。</summary>
+    public LayoutDoc WithoutControls() => new()
+    {
+        Devices = Devices.ToDictionary(kv => kv.Key, kv => kv.Value.Clone(), StringComparer.Ordinal),
+        Controls = null
     };
 
     /// <summary>文档中出现过的最大版本号，用于生成严格递增的新版本（不受各机时钟偏差影响）。</summary>
-    public long MaxRev() => Devices.Count == 0 ? 0 : Devices.Values.Max(d => Math.Max(d.Rev, d.MRev));
+    public long MaxRev()
+    {
+        long max = Devices.Count == 0 ? 0 : Devices.Values.Max(d => Math.Max(d.Rev, d.MRev));
+        if (Controls is { Count: > 0 })
+        {
+            long cmax = Controls.Values.Max(c => c.Rev);
+            if (cmax > max) max = cmax;
+        }
+        return max;
+    }
 
     public long NextRev() => Math.Max(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), MaxRev() + 1);
 
     /// <summary>合并对方发来的文档，只接收 <paramref name="known"/> 中的设备。返回是否有变化。</summary>
-    public bool Merge(LayoutDoc incoming, IReadOnlySet<string> known)
+    public bool Merge(LayoutDoc incoming, IReadOnlySet<string> known, bool mergePositions = true, bool mergeControls = true)
     {
         bool changed = false;
         foreach (var (id, inc) in incoming.Devices)
@@ -118,10 +160,11 @@ public sealed class LayoutDoc
                 changed = true;
                 continue;
             }
-            if (inc.Rev > cur.Rev)
+            if (mergePositions && inc.Rev > cur.Rev)
             {
                 cur.X = inc.X;
                 cur.Y = inc.Y;
+                cur.Joined = inc.Joined;
                 cur.Rev = inc.Rev;
                 cur.Settings = inc.Clone().Settings;
                 changed = true;
@@ -132,6 +175,19 @@ public sealed class LayoutDoc
                 cur.MRev = inc.MRev;
                 cur.Monitors = inc.Monitors.Select(m => m.Clone()).ToList();
                 changed = true;
+            }
+        }
+        if (mergeControls && incoming.Controls is { Count: > 0 })
+        {
+            var dest = EnsureControls();
+            foreach (var (id, inc) in incoming.Controls)
+            {
+                if (!known.Contains(id)) continue;
+                if (!dest.TryGetValue(id, out var cur) || inc.Rev > cur.Rev)
+                {
+                    dest[id] = inc.Clone();
+                    changed = true;
+                }
             }
         }
         return changed;

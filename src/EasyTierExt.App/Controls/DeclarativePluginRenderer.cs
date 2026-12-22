@@ -714,7 +714,7 @@ public sealed partial class DeclarativePluginRenderer
         "canvas" => CreateCanvas(pluginId, menuId, item, initial),
         "key_value" => CreateKeyValue(item, initial),
         "stats" => CreateStats(item, initial),
-        "chips" => CreateChips(item, initial),
+        "chips" => CreateChips(item, initial, pluginId: pluginId, menuId: menuId),
         "tile_grid" => CreateTileGrid(pluginId, menuId, item, initial),
         "switch" or "checkbox" when IsIconToggle(item) => CreateIconToggle(pluginId, menuId, item, initial),
         "checkbox" => CreateCheckBox(pluginId, menuId, item, initial),

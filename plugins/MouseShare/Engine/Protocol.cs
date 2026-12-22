@@ -27,6 +27,8 @@ public enum MsgType : byte
     Identify = 22,
     /// <summary>通告对方本机当前是否允许其控制（1 字节：1 允许，0 拒绝）；旧版本忽略。</summary>
     ReceiveState = 23,
+    /// <summary>全网屏幕排列写入锁（acquire / renew / release）。</summary>
+    LayoutLock = 24,
 
     // 键鼠（控制方 -> 被控方，TakeBack 反向）
     Enter = 30,
@@ -227,4 +229,16 @@ public sealed class IdentifyMsg
 {
     /// <summary>显示器 id -> 编号。</summary>
     [JsonPropertyName("numbers")] public Dictionary<string, string> Numbers { get; set; } = new(StringComparer.Ordinal);
+}
+
+public sealed class LayoutLockMsg
+{
+    public const string OpAcquire = "acquire";
+    public const string OpRenew = "renew";
+    public const string OpRelease = "release";
+
+    [JsonPropertyName("op")] public string Op { get; set; } = string.Empty;
+    [JsonPropertyName("holder")] public string Holder { get; set; } = string.Empty;
+    [JsonPropertyName("token")] public long Token { get; set; }
+    [JsonPropertyName("ttl_ms")] public int TtlMs { get; set; }
 }

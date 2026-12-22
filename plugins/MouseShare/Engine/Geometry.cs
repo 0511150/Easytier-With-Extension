@@ -235,6 +235,36 @@ public static class Geometry
     }
 
     /// <summary>
+    /// 将未加入排列的设备单独放到画布空闲处（不与其他设备重叠、也不贴边，留出清晰间距），
+    /// 避免加入时意外拼进已有控制域；画布为空时放在 (0, 0)。
+    /// </summary>
+    public static (double X, double Y) PlaceIsolated(LayoutDoc doc, IEnumerable<string> joinedIds, string targetId, double gap = 240)
+    {
+        if (!doc.Devices.TryGetValue(targetId, out var entry)) return (0, 0);
+        var others = PlaceAll(doc, joinedIds.Where(id => id != targetId));
+        var mine = PlaceDevice(targetId, entry);
+        if (mine.Count == 0) return (0, 0);
+        if (others.Count == 0) return (0, 0);
+
+        double minX = mine.Min(m => m.Layout.X), minY = mine.Min(m => m.Layout.Y);
+        var rightmost = others.OrderByDescending(m => m.Layout.Right).First();
+        double dx = rightmost.Layout.Right + gap - minX;
+        double dy = rightmost.Layout.Y - minY;
+        return (Math.Round(entry.X + dx, 2), Math.Round(entry.Y + dy, 2));
+    }
+
+    /// <summary>
+    /// 仅在发生重叠时把设备推开到不重叠的位置；不重叠时保持原位（不会把单独设备强行吸到其他组）。
+    /// 用于多组排列下修改显示器缩放/尺寸后的位置修正。
+    /// </summary>
+    public static (double Dx, double Dy) ResolveNoOverlap(IReadOnlyList<PlacedMonitor> mine, IReadOnlyList<PlacedMonitor> others)
+    {
+        if (mine.Count == 0 || others.Count == 0) return (0, 0);
+        if (!Overlaps(mine, others, 0, 0)) return (0, 0);
+        return Resolve(mine, others);
+    }
+
+    /// <summary>
     /// 让一台设备与其他设备相接且不重叠：已满足时返回 (0, 0)，否则返回移动距离最短的平移量。
     /// 用于显示器大小变化后修正位置。
     /// </summary>

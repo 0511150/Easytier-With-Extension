@@ -691,11 +691,24 @@ public static class UiFeatures
     /// </summary>
     public const string PageFileDrop = "page_file_drop";
 
+    /// <summary>
+    /// 分组标题行内联可点胶囊标签（主程序 3.2.5 起）：<see cref="UiSection.HeaderItems"/> 支持 <c>chips</c>；
+    /// 标签支持 <c>id</c>（点击回传 <c>action: "click"</c> + <c>row_id</c>）、<c>pill: true</c>（圆点胶囊样式）与 <c>disabled</c>。
+    /// </summary>
+    public const string HeaderChips = "header_chips";
+
+    /// <summary>
+    /// 屏幕排列多组与写入锁支持（主程序 3.2.5 起）：<c>screen_layout</c> value 支持 <c>free_groups</c>（松手不强制贴边，允许多组并存）、
+    /// <c>drag_events</c>（拖动开始/无位移结束回传 <c>drag_start</c> / <c>drag_end</c>）、<c>locked</c> / <c>lock_hint</c>（整画布锁定提示）、
+    /// <c>placeholder</c>（空画布动态提示）与屏幕项的 <c>badge</c> / <c>badge_severity</c>（角落角标）。
+    /// </summary>
+    public const string ScreenLayoutGroups = "screen_layout_groups";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
         Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage, ViewerLayout,
         SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleBar, TitleChips, IconToggle, TitleControls, TitleNumber, ViewportOverlay, ItemListChecks, ItemListCheckLinks,
-        NetworkConfig, ItemListCheckAddr, ItemListExpand, ItemListGrid, CardClick, PageFileDrop];
+        NetworkConfig, ItemListCheckAddr, ItemListExpand, ItemListGrid, CardClick, PageFileDrop, HeaderChips, ScreenLayoutGroups];
 }
 
 public sealed class UiSelectOption

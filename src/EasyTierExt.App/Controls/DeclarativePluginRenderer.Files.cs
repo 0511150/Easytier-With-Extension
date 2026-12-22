@@ -167,6 +167,27 @@ public sealed partial class DeclarativePluginRenderer
                 case "status":
                     left.Children.Add(CreateInlineStatus(item, initial, 12.5));
                     break;
+                case "chips":
+                {
+                    // 胶囊标签直接流入标题行左侧（与标题同行、宽度不足时自然换行），避免整块被挤到下一行
+                    var owned = new List<Control>();
+                    var capturedItem = item;
+                    void RebuildHeaderChips(JsonElement v)
+                    {
+                        int insertAt = owned.Count > 0 ? left.Children.IndexOf(owned[0]) : left.Children.Count;
+                        if (insertAt < 0) insertAt = left.Children.Count;
+                        foreach (var old in owned) left.Children.Remove(old);
+                        owned.Clear();
+                        foreach (var chip in BuildChipControls(pluginId, menuId, capturedItem.Key, v))
+                        {
+                            owned.Add(chip);
+                            left.Children.Insert(insertAt++, chip);
+                        }
+                    }
+                    if (initial is { } init) RebuildHeaderChips(init);
+                    _updaters[item.Key] = RebuildHeaderChips;
+                    break;
+                }
                 case "icon_button":
                     right.Children.Add(CreateIconButton(pluginId, menuId, item, initial));
                     break;
@@ -236,6 +257,7 @@ public sealed partial class DeclarativePluginRenderer
         {
             label = text;
             ToolTip.SetTip(btn, string.IsNullOrWhiteSpace(text) ? null : text);
+            ToolTip.SetShowOnDisabled(btn, true);
             Avalonia.Automation.AutomationProperties.SetName(btn, text ?? string.Empty);
         }
         SetLabel(label);
@@ -250,12 +272,15 @@ public sealed partial class DeclarativePluginRenderer
             {
                 disabled = dis.ValueKind == JsonValueKind.True;
                 btn.IsEnabled = !busy && !disabled;
+                btn.Opacity = disabled ? 0.38 : 1.0;
             }
             if (v.TryGetProperty("label", out var l) && l.ValueKind == JsonValueKind.String) SetLabel(l.GetString());
             if (v.TryGetProperty("icon", out var ic) && ic.ValueKind == JsonValueKind.String) SetIcon(ic.GetString());
             if (v.TryGetProperty("severity", out var sv)) SetSeverity(sv.ValueKind == JsonValueKind.String ? sv.GetString() : null);
             if (v.TryGetProperty("busy", out var bz)) SetBusy(bz.ValueKind == JsonValueKind.True);
         };
+        btn.IsEnabled = !disabled;
+        btn.Opacity = disabled ? 0.38 : 1.0;
         if (initial is { ValueKind: JsonValueKind.Object } o) _updaters[item.Key](o);
         return btn;
     }

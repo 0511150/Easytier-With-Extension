@@ -112,7 +112,7 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
             if (!_remote || _target is null || _parkMonitor is null) return;
             var t = snapshot.Find(_target.DeviceId, _target.MonitorId);
             var park = snapshot.Find(snapshot.LocalId, _parkMonitor.MonitorId);
-            if (t is null || park is null)
+            if (t is null || park is null || !CanControl(t.DeviceId))
             {
                 ReturnLocal(_returnPoint.X, _returnPoint.Y);
                 return;
@@ -192,10 +192,22 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
 
     public Func<string, bool> CanReceive { get; set; } = _ => true;
 
+    /// <summary>本机是否拥有对指定目标设备的控制权（同域且本机是该域控制者）。</summary>
+    public Func<string, bool> CanControl { get; set; } = _ => true;
+
     public void RecheckReceiver()
     {
         if (_controlledBy is { } id && !CanReceive(id)) ReleaseController(id, notify: true);
     }
+
+    /// <summary>域控制权变化后若本机已失去当前远端目标的控制权，立刻退回本机光标。</summary>
+    public void RecheckController() => Post(() =>
+    {
+        if (_remote && _target is not null && !CanControl(_target.DeviceId))
+        {
+            ReturnLocal(_returnPoint.X, _returnPoint.Y);
+        }
+    });
 
     public void HandleRemote(string from, MsgType type, byte[] payload)
     {
@@ -489,6 +501,7 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
         double along = Geometry.AlongFromPixel(from, edge, pixelAlong);
         var to = Geometry.FindNeighbor(snap.All, from, edge, along);
         if (to is null || to.DeviceId == snap.LocalId) return false;
+        if (!CanControl(to.DeviceId)) return false;
         if (_remoteCanReceive.TryGetValue(to.DeviceId, out bool canReceive) && !canReceive) return false;
         if (_rejectCooldownUntil.TryGetValue(to.DeviceId, out long until) && Environment.TickCount64 < until) return false;
 
@@ -569,9 +582,16 @@ public sealed class InputEngine : IInputCaptureSink, IDisposable
                     if (to is not null)
                     {
                         var (ex, ey) = Geometry.EntryPixel(to, edge, along);
-                        if (to.DeviceId == snap.LocalId) ReturnLocal(ex, ey);
-                        else SwitchTarget(to, ex, ey);
-                        return;
+                        if (to.DeviceId == snap.LocalId)
+                        {
+                            ReturnLocal(ex, ey);
+                            return;
+                        }
+                        if (CanControl(to.DeviceId) && (!_remoteCanReceive.TryGetValue(to.DeviceId, out bool ok) || ok))
+                        {
+                            SwitchTarget(to, ex, ey);
+                            return;
+                        }
                     }
                 }
 

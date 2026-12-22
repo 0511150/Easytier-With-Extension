@@ -44,10 +44,18 @@ internal sealed class ScreenLayoutView
     private readonly Canvas _canvas;
     private readonly Path _dots;
     private readonly TextBlock _placeholder;
+    private readonly string _defaultPlaceholder;
+    private readonly Border _lockBanner;
+    private readonly TextBlock _lockBannerText;
     private readonly Dictionary<string, Control> _tiles = new(StringComparer.Ordinal);
 
     private List<ScreenModel> _screens = [];
     private string? _selected;
+    private bool _freeGroups;
+    private bool _dragEvents;
+    private bool _canvasLocked;
+    private string? _lockHint;
+    private string? _dynamicPlaceholder;
     private ScreenLayoutPointer? _pointer;
     private Path? _pointerGlyph;
     private string? _lastRaw;
@@ -67,14 +75,53 @@ internal sealed class ScreenLayoutView
         _raise = raise;
         _canvas = new Canvas();
         _dots = new Path { Fill = new SolidColorBrush(DotColor), IsHitTestVisible = false };
+        _defaultPlaceholder = string.IsNullOrWhiteSpace(item.Placeholder) ? Tr("暂无显示器", "No displays") : item.Placeholder!;
         _placeholder = new TextBlock
         {
-            Text = string.IsNullOrWhiteSpace(item.Placeholder) ? Tr("暂无显示器", "No displays") : item.Placeholder,
+            Text = _defaultPlaceholder,
             FontSize = 13,
             Foreground = new SolidColorBrush(TextSecondary),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(24, 0),
             IsHitTestVisible = false
+        };
+        _lockBannerText = new TextBlock
+        {
+            FontSize = 12,
+            FontWeight = FontWeight.Medium,
+            Foreground = new SolidColorBrush(Color.FromArgb(255, 251, 191, 36)),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var lockBannerRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        lockBannerRow.Children.Add(new Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            Fill = new SolidColorBrush(Color.FromArgb(255, 251, 191, 36)),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        lockBannerRow.Children.Add(_lockBannerText);
+        _lockBanner = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(10, 4, 12, 4),
+            Margin = new Thickness(0, 10, 0, 0),
+            Background = new SolidColorBrush(Color.FromArgb(228, 36, 33, 28)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(140, 251, 191, 36)),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            IsHitTestVisible = false,
+            IsVisible = false,
+            Child = lockBannerRow
         };
 
         bool fixedHeight = !fill && item.Max is > 120;
@@ -84,6 +131,7 @@ internal sealed class ScreenLayoutView
         _host.Children.Add(_dots);
         _host.Children.Add(_canvas);
         _host.Children.Add(_placeholder);
+        _host.Children.Add(_lockBanner);
         _host.SizeChanged += (_, _) =>
         {
             RebuildDots();
@@ -120,11 +168,25 @@ internal sealed class ScreenLayoutView
 
     public void Update(JsonElement value)
     {
-        // 拖动过程中先不刷新，松手后由插件按新位置重新下发
-        if (_drag is not null)
+        bool incomingLocked = value.ValueKind == JsonValueKind.Object &&
+                              value.TryGetProperty("locked", out var lk) && lk.ValueKind == JsonValueKind.True;
+        // 拖动过程中先不刷新，松手后由插件按新位置重新下发；但若收到他人持锁的锁定指令，立即中止本机拖动
+        if (_drag is { } activeDrag)
         {
-            _pending = value.Clone();
-            return;
+            if (incomingLocked)
+            {
+                _drag = null;
+                _pending = null;
+                if (activeDrag.Pointer is { } ptr && activeDrag.Tile is { } tile && ReferenceEquals(ptr.Captured, tile))
+                {
+                    ptr.Capture(null);
+                }
+            }
+            else
+            {
+                _pending = value.Clone();
+                return;
+            }
         }
 
         // 指针单独比较：只有指针变化时只移动指针（插件可能按十几赫兹刷新）
@@ -142,7 +204,10 @@ internal sealed class ScreenLayoutView
         }
         _lastRaw = raw;
 
-        (_screens, _selected) = Parse(value);
+        (_screens, _selected, _freeGroups, _dragEvents, _canvasLocked, _lockHint, _dynamicPlaceholder) = Parse(value);
+        _placeholder.Text = !string.IsNullOrWhiteSpace(_dynamicPlaceholder) ? _dynamicPlaceholder : _defaultPlaceholder;
+        _lockBannerText.Text = _lockHint ?? string.Empty;
+        _lockBanner.IsVisible = !string.IsNullOrWhiteSpace(_lockHint);
         _pointer = pointer;
         Fit();
         Redraw();
@@ -173,13 +238,25 @@ internal sealed class ScreenLayoutView
 
     // ---------------- 解析 ----------------
 
-    /// <summary>除 <c>pointer</c> 以外的内容（selected 与 screens），用于判断是否需要重建矩形。</summary>
+    /// <summary>当前画布是否被写入锁锁定（测试用）。</summary>
+    internal bool IsCanvasLocked => _canvasLocked;
+
+    /// <summary>当前写入锁提示文案（测试用）。</summary>
+    internal string? LockHint => _lockHint;
+
+    /// <summary>除 <c>pointer</c> 以外的内容（selected、screens 与锁/分组选项），用于判断是否需要重建矩形。</summary>
     private static string StructureKey(JsonElement v)
     {
         if (v.ValueKind != JsonValueKind.Object) return v.GetRawText();
-        string sel = v.TryGetProperty("selected", out var s) ? s.GetRawText() : string.Empty;
-        string screens = v.TryGetProperty("screens", out var arr) ? arr.GetRawText() : string.Empty;
-        return sel + "\u001f" + screens;
+        static string Raw(JsonElement o, string k) => o.TryGetProperty(k, out var p) ? p.GetRawText() : string.Empty;
+        return string.Join("\u001f",
+            Raw(v, "selected"),
+            Raw(v, "screens"),
+            Raw(v, "free_groups"),
+            Raw(v, "drag_events"),
+            Raw(v, "locked"),
+            Raw(v, "lock_hint"),
+            Raw(v, "placeholder"));
     }
 
     /// <summary>解析 <c>pointer: { id, x, y }</c>；x / y 截到 0~1，缺失或无效时为 null。</summary>
@@ -197,14 +274,21 @@ internal sealed class ScreenLayoutView
         }
     }
 
-    private static (List<ScreenModel> Screens, string? Selected) Parse(JsonElement v)
+    private static (List<ScreenModel> Screens, string? Selected, bool FreeGroups, bool DragEvents, bool Locked, string? LockHint, string? Placeholder) Parse(JsonElement v)
     {
         var list = new List<ScreenModel>();
         string? selected = null;
-        if (v.ValueKind != JsonValueKind.Object) return (list, selected);
+        bool freeGroups = false, dragEvents = false, locked = false;
+        string? lockHint = null, placeholder = null;
+        if (v.ValueKind != JsonValueKind.Object) return (list, selected, freeGroups, dragEvents, locked, lockHint, placeholder);
 
         if (v.TryGetProperty("selected", out var sel) && sel.ValueKind == JsonValueKind.String) selected = sel.GetString();
-        if (!v.TryGetProperty("screens", out var arr) || arr.ValueKind != JsonValueKind.Array) return (list, selected);
+        freeGroups = v.TryGetProperty("free_groups", out var fg) && fg.ValueKind == JsonValueKind.True;
+        dragEvents = v.TryGetProperty("drag_events", out var de) && de.ValueKind == JsonValueKind.True;
+        locked = v.TryGetProperty("locked", out var lk) && lk.ValueKind == JsonValueKind.True;
+        if (v.TryGetProperty("lock_hint", out var lh) && lh.ValueKind == JsonValueKind.String) lockHint = lh.GetString();
+        if (v.TryGetProperty("placeholder", out var ph) && ph.ValueKind == JsonValueKind.String) placeholder = ph.GetString();
+        if (!v.TryGetProperty("screens", out var arr) || arr.ValueKind != JsonValueKind.Array) return (list, selected, freeGroups, dragEvents, locked, lockHint, placeholder);
 
         foreach (var s in arr.EnumerateArray())
         {
@@ -217,6 +301,8 @@ internal sealed class ScreenLayoutView
                 Number = Str(s, "number"),
                 Title = Str(s, "title"),
                 Subtitle = Str(s, "subtitle"),
+                Badge = Str(s, "badge"),
+                BadgeSeverity = Str(s, "badge_severity"),
                 Tone = Str(s, "tone"),
                 X = Num(s, "x"),
                 Y = Num(s, "y"),
@@ -230,7 +316,7 @@ internal sealed class ScreenLayoutView
             if (string.IsNullOrEmpty(m.Id) || m.W <= 0 || m.H <= 0) continue;
             list.Add(m);
         }
-        return (list, selected);
+        return (list, selected, freeGroups, dragEvents, locked, lockHint, placeholder);
 
         static string Str(JsonElement o, string k) =>
             o.TryGetProperty(k, out var p) ? p.ValueKind switch
@@ -363,7 +449,7 @@ internal sealed class ScreenLayoutView
             bar.Height = vertical ? p2.Y - p1.Y : EdgeThickness;
             Canvas.SetLeft(bar, p1.X - (vertical ? EdgeThickness / 2 : 0));
             Canvas.SetTop(bar, p1.Y - (vertical ? 0 : EdgeThickness / 2));
-            bar.IsHitTestVisible = _drag is null && a.EdgeScaling && b.EdgeScaling && !a.Locked && !b.Locked;
+            bar.IsHitTestVisible = _drag is null && !_canvasLocked && a.EdgeScaling && b.EdgeScaling && !a.Locked && !b.Locked;
             if (bar.IsHitTestVisible)
             {
                 var menu = new ContextMenu();
@@ -412,6 +498,7 @@ internal sealed class ScreenLayoutView
         double w = Math.Max(s.W * scale, 6), h = Math.Max(s.H * scale, 6);
         double size = Math.Min(w, h);
 
+        bool locked = _canvasLocked || s.Locked;
         // 原版用带边框的 Grid；Avalonia 的 Grid 没有边框属性，改为 Border 包一层 Grid（子元素同样位于边框内侧）
         var content = new Grid();
         var tile = new Border
@@ -422,7 +509,7 @@ internal sealed class ScreenLayoutView
             Background = new SolidColorBrush(fill),
             BorderBrush = new SolidColorBrush(selected ? borderSelected : border),
             BorderThickness = new Thickness(selected ? 3 : 1.5),
-            Cursor = s.Locked ? HandCursor : MoveCursor,
+            Cursor = locked ? HandCursor : MoveCursor,
             Child = content
         };
 
@@ -447,6 +534,45 @@ internal sealed class ScreenLayoutView
             stack.Children.Add(Text(s.Subtitle, Math.Clamp(size * 0.08, 9.5, 13), FontWeight.Normal, TextSecondary, maxTextWidth));
         }
         content.Children.Add(stack);
+
+        if (!string.IsNullOrEmpty(s.Badge) && w >= 66 && h >= 44)
+        {
+            var badgeColor = BadgeColor(s.BadgeSeverity);
+            var badgeRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            badgeRow.Children.Add(new Ellipse
+            {
+                Width = 5,
+                Height = 5,
+                Fill = new SolidColorBrush(badgeColor),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            badgeRow.Children.Add(new TextBlock
+            {
+                Text = s.Badge,
+                FontSize = Math.Clamp(size * 0.085, 9.5, 11.5),
+                FontWeight = FontWeight.SemiBold,
+                Foreground = new SolidColorBrush(badgeColor),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            content.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(6, 1.5, 7, 1.5),
+                Margin = new Thickness(6),
+                Background = new SolidColorBrush(Color.FromArgb(44, badgeColor.R, badgeColor.G, badgeColor.B)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(130, badgeColor.R, badgeColor.G, badgeColor.B)),
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                IsHitTestVisible = false,
+                Child = badgeRow
+            });
+        }
 
         // 有精确指针时不再画矩形内固定位置的指针图标
         if (s.Active && _pointer is null && size >= 48)
@@ -505,6 +631,15 @@ internal sealed class ScreenLayoutView
             IsHitTestVisible = false
         };
     }
+
+    private static Color BadgeColor(string severity) => severity switch
+    {
+        "success" => Color.FromArgb(255, 52, 211, 153),
+        "info" => Color.FromArgb(255, 96, 165, 250),
+        "warning" => Color.FromArgb(255, 251, 191, 36),
+        "error" => Color.FromArgb(255, 248, 113, 113),
+        _ => TextSecondary
+    };
 
     private static (Color Border, Color BorderSelected, Color Fill) ToneColors(string tone) => tone switch
     {
@@ -641,7 +776,9 @@ internal sealed class ScreenLayoutView
             ScreenId = s.Id,
             Group = s.Group,
             Start = point.Position,
-            Movable = !s.Locked
+            Movable = !(_canvasLocked || s.Locked),
+            Tile = tile,
+            Pointer = e.Pointer
         };
         e.Handled = true;
     }
@@ -655,6 +792,10 @@ internal sealed class ScreenLayoutView
         {
             if (Math.Abs(px) < DragStartPixels && Math.Abs(py) < DragStartPixels) return;
             _drag.Moving = true;
+            if (_dragEvents)
+            {
+                _ = _raise("drag_start", JsonSerializer.SerializeToElement(new { group = _drag.Group }));
+            }
         }
 
         var (mine, others) = Split(_drag.Group);
@@ -682,6 +823,7 @@ internal sealed class ScreenLayoutView
         _drag = null;
         // 先清空拖动状态再释放捕获：释放触发的 PointerCaptureLost 会直接返回
         if (ReferenceEquals(pointer.Captured, tile)) pointer.Capture(null);
+        var pending = _pending;
         _pending = null;
         e.Handled = true;
 
@@ -693,12 +835,21 @@ internal sealed class ScreenLayoutView
                 Redraw();
             }
             _ = _raise("select", JsonSerializer.SerializeToElement(drag.ScreenId));
+            if (pending is { } queued) Update(queued);
             return;
         }
 
         var (mine, others) = Split(drag.Group);
-        var (dx, dy) = ScreenLayoutMath.Attach(mine, others, drag.Dx, drag.Dy);
-        if (ScreenLayoutMath.Overlaps(mine, others, dx, dy)) (dx, dy) = (drag.Dx, drag.Dy);
+        double dx, dy;
+        if (_freeGroups)
+        {
+            (dx, dy) = (drag.Dx, drag.Dy);
+        }
+        else
+        {
+            (dx, dy) = ScreenLayoutMath.Attach(mine, others, drag.Dx, drag.Dy);
+            if (ScreenLayoutMath.Overlaps(mine, others, dx, dy)) (dx, dy) = (drag.Dx, drag.Dy);
+        }
         foreach (var s in _screens.Where(s => s.Group == drag.Group))
         {
             s.X += dx;
@@ -715,7 +866,12 @@ internal sealed class ScreenLayoutView
         }
         else
         {
+            if (_dragEvents)
+            {
+                _ = _raise("drag_end", JsonSerializer.SerializeToElement(new { group = drag.Group }));
+            }
             _ = _raise("select", JsonSerializer.SerializeToElement(drag.ScreenId));
+            if (pending is { } queued) Update(queued);
         }
     }
 
@@ -732,6 +888,8 @@ internal sealed class ScreenLayoutView
         public string Number { get; set; } = string.Empty;
         public string Title { get; set; } = string.Empty;
         public string Subtitle { get; set; } = string.Empty;
+        public string Badge { get; set; } = string.Empty;
+        public string BadgeSeverity { get; set; } = string.Empty;
         public string Tone { get; set; } = string.Empty;
         public double X { get; set; }
         public double Y { get; set; }
@@ -752,6 +910,8 @@ internal sealed class ScreenLayoutView
         public string Group { get; init; } = string.Empty;
         public Point Start { get; init; }
         public bool Movable { get; init; }
+        public Control? Tile { get; init; }
+        public IPointer? Pointer { get; init; }
         public bool Moving { get; set; }
         public double Dx { get; set; }
         public double Dy { get; set; }
