@@ -1,6 +1,6 @@
 # 联机优化 (LanOptimizer)
 
-基于 EasyTier 虚拟局域网的一键联机网络优化插件。
+基于 EasyTier 虚拟局域网的 **Windows 专属**一键联机网络优化插件。
 
 ## 主要功能
 

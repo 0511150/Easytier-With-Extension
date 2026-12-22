@@ -2,7 +2,7 @@
   "id": "lan-optimizer",
   "name": "联机优化",
   "name_en": "LAN Optimizer",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "EasyTier Extension",
   "description": "一键优化 EasyTier 虚拟局域网联机体验：自动调低主网卡跃点、调高其他网卡跃点，配置专用网络与网络发现、广播/组播路由、冲突网卡检测、游戏防火墙放行、低延迟网络栈调优及联机链路体检，支持快照还原",
   "description_en": "One-click EasyTier virtual LAN gaming optimizer: adjusts adapter metrics, configures private network and discovery, broadcast/multicast routes, conflicting adapter detection, firewall rules, low-latency TCP/UDP tuning, and link diagnostics with snapshot restore",
@@ -11,7 +11,7 @@
   "min_host_version": "3.2.0",
   "entry": "LanOptimizer.dll",
   "runtime": "host-dotnet",
-  "platforms": ["win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64"],
+  "platforms": ["win-x64", "win-arm64"],
   "menus": [
     { "id": "main", "title": "联机优化 - 网络优化", "title_en": "LAN Optimizer - Network Tuning" }
   ]

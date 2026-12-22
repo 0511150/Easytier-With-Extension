@@ -41,9 +41,7 @@ internal static class Program
         _settings.Normalize();
         _snapshot = _store.Load<OptimizerSnapshot>(SnapshotFile) ?? new OptimizerSnapshot();
 
-        _backend = OperatingSystem.IsWindows()
-            ? new WindowsNetworkBackend()
-            : new UnixNetworkBackend();
+        _backend = new WindowsNetworkBackend();
 
         _host = new PluginHost(launch, new PluginHostEvents
         {

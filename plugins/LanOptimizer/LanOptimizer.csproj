@@ -1,16 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <!--
-      三平台同一份代码，Windows 通过系统 PowerShell / 网络接口完成跃点、专用网络、网络发现、防火墙与低延迟网络栈调优，
-      Linux / macOS 提供网卡识别、冲突检测、链路体检与基础路由跃点支持。
-      不写死 RuntimeIdentifier：发布时用 -r win-x64 / win-arm64 / linux-x64 / linux-arm64 / osx-x64 / osx-arm64 指定平台。
-      WinExe 在 Windows 上不弹控制台窗口，在 Linux / macOS 上等同 Exe。
+      Windows 专属联机优化插件：通过系统 PowerShell / 网络接口完成网卡跃点、专用网络、
+      网络发现服务、防火墙放行、广播/组播路由及低延迟网络栈调优。
+      不写死 RuntimeIdentifier：发布时用 -r win-x64 / win-arm64 指定平台。
+      WinExe 在 Windows 上不弹控制台窗口。
     -->
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>LanOptimizer</AssemblyName>
     <RootNamespace>LanOptimizer</RootNamespace>
-    <Version>1.0.2</Version>
+    <Version>1.0.3</Version>
   </PropertyGroup>
 
   <ItemGroup>
