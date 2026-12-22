@@ -26,10 +26,15 @@ public sealed class ClipboardMonitor : IDisposable
 
     private const nuint PollTimerId = 1;
     private const nuint ReadTimerId = 2;
-    private const uint PollIntervalMs = 250;
-    /// <summary>收到变化通知后稍等再读，部分程序会分多次写入不同格式。</summary>
-    private const uint ReadDelayMs = 60;
-    private const int MaxReadAttempts = 10;
+    private const uint PollIntervalMs = 500;
+    /// <summary>收到变化通知后的防抖等待时间：连续更新时重置计时，待截图/富文本工具完整写完后再读，避免抢占剪贴板锁。</summary>
+    public const uint ReadDebounceMs = 220;
+    private const int VK_LBUTTON = 0x01;
+    private const int VK_RBUTTON = 0x02;
+    /// <summary>原始未压缩 CF_DIB 的读取上限（高分/多屏截图未压缩前可达数十 MB，转 PNG 后仍按 MaxClipBytes 校验）。</summary>
+    private const nuint MaxRawDibBytes = 128u * 1024u * 1024u;
+    private static readonly uint[] RetryBackoffMs = [200, 350, 500, 750, 1000, 1500, 2000];
+    private static readonly int[] WriteRetryDelaysMs = [40, 80, 120, 180, 250, 350, 500];
 
     private readonly ConcurrentQueue<Action> _work = new();
     private readonly ManualResetEventSlim _ready = new();
@@ -37,12 +42,23 @@ public sealed class ClipboardMonitor : IDisposable
     private Thread? _thread;
     private IntPtr _hwnd;
     private uint _lastSeq;
+    private uint _scheduledSeq;
     private bool _readScheduled;
     private int _readAttempts;
     private bool _disposed;
 
     private readonly uint _fmtPng = RegisterClipboardFormatW("PNG");
     private readonly uint _fmtMarker = RegisterClipboardFormatW("EasyTierExt.ClipboardShare");
+    private readonly uint _fmtExcludeMonitor = RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing");
+    private readonly uint _fmtViewerIgnore = RegisterClipboardFormatW("Clipboard Viewer Ignore");
+
+    /// <summary>在调用 OpenClipboard 前做无锁预检：有排除/本插件标记或没有任何可同步格式时直接跳过，避免与截图工具争抢剪贴板。</summary>
+    public static bool ShouldOpenForRead(bool hasOwnMarker, bool hasExcludeFormat, bool hasSyncableFormat) =>
+        !hasOwnMarker && !hasExcludeFormat && hasSyncableFormat;
+
+    /// <summary>读取遇占用时的退避间隔（毫秒）；超过重试次数返回 0 表示放弃本次序列号。</summary>
+    public static uint RetryDelayMs(int failedAttempt) =>
+        failedAttempt > 0 && failedAttempt <= RetryBackoffMs.Length ? RetryBackoffMs[failedAttempt - 1] : 0;
 
     public ClipboardMonitor()
     {
@@ -91,7 +107,7 @@ public sealed class ClipboardMonitor : IDisposable
         ClipboardContent? content = null;
         await RunOnThreadAsync(() =>
         {
-            if (!OpenClipboardWithRetry()) throw new IOException(Tr("剪贴板被其他程序占用", "The clipboard is in use by another app"));
+            if (!OpenClipboardWithRetry(IntPtr.Zero)) throw new IOException(Tr("剪贴板被其他程序占用", "The clipboard is in use by another app"));
             try
             {
                 content = ReadOpenClipboard(includeOwn: true).Content;
@@ -106,7 +122,8 @@ public sealed class ClipboardMonitor : IDisposable
 
     private void WithClipboard(Action setFormats)
     {
-        if (!OpenClipboardWithRetry()) throw new IOException(Tr("剪贴板被其他程序占用", "The clipboard is in use by another app"));
+        CancelScheduledRead();
+        if (!OpenClipboardWithRetry(_hwnd)) throw new IOException(Tr("剪贴板被其他程序占用", "The clipboard is in use by another app"));
         try
         {
             if (!EmptyClipboard()) throw new IOException(Tr("无法清空剪贴板", "Can't clear the clipboard"));
@@ -119,6 +136,7 @@ public sealed class ClipboardMonitor : IDisposable
         }
         // 记下写入后的序列号，变化通知到来时据此识别为本插件写入
         _lastSeq = GetClipboardSequenceNumber();
+        _readAttempts = 0;
     }
 
     private static void SetData(uint format, byte[] data)
@@ -211,10 +229,16 @@ public sealed class ClipboardMonitor : IDisposable
         switch (msg)
         {
             case WM_CLIPBOARDUPDATE:
-                ScheduleRead();
+                // 每次变化都重置防抖计时，等截图工具分多步写完格式后再读
+                _readAttempts = 0;
+                ScheduleRead(ReadDebounceMs);
                 return IntPtr.Zero;
             case WM_TIMER when (nuint)wParam == PollTimerId:
-                if (!_readScheduled && GetClipboardSequenceNumber() != _lastSeq) ScheduleRead();
+                if (GetClipboardSequenceNumber() is var seq && seq != _lastSeq && (!_readScheduled || seq != _scheduledSeq))
+                {
+                    _readAttempts = 0;
+                    ScheduleRead(ReadDebounceMs);
+                }
                 return IntPtr.Zero;
             case WM_TIMER when (nuint)wParam == ReadTimerId:
                 KillTimer(hwnd, ReadTimerId);
@@ -225,6 +249,7 @@ public sealed class ClipboardMonitor : IDisposable
                 while (_work.TryDequeue(out var action)) action();
                 return IntPtr.Zero;
             case WM_DESTROY:
+                CancelScheduledRead();
                 KillTimer(hwnd, PollTimerId);
                 PostQuitMessage(0);
                 return IntPtr.Zero;
@@ -232,30 +257,79 @@ public sealed class ClipboardMonitor : IDisposable
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
-    private void ScheduleRead()
+    private void ScheduleRead(uint delayMs)
     {
-        if (_readScheduled) return;
         _readScheduled = true;
-        SetTimer(_hwnd, ReadTimerId, ReadDelayMs, IntPtr.Zero);
+        _scheduledSeq = GetClipboardSequenceNumber();
+        // SetTimer 对相同 timerId 会重置到期时间，实现真正的防抖
+        SetTimer(_hwnd, ReadTimerId, delayMs, IntPtr.Zero);
     }
+
+    private void CancelScheduledRead()
+    {
+        if (!_readScheduled || _hwnd == IntPtr.Zero) return;
+        KillTimer(_hwnd, ReadTimerId);
+        _readScheduled = false;
+    }
+
+    private void ScheduleRetryOrGiveUp(uint seq)
+    {
+        uint delay = RetryDelayMs(++_readAttempts);
+        if (delay > 0)
+        {
+            ScheduleRead(delay);
+        }
+        else
+        {
+            _readAttempts = 0;
+            _lastSeq = seq;
+        }
+    }
+
+    private static bool IsMouseButtonDown() =>
+        (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+
+    private bool HasAnySyncableFormat() =>
+        IsClipboardFormatAvailable(CF_UNICODETEXT) ||
+        IsAvailable(_fmtPng) ||
+        IsClipboardFormatAvailable(CF_DIB) ||
+        IsClipboardFormatAvailable(CF_HDROP);
 
     private void ReadNow()
     {
         uint seq = GetClipboardSequenceNumber();
         if (seq == _lastSeq) return;
 
-        if (!OpenClipboard(_hwnd))
+        // 计时期间又发生新写入：继续防抖等待最后一次写入稳定
+        if (seq != _scheduledSeq)
         {
-            // 其他程序正占用剪贴板，稍后重试
-            if (++_readAttempts < MaxReadAttempts)
-            {
-                ScheduleRead();
-            }
-            else
-            {
-                _readAttempts = 0;
-                _lastSeq = seq;
-            }
+            _readAttempts = 0;
+            ScheduleRead(ReadDebounceMs);
+            return;
+        }
+
+        // 无锁预检：本插件写入、系统/工具要求忽略的暂态内容、或无任何可同步格式时完全不调用 OpenClipboard
+        bool own = IsAvailable(_fmtMarker);
+        bool excluded = IsAvailable(_fmtExcludeMonitor) || IsAvailable(_fmtViewerIgnore);
+        bool syncable = !own && !excluded && HasAnySyncableFormat();
+        if (!ShouldOpenForRead(own, excluded, syncable))
+        {
+            _readAttempts = 0;
+            _lastSeq = seq;
+            return;
+        }
+
+        // 其他程序正持有剪贴板锁，或用户正在按住鼠标拖选截图区域：退避让路，绝不争抢 OpenClipboard
+        if (GetOpenClipboardWindow() != IntPtr.Zero || IsMouseButtonDown())
+        {
+            ScheduleRetryOrGiveUp(seq);
+            return;
+        }
+
+        // 只读访问传 IntPtr.Zero，避免把隐藏窗口挂成剪贴板所有者
+        if (!OpenClipboard(IntPtr.Zero))
+        {
+            ScheduleRetryOrGiveUp(seq);
             return;
         }
 
@@ -292,19 +366,22 @@ public sealed class ClipboardMonitor : IDisposable
     /// <param name="includeOwn">为 true 时本插件写入的内容也照常读取（按需读取当前内容时使用）。</param>
     private (ClipboardContent? Content, string? Skipped) ReadOpenClipboard(bool includeOwn = false)
     {
-        if (!includeOwn && IsAvailable(_fmtMarker)) return (null, null); // 本插件写入的内容
-        if (IsClipboardFormatAvailable(CF_UNICODETEXT) && ReadBytes(CF_UNICODETEXT) is { } textBytes)
+        if (!includeOwn && (IsAvailable(_fmtMarker) || IsAvailable(_fmtExcludeMonitor) || IsAvailable(_fmtViewerIgnore)))
+        {
+            return (null, null);
+        }
+        if (IsClipboardFormatAvailable(CF_UNICODETEXT) && ReadBytes(CF_UNICODETEXT, (nuint)Engine.ClipProtocol.MaxFrameBytes) is { } textBytes)
         {
             string text = Encoding.Unicode.GetString(textBytes);
             int nul = text.IndexOf('\0');
             if (nul >= 0) text = text[..nul];
             return (text.Length > 0 ? new ClipboardContent(text, null, null) : null, null);
         }
-        if (IsAvailable(_fmtPng) && ReadBytes(_fmtPng) is { Length: > 8 } png)
+        if (IsAvailable(_fmtPng) && ReadBytes(_fmtPng, (nuint)Engine.ClipProtocol.MaxFrameBytes) is { Length: > 8 } png)
         {
             return (new ClipboardContent(null, png, null), null);
         }
-        if (IsClipboardFormatAvailable(CF_DIB) && ReadBytes(CF_DIB) is { Length: > 40 } dib)
+        if (IsClipboardFormatAvailable(CF_DIB) && ReadBytes(CF_DIB, MaxRawDibBytes) is { Length: > 40 } dib)
         {
             return (new ClipboardContent(null, null, dib), null);
         }
@@ -317,12 +394,12 @@ public sealed class ClipboardMonitor : IDisposable
 
     private bool IsAvailable(uint format) => format != 0 && IsClipboardFormatAvailable(format);
 
-    private static byte[]? ReadBytes(uint format)
+    private static byte[]? ReadBytes(uint format, nuint maxBytes)
     {
         IntPtr h = GetClipboardData(format);
         if (h == IntPtr.Zero) return null;
         nuint size = GlobalSize(h);
-        if (size == 0 || size > (nuint)Engine.ClipProtocol.MaxFrameBytes) return null;
+        if (size == 0 || size > maxBytes) return null;
         IntPtr p = GlobalLock(h);
         if (p == IntPtr.Zero) return null;
         try
@@ -337,12 +414,12 @@ public sealed class ClipboardMonitor : IDisposable
         }
     }
 
-    private bool OpenClipboardWithRetry()
+    private static bool OpenClipboardWithRetry(IntPtr owner)
     {
-        for (int i = 0; i < 10; i++)
+        for (int i = 0; i <= WriteRetryDelaysMs.Length; i++)
         {
-            if (OpenClipboard(_hwnd)) return true;
-            Thread.Sleep(30);
+            if (GetOpenClipboardWindow() == IntPtr.Zero && OpenClipboard(owner)) return true;
+            if (i < WriteRetryDelaysMs.Length) Thread.Sleep(WriteRetryDelaysMs[i]);
         }
         return false;
     }
@@ -440,6 +517,12 @@ public sealed class ClipboardMonitor : IDisposable
 
     [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetOpenClipboardWindow();
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool OpenClipboard(IntPtr owner);

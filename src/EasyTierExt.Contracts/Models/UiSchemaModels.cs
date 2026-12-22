@@ -412,6 +412,10 @@ public static class UiIconNames
     public const string Lock = "lock";
     /// <summary>云（主程序 3.0.2 起；插件中心“无需网络”标签）。</summary>
     public const string Cloud = "cloud";
+    /// <summary>组网拓扑节点图标（主程序 3.2.6 起）。</summary>
+    public const string Network = "network";
+    /// <summary>搜索放大镜图标（主程序 3.2.6 起）。</summary>
+    public const string Search = "search";
     /// <summary>向右箭头（主程序 2.1.0 起；<c>tree</c> 的收起状态）。</summary>
     public const string ChevronRight = "chevron_right";
     /// <summary>向下箭头（主程序 2.1.0 起；<c>tree</c> 的展开状态）。</summary>

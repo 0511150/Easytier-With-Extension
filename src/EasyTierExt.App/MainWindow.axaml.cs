@@ -214,7 +214,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
                 _ = _pluginManager.BroadcastPeersUpdatedAsync(netId, peers);
                 if (_activeRoute == "core:overview")
                 {
-                    RefreshOverviewPeersRows();
+                    RefreshOverviewInPlace();
                 }
             });
         };

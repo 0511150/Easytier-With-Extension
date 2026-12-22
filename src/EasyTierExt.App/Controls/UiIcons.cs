@@ -56,6 +56,8 @@ internal static class UiIcons
         [UiIconNames.Globe] = "M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18z M3 12h18 M12 3a13.5 13.5 0 0 1 0 18 M12 3a13.5 13.5 0 0 0 0 18",
         [UiIconNames.Lock] = "M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z M8 11V7a4 4 0 0 1 8 0v4",
         [UiIconNames.Cloud] = "M17.5 19H8a6 6 0 1 1 5.7-7.9h1.3a4 4 0 0 1 2.5 7.9z",
+        [UiIconNames.Network] = "M9 3h6v5H9z M3 16h6v5H3z M15 16h6v5h-6z M12 8v4 M6 16v-4h12v4",
+        [UiIconNames.Search] = "M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z M20 20l-3.9-3.9",
         [UiIconNames.WifiOff] = "M1.42 9a16 16 0 0 1 21.16 0 M5 12.55a11 11 0 0 1 14 0 M8.5 14.5l7 7 M15.5 14.5l-7 7"
     };
 

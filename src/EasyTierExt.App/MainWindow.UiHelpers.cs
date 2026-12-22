@@ -90,67 +90,9 @@ public sealed partial class MainWindow
     /// <summary>节点分组（一个网络）的 Tag（测试用）。</summary>
     internal const string PeerGroupTag = "peer-group";
     internal const string OverviewAddNetworkTag = "overview-add-network";
-
-    /// <summary>一个网络的节点分组：主题色描边（分隔不同网络），组内行由 <see cref="CreatePeerRow"/> 生成。</summary>
-    private static Border CreatePeerGroup(Control rows) => new()
-    {
-        Tag = PeerGroupTag,
-        Margin = new Thickness(0, 4, 0, 6),
-        BorderBrush = RgbBrush(124, 92, 255),
-        BorderThickness = new Thickness(1.5),
-        CornerRadius = new CornerRadius(8),
-        ClipToBounds = true,
-        Child = rows
-    };
-
-    private static Border CreatePeerRow(string net, string host, string ip, string mode, string lat, string loss, string nat, bool isHeader,
-        bool isSelf = false, bool isFirstInGroup = false, bool isLastInGroup = false)
-    {
-        var g = new Grid();
-        string[] cols = [net, host, ip, mode, lat, loss, nat];
-        for (int i = 0; i < cols.Length; i++)
-        {
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            IBrush fg = isHeader
-                ? RgbBrush(156, 163, 175)
-                : (isSelf
-                    ? (i == 2
-                        ? RgbBrush(56, 189, 248)
-                        : (i is 1 or 3
-                            ? RgbBrush(196, 181, 253)
-                            : RgbBrush(243, 244, 246)))
-                    : RgbBrush(229, 231, 235));
-            var tb = new TextBlock
-            {
-                Text = cols[i],
-                FontSize = isHeader ? 12 : 13,
-                FontWeight = isHeader ? FontWeight.SemiBold : FontWeight.Normal,
-                Foreground = fg,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 0, 6, 0)
-            };
-            ToolTip.SetTip(tb, cols[i]);
-            Grid.SetColumn(tb, i);
-            g.Children.Add(tb);
-        }
-
-        if (isHeader)
-        {
-            return new Border { Padding = new Thickness(11, 7, 11, 7), Background = RgbBrush(26, 26, 30), CornerRadius = new CornerRadius(6), Child = g };
-        }
-        // 分组内的行：本机深色底，其他节点无底色；行之间是浅色主题色分隔线。
-        // 首末行的圆角与分组描边内侧一致（8 - 1.5），否则底色的直角会露在圆角描边里
-        const double inner = 6.5;
-        return new Border
-        {
-            CornerRadius = new CornerRadius(isFirstInGroup ? inner : 0, isFirstInGroup ? inner : 0, isLastInGroup ? inner : 0, isLastInGroup ? inner : 0),
-            Padding = new Thickness(10, 8, 10, 8),
-            Background = isSelf ? RgbBrush(38, 31, 61) : null,
-            BorderBrush = new ImmutableSolidColorBrush(Color.FromArgb(80, 124, 92, 255)),
-            BorderThickness = isLastInGroup ? new Thickness(0) : new Thickness(0, 0, 0, 1),
-            Child = g
-        };
-    }
+    internal const string OverviewSearchBoxTag = "overview-search";
+    internal const string OverviewNetworkCardTag = "overview-network-card";
+    internal const string OverviewPeerRowTag = "overview-peer-row";
 
     /// <summary>
     /// 提示与报错不弹窗：完整内容写入主程序日志（<see cref="ClientLog"/>），顶栏通知只显示一行精简版。

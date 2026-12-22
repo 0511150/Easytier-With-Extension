@@ -226,6 +226,7 @@ public class ScreenShareControlPolicyTests
         Assert.Empty(platform.Injector.Mice);
 
         frameGate.SetResult();
+        Assert.True(await TestWait.UntilAsync(() => platform.Streamer is not null, TimeSpan.FromSeconds(5)));
         var streamer = Assert.IsType<StubScreenSharePlatform.StubStreamer>(platform.Streamer);
         await streamer.FirstFrameSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
 

@@ -65,10 +65,10 @@ public class Layout304Tests
             main.NavigateTo("core:overview");
             NetworkAdvancedUiTests.Pump(main);
             var add = main.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, MainWindow.OverviewAddNetworkTag));
-            var row = (Grid)add.Parent!;
-            var title = row.Children.OfType<TextBlock>().Single();
-            Assert.Equal("组网 Peer 节点列表", title.Text);
-            Assert.Equal(1, Grid.GetColumn(add));
+            var search = main.GetVisualDescendants().OfType<TextBox>().Single(t => Equals(t.Tag, MainWindow.OverviewSearchBoxTag));
+            Assert.Contains(main.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "组网管理");
+            Assert.DoesNotContain(main.GetVisualDescendants().OfType<ScrollViewer>(), s => s.IsVisualAncestorOf(search));
+            Assert.DoesNotContain(main.GetVisualDescendants().OfType<ScrollViewer>(), s => s.IsVisualAncestorOf(add));
             Assert.DoesNotContain(main.GetVisualDescendants().OfType<TextBlock>(), t => t.IsEffectivelyVisible && t.Text?.StartsWith("核心就绪") == true);
             Shot(main, "overview-add-network");
         }

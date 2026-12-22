@@ -162,8 +162,13 @@ public sealed partial class MainWindow
         {
             _overviewScrollViewer = null;
             _overviewCoreInfoText = null;
-            _overviewPeerRowsPanel = null;
+            _overviewCardsPanel = null;
+            _overviewFooterSummary = null;
+            _overviewFooterTime = null;
+            _overviewTabBar = null;
             _overviewToggles.Clear();
+            _overviewStatusTexts.Clear();
+            _overviewLastRenderSig = string.Empty;
         }
         if (_activeRoute != "core:quick")
         {

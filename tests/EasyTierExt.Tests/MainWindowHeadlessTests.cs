@@ -127,7 +127,7 @@ public sealed class MainWindowHeadlessTests : IDisposable
             Dispatcher.UIThread.RunJobs();
             Assert.Equal("core:overview", window.ActiveRoute);
             AssertPageRendered(window, "网络概览");
-            Assert.Contains(Texts(window.ContentHost), t => t == "组网 Peer 节点列表");
+            Assert.Contains(Texts(window.ContentHost), t => t == "组网管理");
             Assert.Contains(Texts(window.ContentHost), t => t == "当前暂无在线节点");
 
             window.NavigateTo("core:quick");
