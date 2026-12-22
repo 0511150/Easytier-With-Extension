@@ -119,12 +119,29 @@ public class VersionHistoryTests : IDisposable
     public void OfficialPluginVersionsMatchManifests()
     {
         static string Root([CallerFilePath] string file = "") => Path.Combine(Path.GetDirectoryName(file)!, "..", "..", "plugins");
-        foreach (var plugin in new[] { "ClipboardShare", "FileShare", "McpShare", "MouseShare", "PeerSpeedTest", "RemoteEasyTier", "ScreenShare" })
+        foreach (var plugin in new[] { "ClipboardShare", "FileShare", "LanOptimizer", "McpShare", "MouseShare", "PeerSpeedTest", "RemoteEasyTier", "ScreenShare" })
         {
             var dir = Path.Combine(Root(), plugin);
             using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "manifest.json")));
             var project = XDocument.Load(Path.Combine(dir, plugin + ".csproj"));
             Assert.Equal(manifest.RootElement.GetProperty("version").GetString(), project.Descendants("Version").Single().Value);
+        }
+    }
+
+    [Fact]
+    public void OfficialPluginManifestsDeclareNetworkTag()
+    {
+        static string Root([CallerFilePath] string file = "") => Path.Combine(Path.GetDirectoryName(file)!, "..", "..", "plugins");
+        var validNetworkTags = new HashSet<string>(StringComparer.Ordinal) { "公用网络", "专用网络", "无需网络" };
+        var manifestFiles = Directory.GetFiles(Root(), "manifest.json", SearchOption.AllDirectories);
+        Assert.NotEmpty(manifestFiles);
+        foreach (var file in manifestFiles)
+        {
+            using var manifest = JsonDocument.Parse(File.ReadAllText(file));
+            Assert.True(manifest.RootElement.TryGetProperty("tags", out var tagsProp) && tagsProp.ValueKind == JsonValueKind.Array,
+                $"{file} is missing a tags array");
+            var tags = tagsProp.EnumerateArray().Select(e => e.GetString()).Where(s => !string.IsNullOrWhiteSpace(s)).ToList();
+            Assert.Contains(tags, t => validNetworkTags.Contains(t!));
         }
     }
 }
