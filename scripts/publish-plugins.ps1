@@ -206,7 +206,7 @@ if ([string]::IsNullOrWhiteSpace($token)) { throw "未获取到 gh auth token，
 $env:GITHUB_TOKEN = $token
 
 Write-Host "[发布] 上传新插件包到 $RegistryRepo (packages Release)..."
-& $PythonExe @PythonPreArgs (Join-Path $RegistryDir 'scripts\publish_release_assets.py') upload --config (Join-Path $RegistryDir 'registry.config.json') --site $siteDir
+& $PythonExe @PythonPreArgs (Join-Path $RegistryDir 'scripts\publish_release_assets.py') --config (Join-Path $RegistryDir 'registry.config.json') upload --site $siteDir
 if ($LASTEXITCODE -ne 0) { throw "publish_release_assets.py upload 失败（退出码 $LASTEXITCODE）。" }
 
 # ---------- 5. 直接推送 site/ 到 gh-pages 分支（零 GitHub Actions） ----------
@@ -231,7 +231,7 @@ finally {
 
 # ---------- 6. 清理不再被引用的旧包与本地临时构建产物 ----------
 Write-Host "[清理] 清理 packages Release 中未被引用的旧资产..."
-& $PythonExe @PythonPreArgs (Join-Path $RegistryDir 'scripts\publish_release_assets.py') prune --config (Join-Path $RegistryDir 'registry.config.json') --registry (Join-Path $siteDir 'registry.json')
+& $PythonExe @PythonPreArgs (Join-Path $RegistryDir 'scripts\publish_release_assets.py') --config (Join-Path $RegistryDir 'registry.config.json') prune --registry (Join-Path $siteDir 'registry.json')
 if ($LASTEXITCODE -ne 0) { Write-Warning "prune 返回退出码 $LASTEXITCODE（不影响已发布的 registry.json）。" }
 
 if (Test-Path $siteDir) {
