@@ -154,17 +154,15 @@ public sealed class McpShareAppAdapterTests : IDisposable
         Assert.True((bool)mj["s"]!["enabled"]!);
 
         var grok = Get("grok");
-        Assert.Equal(Path.Combine(_env.Home, ".grok", "config.toml"), grok.ConfigPath);
+        Assert.Equal(Path.Combine(_env.Home, ".cursor", "mcp.json"), grok.ConfigPath);
         grok.Upsert("h", Http());
-        var gt = File.ReadAllText(grok.ConfigPath);
-        Assert.Contains("[mcp_servers.h]", gt);
-        Assert.Contains("headers = ", gt);
-        Assert.DoesNotContain("http_headers", gt);
-        Assert.DoesNotContain("default_tools_approval_mode", gt);
+        var gj = JsonNode.Parse(File.ReadAllText(grok.ConfigPath))!["mcpServers"]!["h"]!;
+        Assert.Equal("http://10.0.0.2:8080/mcp", (string)gj["url"]!);
+        Assert.Equal("Bearer t", (string)gj["headers"]!["Authorization"]!);
 
         var env2 = _env with { GrokHome = Path.Combine(_root, "gh"), KimiCodeHome = Path.Combine(_root, "kh"), MiniMaxDataDir = Path.Combine(_root, "md") };
         var all = AppAdapters.CreateAll(env2);
-        Assert.Equal(Path.Combine(_root, "gh", "config.toml"), all.Single(a => a.Id == "grok").ConfigPath);
+        Assert.Equal(Path.Combine(_env.Home, ".cursor", "mcp.json"), all.Single(a => a.Id == "grok").ConfigPath);
         Assert.Equal(Path.Combine(_root, "kh", "mcp.json"), all.Single(a => a.Id == "kimi").ConfigPath);
         Assert.Equal(Path.Combine(_root, "md", "mcp.json"), all.Single(a => a.Id == "minimax").ConfigPath);
     }
@@ -288,7 +286,7 @@ public sealed class McpShareAppAdapterTests : IDisposable
         var original = id switch
         {
             "deepseek" => "- id: keep\n  disabled: true # preserve\n",
-            "codex" or "grok" => "model = \"x\"\n",
+            "codex" => "model = \"x\"\n",
             _ => "{ \"keep\": 1 }"
         };
         File.WriteAllText(a.ConfigPath, original);
