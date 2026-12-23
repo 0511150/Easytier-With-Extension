@@ -589,29 +589,43 @@ public sealed partial class MainWindow
             ColumnSpacing = 12
         };
 
-        // 左列：主机名 + 虚拟 IP 与一键复制
-        var leftStack = new StackPanel { Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
-        var hostLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        // 单行布局：左侧 [图标] 主机名  IP [复制]，右侧 [信号+延迟] [路由徽标] [>]
+        var leftGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center
+        };
         if (UiIcons.Create(UiIconNames.Monitor, 14, RgbBrush(156, 163, 175)) is { } monIcon)
         {
-            hostLine.Children.Add(monIcon);
+            monIcon.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(monIcon, 0);
+            leftGrid.Children.Add(monIcon);
         }
-        hostLine.Children.Add(new TextBlock
+        var hostText = new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(peer.Hostname) ? "-" : peer.Hostname,
-            FontSize = 14,
+            FontSize = 13.5,
             FontWeight = FontWeight.SemiBold,
             Foreground = RgbBrush(243, 244, 246),
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
-        });
-        leftStack.Children.Add(hostLine);
+        };
+        Grid.SetColumn(hostText, 1);
+        leftGrid.Children.Add(hostText);
 
-        var ipLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        var ipLine = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            Margin = new Thickness(6, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
         ipLine.Children.Add(new TextBlock
         {
             Text = bareIp,
-            FontSize = 13,
+            FontSize = 12.5,
             FontFamily = new FontFamily("Cascadia Mono, Consolas, Menlo, monospace"),
             Foreground = RgbBrush(56, 189, 248),
             VerticalAlignment = VerticalAlignment.Center
@@ -638,37 +652,22 @@ public sealed partial class MainWindow
             };
             ipLine.Children.Add(copyBtn);
         }
-        leftStack.Children.Add(ipLine);
-        mainGrid.Children.Add(leftStack);
+        Grid.SetColumn(ipLine, 2);
+        leftGrid.Children.Add(ipLine);
+        mainGrid.Children.Add(leftGrid);
 
-        // 右列：路由模式徽标（LOCAL / P2P / RELAY）+ 信号条与延迟
+        // 右列单行：信号条与延迟 + 路由模式徽标（LOCAL / P2P / RELAY）
         var rightStack = new StackPanel
         {
-            Spacing = 6,
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center
         };
-        var (badgeBg, badgeFg) = RouteBadgeColors(peer.IsSelf, route);
-        rightStack.Children.Add(new Border
-        {
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(9, 2, 9, 2),
-            Background = badgeBg,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Child = new TextBlock
-            {
-                Text = route,
-                FontSize = 11.5,
-                FontWeight = FontWeight.SemiBold,
-                Foreground = badgeFg
-            }
-        });
-
         var latencyRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 6,
-            HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center
         };
         string formattedLatency = FormatLatency(peer.IsSelf, peer.LatencyMs, out double? latencyValue);
@@ -684,6 +683,22 @@ public sealed partial class MainWindow
             VerticalAlignment = VerticalAlignment.Center
         });
         rightStack.Children.Add(latencyRow);
+
+        var (badgeBg, badgeFg) = RouteBadgeColors(peer.IsSelf, route);
+        rightStack.Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(9, 2, 9, 2),
+            Background = badgeBg,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = route,
+                FontSize = 11.5,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = badgeFg
+            }
+        });
         Grid.SetColumn(rightStack, 1);
         mainGrid.Children.Add(rightStack);
 
@@ -730,7 +745,7 @@ public sealed partial class MainWindow
 
         var rowBorder = new Border
         {
-            Padding = new Thickness(16, 12, 14, 12),
+            Padding = new Thickness(16, 10, 14, 10),
             Background = peer.IsSelf ? RgbBrush(31, 29, 44) : Brushes.Transparent,
             BorderBrush = RgbBrush(38, 38, 47),
             BorderThickness = isLast ? new Thickness(0) : new Thickness(0, 0, 0, 1),
