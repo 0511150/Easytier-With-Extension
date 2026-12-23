@@ -228,6 +228,8 @@ public sealed class NotificationTests : IDisposable
         window.Show();
         try
         {
+            // 先在顶栏无右侧按钮的设置页验证：通知浮在页面标题右侧、顶栏之内（垂直居中）
+            window.NavigateTo("core:quick");
             Settle();
             var note = window.Notification;
             Assert.False(note.IsVisible);
@@ -268,10 +270,11 @@ public sealed class NotificationTests : IDisposable
             Assert.True(BoundsIn(note, window).Right <= bar.Right);
             Assert.Equal(before, (BoundsIn(window.PageTitleText, window), BoundsIn(topBar, window), BoundsIn(window.ContentHost, window)));
 
-            // 切换页面不影响通知
-            window.NavigateTo("core:quick");
+            // 切换到带顶栏操作按钮的概览页：不影响通知，且通知下移避开顶部栏按钮
+            window.NavigateTo("core:overview");
             Settle();
             Assert.True(note.IsShowing);
+            Assert.True(BoundsIn(note, window).Bottom > bar.Bottom);
         }
         finally
         {
