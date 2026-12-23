@@ -14,57 +14,63 @@ public class ReleaseWorkflowTests
 {
     private static readonly string Root = FindRepoRoot();
 
-    private static string PublishAppScript => Path.Combine(Root, "scripts", "publish-app.ps1");
+    private static string ReleaseWorkflow => Path.Combine(Root, ".github", "workflows", "release.yml");
 
     [Fact]
-    public void PublishAppScript_UploadsPackagesNamedLikeClientUpdateService()
+    public void ReleaseWorkflow_UploadsPackagesNamedLikeClientUpdateService()
     {
-        var scriptText = File.ReadAllText(PublishAppScript);
+        var lines = File.ReadAllLines(ReleaseWorkflow);
+        int filesLine = Array.FindIndex(lines, l => l.TrimStart().StartsWith("files: |", StringComparison.Ordinal));
+        Assert.True(filesLine >= 0, "release.yml 缺少 files 列表");
+        var uploaded = lines.Skip(filesLine + 1)
+            .TakeWhile(l => l.TrimStart().StartsWith("artifacts/", StringComparison.Ordinal))
+            .Select(l => l.Trim()["artifacts/".Length..].Replace("-v*", "-v2.0.0", StringComparison.Ordinal))
+            .ToList();
+
         var expected = PluginPlatforms.Official.Select(rid => ClientUpdateService.GetPackageFileName(rid, "2.0.0")).ToList();
         Assert.Equal(6, expected.Count);
+        Assert.Equal(expected.Order(StringComparer.Ordinal), uploaded.Order(StringComparer.Ordinal));
+        // win-arm64 包紧跟在 win-x64 包之后上传
+        Assert.Equal(ClientUpdateService.GetPackageFileName(PluginPlatforms.WinX64, "2.0.0"), uploaded[0]);
+        Assert.Equal(ClientUpdateService.GetPackageFileName(PluginPlatforms.WinArm64, "2.0.0"), uploaded[1]);
 
-        var lines = File.ReadAllLines(PublishAppScript);
-        int start = Array.FindIndex(lines, l => l.Contains("# BEGIN VERIFY_CLIENT_PACKAGES", StringComparison.Ordinal));
-        int end = Array.FindIndex(lines, l => l.Contains("# END VERIFY_CLIENT_PACKAGES", StringComparison.Ordinal));
-        Assert.True(start >= 0 && end > start, "publish-app.ps1 缺少 VERIFY_CLIENT_PACKAGES 校验块");
+        // 所有平台同一前缀，不再保留 1.x 的 EasyTierWithExtension 命名与升级说明
+        Assert.All(uploaded, n => Assert.StartsWith(ClientUpdateService.AssetPrefix + "-", n, StringComparison.Ordinal));
+        var workflowText = File.ReadAllText(ReleaseWorkflow);
+        Assert.DoesNotContain("EasyTierWithExtension", workflowText, StringComparison.Ordinal);
+        Assert.DoesNotContain("1.x", workflowText, StringComparison.Ordinal);
 
-        var expectedNamesInScript = lines[(start + 1)..end]
-            .Select(l => Regex.Match(l, @"""(EasyTier-with-Extension-[^""]+)"""))
-            .Where(m => m.Success)
-            .Select(m => m.Groups[1].Value.Replace("$ver", "2.0.0", StringComparison.Ordinal))
-            .ToList();
-        Assert.Equal(expected.Order(StringComparer.Ordinal), expectedNamesInScript.Order(StringComparer.Ordinal));
-        // win-arm64 包紧跟在 win-x64 包之后
-        Assert.Equal(ClientUpdateService.GetPackageFileName(PluginPlatforms.WinX64, "2.0.0"), expectedNamesInScript[0]);
-        Assert.Equal(ClientUpdateService.GetPackageFileName(PluginPlatforms.WinArm64, "2.0.0"), expectedNamesInScript[1]);
-
-        // 所有平台同一前缀，不再保留 1.x 的 EasyTierWithExtension 命名
-        Assert.All(expectedNamesInScript, n => Assert.StartsWith(ClientUpdateService.AssetPrefix + "-", n, StringComparison.Ordinal));
-        Assert.DoesNotContain("EasyTierWithExtension", scriptText, StringComparison.Ordinal);
-        Assert.DoesNotContain("1.x", scriptText, StringComparison.Ordinal);
+        // “Verify Client Packages” 步骤检查的文件名与上传的一致
+        var text = File.ReadAllText(ReleaseWorkflow);
+        foreach (var name in expected)
+        {
+            Assert.Contains("\"" + name.Replace("2.0.0", "$ver", StringComparison.Ordinal) + "\"", text);
+        }
     }
 
     /// <summary>
-    /// 发布前的客户端包校验块：期望列表含全部六个平台的包，缺一个就失败。
-    /// 取出脚本里的校验块，用伪造的 artifacts 实际执行（没有 pwsh 时只做静态检查）。
+    /// 发布前的 “Verify Client Packages” 步骤：期望列表含全部六个平台的包，缺一个就失败。
+    /// 取出步骤里的 PowerShell，用伪造的 artifacts 实际执行（没有 pwsh 时只做静态检查）。
     /// </summary>
     [Fact]
-    public void PublishAppScript_VerifyStep_ExpectsAllPlatforms()
+    public void ReleaseWorkflow_VerifyStep_ExpectsAllPlatforms()
     {
-        var lines = File.ReadAllLines(PublishAppScript);
-        int start = Array.FindIndex(lines, l => l.Contains("# BEGIN VERIFY_CLIENT_PACKAGES", StringComparison.Ordinal));
-        int end = Array.FindIndex(lines, l => l.Contains("# END VERIFY_CLIENT_PACKAGES", StringComparison.Ordinal));
-        Assert.True(start >= 0 && end > start, "publish-app.ps1 缺少 VERIFY_CLIENT_PACKAGES 校验块");
-        var blockText = string.Join('\n', lines[(start + 1)..end]);
+        var lines = File.ReadAllLines(ReleaseWorkflow);
+        int stepLine = Array.FindIndex(lines, l => l.Contains("name: Verify Client Packages", StringComparison.Ordinal));
+        int runLine = Array.FindIndex(lines, stepLine, l => l.TrimStart().StartsWith("run: |", StringComparison.Ordinal));
+        int linuxCheck = Array.FindIndex(lines, runLine, l => l.Contains("Add-Type -AssemblyName System.Formats.Tar", StringComparison.Ordinal));
+        Assert.True(stepLine > 0 && runLine > stepLine && linuxCheck > runLine, "release.yml 缺少 Verify Client Packages 步骤");
+        int indent = lines[runLine + 1].Length - lines[runLine + 1].TrimStart().Length;
+        var block = lines[(runLine + 1)..linuxCheck].Select(l => l.Length >= indent ? l[indent..] : l.TrimStart()).ToList();
+        var blockText = string.Join('\n', block);
         Assert.Contains("\"EasyTier-with-Extension-win-arm64-v$ver.zip\"", blockText);
 
-        // 下载 win-arm64 / linux-arm64 核心、-Rids 含全部官方平台
-        var text = File.ReadAllText(PublishAppScript);
+        // 下载 win-arm64 核心、-Rids 含全部官方平台
+        var text = File.ReadAllText(ReleaseWorkflow);
         Assert.Contains("@{ Rid = 'WIN_ARM64';   Name = 'easytier-windows-arm64' }", text);
-        Assert.Contains(string.Join(',', PluginPlatforms.Official), text);
+        Assert.Contains("-Rids " + string.Join(',', PluginPlatforms.Official), text);
         Assert.Contains("@{ Rid = 'LINUX_ARM64'; Name = 'easytier-linux-aarch64' }", text);
         Assert.Contains("\"EasyTier-with-Extension-linux-arm64-v$ver.tar.gz\"", blockText);
-        Assert.Contains("update-reuse", text);
 
         var pwsh = FindExecutable(OperatingSystem.IsWindows() ? "pwsh.exe" : "pwsh");
         if (pwsh is null)
