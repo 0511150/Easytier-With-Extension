@@ -776,7 +776,7 @@ public sealed partial class MainWindow : Window, IHostUiBridge
     {
         if (_applyingUpdate || _latestUpdate is null || !_latestUpdate.HasUpdate) return;
         _applyingUpdate = true;
-        SetUpdateLinkProgress(Tr("准备下载", "Preparing download"));
+        SetUpdateLinkProgress("0%");
 
         var progress = new Progress<double>(pct =>
             Dispatcher.UIThread.Post(() => SetUpdateLinkProgress(Tr($"下载中 {(int)pct}%", $"Downloading {(int)pct}%"))));
