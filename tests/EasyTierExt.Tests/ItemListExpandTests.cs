@@ -138,12 +138,39 @@ public sealed class ItemListExpandTests
     [Fact]
     public void Shell_HasSingleToolWithCommand()
     {
-        var t = new CliTarget(ShellAccess.ServiceId, ShellAccess.DisplayName, "sh", "bash", "", null, "DEV", IsShell: true, Admin: true);
+        var t = new CliTarget(ShellAccess.ServiceId, ShellAccess.DisplayName, "sh", "LinuxShell", "", null, "DEV", IsShell: true, Admin: true);
         var tools = CliBackend.ToolDefinitions(t);
         var tool = Assert.Single(tools)!;
         Assert.Equal("shell", (string?)tool["name"]);
         Assert.Contains("管理员权限", (string?)tool["description"]);
         Assert.Equal("command", (string?)tool["inputSchema"]!["required"]![0]);
+    }
+
+    [Fact]
+    public void Shell_ResolveAndRemoteLabel_UseMajorPowerShellAndOsShellNames()
+    {
+        var (_, _, localName) = ShellAccess.Resolve();
+        if (OperatingSystem.IsWindows())
+            Assert.True(localName is "PowerShell 7" or "PowerShell 5", $"Unexpected Windows shell name: {localName}");
+        else if (OperatingSystem.IsMacOS())
+            Assert.Equal("MacShell", localName);
+        else
+            Assert.Equal("LinuxShell", localName);
+
+        Assert.Equal("PowerShell 7", ShellAccess.FormatRemoteLabel("PowerShell 7", "windows"));
+        Assert.Equal("PowerShell 5", ShellAccess.FormatRemoteLabel("PowerShell 5", "windows"));
+        Assert.Equal("PowerShell 5", ShellAccess.FormatRemoteLabel("Windows PowerShell", "windows"));
+        Assert.Equal("LinuxShell", ShellAccess.FormatRemoteLabel("LinuxShell", "linux"));
+        Assert.Equal("MacShell", ShellAccess.FormatRemoteLabel("MacShell", "macos"));
+        Assert.Equal("LinuxShell", ShellAccess.FormatRemoteLabel("bash", "linux"));
+        Assert.Equal("MacShell", ShellAccess.FormatRemoteLabel("bash", "macos"));
+
+        // 旧版目录未携带 Shell 字段时从 Os 与工具说明推断
+        Assert.Equal("PowerShell 7", ShellAccess.FormatRemoteLabel(null, "windows", "Runs one command with PowerShell 7 on remote device DEV"));
+        Assert.Equal("PowerShell 5", ShellAccess.FormatRemoteLabel(null, "windows", "Runs one command with Windows PowerShell on remote device DEV"));
+        Assert.Equal("PowerShell 5", ShellAccess.FormatRemoteLabel(null, "windows", null));
+        Assert.Equal("LinuxShell", ShellAccess.FormatRemoteLabel(null, "linux", null));
+        Assert.Equal("MacShell", ShellAccess.FormatRemoteLabel(null, "macos", null));
     }
 
     private static void Click(Window window, Control c)

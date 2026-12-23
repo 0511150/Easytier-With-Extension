@@ -66,6 +66,8 @@ public sealed class CatalogService
     public int? ToolCount { get; set; }
     /// <summary>Full Shell Access For CLI（kind 为 shell）是否以管理员权限运行（1.6.0 起）。</summary>
     public bool? Admin { get; set; }
+    /// <summary>Full Shell Access（kind 为 shell）的 shell 名称（PowerShell 7 / PowerShell 5 / LinuxShell / MacShell，1.8.27 起）。</summary>
+    public string? Shell { get; set; }
     public List<CatalogTool>? Tools { get; set; }
     /// <summary>当前使用中的会话数。</summary>
     public int Sessions { get; set; }

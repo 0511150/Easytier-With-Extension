@@ -1370,7 +1370,11 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 var target = CliTargetFor(s);
                 var tools = CliBackend.ToolDefinitions(target);
                 entry.ServerName = "easytier-cli-" + s.Id;
-                if (target.IsShell) entry.Admin = target.Admin;
+                if (target.IsShell)
+                {
+                    entry.Admin = target.Admin;
+                    entry.Shell = target.Version;
+                }
                 entry.ToolCount = tools.Count;
                 entry.Tools = tools.Select(t => new CatalogTool { Name = JsonRpc.GetString(t, "name") ?? string.Empty, Description = JsonRpc.GetString(t, "description") }).ToList();
             }

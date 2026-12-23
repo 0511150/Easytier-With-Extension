@@ -18,18 +18,59 @@ public static class ShellAccess
     public const string EntryBaseName = "Full Shell Access For CLI";
     public const string ToolName = "shell";
 
-    /// <summary>本机使用的 shell：可执行文件、命令前的固定参数与名称。</summary>
+    /// <summary>本机使用的 shell：可执行文件、命令前的固定参数与名称（PowerShell 写大版本 5 / 7，Linux 写 LinuxShell，macOS 写 MacShell）。</summary>
     public static (string Path, string[] Prefix, string Name) Resolve()
     {
         if (OperatingSystem.IsWindows())
         {
             if (ProcessLauncher.Resolve("pwsh") is { } pwsh) return (pwsh, ["-NoProfile", "-NonInteractive", "-Command"], "PowerShell 7");
             var ps = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
-            return (ps, ["-NoProfile", "-NonInteractive", "-Command"], "Windows PowerShell");
+            return (ps, ["-NoProfile", "-NonInteractive", "-Command"], "PowerShell 5");
         }
+        string label = OperatingSystem.IsMacOS() ? "MacShell" : "LinuxShell";
         // 登录 shell（-l）读取用户的 PATH 等设置，与在终端里执行一致
-        if (File.Exists("/bin/bash")) return ("/bin/bash", ["-lc"], "bash");
-        return ("/bin/sh", ["-c"], "sh");
+        if (File.Exists("/bin/bash")) return ("/bin/bash", ["-lc"], label);
+        return ("/bin/sh", ["-c"], label);
+    }
+
+    /// <summary>
+    /// 规范化远端设备 Full Shell Access 的显示名称：
+    /// Windows 统一写大版本（PowerShell 7 / PowerShell 5），Linux 写 LinuxShell，macOS 写 MacShell；
+    /// 兼容旧版目录未携带 <c>shell</c> 字段的情况（从 <c>os</c> 与工具说明推断）。
+    /// </summary>
+    public static string FormatRemoteLabel(string? shell, string? os, string? toolDescription = null)
+    {
+        string osNorm = (os ?? string.Empty).Trim().ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(shell))
+        {
+            string trimmed = shell.Trim();
+            if (trimmed.Equals("Windows PowerShell", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("PowerShell 5", StringComparison.OrdinalIgnoreCase))
+                return "PowerShell 5";
+            if (trimmed.StartsWith("PowerShell 7", StringComparison.OrdinalIgnoreCase))
+                return "PowerShell 7";
+            if (trimmed.Equals("bash", StringComparison.OrdinalIgnoreCase)
+                || trimmed.Equals("sh", StringComparison.OrdinalIgnoreCase)
+                || trimmed.Equals("zsh", StringComparison.OrdinalIgnoreCase))
+                return osNorm is "macos" or "osx" or "darwin" ? "MacShell" : "LinuxShell";
+            return trimmed;
+        }
+
+        if (osNorm is "macos" or "osx" or "darwin") return "MacShell";
+        if (osNorm == "linux") return "LinuxShell";
+        if (osNorm == "windows")
+        {
+            if (toolDescription is { Length: > 0 })
+            {
+                if (toolDescription.Contains("PowerShell 7", StringComparison.OrdinalIgnoreCase))
+                    return "PowerShell 7";
+                if (toolDescription.Contains("PowerShell 5", StringComparison.OrdinalIgnoreCase)
+                    || toolDescription.Contains("Windows PowerShell", StringComparison.OrdinalIgnoreCase))
+                    return "PowerShell 5";
+            }
+            return "PowerShell 5";
+        }
+        return "shell";
     }
 
     /// <summary>本进程已有管理员权限（root / 已提升）。</summary>

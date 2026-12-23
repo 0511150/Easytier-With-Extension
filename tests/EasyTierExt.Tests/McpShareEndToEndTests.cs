@@ -312,6 +312,8 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         Assert.Equal("已刷新", b.Notifications.Skip(refreshNotices).First(n => n.StartsWith("已刷新", StringComparison.Ordinal)));
         Assert.NotEqual("error", Str(b.Row(bSeesShell), "dot"));
         Assert.DoesNotContain("连接失败", Str(b.Row(bSeesShell), "subtitle"));
+        var (_, _, expectedShellLabel) = ShellAccess.Resolve();
+        Assert.Equal($"{expectedShellLabel} · User", Str(b.Row(bSeesShell), "subtitle"));
         // 写入前警告：勾选后先弹浮层，取消不写入
         string bClaudePath = Path.Combine(b.AppHome, ".claude.json");
         await b.UiAsync("rows", "check", new { column = "claude", @checked = true }, bSeesShell);

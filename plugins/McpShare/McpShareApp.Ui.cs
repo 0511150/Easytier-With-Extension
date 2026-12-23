@@ -665,7 +665,8 @@ internal sealed partial class McpShareApp
     /// </summary>
     private Dictionary<string, object?>? ShellRow()
     {
-        if (!Matches(ShellAccess.DisplayName, "shell", "命令行", "终端", "command line", "terminal")) return null;
+        var (_, _, shellName) = ShellAccess.Resolve();
+        if (!Matches(ShellAccess.DisplayName, shellName, "shell", "命令行", "终端", "command line", "terminal")) return null;
         bool admin;
         LocalService? s;
         lock (_lock)
@@ -673,7 +674,6 @@ internal sealed partial class McpShareApp
             admin = _settings.ShellAdmin;
             s = _settings.Services.FirstOrDefault(x => x.Kind == ServiceKind.Shell);
         }
-        var (_, _, shellName) = ShellAccess.Resolve();
         bool helperMissing = admin && OperatingSystem.IsWindows() && !ShellAccess.IsPrivileged && ElevatedShell is not { Running: true };
         string text = helperMissing ? Tr("管理员 shell 没有运行，在“⋯”中启动", "Admin shell isn't running. Start it from \"⋯\".") : $"{shellName} · {(admin ? "Admin" : "User")}";
         string dot = helperMissing || admin ? "warning" : SelfDeviceColor;
@@ -953,7 +953,10 @@ internal sealed partial class McpShareApp
             foreach (var s in OrderDeviceServices(doc.Services, x => x.Kind, x => x.Name))
             {
                 if (!showRemoteClis && string.Equals(s.Kind, "cli", StringComparison.OrdinalIgnoreCase)) continue;
-                if (!Matches(s.Name, d.Name, d.Ip, s.ServerName, s.Kind == "cli" ? "命令行" : s.Kind, s.Kind)) continue;
+                string? shellLabel = s.Kind == "shell"
+                    ? ShellAccess.FormatRemoteLabel(s.Shell, doc.Os, s.Tools?.FirstOrDefault()?.Description)
+                    : null;
+                if (!Matches(s.Name, d.Name, d.Ip, s.ServerName, shellLabel, s.Kind == "cli" ? "命令行" : s.Kind, s.Kind)) continue;
                 string entry = RemoteEntryName(d, s);
                 var inApps = AppsContaining(entry);
                 string rowKey = $"r:{d.Id}/{s.Id}";
@@ -962,8 +965,12 @@ internal sealed partial class McpShareApp
                     ? ToolsLine(rowKey, deviceColor, fallback)
                     : (Tr("未运行", "Not running") + (s.Error is null ? string.Empty : Tr("：", ": ") + OneLine(s.Error)), s.Error ?? string.Empty, "error");
                 if (text.Length == 0) text = Tr("工具未读取", "Tools not read yet");
-                // shell 是特殊项：不显示工具数
-                if (s.Kind == "shell" && s.Running) text = s.Admin switch { true => "shell · Admin", false => "shell · User", _ => "shell" };
+                // shell 是特殊项：不显示工具数，显示具体 shell 名称（PowerShell 5/7、LinuxShell、MacShell）
+                if (s.Kind == "shell" && s.Running)
+                {
+                    string label = shellLabel ?? "shell";
+                    text = s.Admin switch { true => $"{label} · Admin", false => $"{label} · User", _ => label };
+                }
                 list.Add(new Dictionary<string, object?>
                 {
                     ["id"] = rowKey,
