@@ -274,6 +274,17 @@ try {
             Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+
+    # ---------- 6. 上传完成后清理本地构建产物，释放磁盘空间 ----------
+    if (-not $DryRun -and -not $SkipMainRelease -and -not $SkipUpdatesRelease) {
+        Write-Host "[清理] 删除本地构建产物 dist/ 与 artifacts/ ..."
+        foreach ($dirName in @('dist', 'artifacts')) {
+            $dirPath = Join-Path $Root $dirName
+            if (Test-Path $dirPath) {
+                Remove-Item -LiteralPath $dirPath -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
 }
 finally {
     Pop-Location

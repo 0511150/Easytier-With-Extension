@@ -213,9 +213,14 @@ finally {
     Remove-Item -LiteralPath $pagesTmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# ---------- 6. 清理不再被引用的旧包 ----------
+# ---------- 6. 清理不再被引用的旧包与本地临时构建产物 ----------
 Write-Host "[清理] 清理 packages Release 中未被引用的旧资产..."
 & $PythonExe @PythonPreArgs (Join-Path $RegistryDir 'scripts\publish_release_assets.py') prune --config (Join-Path $RegistryDir 'registry.config.json') --registry (Join-Path $siteDir 'registry.json')
 if ($LASTEXITCODE -ne 0) { Write-Warning "prune 返回退出码 $LASTEXITCODE（不影响已发布的 registry.json）。" }
+
+if (Test-Path $siteDir) {
+    Write-Host "[清理] 删除本地构建输出 $siteDir ..."
+    Remove-Item -LiteralPath $siteDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Write-Host "=== 插件市场本地发布完成 ==="
