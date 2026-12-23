@@ -121,8 +121,15 @@ public partial class MainWindow
     private static (string Value, string Label)[] GetLanguageOptions(CultureInfo? culture = null) =>
     [
         (Auto, FormatAutoLanguageLabel(culture)),
+        (Zh, "简体中文"),
+        (ZhHant, "繁體中文"),
         (En, "English"),
-        (Zh, "简体中文")
+        (Ja, "日本語"),
+        (Ko, "한국어"),
+        (Ru, "Русский"),
+        (De, "Deutsch"),
+        (Fr, "Français"),
+        (Es, "Español")
     ];
 
     private Control CreateLanguageRow()
@@ -148,13 +155,13 @@ public partial class MainWindow
     {
         _config.Language = value;
         SaveConfig();
-        if (Resolve(value) == Current) return;
+        string target = Resolve(value);
+        if (target == Current) return;
+        var (msg, confirmBtn) = RestartPrompt(target);
         bool restart = await ConfirmInWindowAsync(
             Tr("切换语言", "Switch language"),
-            Resolve(value) == En
-                ? "Restart the app now to switch to English? Your networks stay connected."
-                : "现在重启界面切换到简体中文吗？网络不会断开。",
-            Resolve(value) == En ? "Restart now" : "立即重启");
+            msg,
+            confirmBtn);
         if (!restart)
         {
             ShowNotification(Tr("下次启动时切换语言", "The language changes the next time the app starts"));

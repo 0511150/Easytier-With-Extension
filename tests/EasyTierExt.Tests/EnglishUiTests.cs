@@ -33,8 +33,8 @@ public sealed class EnglishUiTests(ITestOutputHelper output) : IDisposable
         try { if (Directory.Exists(_root)) Directory.Delete(_root, true); } catch { }
     }
 
-    /// <summary>允许出现的中文：语言选择项本身，以及用户数据（网络名等）。</summary>
-    private static readonly string[] AllowedChinese = ["简体中文", "Follow System / 跟随系统", "Follow System / 跟隨系統", "Language / 语言", "Language / 語言"];
+    /// <summary>允许出现的中文/汉字：语言选择项本身，以及用户数据（网络名等）。</summary>
+    private static readonly string[] AllowedChinese = ["简体中文", "繁體中文", "日本語", "Follow System / 跟随系统", "Follow System / 跟隨系統", "Language / 语言", "Language / 語言"];
 
     private static bool HasCjk(string s) => s.Any(c => c is >= '一' and <= '鿿');
 
@@ -206,5 +206,58 @@ public sealed class EnglishUiTests(ITestOutputHelper output) : IDisposable
         Assert.Equal("Language / 语言", MainWindow.FormatLanguageRowLabel(new System.Globalization.CultureInfo("zh-CN")));
         Assert.Equal("Language / 語言", MainWindow.FormatLanguageRowLabel(new System.Globalization.CultureInfo("zh-TW")));
         Assert.Equal("Language / 言語", MainWindow.FormatLanguageRowLabel(new System.Globalization.CultureInfo("ja-JP")));
+    }
+
+    [Fact]
+    public void MultiLanguage_ResolveAndTranslate_KeepsAllSimplifiedChineseUntouched()
+    {
+        // 所有简体中文区域（含新加坡 zh-SG / zh-Hans-SG、马来西亚 zh-MY）均解析为简体中文且不做任何修改
+        foreach (var cultureName in new[] { "zh", "zh-CN", "zh-SG", "zh-Hans", "zh-Hans-CN", "zh-Hans-SG", "zh-MY" })
+        {
+            Assert.Equal(Lang.Zh, Lang.Resolve(Lang.Auto, new System.Globalization.CultureInfo(cultureName)));
+            Assert.Equal(Lang.Zh, Lang.Resolve(cultureName));
+        }
+        Lang.Set(Lang.Zh);
+        Assert.Equal("默认软件网络配置", Lang.Tr("默认软件网络配置", "Default software network config"));
+        Assert.False(Lang.IsEnglish);
+
+        // 繁体中文区域解析为 zh-hant 并转换为繁體中文
+        foreach (var cultureName in new[] { "zh-TW", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-TW", "zh-Hant-HK" })
+        {
+            Assert.Equal(Lang.ZhHant, Lang.Resolve(Lang.Auto, new System.Globalization.CultureInfo(cultureName)));
+            Assert.Equal(Lang.ZhHant, Lang.Resolve(cultureName));
+        }
+        Lang.Set(Lang.ZhHant);
+        Assert.Equal("預設軟體網路設定", Lang.Tr("默认软件网络配置", "Default software network config"));
+        Assert.Equal("外掛中心", Lang.Tr("插件中心", "Plugin Center"));
+        Assert.False(Lang.IsEnglish);
+
+        // 其他语言自动识别与翻译
+        Assert.Equal(Lang.Ja, Lang.Resolve(Lang.Auto, new System.Globalization.CultureInfo("ja-JP")));
+        Assert.Equal(Lang.Ko, Lang.Resolve(Lang.Auto, new System.Globalization.CultureInfo("ko-KR")));
+        Assert.Equal(Lang.Ru, Lang.Resolve(Lang.Auto, new System.Globalization.CultureInfo("ru-RU")));
+        Assert.Equal(Lang.De, Lang.Resolve(Lang.Auto, new System.Globalization.CultureInfo("de-DE")));
+        Assert.Equal(Lang.Fr, Lang.Resolve(Lang.Auto, new System.Globalization.CultureInfo("fr-FR")));
+        Assert.Equal(Lang.Es, Lang.Resolve(Lang.Auto, new System.Globalization.CultureInfo("es-ES")));
+
+        Lang.Set(Lang.Ja);
+        Assert.Equal("概要", Lang.Tr("网络概览", "Overview"));
+        Assert.Equal("プラグインセンター", Lang.Tr("插件中心", "Plugin Center"));
+        Assert.True(Lang.IsEnglish);
+
+        Lang.Set(Lang.Ko);
+        Assert.Equal("개요", Lang.Tr("网络概览", "Overview"));
+
+        Lang.Set(Lang.Ru);
+        Assert.Equal("Обзор", Lang.Tr("网络概览", "Overview"));
+
+        Lang.Set(Lang.De);
+        Assert.Equal("Übersicht", Lang.Tr("网络概览", "Overview"));
+
+        Lang.Set(Lang.Fr);
+        Assert.Equal("Aperçu", Lang.Tr("网络概览", "Overview"));
+
+        Lang.Set(Lang.Es);
+        Assert.Equal("Resumen", Lang.Tr("网络概览", "Overview"));
     }
 }

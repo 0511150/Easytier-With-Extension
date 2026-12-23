@@ -53,22 +53,24 @@ public class OverviewPeerGroupsTests
             Assert.NotEqual(Brushes.Transparent, privateRows[0].Background);
             Assert.Equal(Brushes.Transparent, privateRows[1].Background);
 
-            // IP 去掉掩码展示，延迟带 ms 单位，路由徽标正确
+            // IP 去掉掩码展示，延迟带 ms 单位，丢包率与 NAT 类型直接显示在单行上，路由徽标正确
             var texts = privateGroup.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
             Assert.Contains("10.10.0.1", texts);
             Assert.Contains("LOCAL", texts);
             Assert.Contains("P2P", texts);
             Assert.Contains("RELAY", texts);
             Assert.Contains("295.45 ms", texts);
+            Assert.Contains("22.0%", texts);
+            Assert.Contains("PortRestricted", texts);
+            Assert.Contains("FullCone", texts);
 
-            // 点击远端节点展开内联详情（丢包率与 NAT 类型）
+            // 不再有点击展开的下方详情行
             var osakaRow = privateRows[1];
             var clickPt = osakaRow.TranslatePoint(new Point(80, osakaRow.Bounds.Height / 2), main)!.Value;
             main.MouseDown(clickPt, MouseButton.Left);
             main.MouseUp(clickPt, MouseButton.Left);
             NetworkAdvancedUiTests.Pump(main);
-            Assert.Contains(main.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "22.0%");
-            Assert.Contains(main.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "PortRestricted");
+            Assert.DoesNotContain(main.GetVisualDescendants().OfType<TextBlock>(), t => t.Text is "虚拟 IP" or "传输模式" or "Virtual IP" or "Transport");
 
             if (AvaloniaTestApp.ShotDirectory is { } shots)
             {

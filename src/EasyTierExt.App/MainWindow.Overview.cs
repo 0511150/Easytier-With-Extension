@@ -19,7 +19,6 @@ namespace EasyTierExt.App;
 
 public sealed partial class MainWindow
 {
-    private readonly HashSet<string> _expandedPeerKeys = new(StringComparer.Ordinal);
     private ScrollViewer? _overviewScrollViewer;
     private TextBlock? _overviewCoreInfoText;
     private StackPanel? _overviewCardsPanel;
@@ -385,10 +384,9 @@ public sealed partial class MainWindow
               .Append('|').Append(e.Profile is not null ? 'P' : 'X');
             foreach (var p in e.Peers)
             {
-                string key = PeerRowKey(e.NetworkId, p);
                 sb.Append(';').Append(p.Hostname).Append(',').Append(p.Ipv4).Append(',').Append(p.RouteType)
                   .Append(',').Append(p.LatencyMs).Append(',').Append(p.LossRate).Append(',').Append(p.NatType)
-                  .Append(',').Append(p.IsSelf ? 'S' : 'R').Append(',').Append(_expandedPeerKeys.Contains(key) ? '1' : '0');
+                  .Append(',').Append(p.IsSelf ? 'S' : 'R');
             }
         }
         return sb.ToString();
@@ -576,8 +574,6 @@ public sealed partial class MainWindow
 
     private Border BuildOverviewPeerRow(string networkId, HostPeerInfo peer, bool isLast)
     {
-        string peerKey = PeerRowKey(networkId, peer);
-        bool expanded = _expandedPeerKeys.Contains(peerKey);
         string bareIp = StripMask(peer.Ipv4);
         string route = string.IsNullOrWhiteSpace(peer.RouteType)
             ? (peer.IsSelf ? "LOCAL" : "-")
@@ -585,11 +581,11 @@ public sealed partial class MainWindow
 
         var mainGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
             ColumnSpacing = 12
         };
 
-        // 单行布局：左侧 [图标] 主机名  IP [复制]，右侧 [信号+延迟] [路由徽标] [>]
+        // 单行布局：左侧 [图标] 主机名  IP [复制]，右侧 [信号+延迟+丢包率] [NAT 类型] [路由徽标]
         var leftGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
@@ -710,6 +706,28 @@ public sealed partial class MainWindow
         }
         rightStack.Children.Add(latencyRow);
 
+        if (!string.IsNullOrWhiteSpace(peer.NatType) && peer.NatType.Trim() is not ("-" or "—"))
+        {
+            string natText = peer.NatType.Trim();
+            var natBadge = new Border
+            {
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(7, 2, 7, 2),
+                Background = RgbBrush(34, 34, 44),
+                BorderBrush = RgbBrush(52, 52, 66),
+                BorderThickness = new Thickness(1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = natText,
+                    FontSize = 11.5,
+                    Foreground = RgbBrush(180, 188, 200)
+                }
+            };
+            ToolTip.SetTip(natBadge, Tr("NAT 类型", "NAT type"));
+            rightStack.Children.Add(natBadge);
+        }
+
         var (badgeBg, badgeFg) = RouteBadgeColors(peer.IsSelf, route);
         rightStack.Children.Add(new Border
         {
@@ -728,69 +746,16 @@ public sealed partial class MainWindow
         Grid.SetColumn(rightStack, 1);
         mainGrid.Children.Add(rightStack);
 
-        // 最右侧展开箭头
-        if (UiIcons.Create(expanded ? UiIconNames.ChevronDown : UiIconNames.ChevronRight, 14, RgbBrush(107, 114, 128)) is { } detailChevron)
-        {
-            detailChevron.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(detailChevron, 2);
-            mainGrid.Children.Add(detailChevron);
-        }
-
-        var rowContent = new StackPanel();
-        rowContent.Children.Add(mainGrid);
-
-        // 点击展开的内联详情条（展示丢包率、NAT 类型、完整网段等）
-        if (expanded)
-        {
-            var details = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 18, LineSpacing = 6 };
-            void AddMeta(string label, string? val)
-            {
-                string display = string.IsNullOrWhiteSpace(val) ? "—" : val;
-                var pair = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-                pair.Children.Add(new TextBlock { Text = label, FontSize = 12, Foreground = RgbBrush(107, 114, 128) });
-                pair.Children.Add(new TextBlock { Text = display, FontSize = 12, Foreground = RgbBrush(229, 231, 235) });
-                details.Children.Add(pair);
-            }
-            AddMeta(Tr("虚拟 IP", "Virtual IP"), string.IsNullOrWhiteSpace(peer.Ipv4) ? "—" : peer.Ipv4);
-            AddMeta(Tr("传输模式", "Transport"), route);
-            AddMeta(Tr("延迟 (RTT)", "Latency (RTT)"), formattedLatency);
-            AddMeta(Tr("丢包率", "Packet loss"), peer.LossRate);
-            AddMeta(Tr("NAT 类型", "NAT type"), peer.NatType);
-
-            rowContent.Children.Add(new Border
-            {
-                Margin = new Thickness(0, 10, 0, 0),
-                Padding = new Thickness(12, 8),
-                CornerRadius = new CornerRadius(6),
-                Background = RgbBrush(20, 20, 25),
-                BorderBrush = RgbBrush(40, 40, 50),
-                BorderThickness = new Thickness(1),
-                Child = details
-            });
-        }
-
-        var rowBorder = new Border
+        return new Border
         {
             Padding = new Thickness(16, 10, 14, 10),
             Background = peer.IsSelf ? RgbBrush(31, 29, 44) : Brushes.Transparent,
             BorderBrush = RgbBrush(38, 38, 47),
             BorderThickness = isLast ? new Thickness(0) : new Thickness(0, 0, 0, 1),
-            Cursor = new Cursor(StandardCursorType.Hand),
             Tag = OverviewPeerRowTag,
-            Child = rowContent
+            Child = mainGrid
         };
-        rowBorder.PointerPressed += (_, e) =>
-        {
-            if (!e.GetCurrentPoint(rowBorder).Properties.IsLeftButtonPressed) return;
-            if (e.Source is Visual src && src.GetSelfAndVisualAncestors().TakeWhile(v => v != rowBorder).Any(v => v is Button)) return;
-            if (!_expandedPeerKeys.Add(peerKey)) _expandedPeerKeys.Remove(peerKey);
-            RefreshOverviewInPlace(forceRebuild: true);
-        };
-        return rowBorder;
     }
-
-    private static string PeerRowKey(string networkId, HostPeerInfo peer) =>
-        $"{networkId}|{peer.Hostname}|{peer.Ipv4}";
 
     private static string StripMask(string? ipv4)
     {
