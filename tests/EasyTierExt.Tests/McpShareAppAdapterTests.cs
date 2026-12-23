@@ -218,36 +218,105 @@ public sealed class McpShareAppAdapterTests : IDisposable
     {
         var a = Get(id);
         var key = KeyOf(id);
+        bool nestedOpenCode = id == "opencode";
         Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
-        File.WriteAllText(a.ConfigPath, $$"""
+        string serversBlock = """
+                "a": { "command": "x", "keep": [1, 2] },
+                "b": { "command": "y", "weird": 1 },
+                "c": { "url": "http://h/", },
+            """;
+        string body = nestedOpenCode
+            ? $$"""
+            {
+              // 注释
+              "theme": "dark",
+              "mcp": {
+                "servers": {
+            {{serversBlock}}
+                }
+              },
+              "tail": { "n": 1 },
+            }
+            """
+            : $$"""
             {
               // 注释
               "theme": "dark",
               "{{key}}": {
-                "a": { "command": "x", "keep": [1, 2] },
-                "b": { "command": "y", "weird": 1 },
-                "c": { "url": "http://h/", },
+            {{serversBlock}}
               },
               "tail": { "n": 1 },
             }
-            """);
+            """;
+        File.WriteAllText(a.ConfigPath, body);
         var before = JsonNode.Parse(File.ReadAllText(a.ConfigPath), null, new() { CommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true })!;
+        JsonObject ServersOf(JsonObject root) => nestedOpenCode ? (JsonObject)root["mcp"]!["servers"]! : (JsonObject)root[key]!;
 
         a.Upsert("b", Stdio());
 
         var after = (JsonObject)JsonNode.Parse(File.ReadAllText(a.ConfigPath))!;
         Assert.Equal(["theme", key, "tail"], after.Select(p => p.Key));
-        var servers = (JsonObject)after[key]!;
+        var servers = ServersOf(after);
+        var beforeServers = ServersOf((JsonObject)before);
         Assert.Equal(["a", "b", "c"], servers.Select(p => p.Key));
-        Assert.True(JsonNode.DeepEquals(before[key]!["a"], servers["a"]));
-        Assert.True(JsonNode.DeepEquals(before[key]!["c"], servers["c"]));
+        Assert.True(JsonNode.DeepEquals(beforeServers["a"], servers["a"]));
+        Assert.True(JsonNode.DeepEquals(beforeServers["c"], servers["c"]));
         Assert.True(JsonNode.DeepEquals(before["tail"], after["tail"]));
         Assert.Null(servers["b"]!["weird"]);
 
         Assert.True(a.Remove("a"));
         Assert.False(a.Remove("a"));
-        var names = ((JsonObject)((JsonObject)JsonNode.Parse(File.ReadAllText(a.ConfigPath))!)[key]!).Select(p => p.Key);
+        var names = ServersOf((JsonObject)JsonNode.Parse(File.ReadAllText(a.ConfigPath))!).Select(p => p.Key);
         Assert.Equal(["b", "c"], names);
+    }
+
+    [Fact]
+    public void OpenCode_V2UsesMcpServers_ReadsLegacyTopLevel_SkipsDisabled()
+    {
+        var a = Get("opencode");
+        Directory.CreateDirectory(Path.GetDirectoryName(a.ConfigPath)!);
+        File.WriteAllText(a.ConfigPath, """
+            {
+              "mcp": {
+                "legacy-one": { "type": "remote", "url": "http://127.0.0.1:9001/mcp" },
+                "off-v1": { "type": "remote", "url": "http://127.0.0.1:9002/mcp", "enabled": false },
+                "servers": {
+                  "v2-one": { "type": "remote", "url": "http://127.0.0.1:9003/mcp" },
+                  "off-v2": { "type": "remote", "url": "http://127.0.0.1:9004/mcp", "disabled": true }
+                }
+              }
+            }
+            """);
+
+        var read = a.Read().Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(["v2-one", "legacy-one"], read);
+
+        // 更新旧版顶层条目时迁移到 mcp.servers 并清理旧顶层键
+        a.Upsert("legacy-one", Http());
+        var root = (JsonObject)JsonNode.Parse(File.ReadAllText(a.ConfigPath))!;
+        var mcp = (JsonObject)root["mcp"]!;
+        Assert.Null(mcp["legacy-one"]);
+        var servers = (JsonObject)mcp["servers"]!;
+        Assert.Equal("http://10.0.0.2:8080/mcp", (string?)servers["legacy-one"]!["url"]);
+        Assert.Null(servers["legacy-one"]!["enabled"]);
+    }
+
+    [Fact]
+    public void CliBinFallback_DetectsInstalledApps()
+    {
+        var opencodeBin = Path.Combine(_env.Home, ".opencode", "bin", "opencode");
+        var kimiBin = Path.Combine(_env.Home, ".kimi-code", "bin", "kimi");
+        var minimaxBin = Path.Combine(_env.Home, ".minimax-code", "bin", "mcode");
+        Directory.CreateDirectory(Path.GetDirectoryName(opencodeBin)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(kimiBin)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(minimaxBin)!);
+        File.WriteAllText(opencodeBin, "");
+        File.WriteAllText(kimiBin, "");
+        File.WriteAllText(minimaxBin, "");
+
+        Assert.True(Get("opencode").IsInstalled());
+        Assert.True(Get("kimi").IsInstalled());
+        Assert.True(Get("minimax").IsInstalled());
     }
 
     [Theory, MemberData(nameof(Json))]
