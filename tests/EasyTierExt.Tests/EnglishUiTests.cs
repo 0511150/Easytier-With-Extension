@@ -34,7 +34,7 @@ public sealed class EnglishUiTests(ITestOutputHelper output) : IDisposable
     }
 
     /// <summary>允许出现的中文：语言选择项本身，以及用户数据（网络名等）。</summary>
-    private static readonly string[] AllowedChinese = ["简体中文", "中文", "Follow System / 跟随系统", "跟随系统 / System", "语言 / Language", "Switch language / 切换语言"];
+    private static readonly string[] AllowedChinese = ["简体中文", "Follow System / 跟随系统", "Follow System / 跟隨系統", "Language / 语言", "Language / 語言"];
 
     private static bool HasCjk(string s) => s.Any(c => c is >= '一' and <= '鿿');
 
@@ -130,6 +130,7 @@ public sealed class EnglishUiTests(ITestOutputHelper output) : IDisposable
 
             window.NavigateTo("core:overview");
             Check("overview");
+            Assert.DoesNotContain(window.GetLogicalDescendants().OfType<Control>(), c => c.Name == "SidebarLanguageHost");
             window.NavigateTo("core:quick");
             foreach (var (tab, name) in new[]
                      {
@@ -176,17 +177,34 @@ public sealed class EnglishUiTests(ITestOutputHelper output) : IDisposable
     }
 
     [Fact]
-    public void LanguageSetting_NewConfigDefaultsToEnglish_OldConfigStaysChinese()
+    public void LanguageSetting_DefaultsToAuto()
     {
         var root = Path.Combine(_root, "cfg");
-        Assert.Equal(Lang.En, EasyTierExt.HostCore.Configuration.ClientConfigStore.ReadLanguageSetting(root));
+        Assert.Equal(Lang.Auto, EasyTierExt.HostCore.Configuration.ClientConfigStore.ReadLanguageSetting(root));
         var store = new EasyTierExt.HostCore.Configuration.ClientConfigStore(root);
         var cfg = store.Load();
-        Assert.Equal(Lang.En, cfg.Language);
-        Assert.Equal(Lang.En, EasyTierExt.HostCore.Configuration.ClientConfigStore.ReadLanguageSetting(root));
-        cfg.Language = null; // 旧版本的配置没有该字段
+        Assert.Equal(Lang.Auto, cfg.Language);
+        Assert.Equal(Lang.Auto, EasyTierExt.HostCore.Configuration.ClientConfigStore.ReadLanguageSetting(root));
+        cfg.Language = null;
         store.Save(cfg);
-        Assert.Equal(Lang.Zh, EasyTierExt.HostCore.Configuration.ClientConfigStore.ReadLanguageSetting(root));
-        Assert.Equal(Lang.Zh, store.Load().EffectiveLanguage);
+        Assert.Equal(Lang.Auto, EasyTierExt.HostCore.Configuration.ClientConfigStore.ReadLanguageSetting(root));
+        Assert.Equal(Lang.Auto, store.Load().EffectiveLanguage);
+    }
+
+    [Fact]
+    public void FollowSystemLabel_KeepsEnglishAndSystemLanguage_OrChineseForEnglishSystem()
+    {
+        Assert.Equal("Follow System / 跟随系统", MainWindow.FormatAutoLanguageLabel(new System.Globalization.CultureInfo("en-US")));
+        Assert.Equal("Follow System / 跟随系统", MainWindow.FormatAutoLanguageLabel(new System.Globalization.CultureInfo("zh-CN")));
+        Assert.Equal("Follow System / 跟隨系統", MainWindow.FormatAutoLanguageLabel(new System.Globalization.CultureInfo("zh-TW")));
+        Assert.Equal("Follow System / システムに従う", MainWindow.FormatAutoLanguageLabel(new System.Globalization.CultureInfo("ja-JP")));
+        Assert.Equal("Follow System / 시스템 설정 따르기", MainWindow.FormatAutoLanguageLabel(new System.Globalization.CultureInfo("ko-KR")));
+        Assert.Equal("Follow System / Suivre le système", MainWindow.FormatAutoLanguageLabel(new System.Globalization.CultureInfo("fr-FR")));
+        Assert.Equal("Follow System / System folgen", MainWindow.FormatAutoLanguageLabel(new System.Globalization.CultureInfo("de-DE")));
+
+        Assert.Equal("Language / 语言", MainWindow.FormatLanguageRowLabel(new System.Globalization.CultureInfo("en-US")));
+        Assert.Equal("Language / 语言", MainWindow.FormatLanguageRowLabel(new System.Globalization.CultureInfo("zh-CN")));
+        Assert.Equal("Language / 語言", MainWindow.FormatLanguageRowLabel(new System.Globalization.CultureInfo("zh-TW")));
+        Assert.Equal("Language / 言語", MainWindow.FormatLanguageRowLabel(new System.Globalization.CultureInfo("ja-JP")));
     }
 }
