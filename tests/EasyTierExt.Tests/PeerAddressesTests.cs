@@ -57,4 +57,53 @@ public class PeerAddressesTests
         Assert.Equal("tcp", s3);
         Assert.Empty(e3);
     }
+
+    [Fact]
+    public void SplitRows_AndExpandRows_PreserveMultipleSchemesAndWssFallback()
+    {
+        var rows = PeerAddresses.SplitRows(["tcp://a.com:11010", "wss://h:11012", "wss://h:443", "udp://b.com:12345"]);
+        Assert.Equal([("tcp", "a.com"), ("wss", "h"), ("udp", "b.com:12345")], rows);
+        Assert.Equal(["tcp://a.com:11010", "wss://h:11012", "wss://h:443", "udp://b.com:12345"], PeerAddresses.ExpandRows(rows));
+        Assert.Empty(PeerAddresses.SplitRows([]));
+    }
+
+    [Theory]
+    [InlineData("tcp", "", "tcp://0.0.0.0:11010")]
+    [InlineData("udp", "", "udp://0.0.0.0:11010")]
+    [InlineData("ws", "", "ws://0.0.0.0:11011")]
+    [InlineData("wg", "", "wg://0.0.0.0:11011")]
+    [InlineData("wss", "", "wss://0.0.0.0:11012")]
+    [InlineData("quic", "", "quic://0.0.0.0:11012")]
+    [InlineData("faketcp", "", "faketcp://0.0.0.0:11013")]
+    [InlineData("tcp", "23456", "tcp://0.0.0.0:23456")]
+    [InlineData("quic", "[::]:12000", "quic://[::]:12000")]
+    [InlineData("udp", "127.0.0.1:19999", "udp://127.0.0.1:19999")]
+    public void ListenerAddresses_FormatRow_ExpandsDefaultAndFixedPorts(string scheme, string input, string expected) =>
+        Assert.Equal(expected, ListenerAddresses.FormatRow(scheme, input));
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("65536")]
+    [InlineData("-1")]
+    [InlineData("abc")]
+    [InlineData("http://0.0.0.0:80")]
+    public void ListenerAddresses_FormatRow_RejectsInvalidInput(string input) =>
+        Assert.Null(ListenerAddresses.FormatRow("tcp", input));
+
+    [Fact]
+    public void ListenerAddresses_ParseRows_AndNextSuggestedScheme_RoundTrip()
+    {
+        var parsed = ListenerAddresses.ParseRows(["tcp://0.0.0.0:11010", "udp://0.0.0.0:23456", "quic://[::]:12000"]);
+        Assert.Equal(3, parsed.Count);
+        Assert.Equal(("tcp", ""), (parsed[0].Scheme, parsed[0].PortText));
+        Assert.Equal(("udp", "23456"), (parsed[1].Scheme, parsed[1].PortText));
+        Assert.Equal(("quic", "[::]:12000"), (parsed[2].Scheme, parsed[2].PortText));
+
+        var formatted = parsed.Select(r => ListenerAddresses.FormatRow(r.Scheme, r.PortText)).ToList();
+        Assert.Equal(["tcp://0.0.0.0:11010", "udp://0.0.0.0:23456", "quic://[::]:12000"], formatted);
+
+        Assert.Equal("tcp", ListenerAddresses.NextSuggestedScheme([]));
+        Assert.Equal("udp", ListenerAddresses.NextSuggestedScheme(["tcp"]));
+        Assert.Equal("quic", ListenerAddresses.NextSuggestedScheme(["tcp", "udp"]));
+    }
 }

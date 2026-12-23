@@ -124,6 +124,57 @@ public static class PeerAddresses
         return (scheme, entries);
     }
 
+    /// <summary>
+    /// 把配置里的 Peer URI 拆分为逐行（协议 + 主机/简写），用于普通设置里的多行 Peer 编辑器：
+    /// 已知协议把默认端口省略显示，wss 的默认端口与 443 合并为同一行；未知协议保留完整 URI。
+    /// </summary>
+    public static IReadOnlyList<(string Scheme, string Entry)> SplitRows(IEnumerable<string> uris)
+    {
+        var parsed = uris.Select(u => u.Trim()).Where(u => u.Length > 0).Select(Parse).ToList();
+        var rows = new List<(string Scheme, string Entry)>();
+        var seen = new HashSet<(string Scheme, string Entry)>();
+
+        foreach (var p in parsed)
+        {
+            if (p.Scheme is null || p.Host.Length == 0 || !Choices.Any(c => c.Scheme == p.Scheme))
+            {
+                var item = (Tcp, p.Raw);
+                if (seen.Add(item)) rows.Add(item);
+                continue;
+            }
+            if (p.Scheme == Wss && p.Port == WssExtraPort &&
+                parsed.Any(o => o.Scheme == Wss && o.Host == p.Host && o.Port == DefaultPort(Wss) && o.Path == p.Path))
+            {
+                continue; // 与默认端口合并显示
+            }
+            bool defaultPort = p.Port == DefaultPort(p.Scheme);
+            string text = defaultPort ? p.Host : $"{p.Host}:{p.Port}";
+            if (p.Path is { Length: > 0 } path && path != "/") text += path;
+            var row = (p.Scheme, text);
+            if (seen.Add(row)) rows.Add(row);
+        }
+        return rows;
+    }
+
+    /// <summary>把多行（每行各自协议 + 主机，支持行内逗号分隔）展开为配置里的 URI 列表（去重，保持顺序）。</summary>
+    public static IReadOnlyList<string> ExpandRows(IEnumerable<(string Scheme, string Entry)> rows)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<(string Authority, string Path)>();
+        foreach (var (scheme, entry) in rows)
+        {
+            var parts = (entry ?? string.Empty).Split([',', '，'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var uri in Expand(scheme, parts))
+            {
+                int sep = uri.IndexOf("://", StringComparison.Ordinal);
+                int slash = sep >= 0 ? uri.IndexOf('/', sep + 3) : -1;
+                int end = slash < 0 ? uri.Length : slash;
+                if (seen.Add((uri[..end].ToUpperInvariant(), uri[end..]))) result.Add(uri);
+            }
+        }
+        return result;
+    }
+
     private sealed record Parsed(string Raw, string? Scheme, string Host, int? Port, string Path);
 
     private static Parsed Parse(string uri)

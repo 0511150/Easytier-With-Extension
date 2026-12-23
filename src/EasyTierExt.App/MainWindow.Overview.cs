@@ -19,21 +19,10 @@ namespace EasyTierExt.App;
 
 public sealed partial class MainWindow
 {
-    private enum OverviewFilterTab
-    {
-        All,
-        Connected,
-        Disconnected
-    }
-
-    private OverviewFilterTab _overviewTab = OverviewFilterTab.All;
-    private string _overviewSearch = string.Empty;
-    private readonly HashSet<string> _collapsedNetworkIds = new(StringComparer.Ordinal);
     private readonly HashSet<string> _expandedPeerKeys = new(StringComparer.Ordinal);
     private ScrollViewer? _overviewScrollViewer;
     private TextBlock? _overviewCoreInfoText;
     private StackPanel? _overviewCardsPanel;
-    private StackPanel? _overviewTabBar;
     private TextBlock? _overviewFooterSummary;
     private TextBlock? _overviewFooterTime;
     private readonly Dictionary<string, ToggleSwitch> _overviewToggles = new(StringComparer.Ordinal);
@@ -48,53 +37,17 @@ public sealed partial class MainWindow
         var statuses = _etManager.GetNetworkStatuses(_config.Networks);
         UpdateNetworkIndicators(statuses);
 
-        var root = new Grid
-        {
-            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*,Auto")
-        };
-
-        // Row 0：核心就绪时不占高度，只在核心缺失时显示警告
-        var infoText = new TextBlock
-        {
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            Margin = new Thickness(0, 0, 0, 8)
-        };
-        _overviewCoreInfoText = infoText;
-        UpdateCoreInfoText();
-        Grid.SetRow(infoText, 0);
-        root.Children.Add(infoText);
-
-        // Row 1：顶部标题行（网络图标 + 组网管理 | 刷新 + 紫色“新建网络”主按钮）
-        var headerRow = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            Margin = new Thickness(0, 0, 0, 12)
-        };
-        var titleLeft = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, VerticalAlignment = VerticalAlignment.Center };
-        if (UiIcons.Create(UiIconNames.Network, 20, RgbBrush(167, 139, 250)) is { } netIcon)
-        {
-            titleLeft.Children.Add(netIcon);
-        }
-        titleLeft.Children.Add(new TextBlock
-        {
-            Text = Tr("组网管理", "Network management"),
-            FontSize = 18,
-            FontWeight = FontWeight.Bold,
-            Foreground = RgbBrush(243, 244, 246),
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        headerRow.Children.Add(titleLeft);
-
-        var headerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, Tr("刷新节点", "Refresh peers"), bordered: true, size: 34);
+        // 顶部栏右侧操作按钮：刷新 + 紫色“新建网络”主按钮
+        var titleActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, Tr("刷新节点", "Refresh peers"), bordered: true, size: 30);
         refreshBtn.Background = RgbBrush(28, 28, 34);
         refreshBtn.BorderBrush = RgbBrush(48, 48, 58);
         refreshBtn.BorderThickness = new Thickness(1);
+        refreshBtn.Tag = OverviewRefreshTag;
         refreshBtn.Click += (_, _) => RefreshOverviewInPlace(forceRebuild: true);
 
         var addContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        if (UiIcons.Create(UiIconNames.Plus, 14, Brushes.White) is { } plusIcon)
+        if (UiIcons.Create(UiIconNames.Plus, 13, Brushes.White) is { } plusIcon)
         {
             plusIcon.VerticalAlignment = VerticalAlignment.Center;
             addContent.Children.Add(plusIcon);
@@ -102,7 +55,7 @@ public sealed partial class MainWindow
         addContent.Children.Add(new TextBlock
         {
             Text = Tr("新建网络", "New network"),
-            FontSize = 13,
+            FontSize = 12.5,
             FontWeight = FontWeight.SemiBold,
             Foreground = Brushes.White,
             VerticalAlignment = VerticalAlignment.Center
@@ -110,9 +63,9 @@ public sealed partial class MainWindow
         var addBtn = new Button
         {
             Content = addContent,
-            Height = 34,
-            Padding = new Thickness(14, 0, 16, 0),
-            CornerRadius = new CornerRadius(8),
+            Height = 30,
+            Padding = new Thickness(12, 0, 14, 0),
+            CornerRadius = new CornerRadius(7),
             Background = RgbBrush(124, 92, 255),
             BorderThickness = new Thickness(0),
             Foreground = Brushes.White,
@@ -130,67 +83,28 @@ public sealed partial class MainWindow
             RenderActiveRoute();
         };
 
-        headerActions.Children.Add(refreshBtn);
-        headerActions.Children.Add(addBtn);
-        Grid.SetColumn(headerActions, 1);
-        headerRow.Children.Add(headerActions);
-        Grid.SetRow(headerRow, 1);
-        root.Children.Add(headerRow);
+        titleActions.Children.Add(refreshBtn);
+        titleActions.Children.Add(addBtn);
+        PluginTitleSlot.Child = titleActions;
 
-        // Row 2：搜索框（按网络名、主机名或 IP 实时过滤）
-        var searchGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
-        if (UiIcons.Create(UiIconNames.Search, 15, RgbBrush(107, 114, 128)) is { } searchIcon)
+        var root = new Grid
         {
-            searchIcon.Margin = new Thickness(12, 0, 6, 0);
-            searchGrid.Children.Add(searchIcon);
-        }
-        var searchBox = new TextBox
-        {
-            Text = _overviewSearch,
-            Watermark = Tr("搜索网络、主机或 IP", "Search networks, hosts, or IP"),
-            FontSize = 13,
-            Foreground = RgbBrush(243, 244, 246),
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(4, 8, 12, 8),
-            VerticalContentAlignment = VerticalAlignment.Center,
-            Tag = OverviewSearchBoxTag
+            RowDefinitions = new RowDefinitions("Auto,*,Auto")
         };
-        searchBox.TextChanged += (_, _) =>
-        {
-            string next = searchBox.Text ?? string.Empty;
-            if (next == _overviewSearch) return;
-            _overviewSearch = next;
-            RefreshOverviewInPlace(forceRebuild: true);
-        };
-        Grid.SetColumn(searchBox, 1);
-        searchGrid.Children.Add(searchBox);
-        var searchBorder = new Border
-        {
-            Background = RgbBrush(24, 24, 29),
-            BorderBrush = RgbBrush(44, 44, 54),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            MinHeight = 38,
-            Margin = new Thickness(0, 0, 0, 14),
-            Child = searchGrid
-        };
-        Grid.SetRow(searchBorder, 2);
-        root.Children.Add(searchBorder);
 
-        // Row 3：状态筛选标签行（全部网络 / 已连接 / 已断开 + 计数徽标 + 紫色下划线）
-        _overviewTabBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20 };
-        var tabBarBorder = new Border
+        // Row 0：核心就绪时不占高度，只在核心缺失时显示警告
+        var infoText = new TextBlock
         {
-            BorderBrush = RgbBrush(40, 40, 48),
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Margin = new Thickness(0, 0, 0, 14),
-            Child = _overviewTabBar
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 0, 0, 8)
         };
-        Grid.SetRow(tabBarBorder, 3);
-        root.Children.Add(tabBarBorder);
+        _overviewCoreInfoText = infoText;
+        UpdateCoreInfoText();
+        Grid.SetRow(infoText, 0);
+        root.Children.Add(infoText);
 
-        // Row 4：可折叠的网络 + 节点一体化卡片列表（仅列表区滚动）
+        // Row 1：网络 + 节点一体化卡片列表（仅列表区滚动）
         _overviewCardsPanel = new StackPanel { Spacing = 14 };
         _overviewScrollViewer = new ScrollViewer
         {
@@ -198,10 +112,10 @@ public sealed partial class MainWindow
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
             Content = _overviewCardsPanel
         };
-        Grid.SetRow(_overviewScrollViewer, 4);
+        Grid.SetRow(_overviewScrollViewer, 1);
         root.Children.Add(_overviewScrollViewer);
 
-        // Row 5：底部状态摘要栏
+        // Row 2：底部状态摘要栏
         var footerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         _overviewFooterSummary = new TextBlock
         {
@@ -227,7 +141,7 @@ public sealed partial class MainWindow
             Margin = new Thickness(0, 10, 0, 0),
             Child = footerGrid
         };
-        Grid.SetRow(footerBorder, 5);
+        Grid.SetRow(footerBorder, 2);
         root.Children.Add(footerBorder);
 
         _overviewLastRenderSig = string.Empty;
@@ -266,14 +180,13 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// 网络卡片拖动排序：在卡片头部空白处（不是开关、删除按钮）按下并上下移动超过 5px 后拖动换位，
-    /// 仅点击左侧标题/箭头未拖动时切换该网络节点的展开/收起。
+    /// 网络卡片拖动排序：在卡片头部空白处（不是开关、删除按钮）按下并上下移动超过 5px 后拖动换位。
     /// </summary>
-    private void EnableNetworkCardInteraction(StackPanel panel, Border card, Border header, string networkId, bool canReorder)
+    private void EnableNetworkCardReorder(StackPanel panel, Border card, Border header, bool canReorder)
     {
+        if (!canReorder) return;
         Point? pressedAt = null;
         bool dragging = false;
-        bool startedOnToggleCollapse = false;
 
         header.PointerPressed += (_, e) =>
         {
@@ -281,18 +194,16 @@ public sealed partial class MainWindow
             if (e.Source is Visual src && src.GetSelfAndVisualAncestors().TakeWhile(v => v != header)
                     .Any(v => v is Avalonia.Controls.Primitives.ToggleButton or Button)) return;
             pressedAt = e.GetPosition(panel);
-            startedOnToggleCollapse = true;
         };
 
         header.PointerMoved += (_, e) =>
         {
-            if (!canReorder || pressedAt is not { } start) return;
+            if (pressedAt is not { } start) return;
             var pos = e.GetPosition(panel);
             if (!dragging)
             {
                 if (Math.Abs(pos.Y - start.Y) < 5) return;
                 dragging = true;
-                startedOnToggleCollapse = false;
                 _overviewDragging = true;
                 e.Pointer.Capture(header);
                 card.Opacity = 0.85;
@@ -313,29 +224,20 @@ public sealed partial class MainWindow
         void End(bool apply)
         {
             pressedAt = null;
-            if (dragging)
+            if (!dragging) return;
+            dragging = false;
+            _overviewDragging = false;
+            card.Opacity = 1;
+            card.BorderBrush = RgbBrush(43, 43, 54);
+            if (apply)
             {
-                dragging = false;
-                _overviewDragging = false;
-                card.Opacity = 1;
-                card.BorderBrush = RgbBrush(43, 43, 54);
-                if (apply)
-                {
-                    var ordered = panel.Children
-                        .OfType<Border>()
-                        .Select(c => c.Tag as string)
-                        .Where(id => !string.IsNullOrEmpty(id))
-                        .Cast<string>()
-                        .ToList();
-                    ReorderNetworks(ordered);
-                }
-                return;
-            }
-            if (apply && startedOnToggleCollapse)
-            {
-                startedOnToggleCollapse = false;
-                if (!_collapsedNetworkIds.Add(networkId)) _collapsedNetworkIds.Remove(networkId);
-                RefreshOverviewInPlace(forceRebuild: true);
+                var ordered = panel.Children
+                    .OfType<Border>()
+                    .Select(c => c.Tag as string)
+                    .Where(id => !string.IsNullOrEmpty(id))
+                    .Cast<string>()
+                    .ToList();
+                ReorderNetworks(ordered);
             }
         }
 
@@ -364,7 +266,7 @@ public sealed partial class MainWindow
     private void RefreshOverviewInPlace(List<HostNetworkStatus>? statuses = null, bool forceRebuild = false)
     {
         if (_activeRoute != "core:overview") return;
-        if (_overviewCardsPanel is null || _overviewTabBar is null)
+        if (_overviewCardsPanel is null)
         {
             RenderOverviewPage();
             return;
@@ -401,7 +303,6 @@ public sealed partial class MainWindow
 
         int totalNets = entries.Count;
         int connectedNets = entries.Count(e => e.Running);
-        int disconnectedNets = totalNets - connectedNets;
 
         // 更新底部摘要栏
         if (_overviewFooterSummary is not null)
@@ -415,44 +316,11 @@ public sealed partial class MainWindow
             _overviewFooterTime.Text = Tr($"{DateTime.Now:HH:mm:ss} 更新", $"Updated {DateTime.Now:HH:mm:ss}");
         }
 
-        // 更新状态筛选标签
-        RebuildOverviewTabs(totalNets, connectedNets, disconnectedNets);
-
-        // 按标签 + 搜索词筛选
-        string query = _overviewSearch.Trim();
-        var visible = new List<(NetworkProfile? Profile, string NetworkId, string Name, bool Running, List<HostPeerInfo> Peers)>();
-        foreach (var entry in entries)
-        {
-            if (_overviewTab == OverviewFilterTab.Connected && !entry.Running) continue;
-            if (_overviewTab == OverviewFilterTab.Disconnected && entry.Running) continue;
-
-            if (query.Length == 0)
-            {
-                visible.Add(entry);
-                continue;
-            }
-
-            bool netMatch = entry.Name.Contains(query, StringComparison.OrdinalIgnoreCase);
-            if (netMatch)
-            {
-                visible.Add(entry);
-                continue;
-            }
-            var matchedPeers = entry.Peers
-                .Where(p => p.Hostname.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                            p.Ipv4.Contains(query, StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            if (matchedPeers.Count > 0)
-            {
-                visible.Add((entry.Profile, entry.NetworkId, entry.Name, entry.Running, matchedPeers));
-            }
-        }
-
         // 构造结构签名：内容无变化时仅原地同步开关状态，避免每 2 秒重建控件导致悬停/点击闪烁
-        string sig = BuildOverviewSignature(visible, query);
+        string sig = BuildOverviewSignature(entries);
         if (!forceRebuild && sig == _overviewLastRenderSig)
         {
-            SyncOverviewTogglesInPlace(visible);
+            SyncOverviewTogglesInPlace(entries);
             return;
         }
         _overviewLastRenderSig = sig;
@@ -461,7 +329,7 @@ public sealed partial class MainWindow
         _overviewToggles.Clear();
         _overviewStatusTexts.Clear();
 
-        if (visible.Count == 0)
+        if (entries.Count == 0)
         {
             _overviewCardsPanel.Children.Add(new Border
             {
@@ -472,13 +340,7 @@ public sealed partial class MainWindow
                 Padding = new Thickness(20, 28),
                 Child = new TextBlock
                 {
-                    Text = query.Length > 0
-                        ? Tr("没有匹配的网络或节点", "No matching networks or peers")
-                        : _overviewTab == OverviewFilterTab.Connected
-                            ? Tr("当前没有已连接的网络", "No connected networks")
-                            : _overviewTab == OverviewFilterTab.Disconnected
-                                ? Tr("当前没有已断开的网络", "No disconnected networks")
-                                : Tr("当前暂无在线节点", "No peers online"),
+                    Text = Tr("当前暂无在线节点", "No peers online"),
                     FontSize = 13,
                     Foreground = RgbBrush(156, 163, 175),
                     HorizontalAlignment = HorizontalAlignment.Center
@@ -487,70 +349,10 @@ public sealed partial class MainWindow
             return;
         }
 
-        foreach (var entry in visible)
+        foreach (var entry in entries)
         {
-            _overviewCardsPanel.Children.Add(BuildUnifiedNetworkCard(entry.Profile, entry.NetworkId, entry.Name, entry.Running, entry.Peers, query.Length > 0));
+            _overviewCardsPanel.Children.Add(BuildUnifiedNetworkCard(entry.Profile, entry.NetworkId, entry.Name, entry.Running, entry.Peers));
         }
-    }
-
-    private void RebuildOverviewTabs(int total, int connected, int disconnected)
-    {
-        if (_overviewTabBar is null) return;
-        _overviewTabBar.Children.Clear();
-
-        void AddTab(OverviewFilterTab tab, string label, int count)
-        {
-            bool active = _overviewTab == tab;
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, VerticalAlignment = VerticalAlignment.Center };
-            row.Children.Add(new TextBlock
-            {
-                Text = label,
-                FontSize = 13.5,
-                FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal,
-                Foreground = active ? RgbBrush(243, 244, 246) : RgbBrush(156, 163, 175),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            row.Children.Add(new Border
-            {
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(6, 1, 6, 1),
-                Background = active ? RgbBrush(49, 38, 80) : RgbBrush(36, 36, 44),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock
-                {
-                    Text = count.ToString(CultureInfo.InvariantCulture),
-                    FontSize = 11.5,
-                    FontWeight = FontWeight.SemiBold,
-                    Foreground = active ? RgbBrush(196, 181, 253) : RgbBrush(156, 163, 175)
-                }
-            });
-            var indicator = new Border
-            {
-                Height = 2,
-                CornerRadius = new CornerRadius(1),
-                Margin = new Thickness(0, 8, 0, 0),
-                Background = active ? RgbBrush(139, 92, 246) : Brushes.Transparent
-            };
-            var container = new Border
-            {
-                Background = Brushes.Transparent,
-                Cursor = new Cursor(StandardCursorType.Hand),
-                Padding = new Thickness(2, 2, 2, 0),
-                Child = new StackPanel { Children = { row, indicator } },
-                Tag = $"overview-tab:{tab}"
-            };
-            container.PointerPressed += (_, e) =>
-            {
-                if (!e.GetCurrentPoint(container).Properties.IsLeftButtonPressed || _overviewTab == tab) return;
-                _overviewTab = tab;
-                RefreshOverviewInPlace(forceRebuild: true);
-            };
-            _overviewTabBar.Children.Add(container);
-        }
-
-        AddTab(OverviewFilterTab.All, Tr("全部网络", "All networks"), total);
-        AddTab(OverviewFilterTab.Connected, Tr("已连接", "Connected"), connected);
-        AddTab(OverviewFilterTab.Disconnected, Tr("已断开", "Disconnected"), disconnected);
     }
 
     private void SyncOverviewTogglesInPlace(List<(NetworkProfile? Profile, string NetworkId, string Name, bool Running, List<HostPeerInfo> Peers)> visible)
@@ -573,16 +375,14 @@ public sealed partial class MainWindow
     }
 
     private string BuildOverviewSignature(
-        List<(NetworkProfile? Profile, string NetworkId, string Name, bool Running, List<HostPeerInfo> Peers)> visible,
-        string query)
+        List<(NetworkProfile? Profile, string NetworkId, string Name, bool Running, List<HostPeerInfo> Peers)> visible)
     {
         var sb = new StringBuilder();
-        sb.Append(_overviewTab).Append('|').Append(query).Append('|').Append(_config.Networks.Count);
+        sb.Append(_config.Networks.Count);
         foreach (var e in visible)
         {
-            bool collapsed = query.Length == 0 && _collapsedNetworkIds.Contains(e.NetworkId);
             sb.Append('\n').Append(e.NetworkId).Append('|').Append(e.Name).Append('|').Append(e.Running ? '1' : '0')
-              .Append('|').Append(collapsed ? 'C' : 'E').Append('|').Append(e.Profile is not null ? 'P' : 'X');
+              .Append('|').Append(e.Profile is not null ? 'P' : 'X');
             foreach (var p in e.Peers)
             {
                 string key = PeerRowKey(e.NetworkId, p);
@@ -599,13 +399,11 @@ public sealed partial class MainWindow
         string networkId,
         string displayName,
         bool running,
-        List<HostPeerInfo> peers,
-        bool forceExpanded)
+        List<HostPeerInfo> peers)
     {
-        bool collapsed = !forceExpanded && _collapsedNetworkIds.Contains(networkId);
-        bool canReorder = profile is not null && _overviewTab == OverviewFilterTab.All && string.IsNullOrWhiteSpace(_overviewSearch);
+        bool canReorder = profile is not null;
 
-        // 卡片头部：折叠箭头 + 紫色网络图标 + 名称 | 状态文字 + 开关 + 删除图标
+        // 卡片头部：紫色网络图标 + 名称 | 状态文字 + 开关 + 删除图标
         var headerGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto"),
@@ -618,10 +416,6 @@ public sealed partial class MainWindow
             Spacing = 8,
             VerticalAlignment = VerticalAlignment.Center
         };
-        if (UiIcons.Create(collapsed ? UiIconNames.ChevronRight : UiIconNames.ChevronDown, 14, RgbBrush(156, 163, 175)) is { } chevron)
-        {
-            leftGroup.Children.Add(chevron);
-        }
         if (UiIcons.Create(UiIconNames.Network, 16, RgbBrush(167, 139, 250)) is { } netIcon)
         {
             leftGroup.Children.Add(netIcon);
@@ -640,7 +434,7 @@ public sealed partial class MainWindow
         var dragSpacer = new Border
         {
             Background = Brushes.Transparent,
-            Cursor = canReorder ? new Cursor(StandardCursorType.SizeNorthSouth) : new Cursor(StandardCursorType.Hand)
+            Cursor = canReorder ? new Cursor(StandardCursorType.SizeNorthSouth) : Cursor.Default
         };
         Grid.SetColumn(dragSpacer, 1);
         headerGrid.Children.Add(dragSpacer);
@@ -730,43 +524,40 @@ public sealed partial class MainWindow
         {
             Background = RgbBrush(35, 33, 46),
             Padding = new Thickness(14, 10, 12, 10),
-            Cursor = new Cursor(StandardCursorType.Hand),
+            Cursor = canReorder ? new Cursor(StandardCursorType.SizeNorthSouth) : Cursor.Default,
             Child = headerGrid
+        };
+
+        var bodyStack = new StackPanel();
+        if (peers.Count == 0)
+        {
+            bodyStack.Children.Add(new TextBlock
+            {
+                Text = Tr("当前暂无在线节点", "No peers online"),
+                FontSize = 12.5,
+                Foreground = RgbBrush(107, 114, 128),
+                Margin = new Thickness(16, 12, 16, 12)
+            });
+        }
+        else
+        {
+            for (int i = 0; i < peers.Count; i++)
+            {
+                bodyStack.Children.Add(BuildOverviewPeerRow(networkId, peers[i], isLast: i == peers.Count - 1));
+            }
+        }
+
+        var bodyBorder = new Border
+        {
+            Tag = PeerGroupTag,
+            BorderBrush = RgbBrush(43, 43, 54),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = bodyStack
         };
 
         var cardStack = new StackPanel();
         cardStack.Children.Add(header);
-
-        if (!collapsed)
-        {
-            var bodyStack = new StackPanel();
-            if (peers.Count == 0)
-            {
-                bodyStack.Children.Add(new TextBlock
-                {
-                    Text = Tr("当前暂无在线节点", "No peers online"),
-                    FontSize = 12.5,
-                    Foreground = RgbBrush(107, 114, 128),
-                    Margin = new Thickness(16, 12, 16, 12)
-                });
-            }
-            else
-            {
-                for (int i = 0; i < peers.Count; i++)
-                {
-                    bodyStack.Children.Add(BuildOverviewPeerRow(networkId, peers[i], isLast: i == peers.Count - 1));
-                }
-            }
-
-            var bodyBorder = new Border
-            {
-                Tag = PeerGroupTag,
-                BorderBrush = RgbBrush(43, 43, 54),
-                BorderThickness = new Thickness(0, 1, 0, 0),
-                Child = bodyStack
-            };
-            cardStack.Children.Add(bodyBorder);
-        }
+        cardStack.Children.Add(bodyBorder);
 
         var card = new Border
         {
@@ -779,7 +570,7 @@ public sealed partial class MainWindow
             Child = cardStack
         };
 
-        EnableNetworkCardInteraction(_overviewCardsPanel!, card, header, networkId, canReorder);
+        EnableNetworkCardReorder(_overviewCardsPanel!, card, header, canReorder);
         return card;
     }
 

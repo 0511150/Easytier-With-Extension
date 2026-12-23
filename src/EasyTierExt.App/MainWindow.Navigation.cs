@@ -165,7 +165,6 @@ public sealed partial class MainWindow
             _overviewCardsPanel = null;
             _overviewFooterSummary = null;
             _overviewFooterTime = null;
-            _overviewTabBar = null;
             _overviewToggles.Clear();
             _overviewStatusTexts.Clear();
             _overviewLastRenderSig = string.Empty;

@@ -90,7 +90,7 @@ public sealed partial class MainWindow
     /// <summary>节点分组（一个网络）的 Tag（测试用）。</summary>
     internal const string PeerGroupTag = "peer-group";
     internal const string OverviewAddNetworkTag = "overview-add-network";
-    internal const string OverviewSearchBoxTag = "overview-search";
+    internal const string OverviewRefreshTag = "overview-refresh";
     internal const string OverviewNetworkCardTag = "overview-network-card";
     internal const string OverviewPeerRowTag = "overview-peer-row";
 

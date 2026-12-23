@@ -86,10 +86,16 @@ internal static partial class NetworkConfigForms
             CreateListEditor(AdvancedNetworkConfig.GetProxyNetworks(get()), Tr("如 192.168.1.0/24，映射写 网段->网段", "e.g. 192.168.1.0/24; to map, write subnet->subnet"),
                 list => set(AdvancedNetworkConfig.SetProxyNetworks(get(), list)), IsProxyNetwork),
             Tr("把本机所在的局域网共享给虚拟网络中的其他节点", "Share this device's LAN with other peers on the virtual network")));
+        var listenersEditor = CreateListEditor(AdvancedNetworkConfig.GetList(get(), "listeners"), Tr("如 tcp://0.0.0.0:11010", "e.g. tcp://0.0.0.0:11010"),
+            list => set(AdvancedNetworkConfig.SetList(get(), "listeners", list, keepEmpty: true)), IsListenerUrl, out var syncListenersEditor);
         stack.Children.Add(TopRow(Tr("监听地址", "Listeners"),
-            CreateListEditor(AdvancedNetworkConfig.GetList(get(), "listeners"), Tr("如 tcp://0.0.0.0:11010", "e.g. tcp://0.0.0.0:11010"),
-                list => set(AdvancedNetworkConfig.SetList(get(), "listeners", list, keepEmpty: true)), IsListenerUrl),
+            listenersEditor,
             Tr("其他节点可以连接的地址；不填表示不监听，只主动连接 Peer", "Addresses other peers can connect to. Leave empty to not listen and only connect to peers")));
+        TabActivatedHooks.AddOrUpdate(stack, () =>
+        {
+            try { syncListenersEditor(AdvancedNetworkConfig.GetList(get(), "listeners")); }
+            catch (FormatException) { }
+        });
         stack.Children.Add(TopRow(Tr("监听映射", "Mapped listeners"),
             CreateListEditor(AdvancedNetworkConfig.GetList(get(), "mapped_listeners"), Tr("如 tcp://1.2.3.4:11010", "e.g. tcp://1.2.3.4:11010"),
                 list => set(AdvancedNetworkConfig.SetList(get(), "mapped_listeners", list)), IsListenerUrl),
@@ -718,6 +724,9 @@ internal static partial class NetworkConfigForms
     /// <paramref name="validate"/> 不通过时红框提示、不加入。
     /// </summary>
     internal static Control CreateListEditor(IEnumerable<string> initial, string watermark, Action<List<string>> changed, Func<string, bool>? validate = null)
+        => CreateListEditor(initial, watermark, changed, validate, out _);
+
+    internal static Control CreateListEditor(IEnumerable<string> initial, string watermark, Action<List<string>> changed, Func<string, bool>? validate, out Action<IEnumerable<string>> syncValues)
     {
         var values = initial.ToList();
         var chips = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6 };
@@ -768,6 +777,15 @@ internal static partial class NetworkConfigForms
             }
             chips.IsVisible = values.Count > 0;
         }
+
+        syncValues = fresh =>
+        {
+            var next = fresh.Select(v => v.Trim()).Where(v => v.Length > 0).Distinct().ToList();
+            if (values.SequenceEqual(next, StringComparer.Ordinal)) return;
+            values.Clear();
+            values.AddRange(next);
+            RebuildChips();
+        };
 
         void Add()
         {

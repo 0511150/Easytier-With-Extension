@@ -5,6 +5,7 @@ using Avalonia.Controls.Shapes;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.LogicalTree;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
@@ -14,6 +15,7 @@ using EasyTierExt.App.Controls;
 using EasyTierExt.App.Native;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
+using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Plugins;
 using Xunit;
 
@@ -640,6 +642,236 @@ public class GenericComponentsTests
         var row = form.Children.OfType<Grid>().Single(g => g.Children.Any(c => Equals(c.Tag, NetworkConfigForms.FecSwitchTag)));
         Assert.Equal("前向纠错", Assert.IsType<TextBlock>(row.Children[0]).Text);
         Assert.Equal(2, row.Children.Count);
+    }
+
+    [AvaloniaFact]
+    public void GeneralProtocolCombo_ShowsUdpKcpQuic_IndependentOfPeerProtocolCombo()
+    {
+        string toml = """
+            instance_name = "n1"
+            dhcp = true
+
+            [network_identity]
+            network_name = "demo"
+            network_secret = "sec"
+
+            [[peer]]
+            uri = "wss://lan.05s.us:443"
+
+            [flags]
+            use_smoltcp = true
+            bind_device = true
+            """;
+
+        var form = NetworkConfigForms.BuildGeneralForm(() => toml, updated => toml = updated, "host");
+        var peerCombo = form.GetLogicalDescendants().OfType<ComboBox>().Single(c => Equals(c.Tag, NetworkConfigForms.PeerProtocolComboTag));
+        var protoCombo = form.GetLogicalDescendants().OfType<ComboBox>().Single(c => Equals(c.Tag, NetworkConfigForms.ProtocolComboTag));
+        var fecSwitch = form.GetLogicalDescendants().OfType<ToggleSwitch>().Single(s => Equals(s.Tag, NetworkConfigForms.FecSwitchTag));
+
+        // 独立“协议”下拉明确显示 UDP / KCP / QUIC（不再显示 Default），并保持与 Peer 协议下拉相互独立
+        Assert.Equal(["UDP", "KCP", "QUIC"], protoCombo.Items.OfType<ComboBoxItem>().Select(i => (string)i.Content!));
+        Assert.Equal([NetworkFormValues.ProtocolUdp, NetworkFormValues.ProtocolKcp, NetworkFormValues.ProtocolQuic],
+            protoCombo.Items.OfType<ComboBoxItem>().Select(i => (string)i.Tag!));
+        Assert.Equal(["TCP", "UDP", "QUIC", "WS", "WSS", "FakeTCP"],
+            peerCombo.Items.OfType<ComboBoxItem>().Select(i => (string)i.Content!));
+        Assert.Contains("UDP", Assert.IsType<string>(ToolTip.GetTip(protoCombo)));
+        Assert.Contains("UDP", Assert.IsType<string>(ToolTip.GetTip(fecSwitch)));
+
+        // 旧配置未启用 KCP/QUIC 代理时默认选中 UDP，同时 Peer 协议保持 WSS
+        Assert.Equal(0, protoCombo.SelectedIndex);
+        Assert.Equal("UDP", (protoCombo.SelectedItem as ComboBoxItem)?.Content);
+        Assert.Equal("WSS", (peerCombo.SelectedItem as ComboBoxItem)?.Content);
+
+        // 切换独立协议到 QUIC 并开启 FEC，Peer 地址协议保持 wss:// 不变
+        protoCombo.SelectedIndex = 2;
+        fecSwitch.IsChecked = true;
+        Assert.Contains("enable_quic_proxy = true", toml);
+        Assert.Contains("enable_udp_fec = true", toml);
+        Assert.Contains("enable_udp_fec_quic = true", toml);
+        Assert.Contains("uri = \"wss://lan.05s.us:443\"", toml);
+
+        // 切换 Peer 地址协议到 UDP 时，仅改写 Peer URI，不改变独立“协议”（仍为 QUIC）
+        peerCombo.SelectedIndex = 1;
+        Assert.Equal("UDP", (peerCombo.SelectedItem as ComboBoxItem)?.Content);
+        Assert.Equal(2, protoCombo.SelectedIndex);
+        Assert.Contains("uri = \"udp://lan.05s.us:443\"", toml);
+        Assert.Contains("enable_quic_proxy = true", toml);
+
+        // 将独立“协议”切回 UDP：移除 QUIC 代理与 QUIC FEC，保留 enable_udp_fec
+        protoCombo.SelectedIndex = 0;
+        Assert.DoesNotContain("enable_quic_proxy", toml);
+        Assert.DoesNotContain("enable_kcp_proxy", toml);
+        Assert.Contains("enable_udp_fec = true", toml);
+        Assert.DoesNotContain("enable_udp_fec_quic", toml);
+        Assert.Contains("uri = \"udp://lan.05s.us:443\"", toml);
+    }
+
+    [AvaloniaFact]
+    public void PeerAddressRows_CanAddAndDeleteToZero_SwitchesToServerModeAndManagesListeners()
+    {
+        NetworkConfigForms.ResetInvalidFields();
+        string toml = """
+            instance_name = "n1"
+            dhcp = true
+            listeners = []
+
+            [network_identity]
+            network_name = "demo"
+            network_secret = "sec"
+
+            [[peer]]
+            uri = "tcp://lan.05s.us:11010"
+
+            [flags]
+            use_smoltcp = true
+            bind_device = true
+            """;
+
+        var form = NetworkConfigForms.BuildGeneralForm(() => toml, updated => toml = updated, "host");
+        var serverListenerRow = form.GetLogicalDescendants().OfType<Grid>().Single(g => Equals(g.Tag, NetworkConfigForms.ServerListenerRowTag));
+        Assert.False(serverListenerRow.IsVisible);
+        Assert.DoesNotContain(form.GetLogicalDescendants().OfType<Border>(), b => Equals(b.Tag, NetworkConfigForms.ServerModeBadgeTag));
+
+        // 点“+”添加第二条 Peer，支持为不同条目选择不同协议
+        var addPeerBtn = form.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Tag, NetworkConfigForms.PeerAddButtonTag));
+        addPeerBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        var peerCombos = form.GetLogicalDescendants().OfType<ComboBox>().Where(c => Equals(c.Tag, NetworkConfigForms.PeerProtocolComboTag)).ToList();
+        var peerBoxes = form.GetLogicalDescendants().OfType<TextBox>().Where(t => Equals(t.Tag, NetworkConfigForms.PeerHostBoxTag)).ToList();
+        Assert.Equal(2, peerCombos.Count);
+        Assert.Equal(2, peerBoxes.Count);
+        peerCombos[1].SelectedIndex = 1; // UDP
+        peerBoxes[1].Text = "1.2.3.4:12345";
+        Dispatcher.UIThread.RunJobs();
+        Assert.Contains("uri = \"tcp://lan.05s.us:11010\"", toml);
+        Assert.Contains("uri = \"udp://1.2.3.4:12345\"", toml);
+
+        // 逐条删空 Peer -> 自动变为服务器模式并默认开放 TCP 默认端口
+        while (form.GetLogicalDescendants().OfType<Button>().FirstOrDefault(b => Equals(b.Tag, NetworkConfigForms.PeerDeleteButtonTag)) is { } delBtn)
+        {
+            delBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        }
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(serverListenerRow.IsVisible);
+        Assert.Single(form.GetLogicalDescendants().OfType<Border>(), b => Equals(b.Tag, NetworkConfigForms.ServerModeBadgeTag));
+        Assert.DoesNotContain("[[peer]]", toml);
+        Assert.Equal(["tcp://0.0.0.0:11010"], AdvancedNetworkConfig.GetList(toml, "listeners"));
+
+        // 仅切协议（端口留空）即自动开放该协议默认端口，并更新占位提示
+        var lCombo = form.GetLogicalDescendants().OfType<ComboBox>().Single(c => Equals(c.Tag, NetworkConfigForms.ListenerProtocolComboTag));
+        var lPort = form.GetLogicalDescendants().OfType<TextBox>().Single(t => Equals(t.Tag, NetworkConfigForms.ListenerPortBoxTag));
+        Assert.Equal("", lPort.Text);
+        Assert.Equal("默认 11010", lPort.Watermark);
+        lCombo.SelectedIndex = 2; // QUIC (默认 11012)
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal("默认 11012", lPort.Watermark);
+        Assert.Equal(["quic://0.0.0.0:11012"], AdvancedNetworkConfig.GetList(toml, "listeners"));
+
+        // 支持填写固定端口，并点“+”再添加一条监听（自动推荐尚未使用的 TCP）
+        lPort.Text = "23456";
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(["quic://0.0.0.0:23456"], AdvancedNetworkConfig.GetList(toml, "listeners"));
+        var addListenerBtn = form.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Tag, NetworkConfigForms.ListenerAddButtonTag));
+        addListenerBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(["quic://0.0.0.0:23456", "tcp://0.0.0.0:11010"], AdvancedNetworkConfig.GetList(toml, "listeners"));
+
+        // 端口非法时标红阻断保存，修正后恢复
+        var portBoxes = form.GetLogicalDescendants().OfType<TextBox>().Where(t => Equals(t.Tag, NetworkConfigForms.ListenerPortBoxTag)).ToList();
+        portBoxes[1].Text = "abc";
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(1, NetworkConfigForms.InvalidFieldCount);
+        portBoxes[1].Text = "11015";
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal(0, NetworkConfigForms.InvalidFieldCount);
+        Assert.Equal(["quic://0.0.0.0:23456", "tcp://0.0.0.0:11015"], AdvancedNetworkConfig.GetList(toml, "listeners"));
+
+        // 也可删空所有监听端口，写 listeners = []
+        while (form.GetLogicalDescendants().OfType<Button>().FirstOrDefault(b => Equals(b.Tag, NetworkConfigForms.ListenerDeleteButtonTag)) is { } delL)
+        {
+            delL.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        }
+        Dispatcher.UIThread.RunJobs();
+        Assert.Empty(AdvancedNetworkConfig.GetList(toml, "listeners"));
+        Assert.Contains("listeners = []", toml);
+    }
+
+    [AvaloniaFact]
+    public void ServerMode_AutoAddedListenerClearsWhenAddingPeerBack_AndSyncsWithAdvancedTab()
+    {
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"et_srv_mode_{Guid.NewGuid():N}");
+        const string clientToml = """
+            instance_name = "c1"
+            dhcp = true
+            listeners = []
+
+            [network_identity]
+            network_name = "demo"
+            network_secret = "sec"
+
+            [[peer]]
+            uri = "tcp://lan.05s.us:11010"
+
+            [flags]
+            use_smoltcp = true
+            bind_device = true
+            """;
+        var main = NetworkAdvancedUiTests.OpenConfigPage(dir, clientToml);
+        try
+        {
+            if (AvaloniaTestApp.ShotDirectory is { } shotDir)
+            {
+                Directory.CreateDirectory(shotDir);
+                main.CaptureRenderedFrame()?.Save(System.IO.Path.Combine(shotDir, "general-client-mode.png"));
+            }
+
+            // 1. 删空 Peer 自动进入服务器模式（自动加默认 tcp://0.0.0.0:11010），立即点“+”加回 Peer 时不残留隐藏的 11010 监听
+            main.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Tag, NetworkConfigForms.PeerDeleteButtonTag))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            NetworkAdvancedUiTests.Pump(main);
+            Assert.True(main.GetLogicalDescendants().OfType<Grid>().Single(g => Equals(g.Tag, NetworkConfigForms.ServerListenerRowTag)).IsVisible);
+
+            main.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Tag, NetworkConfigForms.PeerAddButtonTag))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            NetworkAdvancedUiTests.Pump(main);
+            Assert.False(main.GetLogicalDescendants().OfType<Grid>().Single(g => Equals(g.Tag, NetworkConfigForms.ServerListenerRowTag)).IsVisible);
+            main.SelectNetworkConfigTab(EasyTierExt.App.MainWindow.NetworkTabAdvanced);
+            NetworkAdvancedUiTests.Pump(main);
+            Assert.DoesNotContain("tcp://0.0.0.0:11010", main.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text));
+
+            // 2. 再切回普通设置删空 Peer -> 进入服务器模式并添加第二个端口，切到高级设置立即可见
+            main.SelectNetworkConfigTab(EasyTierExt.App.MainWindow.NetworkTabGeneral);
+            NetworkAdvancedUiTests.Pump(main);
+            main.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Tag, NetworkConfigForms.PeerDeleteButtonTag))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            NetworkAdvancedUiTests.Pump(main);
+            main.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Tag, NetworkConfigForms.ListenerAddButtonTag))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            NetworkAdvancedUiTests.Pump(main);
+
+            var visibleListenerCombos = main.GetVisualDescendants().OfType<ComboBox>()
+                .Where(c => Equals(c.Tag, NetworkConfigForms.ListenerProtocolComboTag))
+                .ToList();
+            Assert.Equal(2, visibleListenerCombos.Count);
+            Assert.True(visibleListenerCombos[0].Bounds.Height > 0 && visibleListenerCombos[1].Bounds.Height > 0);
+            Assert.True(visibleListenerCombos[1].TranslatePoint(new Point(0, 0), main)!.Value.Y >
+                        visibleListenerCombos[0].TranslatePoint(new Point(0, 0), main)!.Value.Y);
+
+            if (AvaloniaTestApp.ShotDirectory is { } shotDir2)
+            {
+                main.CaptureRenderedFrame()?.Save(System.IO.Path.Combine(shotDir2, "general-server-mode.png"));
+            }
+
+            main.SelectNetworkConfigTab(EasyTierExt.App.MainWindow.NetworkTabAdvanced);
+            NetworkAdvancedUiTests.Pump(main);
+            var advTexts = main.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains("tcp://0.0.0.0:11010", advTexts);
+            Assert.Contains("udp://0.0.0.0:11010", advTexts);
+        }
+        finally
+        {
+            main.Close();
+            try { Directory.Delete(dir, true); } catch { }
+        }
     }
 
     [AvaloniaFact]

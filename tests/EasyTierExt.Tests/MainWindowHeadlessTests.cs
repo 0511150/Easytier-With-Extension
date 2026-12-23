@@ -127,8 +127,8 @@ public sealed class MainWindowHeadlessTests : IDisposable
             Dispatcher.UIThread.RunJobs();
             Assert.Equal("core:overview", window.ActiveRoute);
             AssertPageRendered(window, "网络概览");
-            Assert.Contains(Texts(window.ContentHost), t => t == "组网管理");
             Assert.Contains(Texts(window.ContentHost), t => t == "当前暂无在线节点");
+            Assert.Contains(window.TopBar.GetLogicalDescendants().OfType<Button>(), b => Equals(b.Tag, MainWindow.OverviewAddNetworkTag));
 
             window.NavigateTo("core:quick");
             AssertPageRendered(window, "设置");
@@ -195,7 +195,7 @@ public sealed class MainWindowHeadlessTests : IDisposable
         try
         {
             Dispatcher.UIThread.RunJobs();
-            var addBtn = window.ContentHost.GetLogicalDescendants().OfType<Button>()
+            var addBtn = window.TopBar.GetLogicalDescendants().OfType<Button>()
                 .Single(b => Equals(b.Tag, MainWindow.OverviewAddNetworkTag));
             addBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();

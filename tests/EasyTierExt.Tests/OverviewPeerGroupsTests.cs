@@ -84,9 +84,9 @@ public class OverviewPeerGroupsTests
     }
 
     [AvaloniaFact]
-    public void Overview_SearchAndFilterTabsAndCollapse_Work()
+    public void Overview_TopBarActionsAndAlwaysExpandedCards_Work()
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"et_filter_{Guid.NewGuid():N}");
+        var dir = Path.Combine(Path.GetTempPath(), $"et_topbar_{Guid.NewGuid():N}");
         var main = new MainWindow(new MainWindowOptions { DataRootDirectory = dir, StartBackgroundServices = false }) { Width = 1140, Height = 740 };
         try
         {
@@ -100,41 +100,28 @@ public class OverviewPeerGroupsTests
             main.NavigateTo("core:overview");
             NetworkAdvancedUiTests.Pump(main);
 
-            // 搜索 IP 仅保留匹配节点
-            var search = main.GetVisualDescendants().OfType<TextBox>().Single(t => Equals(t.Tag, MainWindow.OverviewSearchBoxTag));
-            search.Text = "10.10.0.1";
-            NetworkAdvancedUiTests.Pump(main);
-            var peerTexts = main.GetVisualDescendants().OfType<Border>()
-                .Where(b => Equals(b.Tag, MainWindow.OverviewPeerRowTag))
-                .Select(r => r.GetVisualDescendants().OfType<TextBlock>().First().Text)
-                .ToList();
-            Assert.Equal(["MacBookKiller"], peerTexts);
+            // 刷新与新建网络按钮位于顶部栏，且概览页不再有搜索框、状态筛选标签或“组网管理”二级标题
+            var refreshBtn = main.TopBar.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, MainWindow.OverviewRefreshTag));
+            var addBtn = main.TopBar.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, MainWindow.OverviewAddNetworkTag));
+            Assert.True(refreshBtn.IsEffectivelyVisible);
+            Assert.True(addBtn.IsEffectivelyVisible);
+            Assert.DoesNotContain(main.ContentHost.GetVisualDescendants().OfType<TextBox>(), _ => true);
+            Assert.DoesNotContain(main.ContentHost.GetVisualDescendants().OfType<TextBlock>(), t => t.Text is "组网管理" or "全部网络" or "Network management");
 
-            // 清空搜索并切到“已断开”标签：只剩未连接的默认配置网络
-            search.Text = string.Empty;
-            NetworkAdvancedUiTests.Pump(main);
-            var disTab = main.GetVisualDescendants().OfType<Border>().Single(b => Equals(b.Tag, "overview-tab:Disconnected"));
-            var tabPt = disTab.TranslatePoint(new Point(disTab.Bounds.Width / 2, disTab.Bounds.Height / 2), main)!.Value;
-            main.MouseDown(tabPt, MouseButton.Left);
-            main.MouseUp(tabPt, MouseButton.Left);
-            NetworkAdvancedUiTests.Pump(main);
-            Assert.DoesNotContain(main.GetVisualDescendants().OfType<Border>(), b => Equals(b.Tag, MainWindow.OverviewPeerRowTag));
-
-            // 切回“已连接”并点击卡片头部折叠
-            var connTab = main.GetVisualDescendants().OfType<Border>().Single(b => Equals(b.Tag, "overview-tab:Connected"));
-            var connPt = connTab.TranslatePoint(new Point(connTab.Bounds.Width / 2, connTab.Bounds.Height / 2), main)!.Value;
-            main.MouseDown(connPt, MouseButton.Left);
-            main.MouseUp(connPt, MouseButton.Left);
-            NetworkAdvancedUiTests.Pump(main);
-            Assert.Equal(2, main.GetVisualDescendants().OfType<Border>().Count(b => Equals(b.Tag, MainWindow.PeerGroupTag)));
-
+            // 卡片头部不再折叠：点击头部后节点分组仍保持展开
+            Assert.Equal(3, main.GetVisualDescendants().OfType<Border>().Count(b => Equals(b.Tag, MainWindow.PeerGroupTag)));
             var cardA = main.GetVisualDescendants().OfType<Border>().Single(b => Equals(b.Tag, "a"));
             var headerA = (Border)((StackPanel)cardA.Child!).Children[0];
             var hdrPt = headerA.TranslatePoint(new Point(40, headerA.Bounds.Height / 2), main)!.Value;
             main.MouseDown(hdrPt, MouseButton.Left);
             main.MouseUp(hdrPt, MouseButton.Left);
             NetworkAdvancedUiTests.Pump(main);
-            Assert.Equal(1, main.GetVisualDescendants().OfType<Border>().Count(b => Equals(b.Tag, MainWindow.PeerGroupTag)));
+            Assert.Equal(3, main.GetVisualDescendants().OfType<Border>().Count(b => Equals(b.Tag, MainWindow.PeerGroupTag)));
+
+            // 离开概览页后顶部栏按钮自动清理
+            main.NavigateTo("core:quick");
+            NetworkAdvancedUiTests.Pump(main);
+            Assert.DoesNotContain(main.TopBar.GetVisualDescendants().OfType<Button>(), b => Equals(b.Tag, MainWindow.OverviewAddNetworkTag));
         }
         finally
         {

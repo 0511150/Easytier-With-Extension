@@ -97,13 +97,14 @@ public class NetworkConfigTomlTests
         Assert.Contains("mtu = 1300\nenable_quic_proxy = true", result);
         Assert.DoesNotContain("tcp://b:2", result);
 
-        // 切换回 KCP / Default 时不会残留另一个协议
+        // 切换回 KCP / UDP 时不会残留另一个协议
         var kcp = NetworkConfigToml.Apply(result, form with { Protocol = NetworkFormValues.ProtocolKcp });
         Assert.Contains("enable_kcp_proxy = true", kcp);
         Assert.DoesNotContain("enable_quic_proxy", kcp);
-        var def = NetworkConfigToml.Apply(kcp, form with { Protocol = NetworkFormValues.ProtocolDefault, Peers = [] });
-        Assert.DoesNotContain("_proxy = true", def);
-        Assert.DoesNotContain("[[peer]]", def);
+        var udp = NetworkConfigToml.Apply(kcp, form with { Protocol = NetworkFormValues.ProtocolUdp, Peers = [] });
+        Assert.DoesNotContain("_proxy = true", udp);
+        Assert.DoesNotContain("[[peer]]", udp);
+        Assert.Equal(NetworkFormValues.ProtocolUdp, NetworkConfigToml.Read(udp).Protocol);
     }
 
     [Fact]
@@ -111,8 +112,8 @@ public class NetworkConfigTomlTests
     {
         var baseForm = NetworkConfigToml.Read(Sample);
 
-        // Default + FEC 开 -> 仅 enable_udp_fec = true
-        var udpFec = NetworkConfigToml.Apply(Sample, baseForm with { Protocol = NetworkFormValues.ProtocolDefault, Fec = true });
+        // UDP + FEC 开 -> 仅 enable_udp_fec = true
+        var udpFec = NetworkConfigToml.Apply(Sample, baseForm with { Protocol = NetworkFormValues.ProtocolUdp, Fec = true });
         Assert.Contains("enable_udp_fec = true", udpFec);
         Assert.DoesNotContain("enable_udp_fec_kcp", udpFec);
         Assert.DoesNotContain("enable_udp_fec_quic", udpFec);
@@ -346,6 +347,39 @@ public class NetworkConfigTomlTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, true);
         }
+    }
+
+    [Fact]
+    public void ProtocolUdp_PreservesLegacyConfigCompatibility_AndDoesNotAffectPeerScheme()
+    {
+        // 已有配置未写 enable_kcp_proxy / enable_quic_proxy 或显式写 false 时，均读取为 UDP 且无改动不改写原文
+        var explicitFalse = Sample + "\nenable_kcp_proxy = false\nenable_quic_proxy = false\n";
+        var readSample = NetworkConfigToml.Read(Sample);
+        var readExplicitFalse = NetworkConfigToml.Read(explicitFalse);
+        Assert.Equal(NetworkFormValues.ProtocolUdp, readSample.Protocol);
+        Assert.Equal(NetworkFormValues.ProtocolDefault, readSample.Protocol);
+        Assert.Equal(NetworkFormValues.ProtocolUdp, readExplicitFalse.Protocol);
+        Assert.Equal(N(explicitFalse), NetworkConfigToml.Apply(explicitFalse, readExplicitFalse));
+
+        // 兼容旧值 "default"：与 ProtocolUdp 等价，从 QUIC+FEC 切回时仅保留 enable_udp_fec 且不影响 Peer 协议
+        var quicWithPeer = NetworkConfigToml.Apply(Sample, readSample with
+        {
+            Peers = ["wss://lan.05s.us:443"],
+            Protocol = NetworkFormValues.ProtocolQuic,
+            Fec = true
+        });
+        var backToUdpViaLegacy = NetworkConfigToml.Apply(quicWithPeer, NetworkConfigToml.Read(quicWithPeer) with { Protocol = "default" });
+        Assert.DoesNotContain("enable_quic_proxy", backToUdpViaLegacy);
+        Assert.DoesNotContain("enable_kcp_proxy", backToUdpViaLegacy);
+        Assert.Contains("enable_udp_fec = true", backToUdpViaLegacy);
+        Assert.DoesNotContain("enable_udp_fec_quic", backToUdpViaLegacy);
+        Assert.DoesNotContain("enable_udp_fec_kcp", backToUdpViaLegacy);
+        Assert.Contains("uri = \"wss://lan.05s.us:443\"", backToUdpViaLegacy);
+
+        var readBack = NetworkConfigToml.Read(backToUdpViaLegacy);
+        Assert.Equal(NetworkFormValues.ProtocolUdp, readBack.Protocol);
+        Assert.True(readBack.SameAs(readBack with { Protocol = "default" }));
+        Assert.Equal(["wss://lan.05s.us:443"], readBack.Peers);
     }
 
     [Fact]

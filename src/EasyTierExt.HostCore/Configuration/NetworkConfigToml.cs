@@ -10,9 +10,19 @@ namespace EasyTierExt.HostCore.Configuration;
 /// <summary>普通设置表单覆盖的配置项。</summary>
 public sealed record NetworkFormValues
 {
-    public const string ProtocolDefault = "default";
+    public const string ProtocolUdp = "udp";
+    /// <summary>兼容旧常量名，等价于 <see cref="ProtocolUdp"/>。</summary>
+    public const string ProtocolDefault = ProtocolUdp;
     public const string ProtocolKcp = "kcp";
     public const string ProtocolQuic = "quic";
+
+    /// <summary>规范化普通设置里的协议取值（兼容旧值 <c>default</c> 与空值，统一映射为 <see cref="ProtocolUdp"/>）。</summary>
+    public static string NormalizeProtocol(string? value) => (value ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        ProtocolKcp => ProtocolKcp,
+        ProtocolQuic => ProtocolQuic,
+        _ => ProtocolUdp
+    };
 
     public IReadOnlyList<string> Peers { get; init; } = [];
     public string NetworkName { get; init; } = string.Empty;
@@ -24,9 +34,9 @@ public sealed record NetworkFormValues
     public string DhcpSubnet { get; init; } = string.Empty;
 
     public string StaticIpv4 { get; init; } = string.Empty;
-    public string Protocol { get; init; } = ProtocolDefault;
+    public string Protocol { get; init; } = ProtocolUdp;
 
-    /// <summary>UDP FEC 前向纠错：按所选协议自动启用 enable_udp_fec（及 KCP / QUIC 对应 FEC 开关）。</summary>
+    /// <summary>UDP FEC 前向纠错：按所选协议（UDP / KCP / QUIC）自动启用 enable_udp_fec（及 KCP / QUIC 对应 FEC 开关）。</summary>
     public bool Fec { get; init; }
 
     /// <summary>联机兼容：为子网代理和 KCP 代理开启用户态网络栈，并绑定物理网卡。</summary>
@@ -40,7 +50,9 @@ public sealed record NetworkFormValues
     public bool SameAs(NetworkFormValues other) =>
         SamePeers(other) && SameAddress(other) &&
         NetworkName == other.NetworkName && NetworkSecret == other.NetworkSecret &&
-        Hostname == other.Hostname && Protocol == other.Protocol && Fec == other.Fec && GameCompat == other.GameCompat;
+        Hostname == other.Hostname &&
+        NormalizeProtocol(Protocol) == NormalizeProtocol(other.Protocol) &&
+        Fec == other.Fec && GameCompat == other.GameCompat;
 }
 
 /// <summary>
@@ -205,7 +217,7 @@ public static class NetworkConfigToml
         StaticIpv4 = NormalizeIpv4(doc.GetString("", "ipv4")),
         Protocol = doc.GetBool("flags", "enable_kcp_proxy") ? NetworkFormValues.ProtocolKcp
             : doc.GetBool("flags", "enable_quic_proxy") ? NetworkFormValues.ProtocolQuic
-            : NetworkFormValues.ProtocolDefault,
+            : NetworkFormValues.ProtocolUdp,
         Fec = doc.GetBool("flags", "enable_udp_fec"),
         // 未写明时按默认开启处理，保存时会由 EnsureDefaults 补全
         GameCompat = doc.GetBool("flags", "use_smoltcp", true) && doc.GetBool("flags", "bind_device", true)
@@ -239,13 +251,14 @@ public static class NetworkConfigToml
         if (!form.SamePeers(current))
             doc.SyncArrayTableStrings("peer", "uri", form.Peers.Distinct().ToList());
 
-        if (form.Protocol != current.Protocol || form.Fec != current.Fec)
+        var desiredProtocol = NetworkFormValues.NormalizeProtocol(form.Protocol);
+        if (desiredProtocol != current.Protocol || form.Fec != current.Fec)
         {
-            SetFlag(doc, "enable_kcp_proxy", form.Protocol == NetworkFormValues.ProtocolKcp);
-            SetFlag(doc, "enable_quic_proxy", form.Protocol == NetworkFormValues.ProtocolQuic);
+            SetFlag(doc, "enable_kcp_proxy", desiredProtocol == NetworkFormValues.ProtocolKcp);
+            SetFlag(doc, "enable_quic_proxy", desiredProtocol == NetworkFormValues.ProtocolQuic);
             SetFlag(doc, "enable_udp_fec", form.Fec);
-            SetFlag(doc, "enable_udp_fec_kcp", form.Fec && form.Protocol == NetworkFormValues.ProtocolKcp);
-            SetFlag(doc, "enable_udp_fec_quic", form.Fec && form.Protocol == NetworkFormValues.ProtocolQuic);
+            SetFlag(doc, "enable_udp_fec_kcp", form.Fec && desiredProtocol == NetworkFormValues.ProtocolKcp);
+            SetFlag(doc, "enable_udp_fec_quic", form.Fec && desiredProtocol == NetworkFormValues.ProtocolQuic);
         }
         if (form.GameCompat != current.GameCompat)
         {

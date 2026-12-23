@@ -55,7 +55,7 @@ public class Layout304Tests
     }
 
     [AvaloniaFact]
-    public void Overview_AddNetworkButton_NextToPeersTitle()
+    public void Overview_ActionButtons_LiveInTopBar_WithoutRedundantHeaderOrFilterBars()
     {
         var dir = Path.Combine(Path.GetTempPath(), $"et_l304_{Guid.NewGuid():N}");
         var main = new MainWindow(new MainWindowOptions { DataRootDirectory = dir, StartBackgroundServices = false }) { Width = 1140, Height = 740 };
@@ -64,11 +64,13 @@ public class Layout304Tests
             main.Show();
             main.NavigateTo("core:overview");
             NetworkAdvancedUiTests.Pump(main);
-            var add = main.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, MainWindow.OverviewAddNetworkTag));
-            var search = main.GetVisualDescendants().OfType<TextBox>().Single(t => Equals(t.Tag, MainWindow.OverviewSearchBoxTag));
-            Assert.Contains(main.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "组网管理");
-            Assert.DoesNotContain(main.GetVisualDescendants().OfType<ScrollViewer>(), s => s.IsVisualAncestorOf(search));
-            Assert.DoesNotContain(main.GetVisualDescendants().OfType<ScrollViewer>(), s => s.IsVisualAncestorOf(add));
+            var add = main.TopBar.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, MainWindow.OverviewAddNetworkTag));
+            var refresh = main.TopBar.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Tag, MainWindow.OverviewRefreshTag));
+            Assert.True(main.TopBar.IsVisualAncestorOf(add));
+            Assert.True(main.TopBar.IsVisualAncestorOf(refresh));
+            Assert.DoesNotContain(main.ContentHost.GetVisualDescendants().OfType<Button>(), b => Equals(b.Tag, MainWindow.OverviewAddNetworkTag));
+            Assert.DoesNotContain(main.ContentHost.GetVisualDescendants().OfType<TextBox>(), _ => true);
+            Assert.DoesNotContain(main.ContentHost.GetVisualDescendants().OfType<TextBlock>(), t => t.Text is "组网管理" or "全部网络");
             Assert.DoesNotContain(main.GetVisualDescendants().OfType<TextBlock>(), t => t.IsEffectivelyVisible && t.Text?.StartsWith("核心就绪") == true);
             Shot(main, "overview-add-network");
         }
