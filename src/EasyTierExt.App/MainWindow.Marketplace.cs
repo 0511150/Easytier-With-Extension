@@ -668,8 +668,8 @@ public sealed partial class MainWindow
             {
                 IsChecked = inst.Enabled && platformSupportedByInstalled,
                 IsEnabled = platformSupportedByInstalled && !installing,
-                OnContent = Tr("已启用", "Enabled"),
-                OffContent = Tr("已停用", "Disabled"),
+                OnContent = null,
+                OffContent = null,
                 MinWidth = 0,
                 VerticalAlignment = VerticalAlignment.Center
             };

@@ -65,7 +65,10 @@ if ([string]::IsNullOrWhiteSpace($NativeDepsDir)) {
 $Plugins = @($Plugins | ForEach-Object { $_ -split '[,;\s]+' } | Where-Object { $_ } | Select-Object -Unique)
 
 function Resolve-PythonCommand {
-    foreach ($candidate in @(@('python'), @('py', '-3'), @('python3'))) {
+    $embedExe = Join-Path $localBase 'EasytierExtBuild\python\python.exe'
+    $candidates = @(@('python'), @('py', '-3'), @('python3'))
+    if (Test-Path $embedExe) { $candidates = ,@($embedExe) + $candidates }
+    foreach ($candidate in $candidates) {
         try {
             $exe = $candidate[0]
             $extra = if ($candidate.Count -gt 1) { $candidate[1..($candidate.Count - 1)] } else { @() }
@@ -76,7 +79,20 @@ function Resolve-PythonCommand {
         }
         catch { }
     }
-    throw "未找到可用的 Python 3（WindowsApps 占位程序不可用）。请先安装 Python 3（如 winget install Python.Python.3.12）后再运行 publish-plugins.ps1。"
+    if ($IsWindows) {
+        $pyDir = Join-Path $localBase 'EasytierExtBuild\python'
+        $zipUrl = 'https://www.python.org/ftp/python/3.12.9/python-3.12.9-embed-amd64.zip'
+        $zipPath = Join-Path ([IO.Path]::GetTempPath()) 'python-3.12.9-embed-amd64.zip'
+        Write-Host "[Python] 本机未安装 Python 3，自动下载便携版 Python 3.12 到 $pyDir ..."
+        Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -TimeoutSec 120
+        New-Item -ItemType Directory -Path $pyDir -Force | Out-Null
+        Expand-Archive -Path $zipPath -DestinationPath $pyDir -Force
+        Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+        if (Test-Path $embedExe) {
+            return ,@($embedExe)
+        }
+    }
+    throw "未找到可用的 Python 3。请先安装 Python 3 后再运行 publish-plugins.ps1。"
 }
 
 $PythonCmd = Resolve-PythonCommand

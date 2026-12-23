@@ -699,6 +699,12 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         bool changed = false;
         lock (_lock)
         {
+            // 清理历史上误把本插件写进 AI 应用的组网/本地壳条目当作本机 MCP 发布的自动服务（避免重复出现且转发时 403）
+            if (_settings.Services.RemoveAll(s => s.Auto && s.Kind is not (ServiceKind.Cli or ServiceKind.Shell)
+                                                  && IsMcpShareManagedDefinitionLocked(s.Name, s.Definition)) > 0)
+            {
+                changed = true;
+            }
             foreach (var row in BuildLocalRowsLocked().Where(r => r.Apps.Count > 0))
             {
                 var kind = row.Definition.IsRemote ? ServiceKind.Http : ServiceKind.Stdio;
@@ -768,7 +774,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             if (!_apps.TryGetValue(a.Id, out var st)) continue;
             foreach (var e in st.Entries)
             {
-                if (IsManagedEntryLocked(a.Id, e.Name)) continue;
+                if (IsManagedEntryLocked(a.Id, e.Name) || IsMcpShareManagedDefinitionLocked(e.Name, e.Definition)) continue;
                 if (!byName.TryGetValue(e.Name, out var list)) byName[e.Name] = list = [];
                 list.Add(e);
             }
@@ -794,6 +800,42 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     private bool IsManagedEntryLocked(string appId, string name) =>
         _settings.Bindings.Any(b => b.AppId == appId && b.EntryName == name &&
                                     (b.Source.StartsWith("remote:", StringComparison.Ordinal) || b.Source == LocalShellSource));
+
+    /// <summary>
+    /// 按定义内容识别本插件写入的条目（即使 Bindings 丢失、重装或被用户复制到其他 AI 应用，也不能把它当作本机 MCP 再转发出组网，
+    /// 否则会出现同名双份如 full-shell-access-for-cli-xxx 且转发时剥离 X-EtMcp-Key 报 403）。须持有 _lock。
+    /// </summary>
+    private bool IsMcpShareManagedDefinitionLocked(string entryName, McpDefinition def)
+    {
+        if (string.Equals(entryName, AntigravityMcpGateway.ServerName, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (def.Headers.ContainsKey(CatalogProtocol.KeyHeader) || def.Headers.ContainsKey(AntigravityMcpGateway.ViaGatewayHeader))
+            return true;
+        if (!def.IsRemote && def.Args.Any(a => string.Equals(a, "--stdio-bridge", StringComparison.Ordinal)))
+            return true;
+        if (def.IsRemote && Uri.TryCreate(def.Url, UriKind.Absolute, out var uri) && uri.Scheme == "http"
+            && (uri.AbsolutePath.Equals("/mcp", StringComparison.OrdinalIgnoreCase)
+                || uri.AbsolutePath.StartsWith("/mcp/", StringComparison.OrdinalIgnoreCase)))
+        {
+            int port = uri.Port;
+            if (port == LockedHotReloadPortLocked() || (_hotReloadHost.Port > 0 && port == _hotReloadHost.Port))
+            {
+                if (uri.IsLoopback || string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            if (port >= _settings.PortStart && port <= _settings.PortEnd && IPAddress.TryParse(uri.Host, out var ip))
+            {
+                var norm = Normalize(ip);
+                if (HostNetworks.RunningAddresses(_networks).Any(a => Normalize(a).Equals(norm))
+                    || _servicePeers.Any(p => IPAddress.TryParse(HostNetworks.StripPrefix(p.Ipv4), out var pip) && Normalize(pip).Equals(norm))
+                    || _remotes.Values.Any(r => IPAddress.TryParse(r.Ip, out var rip) && Normalize(rip).Equals(norm)))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 
     private List<LocalRow> LocalRows()
     {
@@ -1101,7 +1143,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             {
                 ServiceKind.Cli => !_clisScanned || _clis.Any(c => PathEquals(c.Path, s.CliPath)),
                 ServiceKind.Shell => _settings.ShellEnabled,
-                _ => (!s.Auto || inApps.Contains(s.Name)) && IsServable(s.Definition)
+                _ => (!s.Auto || inApps.Contains(s.Name))
+                     && !IsMcpShareManagedDefinitionLocked(s.Name, s.Definition)
+                     && IsServable(s.Definition)
             }).ToList();
         }
     }
