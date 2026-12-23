@@ -159,7 +159,7 @@ public sealed class MarketplaceUiTests : IDisposable
             Assert.True(texts.IndexOf("Alpha 插件") < texts.IndexOf("Beta 插件"));
             Assert.True(texts.IndexOf("Beta 插件") < texts.IndexOf("Gamma 插件"));
 
-            var search = window.ContentHost.GetLogicalDescendants().OfType<TextBox>().Single(t => t.Watermark as string == "搜索插件...");
+            var search = window.PluginTitleSlot.GetLogicalDescendants().OfType<TextBox>().Single(t => t.Watermark as string == "搜索插件...");
             search.Text = "beta";
             Dispatcher.UIThread.RunJobs();
             texts = Texts(window.ContentHost);
@@ -179,7 +179,7 @@ public sealed class MarketplaceUiTests : IDisposable
 
             search.Text = string.Empty;
             Dispatcher.UIThread.RunJobs();
-            var combo = window.ContentHost.GetLogicalDescendants().OfType<ComboBox>().Single();
+            var combo = window.PluginTitleSlot.GetLogicalDescendants().OfType<ComboBox>().Single();
             var categories = combo.Items.OfType<ComboBoxItem>().Select(i => i.Content as string).ToList();
             Assert.Equal("全部分类", categories[0]);
             Assert.Equal(["公用网络", "专用网络", "无需网络"], categories.Skip(1));
@@ -224,7 +224,8 @@ public sealed class MarketplaceUiTests : IDisposable
 
             var texts = Texts(window.ContentHost);
             Assert.Contains("尚未添加或启用第三方插件源", texts);
-            Assert.Equal(2, texts.Count(t => t == "第三方商店"));
+            Assert.Equal(1, texts.Count(t => t == "第三方商店"));
+            Assert.Contains("第三方商店", Texts(window.PluginTitleSlot));
             Assert.DoesNotContain("Alpha 插件", texts);
             Assert.Contains(Buttons(window.ContentHost), b => b.Content as string == "⚙ 打开来源管理");
         }
@@ -617,7 +618,7 @@ public sealed class MarketplaceUiTests : IDisposable
         Assert.Equal("插件中心", window.PageTitleText.Text);
         await WaitUntilAsync(
             () => !Texts(window.ContentHost).Contains("正在加载插件列表...") &&
-                  Buttons(window.ContentHost).Any(b => ToolTip.GetTip(b) as string == "刷新" && b.IsEnabled),
+                  Buttons(window.PluginTitleSlot).Any(b => ToolTip.GetTip(b) as string == "刷新" && b.IsEnabled),
             "插件列表加载完成");
         Assert.DoesNotContain(Texts(window.ContentHost), t => t.StartsWith("页面渲染异常", StringComparison.Ordinal));
     }

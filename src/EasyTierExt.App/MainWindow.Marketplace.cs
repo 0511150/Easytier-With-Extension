@@ -88,8 +88,14 @@ public sealed partial class MainWindow
         stack.Children.Add(topRow);
         stack.Children.Add(new Border { Height = 1, Background = MarketBrush(40, 40, 46), Margin = new Thickness(0, -10, 0, 2) });
 
-        // 2. 标题、搜索、分类、刷新同一行
-        var filterGrid = new Grid { ColumnSpacing = 10 };
+        // 2. 标题、搜索、分类、刷新放到顶栏 Plugin Center 右侧空白区域（PluginTitleSlot）
+        var filterGrid = new Grid
+        {
+            ColumnSpacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(8, 0, 12, 0)
+        };
         filterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         filterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         filterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -98,15 +104,16 @@ public sealed partial class MainWindow
         var headingText = new TextBlock
         {
             Text = _activeMarketTab == MarketTabOfficial ? Tr("官方商店", "Official Store") : Tr("第三方商店", "Third-party Stores"),
-            FontSize = 16,
+            FontSize = 13.5,
             FontWeight = FontWeight.SemiBold,
-            Foreground = MarketBrush(243, 244, 246),
+            Foreground = MarketBrush(209, 213, 219),
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0)
+            Margin = new Thickness(0, 0, 4, 0)
         };
 
-        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, _registryLoading ? Tr("刷新中...", "Refreshing...") : Tr("刷新", "Refresh"));
+        var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, _registryLoading ? Tr("刷新中...", "Refreshing...") : Tr("刷新", "Refresh"), size: 30);
         refreshBtn.IsEnabled = !_registryLoading;
+        refreshBtn.VerticalAlignment = VerticalAlignment.Center;
         refreshBtn.Click += (_, _) =>
         {
             if (!_registryLoading)
@@ -119,6 +126,11 @@ public sealed partial class MainWindow
         {
             Watermark = Tr("搜索插件...", "Search plugins..."),
             Text = _marketSearchQuery,
+            MinWidth = 120,
+            Height = 30,
+            MinHeight = 30,
+            Padding = new Thickness(10, 4),
+            VerticalContentAlignment = VerticalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
         searchBox.TextChanged += (_, _) =>
@@ -132,7 +144,14 @@ public sealed partial class MainWindow
 
         var categories = NetworkCategories.ToList();
 
-        var catCombo = new ComboBox { MinWidth = 150, VerticalAlignment = VerticalAlignment.Center };
+        var catCombo = new ComboBox
+        {
+            MinWidth = 136,
+            Height = 30,
+            MinHeight = 30,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
         catCombo.Items.Add(new ComboBoxItem { Content = Term("全部分类"), Tag = MarketAllCategories });
         foreach (var cat in categories)
         {
@@ -169,7 +188,8 @@ public sealed partial class MainWindow
         filterGrid.Children.Add(searchBox);
         filterGrid.Children.Add(catCombo);
         filterGrid.Children.Add(refreshBtn);
-        stack.Children.Add(filterGrid);
+        PluginTitleSlot.Child = filterGrid;
+        Controls.WindowChrome.ArrangeTitleTools(TopBarGrid, PluginStatusSlot, PluginTitleSlot, NotificationLayer);
 
         // 3. 插件卡片列表：上面的切换栏与搜索栏固定，只有列表滚动（3.0.4 起）
         _marketCardsContainer = new StackPanel { Spacing = 10 };
