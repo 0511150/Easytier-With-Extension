@@ -584,7 +584,7 @@ public sealed class MarketplaceFixes309Tests : IDisposable
             ]);
 
             // 重新触发官方页渲染
-            var search = window.ContentHost.GetLogicalDescendants().OfType<TextBox>().Single(t => t.Watermark as string == "搜索插件...");
+            var search = window.PluginTitleSlot.GetLogicalDescendants().OfType<TextBox>().Single(t => t.Watermark as string == "搜索插件...");
             search.Text = "LocalMaker";
             Dispatcher.UIThread.RunJobs();
             var texts = Texts(window.ContentHost);
@@ -598,7 +598,7 @@ public sealed class MarketplaceFixes309Tests : IDisposable
             // 选定公用网络时，专用网络的纯本地插件应被过滤掉
             search.Text = string.Empty;
             Dispatcher.UIThread.RunJobs();
-            var combo = window.ContentHost.GetLogicalDescendants().OfType<ComboBox>().Single();
+            var combo = window.PluginTitleSlot.GetLogicalDescendants().OfType<ComboBox>().Single();
             combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().Single(i => i.Content as string == "公用网络");
             Dispatcher.UIThread.RunJobs();
             texts = Texts(window.ContentHost);
@@ -621,7 +621,7 @@ public sealed class MarketplaceFixes309Tests : IDisposable
         Dispatcher.UIThread.RunJobs();
         await WaitUntilAsync(
             () => !Texts(window.ContentHost).Contains("正在加载插件列表...") &&
-                  Buttons(window.ContentHost).Any(b => ToolTip.GetTip(b) as string == "刷新" && b.IsEnabled),
+                  Buttons(window.PluginTitleSlot).Any(b => ToolTip.GetTip(b) as string == "刷新" && b.IsEnabled),
             "插件列表加载完成");
     }
 
