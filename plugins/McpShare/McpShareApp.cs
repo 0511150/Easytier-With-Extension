@@ -89,6 +89,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         _settings = _files.Load<Settings>("settings.json") ?? new Settings();
         _settings.Normalize();
         _deviceId = LoadOrCreateDeviceId();
+        lock (_lock) BackfillKnownDevicesFromBindingsLocked();
         _adapters = AppAdapters.CreateAll(AppEnvironment.Current());
         _hotReloadHost = new LocalMcpGatewayHost(_antigravityGateway, _codexGateway);
         _gateway = new Gateway(this, deferCatalog: true);
@@ -192,6 +193,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                             _gateway.RecheckDirect();
                             Quietly.Fire(RefreshExpiringTokensAsync);
                             Quietly.Fire(LoadPeersAsync);
+                            bool pruned;
+                            lock (_lock) pruned = DeletedDeviceSync.PruneExpired(_settings.DeletedDevices, DateTimeOffset.UtcNow);
+                            if (pruned) SaveSettings();
                         }
                     }
                     if (tick % 3 == 0) MarkDirty(); // 会话数等实时状态
@@ -1387,6 +1391,12 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 Version = c.Version
             });
         }
+        lock (_lock)
+        {
+            var nowUtc = DateTimeOffset.UtcNow;
+            DeletedDeviceSync.PruneExpired(_settings.DeletedDevices, nowUtc);
+            doc.DeletedDevices = _settings.DeletedDevices.Select(r => r.Clone()).ToList();
+        }
         return doc;
     }
 
@@ -1461,6 +1471,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         }
         foreach (var id in reconnectedIds) ForgetRemoteProbes(id);
 
+        bool knownChanged = false;
         await Task.WhenAll(fetch.Select(async f =>
         {
             try
@@ -1473,6 +1484,14 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                     f.Device.Catalog = doc;
                     f.Device.Error = null;
                     if (doc.Name.Length > 0) f.Device.Name = doc.Name;
+                    if (doc.State == CatalogShareState.Shared)
+                    {
+                        knownChanged |= RecordOnlineDeviceLocked(f.Device, DateTimeOffset.UtcNow);
+                    }
+                }
+                if (doc.State == CatalogShareState.Shared && doc.DeletedDevices.Count > 0)
+                {
+                    MergeRemoteDeletedDevices(doc.DeletedDevices);
                 }
                 // 对方共享状态变了（不再共享、重新共享）：之前读到的工具或失败原因已过时，改按目录显示
                 if (shareChanged) ForgetRemoteProbes(f.Device.Id);
@@ -1482,6 +1501,7 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
                 lock (_lock) f.Device.Error = McpClient.Describe(ex);
             }
         }));
+        if (knownChanged) SaveSettings();
         SyncRemoteBindings();
         MarkDirty();
         ScheduleRemoteRetryIfNeeded();

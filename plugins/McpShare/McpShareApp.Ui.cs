@@ -93,6 +93,9 @@ internal sealed partial class McpShareApp
 
     private List<UiSection> BuildSections()
     {
+        int trashCount;
+        lock (_lock) trashCount = VisibleTrashLocked(DateTimeOffset.UtcNow).Count;
+        _toolbarHasTrash = trashCount > 0;
         var sections = new List<UiSection>
         {
             // 一行工具栏：状态在左；全部 / 本机 / 组网（两个字宽，本机、组网按颜色区分）、搜索与按钮在右，不随筛选变化
@@ -112,6 +115,7 @@ internal sealed partial class McpShareApp
                     new UiItem { Key = "search", Type = "input", Placeholder = Tr("搜索", "Search"), Value = J(_search), Width = IsEnglish ? 126 : 140 },
                     // 刷新紧跟在状态文字右边（主程序 3.0.4 起；旧主程序仍在右侧）
                     new UiItem { Key = "btn_refresh", Type = "icon_button", Label = Tr("刷新", "Refresh"), Icon = UiIconNames.Refresh, Column = "left" },
+                    .. trashCount > 0 ? [new UiItem { Key = "btn_trash", Type = "icon_button", Label = Tr($"垃圾桶（{trashCount}）", $"Trash ({trashCount})"), Icon = UiIconNames.Trash }] : Array.Empty<UiItem>(),
                     new UiItem { Key = "btn_settings", Type = "icon_button", Label = Tr("设置（端口段）", "Settings (port range)"), Icon = UiIconNames.Settings },
                     new UiItem { Key = "btn_add", Type = "icon_button", Label = Tr("添加", "Add"), Icon = UiIconNames.Plus, Style = UiItemStyles.Accent }
                 ]
@@ -314,6 +318,7 @@ internal sealed partial class McpShareApp
         "edit" when _edit is not null => EditSection(_edit),
         "settings" => SettingsSection(),
         "tools" when _toolsRow is not null => ToolsSection(_toolsRow),
+        TrashOverlay => TrashSection(),
         _ => null
     };
 
@@ -477,6 +482,10 @@ internal sealed partial class McpShareApp
                     ["disabled"] = reading
                 };
             }
+        }
+        if (_overlay == TrashOverlay)
+        {
+            values[KeyTrashList] = TrashRows();
         }
         var json = JsonSerializer.Serialize(values);
         if (!force && json == _lastValues) return;
@@ -977,6 +986,7 @@ internal sealed partial class McpShareApp
                 });
             }
         }
+        list.AddRange(OfflineDeviceRows());
         return list;
     }
 
@@ -1082,6 +1092,19 @@ internal sealed partial class McpShareApp
             case "btn_settings":
                 await ToggleOverlayAsync("settings");
                 return;
+            case "btn_trash":
+                await ToggleOverlayAsync(TrashOverlay);
+                return;
+            case "trash_close":
+                await CloseOverlayAsync();
+                return;
+            case KeyTrashList when ev.RowId is { } trashRowId && trashRowId.StartsWith("trash:", StringComparison.Ordinal):
+            {
+                string targetDeviceId = trashRowId["trash:".Length..];
+                if (Str(ev.Value) == "restore_device") await RestoreDeletedDeviceAsync(targetDeviceId);
+                else if (Str(ev.Value) == "purge_device") await PurgeDeletedDeviceAsync(targetDeviceId);
+                return;
+            }
             case "sw_cancel":
             case "gh_ok":
                 await CloseOverlayAsync();
@@ -1204,6 +1227,13 @@ internal sealed partial class McpShareApp
             {
                 await SyncHostNetworksAndPeersAsync();
                 await RefreshRemotesAsync(onlyChanged: false);
+            }
+        }
+        else if (rowId.StartsWith("offline:", StringComparison.Ordinal))
+        {
+            if (menuItem == "delete_offline")
+            {
+                await DeleteOfflineDeviceAsync(rowId["offline:".Length..]);
             }
         }
         else if (rowId.StartsWith("c:", StringComparison.Ordinal))

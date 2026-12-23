@@ -92,6 +92,8 @@ public sealed class CatalogDocument
     public string State { get; set; } = CatalogShareState.None;
     /// <summary>本设备完全信任请求方所在的网络（无需配对）。</summary>
     public bool Trusted { get; set; }
+    /// <summary>全网同步的已删除离线设备记录（3 天内有效，按设备 ID 合并）。</summary>
+    public List<DeletedDeviceRecord> DeletedDevices { get; set; } = [];
 }
 
 public sealed class CatalogPairBody

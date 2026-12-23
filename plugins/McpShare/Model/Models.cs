@@ -206,6 +206,10 @@ public sealed class Settings
     public bool ShowLocalClis { get; set; }
     /// <summary>CLI 显示模式：none（全部不显示，仅显示 MCP 与 ShellAccess）/ remote_only（不显示本机，默认）/ all（全部显示）。</summary>
     public string? CliDisplay { get; set; }
+    /// <summary>曾经在信任网络里见过、按设备 ID 严格区分的组网设备（即使 IP 与名称相同，不同设备 ID 也是不同设备）。</summary>
+    public List<KnownDevice> KnownDevices { get; set; } = [];
+    /// <summary>已删除的离线设备记录（本地垃圾桶保留 3 天，同时通过目录在整个网络内同步）。</summary>
+    public List<DeletedDeviceRecord> DeletedDevices { get; set; } = [];
 
     [JsonIgnore]
     public bool ShowLocalCliRows => CliDisplayModes.Normalize(CliDisplay, ShowLocalClis) == CliDisplayModes.All;
@@ -222,6 +226,8 @@ public sealed class Settings
         Bindings ??= [];
         CustomClis ??= [];
         HiddenClis ??= [];
+        KnownDevices ??= [];
+        DeletedDevices ??= [];
         AntigravityBackends = AntigravityBackends is null
             ? new(StringComparer.Ordinal)
             : new Dictionary<string, McpDefinition>(AntigravityBackends, StringComparer.Ordinal);
@@ -269,6 +275,130 @@ public sealed class Settings
             d.Headers ??= new(StringComparer.OrdinalIgnoreCase);
         }
         Services = Services.Where(s => ServiceIds.IsValid(s.Id)).GroupBy(s => s.Id).Select(g => g.First()).ToList();
+        KnownDevices = KnownDevices
+            .Where(d => d is not null && Net.CatalogProtocol.IsValidDeviceId(d.Id))
+            .GroupBy(d => d.Id, StringComparer.Ordinal)
+            .Select(g => g.OrderByDescending(x => x.LastSeenUtc).First())
+            .ToList();
+        var nowUtc = DateTimeOffset.UtcNow;
+        DeletedDevices = DeletedDevices
+            .Where(d => d is not null && Net.CatalogProtocol.IsValidDeviceId(d.Id) && !d.IsExpired(nowUtc))
+            .GroupBy(d => d.Id, StringComparer.Ordinal)
+            .Select(g => g.OrderByDescending(x => x.UpdatedAtUtc).First())
+            .ToList();
+    }
+}
+
+/// <summary>按设备 ID 记录的已知组网设备（用于离线展示；IP 或名称相同但设备 ID 不同视为不同设备）。</summary>
+public sealed class KnownDevice
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Ip { get; set; } = string.Empty;
+    public string NetworkId { get; set; } = string.Empty;
+    public string NetworkName { get; set; } = string.Empty;
+    public DateTimeOffset LastSeenUtc { get; set; }
+}
+
+/// <summary>已删除离线设备的垃圾桶与全网同步记录（保留 3 天后自动过期清除）。</summary>
+public sealed class DeletedDeviceRecord
+{
+    public const int RetentionDays = 3;
+
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Ip { get; set; } = string.Empty;
+    public string NetworkId { get; set; } = string.Empty;
+    public string NetworkName { get; set; } = string.Empty;
+    /// <summary>最近一次删除时间（UTC）。</summary>
+    public DateTimeOffset DeletedAtUtc { get; set; }
+    /// <summary>发起删除的设备 ID。</summary>
+    public string DeletedBy { get; set; } = string.Empty;
+    /// <summary>最近一次从垃圾桶恢复的时间（UTC）；晚于 DeletedAtUtc 表示已恢复。</summary>
+    public DateTimeOffset? RestoredAtUtc { get; set; }
+    /// <summary>用户从垃圾桶手动彻底删除：不再在垃圾桶显示，但保留墓碑直到 3 天过期以防止其他节点回流。</summary>
+    public bool Purged { get; set; }
+
+    [JsonIgnore]
+    public bool IsActiveDeletion => RestoredAtUtc is null || DeletedAtUtc > RestoredAtUtc.Value;
+
+    [JsonIgnore]
+    public DateTimeOffset UpdatedAtUtc => RestoredAtUtc is { } r && r > DeletedAtUtc ? r : DeletedAtUtc;
+
+    public bool IsExpired(DateTimeOffset nowUtc) => UpdatedAtUtc.AddDays(RetentionDays) <= nowUtc;
+
+    public DeletedDeviceRecord Clone() => new()
+    {
+        Id = Id,
+        Name = Name,
+        Ip = Ip,
+        NetworkId = NetworkId,
+        NetworkName = NetworkName,
+        DeletedAtUtc = DeletedAtUtc,
+        DeletedBy = DeletedBy,
+        RestoredAtUtc = RestoredAtUtc,
+        Purged = Purged
+    };
+}
+
+/// <summary>跨设备同步离线设备删除/恢复记录的 LWW 合并逻辑（按设备 ID 严格区分，3 天自动过期）。</summary>
+public static class DeletedDeviceSync
+{
+    public sealed record MergeResult(bool Changed, List<string> NewlyDeletedIds, List<string> NewlyRestoredIds);
+
+    public static bool PruneExpired(List<DeletedDeviceRecord> list, DateTimeOffset nowUtc) =>
+        list.RemoveAll(r => r is null || !Net.CatalogProtocol.IsValidDeviceId(r.Id) || r.IsExpired(nowUtc)) > 0;
+
+    public static MergeResult Merge(
+        List<DeletedDeviceRecord> local,
+        IEnumerable<DeletedDeviceRecord>? incoming,
+        string selfDeviceId,
+        DateTimeOffset nowUtc)
+    {
+        bool changed = PruneExpired(local, nowUtc);
+        var newlyDeleted = new List<string>();
+        var newlyRestored = new List<string>();
+        if (incoming is null) return new MergeResult(changed, newlyDeleted, newlyRestored);
+
+        foreach (var raw in incoming)
+        {
+            if (raw is null || !Net.CatalogProtocol.IsValidDeviceId(raw.Id)) continue;
+            if (string.Equals(raw.Id, selfDeviceId, StringComparison.Ordinal)) continue;
+            if (raw.IsExpired(nowUtc)) continue;
+
+            var existing = local.FirstOrDefault(x => string.Equals(x.Id, raw.Id, StringComparison.Ordinal));
+            if (existing is null)
+            {
+                var copy = raw.Clone();
+                local.Add(copy);
+                changed = true;
+                if (copy.IsActiveDeletion) newlyDeleted.Add(copy.Id);
+                continue;
+            }
+
+            if (raw.UpdatedAtUtc > existing.UpdatedAtUtc)
+            {
+                bool wasActive = existing.IsActiveDeletion;
+                existing.DeletedAtUtc = raw.DeletedAtUtc;
+                existing.DeletedBy = raw.DeletedBy;
+                existing.RestoredAtUtc = raw.RestoredAtUtc;
+                existing.Purged = raw.Purged;
+                if (!string.IsNullOrWhiteSpace(raw.Name)) existing.Name = raw.Name;
+                if (!string.IsNullOrWhiteSpace(raw.Ip)) existing.Ip = raw.Ip;
+                if (!string.IsNullOrWhiteSpace(raw.NetworkId)) existing.NetworkId = raw.NetworkId;
+                if (!string.IsNullOrWhiteSpace(raw.NetworkName)) existing.NetworkName = raw.NetworkName;
+                changed = true;
+                if (!wasActive && existing.IsActiveDeletion) newlyDeleted.Add(existing.Id);
+                else if (wasActive && !existing.IsActiveDeletion) newlyRestored.Add(existing.Id);
+            }
+            else if (raw.UpdatedAtUtc == existing.UpdatedAtUtc && raw.Purged && !existing.Purged)
+            {
+                existing.Purged = true;
+                changed = true;
+            }
+        }
+
+        return new MergeResult(changed, newlyDeleted, newlyRestored);
     }
 }
 
