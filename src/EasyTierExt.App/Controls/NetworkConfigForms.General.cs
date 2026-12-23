@@ -164,7 +164,7 @@ internal static partial class NetworkConfigForms
 
         var ipModeCombo = new ComboBox { MinWidth = 150 };
         ipModeCombo.Items.Add(new ComboBoxItem { Content = Tr("DHCP 自动获取", "DHCP (automatic)") });
-        ipModeCombo.Items.Add(new ComboBoxItem { Content = Tr("静态 IPv4", "Static IPv4") });
+        ipModeCombo.Items.Add(new ComboBoxItem { Content = Tr("静态 IPv4 (/24)", "Static IPv4 (/24)") });
         var safeFallback = string.IsNullOrEmpty(staticIpFallback) ||
                            NetworkConfigToml.ValidateStaticIpv4Error(staticIpFallback) is not null
             ? NetworkConfigToml.DefaultStaticIpv4
