@@ -682,6 +682,32 @@ public sealed partial class MainWindow
             Foreground = latencyValue is not null ? RgbBrush(209, 213, 219) : RgbBrush(107, 114, 128),
             VerticalAlignment = VerticalAlignment.Center
         });
+        if (!peer.IsSelf && !string.IsNullOrWhiteSpace(peer.LossRate) && peer.LossRate.Trim() is not ("-" or "—"))
+        {
+            string lossText = peer.LossRate.Trim();
+            bool hasLoss = double.TryParse(lossText.TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out double lossVal);
+            IBrush lossBrush = hasLoss && lossVal >= 5.0
+                ? RgbBrush(248, 113, 113)
+                : hasLoss && lossVal > 0.0
+                    ? RgbBrush(251, 191, 36)
+                    : RgbBrush(156, 163, 175);
+            latencyRow.Children.Add(new TextBlock
+            {
+                Text = "·",
+                FontSize = 12,
+                Foreground = RgbBrush(75, 85, 99),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var lossBlock = new TextBlock
+            {
+                Text = lossText,
+                FontSize = 12,
+                Foreground = lossBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTip.SetTip(lossBlock, Tr("丢包率", "Packet loss"));
+            latencyRow.Children.Add(lossBlock);
+        }
         rightStack.Children.Add(latencyRow);
 
         var (badgeBg, badgeFg) = RouteBadgeColors(peer.IsSelf, route);
