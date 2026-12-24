@@ -682,14 +682,19 @@ internal static class OptimizerUi
             });
         }
 
-        int conflicts = state.Adapters.Count(a => a.Kind == AdapterKind.ConflictVirtual && a.IsUp);
-        if (conflicts > 0)
+        var conflicts = state.Adapters.Where(a => a.Kind == AdapterKind.ConflictVirtual && a.IsUp).ToList();
+        if (conflicts.Count > 0)
         {
+            bool bypassed = primaryAdapter is not null &&
+                            conflicts.All(c => c.Ipv4Metric is int m && m >= settings.OtherMetric) &&
+                            (!state.BroadcastRoutes.Supported || state.BroadcastRoutes.EasyTierCidrBypassMatchesPrimary);
             chips.Add(new
             {
-                text = $"{conflicts} 个冲突网卡",
-                severity = "warning",
-                tip = "检测到活跃代理 TUN 或虚拟网卡，建议调高跃点"
+                text = bypassed ? "代理 TUN 已绕过" : $"{conflicts.Count} 个冲突网卡",
+                severity = bypassed ? "success" : "warning",
+                tip = bypassed
+                    ? "已调高冲突虚拟网卡跃点并添加 10.0.0.0/8 绕过路由"
+                    : "检测到活跃代理 TUN 或虚拟网卡，点击一键绕过可自动跳过 10.0.0.0/8"
             });
         }
 

@@ -252,6 +252,48 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
         return new OperationResult(false, FormatError("修复广播/组播路由失败", res));
     }
 
+    public async Task<OperationResult> ApplyProxyBypassRouteAsync(
+        AdapterInfo primaryAdapter,
+        OptimizerSnapshot snapshot,
+        CancellationToken ct = default)
+    {
+        if (primaryAdapter.InterfaceIndex <= 0)
+            return new OperationResult(false, "联机网卡索引无效");
+
+        const string prefix = "10.0.0.0/8";
+        int idx = primaryAdapter.InterfaceIndex;
+        string script = $$"""
+            $prefix = '{{prefix}}'
+            # 清理之前可能绑定在其他接口上的 10.0.0.0/8 绕过路由（仅删 NextHop 为 0.0.0.0 的直连路由，不碰用户物理网关静态路由）
+            Get-NetRoute -DestinationPrefix $prefix -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                Where-Object { $_.NextHop -eq '0.0.0.0' -and $_.InterfaceIndex -ne {{idx}} } |
+                ForEach-Object { Remove-NetRoute -DestinationPrefix $prefix -InterfaceIndex $_.InterfaceIndex -NextHop 0.0.0.0 -Confirm:$false -ErrorAction SilentlyContinue }
+            $existing = Get-NetRoute -DestinationPrefix $prefix -InterfaceIndex {{idx}} -AddressFamily IPv4 -ErrorAction SilentlyContinue
+            if ($existing) {
+                Set-NetRoute -DestinationPrefix $prefix -InterfaceIndex {{idx}} -AddressFamily IPv4 -RouteMetric 1 -ErrorAction SilentlyContinue
+            } else {
+                New-NetRoute -DestinationPrefix $prefix -InterfaceIndex {{idx}} -NextHop 0.0.0.0 -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
+            }
+            """;
+
+        var res = await ProcessRunner.RunPowerShellAsync(script, 15000, ct).ConfigureAwait(false);
+        if (res.ExitCode == 0)
+        {
+            snapshot.RoutesAdded.RemoveAll(r => r.DestinationPrefix == prefix && r.InterfaceIndex != idx);
+            if (!snapshot.RoutesAdded.Any(r => r.DestinationPrefix == prefix && r.InterfaceIndex == idx))
+            {
+                snapshot.RoutesAdded.Add(new RouteSnapshot
+                {
+                    DestinationPrefix = prefix,
+                    InterfaceIndex = idx,
+                    InterfaceName = primaryAdapter.Name
+                });
+            }
+            return new OperationResult(true, $"已添加 10.0.0.0/8 绕过路由指向 {primaryAdapter.DisplayName}（自动跳过 Clash/代理 TUN）");
+        }
+        return new OperationResult(false, FormatError("添加代理 TUN 绕过路由失败", res));
+    }
+
     public async Task<OperationResult> AddGameFirewallRuleAsync(string exePath, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(exePath))
@@ -776,7 +818,8 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
         {
             Supported = true,
             BroadcastInterfaceIndex = probe.BroadcastInterfaceIndex,
-            MulticastInterfaceIndex = probe.MulticastInterfaceIndex
+            MulticastInterfaceIndex = probe.MulticastInterfaceIndex,
+            EasyTierCidrBypassInterfaceIndex = probe.EasyTierCidrBypassInterfaceIndex
         };
 
         // 游戏防火墙规则去重（-In / -Out 合并为一条展示）
@@ -820,6 +863,8 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
             state.BroadcastRoutes.BroadcastInterfaceIndex == primary.InterfaceIndex;
         state.BroadcastRoutes.MulticastMatchesPrimary =
             state.BroadcastRoutes.MulticastInterfaceIndex == primary.InterfaceIndex;
+        state.BroadcastRoutes.EasyTierCidrBypassMatchesPrimary =
+            state.BroadcastRoutes.EasyTierCidrBypassInterfaceIndex == primary.InterfaceIndex;
 
         string bName = ResolveAdapterName(state.Adapters, state.BroadcastRoutes.BroadcastInterfaceIndex);
         string mName = ResolveAdapterName(state.Adapters, state.BroadcastRoutes.MulticastInterfaceIndex);
@@ -920,6 +965,9 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
             Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
         $mRoute = Get-NetRoute -DestinationPrefix '224.0.0.0/4' -AddressFamily IPv4 -ErrorAction SilentlyContinue |
             Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+        $etBypassRoute = Get-NetRoute -DestinationPrefix '10.0.0.0/8' -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.NextHop -eq '0.0.0.0' } |
+            Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
 
         $gameRules = @(Get-NetFirewallRule -Name '{{GameRulePrefix}}*' -ErrorAction SilentlyContinue | ForEach-Object {
             $app = $_ | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -963,6 +1011,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
             smb_blocked_interfaces = $smbAliases
             broadcast_interface_index = if ($bRoute) { [int]$bRoute.InterfaceIndex } else { $null }
             multicast_interface_index = if ($mRoute) { [int]$mRoute.InterfaceIndex } else { $null }
+            easytier_cidr_bypass_interface_index = if ($etBypassRoute) { [int]$etBypassRoute.InterfaceIndex } else { $null }
             game_rules = $gameRules
             nagle_disabled_guids = $nagleGuids
             throttling_value = $thrVal
@@ -982,6 +1031,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
         [JsonPropertyName("smb_blocked_interfaces")] public List<string>? SmbBlockedInterfaces { get; set; }
         [JsonPropertyName("broadcast_interface_index")] public int? BroadcastInterfaceIndex { get; set; }
         [JsonPropertyName("multicast_interface_index")] public int? MulticastInterfaceIndex { get; set; }
+        [JsonPropertyName("easytier_cidr_bypass_interface_index")] public int? EasyTierCidrBypassInterfaceIndex { get; set; }
         [JsonPropertyName("game_rules")] public List<GameRuleDto>? GameRules { get; set; }
         [JsonPropertyName("nagle_disabled_guids")] public List<string>? NagleDisabledGuids { get; set; }
         [JsonPropertyName("throttling_value")] public long? ThrottlingValue { get; set; }

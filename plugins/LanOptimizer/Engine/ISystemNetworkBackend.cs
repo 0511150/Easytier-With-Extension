@@ -37,6 +37,11 @@ public interface ISystemNetworkBackend
         OptimizerSnapshot snapshot,
         CancellationToken ct = default);
 
+    Task<OperationResult> ApplyProxyBypassRouteAsync(
+        AdapterInfo primaryAdapter,
+        OptimizerSnapshot snapshot,
+        CancellationToken ct = default);
+
     Task<OperationResult> AddGameFirewallRuleAsync(
         string exePath,
         CancellationToken ct = default);

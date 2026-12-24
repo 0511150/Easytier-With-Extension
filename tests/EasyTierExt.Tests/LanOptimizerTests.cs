@@ -367,4 +367,34 @@ public sealed class LanOptimizerTests
         var settingsSec = schema.Sections.First(s => s.Id == OptimizerUi.SectionSettings);
         Assert.DoesNotContain(settingsSec.Items, i => i.Key is "disable_nagle" or "disable_throttling" or "apply_stack");
     }
+
+    [Fact]
+    public void ConflictCheck_MarksBypassedOnceMetricRaisedAnd10CidrRoutedToPrimary()
+    {
+        var et = new AdapterInfo { Id = "{et1}", InterfaceIndex = 10, Name = "EasyTier_With_Extension", MatchedNetworkName = "游戏联机房", Kind = AdapterKind.EasyTier, IsUp = true, Ipv4Metric = 1 };
+        var clash = new AdapterInfo { Id = "{mihomo}", InterfaceIndex = 17, Name = "Mihomo", Description = "Meta Tunnel", Kind = AdapterKind.ConflictVirtual, ConflictReason = "Mihomo / Clash TUN 代理网卡", IsUp = true, Ipv4Metric = 0 };
+        var state = new SystemNetworkState
+        {
+            Platform = "windows",
+            Adapters = [et, clash],
+            BroadcastRoutes = new BroadcastRouteStatus
+            {
+                Supported = true,
+                EasyTierCidrBypassInterfaceIndex = null,
+                EasyTierCidrBypassMatchesPrimary = false
+            }
+        };
+
+        var before = Assert.Single(AdapterClassifier.BuildHealthChecks(state, et, new OptimizerSettings()), c => c.Id == "conflicts");
+        Assert.Equal("warning", before.Tone);
+        Assert.Equal("一键绕过", before.ActionLabel);
+
+        clash.Ipv4Metric = 300;
+        state.BroadcastRoutes.EasyTierCidrBypassInterfaceIndex = 10;
+        state.BroadcastRoutes.EasyTierCidrBypassMatchesPrimary = true;
+
+        var after = Assert.Single(AdapterClassifier.BuildHealthChecks(state, et, new OptimizerSettings()), c => c.Id == "conflicts");
+        Assert.Equal("success", after.Tone);
+        Assert.Equal("已绕过", after.StatusText);
+    }
 }

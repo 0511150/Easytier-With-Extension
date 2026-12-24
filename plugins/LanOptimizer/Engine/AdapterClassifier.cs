@@ -470,7 +470,7 @@ public static class AdapterClassifier
                 routeOk ? "outline" : "accent"));
         }
 
-        // 5. 冲突虚拟网卡检测
+        // 5. 冲突虚拟网卡检测与 10.0.0.0/8 绕过
         var conflicts = state.Adapters.Where(a => a.Kind == AdapterKind.ConflictVirtual && a.IsUp).ToList();
         if (conflicts.Count == 0)
         {
@@ -481,11 +481,28 @@ public static class AdapterClassifier
         else
         {
             var names = string.Join("、", conflicts.Take(3).Select(c => $"{c.Name}({c.ConflictReason ?? "虚拟网卡"})"));
-            items.Add(new HealthCheckItem(
-                "conflicts", "冲突虚拟网卡检测",
-                $"检测到 {conflicts.Count} 个活跃虚拟网卡：{names}。建议调高其跃点并在代理中跳过 EasyTier 网段",
-                "warning", $"{conflicts.Count} 个冲突",
-                "apply_metrics", "调高跃点", "accent"));
+            bool metricsRaised = conflicts.All(c => c.Ipv4Metric is int m && m >= settings.OtherMetric);
+            bool cidrBypassed = !state.BroadcastRoutes.Supported || state.BroadcastRoutes.EasyTierCidrBypassMatchesPrimary;
+            bool allBypassed = primaryAdapter is not null && metricsRaised && cidrBypassed;
+
+            if (allBypassed)
+            {
+                items.Add(new HealthCheckItem(
+                    "conflicts", "冲突虚拟网卡检测",
+                    $"已调高 {names} 跃点并添加 10.0.0.0/8 绕过路由，EasyTier 流量直走 {primaryAdapter!.DisplayName}（跳过代理 TUN）",
+                    "success", "已绕过",
+                    "bypass_conflicts", "重新应用", "outline"));
+            }
+            else
+            {
+                items.Add(new HealthCheckItem(
+                    "conflicts", "冲突虚拟网卡检测",
+                    $"检测到 {conflicts.Count} 个活跃虚拟网卡：{names}。点击一键调高其跃点并添加 10.0.0.0/8 绕过路由（自动跳过 Clash/代理 TUN）",
+                    "warning", $"{conflicts.Count} 个冲突",
+                    primaryAdapter is null ? null : "bypass_conflicts",
+                    primaryAdapter is null ? null : "一键绕过",
+                    "accent"));
+            }
         }
 
         // 6. 低延迟网络栈（Windows，直接一键优化/恢复默认，不再藏在设置页）

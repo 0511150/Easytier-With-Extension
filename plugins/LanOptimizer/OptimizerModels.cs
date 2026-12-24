@@ -241,8 +241,10 @@ public sealed class BroadcastRouteStatus
     public bool Supported { get; set; }
     public int? BroadcastInterfaceIndex { get; set; }
     public int? MulticastInterfaceIndex { get; set; }
+    public int? EasyTierCidrBypassInterfaceIndex { get; set; }
     public bool BroadcastMatchesPrimary { get; set; }
     public bool MulticastMatchesPrimary { get; set; }
+    public bool EasyTierCidrBypassMatchesPrimary { get; set; }
     public string Summary { get; set; } = "未检测";
 }
 
