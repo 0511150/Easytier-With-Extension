@@ -117,7 +117,6 @@ internal static class GameDashboardBuilder
 
         return
         [
-            new { text = $"游戏网络: {netName}", severity = running ? "success" : "warning" },
             new { text = $"在线玩家: {(running ? remotePeers.Count + 1 : 0)} 人", severity = remotePeers.Count > 0 ? "success" : "info" },
             new { text = $"连接方式: {connText}", severity = connSeverity }
         ];
@@ -148,10 +147,10 @@ internal static class GameDashboardBuilder
         const double areaBottom = 506;
         double areaCenterY = (areaTop + areaBottom) / 2;
 
-        // 情况 A：未连网或房间内只有本机自己 -> 只显示本机自己一张居中卡片，不画多余假房间节点
+        // 情况 A：未连网或房间内只有本机自己 -> 只显示本机自己一张居中卡片，不重复显示网络名
         if (network is null || !network.Running || remotePeers.Count == 0)
         {
-            const double hw = 280, hh = 128;
+            const double hw = 264, hh = 96;
             double hx = (CanvasWidth - hw) / 2;
             double hy = areaCenterY - hh / 2;
 
@@ -161,25 +160,24 @@ internal static class GameDashboardBuilder
 
             AddRect(shapes, "node_self", hx, hy, hw, hh, 14, fill, stroke, 2.0,
                 tip: online
-                    ? $"本机玩家：{localName}\n游戏网络：{netName}\n虚拟 IP：{localIp}"
-                    : $"本机：{localName}\n尚未连接到运行中的游戏网络");
-            AddCircle(shapes, hx + 20, hy + 24, 5, stroke);
-            AddText(shapes, hx + 34, hy + 15, Truncate(localName, 14), 14.5, "#F0F6FC", "left", true);
-            AddText(shapes, hx + hw - 16, hy + 17, "本机", 11.5, online ? "#7EE787" : "#8B949E", "right", true);
+                    ? $"本机玩家：{localName}\n虚拟 IP：{localIp}"
+                    : $"本机：{localName}\n未连接游戏网络");
+            AddCircle(shapes, hx + 20, hy + 22, 5, stroke);
+            AddText(shapes, hx + 34, hy + 13, Truncate(localName, 14), 14, "#F0F6FC", "left", true);
+            AddText(shapes, hx + hw - 16, hy + 15, "本机", 11.5, online ? "#7EE787" : "#8B949E", "right", true);
 
             if (online)
             {
-                AddText(shapes, hx + 18, hy + 50, $"虚拟 IP：{localIp}", 12.5, "#7EE787", "left", false);
-                AddText(shapes, hx + 18, hy + 76,
+                AddText(shapes, hx + 18, hy + 46, localIp, 12.5, "#7EE787", "left", false);
+                AddText(shapes, hx + 18, hy + 68,
                     primaryPhysical is not null ? $"出口：{Truncate(primaryPhysical.Name, 18)}" : "出口：系统默认",
                     11.5, "#9CA3AF", "left", false);
-                AddText(shapes, hx + 18, hy + 100, $"网络：{Truncate(netName, 18)} · 当前仅本机在线", 11, "#6E7681", "left", false);
             }
             else
             {
-                AddText(shapes, hx + 18, hy + 52, "未连接到运行中的游戏网络", 12, "#8B949E", "left", false);
-                AddText(shapes, hx + 18, hy + 78,
-                    primaryPhysical is not null ? $"当前出口：{Truncate(primaryPhysical.Name, 16)}" : "请在顶栏选择游戏网络",
+                AddText(shapes, hx + 18, hy + 48, "未连接游戏网络", 12, "#8B949E", "left", false);
+                AddText(shapes, hx + 18, hy + 70,
+                    primaryPhysical is not null ? $"出口：{Truncate(primaryPhysical.Name, 18)}" : "请在顶栏选择游戏网络",
                     11.5, "#6E7681", "left", false);
             }
 
@@ -271,16 +269,17 @@ internal static class GameDashboardBuilder
 
         // 2. 本机玩家节点（左列）
         string hostStroke = relayCount == 0 ? "#3FB950" : "#58A6FF";
-        AddRect(shapes, "node_self", hostX, hostY, hostW, hostH, 14, "#15231C", hostStroke, 2.0,
-            tip: $"本机玩家：{localName}\n游戏网络：{netName}\n虚拟 IP：{localIp}\n收发：{FormatBytes(network.RxBytes)} / {FormatBytes(network.TxBytes)}");
-        AddCircle(shapes, hostX + 18, hostY + 22, 5, hostStroke);
-        AddText(shapes, hostX + 30, hostY + 13, Truncate(localName, 12), 14, "#F0F6FC", "left", true);
-        AddText(shapes, hostX + hostW - 14, hostY + 15, "本机", 11, "#7EE787", "right", true);
-        AddText(shapes, hostX + 16, hostY + 46, $"IP：{localIp}", 12, "#7EE787", "left", false);
-        AddText(shapes, hostX + 16, hostY + 70,
+        const double compactHostH = 96;
+        double compactHostY = hostCenterY - compactHostH / 2;
+        AddRect(shapes, "node_self", hostX, compactHostY, hostW, compactHostH, 14, "#15231C", hostStroke, 2.0,
+            tip: $"本机玩家：{localName}\n虚拟 IP：{localIp}\n收发：{FormatBytes(network.RxBytes)} / {FormatBytes(network.TxBytes)}");
+        AddCircle(shapes, hostX + 18, compactHostY + 22, 5, hostStroke);
+        AddText(shapes, hostX + 30, compactHostY + 13, Truncate(localName, 12), 14, "#F0F6FC", "left", true);
+        AddText(shapes, hostX + hostW - 14, compactHostY + 15, "本机", 11, "#7EE787", "right", true);
+        AddText(shapes, hostX + 16, compactHostY + 46, localIp, 12, "#7EE787", "left", false);
+        AddText(shapes, hostX + 16, compactHostY + 68,
             primaryPhysical is not null ? $"出口：{Truncate(primaryPhysical.Name, 15)}" : "出口：系统默认",
             11.5, "#9CA3AF", "left", false);
-        AddText(shapes, hostX + 16, hostY + 94, $"网络：{Truncate(netName, 15)}", 11, "#8B949E", "left", false);
 
         // 3. 中继转发枢纽（仅存在中继玩家时显示）
         if (hasRelay)

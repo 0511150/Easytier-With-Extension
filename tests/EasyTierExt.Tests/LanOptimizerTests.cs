@@ -458,7 +458,7 @@ public sealed class LanOptimizerTests
             .Where(s => s.TryGetProperty("text", out _))
             .Select(s => s.GetProperty("text").GetString() ?? "")
             .ToList();
-        Assert.Contains(shapeTexts, t => t.Contains("MC"));
+        Assert.Contains(shapeTexts, t => t.Contains("MyPC"));
         Assert.Contains(shapeTexts, t => t.Contains("Alex"));
         Assert.Contains(shapeTexts, t => t.Contains("Steve"));
         Assert.Contains(shapeTexts, t => t.Contains("中继转发节点"));
