@@ -2,7 +2,7 @@
   "id": "lan-optimizer",
   "name": "联机优化",
   "name_en": "LAN Optimizer",
-  "version": "1.0.23",
+  "version": "1.0.24",
   "author": "EasyTier Extension",
   "description": "Windows 专属 EasyTier 联机网络优化：双绑定联机虚拟网卡与首选物理网卡，四级跃点顺延调优，支持专用网络、网络发现、广播/组播路由、仅针对 EasyTier 拦截文件/打印机共享、游戏防火墙放行、一键低延迟网络栈调优及快照还原",
   "description_en": "Windows-only EasyTier virtual LAN gaming optimizer: dual-binds virtual LAN and preferred physical adapters with 4-tier metrics, private network and discovery, broadcast/multicast routes, EasyTier-only SMB/printer sharing block, firewall rules, one-click low-latency tuning, and snapshot restore",

@@ -13,7 +13,7 @@ namespace LanOptimizer;
 internal static class GameDashboardBuilder
 {
     public const double CanvasWidth = 960;
-    public const double CanvasHeight = 540;
+    public const double CanvasHeight = 590;
 
     /// <summary>匹配当前选中的联机虚拟网卡对应的宿主 EasyTier 网络状态。</summary>
     public static HostNetworkStatus? ResolveSelectedNetwork(
@@ -73,56 +73,7 @@ internal static class GameDashboardBuilder
         string.Equals(p.RouteType, "p2p", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(p.RouteType, "direct", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>构建「网络总览」顶部贴边状态胶囊（原生 chips，紧贴页签下方，不浪费垂直空间）。</summary>
-    public static List<object> BuildTopChips(
-        HostNetworkStatus? network,
-        IReadOnlyList<HostPeerInfo> remotePeers,
-        AdapterInfo? primaryAdapter)
-    {
-        bool running = network is { Running: true };
-        string netName = network is not null
-            ? NetworkLabel.Of(network.DisplayName, network.NetworkName)
-            : (primaryAdapter?.DisplayName ?? "未选择");
-
-        int p2pCount = remotePeers.Count(IsP2p);
-        int relayCount = remotePeers.Count - p2pCount;
-
-        string connText;
-        string connSeverity;
-        if (!running)
-        {
-            connText = "未连接";
-            connSeverity = "warning";
-        }
-        else if (remotePeers.Count == 0)
-        {
-            connText = "仅本机在线";
-            connSeverity = "info";
-        }
-        else if (relayCount == 0)
-        {
-            connText = "P2P 直连";
-            connSeverity = "success";
-        }
-        else if (p2pCount > 0)
-        {
-            connText = $"P2P {p2pCount} · 中继 {relayCount}";
-            connSeverity = "warning";
-        }
-        else
-        {
-            connText = "中继转发";
-            connSeverity = "warning";
-        }
-
-        return
-        [
-            new { text = $"在线玩家: {(running ? remotePeers.Count + 1 : 0)} 人", severity = remotePeers.Count > 0 ? "success" : "info" },
-            new { text = $"连接方式: {connText}", severity = connSeverity }
-        ];
-    }
-
-    /// <summary>构建「网络总览」全画布游戏联机 Dashboard（中央玩家拓扑 + 底部贴边图例）。</summary>
+    /// <summary>构建「网络总览」全画布游戏联机 Dashboard（顶部贴边状态文字 + 中央玩家拓扑 + 底部贴边图例）。</summary>
     public static Dictionary<string, object?> BuildCanvas(
         HostNetworkStatus? network,
         IReadOnlyList<HostPeerInfo> remotePeers,
@@ -131,9 +82,6 @@ internal static class GameDashboardBuilder
     {
         var shapes = new List<object>();
 
-        string netName = network is not null
-            ? NetworkLabel.Of(network.DisplayName, network.NetworkName)
-            : (primaryAdapter?.DisplayName ?? "未选择");
         string localName = !string.IsNullOrWhiteSpace(network?.Hostname)
             ? network!.Hostname.Trim()
             : Environment.MachineName;
@@ -142,9 +90,12 @@ internal static class GameDashboardBuilder
         int p2pCount = remotePeers.Count(IsP2p);
         int relayCount = remotePeers.Count - p2pCount;
 
-        // 中央画布区（顶部状态条已作为原生 chips 紧贴画布上方，这里整块都给拓扑图，底部贴边放图例）
-        const double areaTop = 18;
-        const double areaBottom = 506;
+        // 1. 顶部贴边精简文字（y=12，无胶囊边框，紧贴画布最上端）
+        AddTopStatusText(shapes, network, remotePeers, p2pCount, relayCount);
+
+        // 2. 中央画布区（上下顶边留出足够空间给玩家拓扑）
+        const double areaTop = 44;
+        const double areaBottom = 556;
         double areaCenterY = (areaTop + areaBottom) / 2;
 
         // 情况 A：未连网或房间内只有本机自己 -> 只显示本机自己一张居中卡片，不重复显示网络名
@@ -341,6 +292,50 @@ internal static class GameDashboardBuilder
         return WrapCanvas(shapes);
     }
 
+    private static void AddTopStatusText(
+        List<object> shapes,
+        HostNetworkStatus? network,
+        IReadOnlyList<HostPeerInfo> remotePeers,
+        int p2pCount,
+        int relayCount)
+    {
+        bool running = network is { Running: true };
+        string connText;
+        string connColor;
+        if (!running)
+        {
+            connText = "未连接";
+            connColor = "#D29922";
+        }
+        else if (remotePeers.Count == 0)
+        {
+            connText = "仅本机在线";
+            connColor = "#58A6FF";
+        }
+        else if (relayCount == 0)
+        {
+            connText = "P2P 直连";
+            connColor = "#3FB950";
+        }
+        else if (p2pCount > 0)
+        {
+            connText = $"P2P {p2pCount} · 中继 {relayCount}";
+            connColor = "#D29922";
+        }
+        else
+        {
+            connText = "中继转发";
+            connColor = "#D29922";
+        }
+
+        const double y = 10;
+        AddText(shapes, 20, y, "在线玩家", 11.5, "#8B949E", "left", false);
+        AddText(shapes, 80, y, running ? $"{remotePeers.Count + 1} 人" : "0 人", 12, remotePeers.Count > 0 ? "#3FB950" : "#58A6FF", "left", true);
+
+        AddText(shapes, 176, y, "连接方式", 11.5, "#8B949E", "left", false);
+        AddText(shapes, 236, y, connText, 12, connColor, "left", true);
+    }
+
     private static void AddBottomLegend(List<object> shapes)
     {
         double y = CanvasHeight - 12;
@@ -360,7 +355,7 @@ internal static class GameDashboardBuilder
     {
         ["width"] = CanvasWidth,
         ["height"] = CanvasHeight,
-        ["max_height"] = 580,
+        ["max_height"] = 620,
         ["background"] = "#11141B",
         ["shapes"] = shapes
     };

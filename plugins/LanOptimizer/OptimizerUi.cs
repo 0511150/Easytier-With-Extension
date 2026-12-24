@@ -287,14 +287,7 @@ internal static class OptimizerUi
         int pendingCount = checks.Count(c => c.Tone != "success");
         var items = new List<UiItem>();
 
-        // --- Tab 1: 网络总览 (顶部贴边状态胶囊 + 全画布游戏玩家连接图谱) ---
-        items.Add(new UiItem
-        {
-            Key = KeyGameStats,
-            Tab = TabDashboard,
-            Type = "chips",
-            Value = UiValues.Json(GameDashboardBuilder.BuildTopChips(selectedNetwork, remotePeers, primaryAdapter))
-        });
+        // --- Tab 1: 网络总览 (全画布：顶部贴边状态文字 + 中央玩家连接图谱 + 底部贴边图例) ---
         if (useCanvas)
         {
             items.Add(new UiItem
