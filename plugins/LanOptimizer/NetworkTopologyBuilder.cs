@@ -234,6 +234,7 @@ internal static class NetworkTopologyBuilder
         bool Same(AdapterInfo a, AdapterInfo? b) =>
             b is not null && a.InterfaceIndex == b.InterfaceIndex && string.Equals(a.Id, b.Id, StringComparison.OrdinalIgnoreCase);
 
+        // 1. EasyTier 虚拟网卡组：主联机网络 + 其余 EasyTier 放在一块（对应右上角 EasyTier 虚拟局域网，线条不交叉）
         if (primary is not null)
         {
             string m = primary.Ipv4Metric.HasValue ? $"跃点 {primary.Ipv4Metric}" : "跃点未知";
@@ -248,7 +249,23 @@ internal static class NetworkTopologyBuilder
                 Tip: $"联机主虚拟网卡：{primary.DisplayName}（{primary.Name}），IP {primary.PrimaryIpv4}，{m}"));
         }
 
-        if (primaryPhys is not null && !Same(primaryPhys, primary))
+        foreach (var a in state.Adapters.Where(a => a.Kind == AdapterKind.EasyTier && !Same(a, primary) && !Same(a, primaryPhys)))
+        {
+            if (list.Count >= 5) break;
+            string m = a.Ipv4Metric.HasValue ? $"跃点 {a.Ipv4Metric}" : "-";
+            bool low = a.Ipv4Metric is int mv && mv < settings.OtherMetric;
+            list.Add(new AdapterSlot(
+                SlotRole.OtherEasyTier,
+                a.DisplayName,
+                $"未选中 EasyTier · {a.PrimaryIpv4}",
+                low ? $"{m} !" : m,
+                "#191E26", low ? "#D29922" : "#484F58", low ? "#D29922" : "#8B949E", low ? "#E3B341" : "#9CA3AF", low ? "#D29922" : "#6E7681",
+                IsPrimaryPath: false,
+                Tip: $"其他 EasyTier 网络：{a.DisplayName}，跃点应高于主网络避免抢广播"));
+        }
+
+        // 2. 物理网卡组：首选物理网卡 + 备用有线/无线放在一块（对应右中路由器/互联网，线条不交叉）
+        if (primaryPhys is not null && !Same(primaryPhys, primary) && list.Count < 5)
         {
             string m = primaryPhys.Ipv4Metric.HasValue ? $"跃点 {primaryPhys.Ipv4Metric}" : "跃点未知";
             string media = primaryPhys.IsWireless ? "无线" : "有线";
@@ -262,38 +279,29 @@ internal static class NetworkTopologyBuilder
                 Tip: $"首选物理网卡：{primaryPhys.Name}（{media}），IP {primaryPhys.PrimaryIpv4}，{m}"));
         }
 
-        // 其余网卡按优先级补充最多到 5 张
+        foreach (var a in state.Adapters.Where(a => a.Kind == AdapterKind.Physical && !Same(a, primary) && !Same(a, primaryPhys)))
+        {
+            if (list.Count >= 5) break;
+            string m = a.Ipv4Metric.HasValue ? $"跃点 {a.Ipv4Metric}" : "-";
+            string media = a.IsWireless ? "无线" : "有线";
+            list.Add(new AdapterSlot(
+                SlotRole.BackupPhysical,
+                a.Name,
+                $"备用{media} · {a.PrimaryIpv4}",
+                m,
+                "#191E26", "#484F58", "#8B949E", "#9CA3AF", "#6E7681",
+                IsPrimaryPath: false,
+                Tip: $"备用物理网卡：{a.Name}（{media}），主物理断线时自动顶上"));
+        }
+
+        // 3. 代理 TUN 与其他冲突虚拟网卡放最底部（对应右下角代理网络）
         foreach (var a in state.Adapters)
         {
             if (list.Count >= 5) break;
-            if (Same(a, primary) || Same(a, primaryPhys)) continue;
+            if (Same(a, primary) || Same(a, primaryPhys) || a.Kind is AdapterKind.EasyTier or AdapterKind.Physical) continue;
 
             string m = a.Ipv4Metric.HasValue ? $"跃点 {a.Ipv4Metric}" : "-";
-            if (a.Kind == AdapterKind.Physical)
-            {
-                string media = a.IsWireless ? "无线" : "有线";
-                list.Add(new AdapterSlot(
-                    SlotRole.BackupPhysical,
-                    a.Name,
-                    $"备用{media} · {a.PrimaryIpv4}",
-                    m,
-                    "#191E26", "#484F58", "#8B949E", "#9CA3AF", "#6E7681",
-                    IsPrimaryPath: false,
-                    Tip: $"备用物理网卡：{a.Name}（{media}），主物理断线时自动顶上"));
-            }
-            else if (a.Kind == AdapterKind.EasyTier)
-            {
-                bool low = a.Ipv4Metric is int mv && mv < settings.OtherMetric;
-                list.Add(new AdapterSlot(
-                    SlotRole.OtherEasyTier,
-                    a.DisplayName,
-                    $"未选中 EasyTier · {a.PrimaryIpv4}",
-                    low ? $"{m} !" : m,
-                    "#191E26", low ? "#D29922" : "#484F58", low ? "#D29922" : "#8B949E", low ? "#E3B341" : "#9CA3AF", low ? "#D29922" : "#6E7681",
-                    IsPrimaryPath: false,
-                    Tip: $"其他 EasyTier 网络：{a.DisplayName}，跃点应高于主网络避免抢广播"));
-            }
-            else if (AdapterClassifier.IsPrimaryBlacklisted(a))
+            if (AdapterClassifier.IsPrimaryBlacklisted(a))
             {
                 list.Add(new AdapterSlot(
                     SlotRole.ProxyTun,
