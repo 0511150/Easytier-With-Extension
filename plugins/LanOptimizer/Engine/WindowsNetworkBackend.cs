@@ -164,7 +164,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
         string script = $"Set-NetConnectionProfile -InterfaceIndex {adapter.InterfaceIndex} -NetworkCategory Private -ErrorAction Stop";
         var res = await ProcessRunner.RunPowerShellAsync(script, 15000, ct).ConfigureAwait(false);
         return res.ExitCode == 0
-            ? new OperationResult(true, $"已将 {adapter.Name} 设为专用网络")
+            ? new OperationResult(true, $"已将 {adapter.DisplayName} 设为专用网络")
             : new OperationResult(false, FormatError("设置专用网络失败", res));
     }
 
@@ -251,7 +251,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
                     });
                 }
             }
-            return new OperationResult(true, $"已将广播与组播路由优先指向 {primaryAdapter.Name}");
+            return new OperationResult(true, $"已将广播与组播路由优先指向 {primaryAdapter.DisplayName}");
         }
         return new OperationResult(false, FormatError("修复广播/组播路由失败", res));
     }
@@ -878,7 +878,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
     private static string ResolveAdapterName(IReadOnlyList<AdapterInfo> adapters, int? idx)
     {
         if (idx is null) return "未绑定";
-        return adapters.FirstOrDefault(a => a.InterfaceIndex == idx)?.Name ?? $"接口 #{idx}";
+        return adapters.FirstOrDefault(a => a.InterfaceIndex == idx)?.DisplayName ?? $"接口 #{idx}";
     }
 
     private static bool IsGuidLike(string? s) =>

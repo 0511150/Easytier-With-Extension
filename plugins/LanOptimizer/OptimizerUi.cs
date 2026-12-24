@@ -723,7 +723,7 @@ internal static class OptimizerUi
         string metricStr = metricOk ? $"跃点已优化(#{primaryAdapter?.Ipv4Metric})" : "跃点待优化";
         string snapStr = snapshot.HasAnyChanges ? " · 已保存还原快照" : "";
         return primaryAdapter is null
-            ? "未检测到可用网卡"
-            : $"主网卡：{primaryAdapter.Name} · {metricStr}{snapStr}";
+            ? "未检测到联机网络"
+            : $"联机网络：{primaryAdapter.DisplayName} · {metricStr}{snapStr}";
     }
 }
