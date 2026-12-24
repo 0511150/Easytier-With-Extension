@@ -49,9 +49,6 @@ internal static class OptimizerUi
     public const string KeyOptimizeIpv6 = "optimize_ipv6";
     public const string KeyAutoGuard = "auto_guard";
     public const string KeyAutoRestoreExit = "auto_restore_exit";
-    public const string KeyDisableNagle = "disable_nagle";
-    public const string KeyDisableThrottling = "disable_throttling";
-    public const string KeyApplyStack = "apply_stack";
 
     public const string ActionSetPrimary = "set_primary";
     public const string ActionSetPrimaryPhysical = "set_primary_physical";
@@ -624,41 +621,10 @@ internal static class OptimizerUi
             }
         };
 
-        if (state.Platform == "windows")
-        {
-            items.Add(new UiItem { Key = "div_stack", Type = "divider" });
-            items.Add(new UiItem
-            {
-                Key = KeyDisableNagle,
-                Type = "switch",
-                Label = "关闭联机/首选物理网卡 Nagle 算法",
-                Subtitle = "写入 TcpAckFrequency=1 与 TCPNoDelay=1，降低小包联机游戏与底层隧道延迟",
-                Value = UiValues.Json(settings.DisableNagle),
-                Disabled = busy
-            });
-            items.Add(new UiItem
-            {
-                Key = KeyDisableThrottling,
-                Type = "switch",
-                Label = "关闭 Windows 多媒体网络节流",
-                Subtitle = "设置 NetworkThrottlingIndex=0xFFFFFFFF，减少后台限速引起的抖动",
-                Value = UiValues.Json(settings.DisableNetworkThrottling),
-                Disabled = busy
-            });
-            items.Add(new UiItem
-            {
-                Key = KeyApplyStack,
-                Type = "button",
-                Label = "立即应用低延迟网络栈调优",
-                Style = UiItemStyles.Accent,
-                Disabled = busy
-            });
-        }
-
         return new UiSection
         {
             Id = SectionSettings,
-            Title = "高级调优与设置",
+            Title = "跃点与守护设置",
             Overlay = useOverlay ? KeyOpenSettings : null,
             Items = items
         };

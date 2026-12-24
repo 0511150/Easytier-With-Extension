@@ -442,17 +442,39 @@ public static class AdapterClassifier
                 "apply_metrics", "调高跃点", "accent"));
         }
 
-        // 6. 低延迟网络栈（Windows）
+        // 6. 虚拟网共享隔离（仅对 EasyTier 虚拟网卡拦截 SMB/打印机共享）
+        if (state.Platform == "windows" && state.SmbBlockSupported)
+        {
+            bool hasEasyTier = state.Adapters.Any(a => a.Kind == AdapterKind.EasyTier);
+            bool blocked = state.SmbBlockedOnEasyTier;
+            string smbSub = !hasEasyTier
+                ? "未检测到 EasyTier 虚拟网卡"
+                : blocked
+                    ? "已仅对 EasyTier 虚拟网卡拦截 SMB/打印机共享（TCP 445/139、UDP 137/138），不影响本地物理网络"
+                    : "仅阻止来自 EasyTier 虚拟网卡的文件/打印机共享入站，不影响家庭/公司物理局域网与游戏联机";
+            items.Add(new HealthCheckItem(
+                "smb_block", "虚拟网共享隔离", smbSub,
+                blocked ? "success" : (hasEasyTier ? "warning" : "muted"),
+                blocked ? "已拦截" : "未拦截",
+                hasEasyTier ? (blocked ? "remove_smb_block" : "apply_smb_block") : null,
+                hasEasyTier ? (blocked ? "解除拦截" : "一键拦截") : null,
+                blocked ? "outline" : "accent"));
+        }
+
+        // 7. 低延迟网络栈（Windows，直接一键优化/恢复默认，不再藏在设置页）
         if (state.Platform == "windows")
         {
             bool nagleOff = primaryAdapter?.NagleDisabled == true || effectivePhysical?.NagleDisabled == true;
             bool throttleOff = state.NetworkThrottlingDisabled;
+            bool allOn = nagleOff && throttleOff;
             string stackSub = $"Nagle 算法：{(nagleOff ? "已关闭（低延迟）" : "系统默认")} · 网络节流：{(throttleOff ? "已关闭" : "系统默认")}";
             items.Add(new HealthCheckItem(
                 "stack_tweaks", "低延迟网络栈调优", stackSub,
-                (nagleOff || throttleOff) ? "success" : "muted",
-                (nagleOff && throttleOff) ? "已全开" : (nagleOff || throttleOff ? "部分开启" : "默认"),
-                "open_settings", "高级调优", "outline"));
+                allOn ? "success" : (nagleOff || throttleOff ? "warning" : "muted"),
+                allOn ? "已优化" : (nagleOff || throttleOff ? "部分开启" : "默认"),
+                allOn ? "restore_stack" : "apply_stack",
+                allOn ? "恢复默认" : "一键优化",
+                allOn ? "outline" : "accent"));
         }
 
         return items;

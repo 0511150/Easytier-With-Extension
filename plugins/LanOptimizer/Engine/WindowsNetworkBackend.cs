@@ -15,6 +15,8 @@ namespace LanOptimizer.Engine;
 public sealed class WindowsNetworkBackend : ISystemNetworkBackend
 {
     public const string IcmpRuleName = "EasyTier-LanOptimizer-ICMPv4";
+    public const string SmbBlockTcpRuleName = "EasyTier-LanOptimizer-BlockSMB-TCP";
+    public const string SmbBlockUdpRuleName = "EasyTier-LanOptimizer-BlockSMB-UDP";
     public const string GameRulePrefix = "EasyTier-LanOptimizer-Game-";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -35,6 +37,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
         {
             Platform = PlatformName,
             CollectedAtUtc = DateTimeOffset.UtcNow,
+            SmbBlockSupported = true,
             NetworkThrottlingSupported = true
         };
 
@@ -79,9 +82,13 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
             .ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        // 4. 结合主网卡计算广播/组播路由归属状态
+        // 4. 结合主网卡计算广播/组播路由与 SMB 共享拦截覆盖状态
         var primary = AdapterClassifier.ResolvePrimaryAdapter(state.Adapters, primaryAdapterId);
         FinalizeBroadcastRouteSummary(state, primary);
+        if (state.SmbBlockedOnEasyTier && primary is not null && primary.Kind == AdapterKind.EasyTier)
+        {
+            state.SmbBlockedOnEasyTier = state.SmbBlockedInterfaces.Contains(primary.Name, StringComparer.OrdinalIgnoreCase);
+        }
 
         return state;
     }
@@ -301,6 +308,53 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
             : new OperationResult(false, FormatError("移除防火墙规则失败", res));
     }
 
+    public async Task<OperationResult> SetSmbBlockOnEasyTierAsync(
+        IReadOnlyList<AdapterInfo> easyTierAdapters,
+        bool enable,
+        OptimizerSnapshot snapshot,
+        CancellationToken ct = default)
+    {
+        if (!enable)
+        {
+            const string removeScript = $$"""
+                Remove-NetFirewallRule -Name '{{SmbBlockTcpRuleName}}' -ErrorAction SilentlyContinue
+                Remove-NetFirewallRule -Name '{{SmbBlockUdpRuleName}}' -ErrorAction SilentlyContinue
+                """;
+            var remRes = await ProcessRunner.RunPowerShellAsync(removeScript, 15000, ct).ConfigureAwait(false);
+            if (remRes.ExitCode == 0)
+            {
+                snapshot.FirewallSmbBlockModified = false;
+                return new OperationResult(true, "已解除 EasyTier 虚拟网卡的文件/打印机共享拦截");
+            }
+            return new OperationResult(false, FormatError("解除共享拦截失败", remRes));
+        }
+
+        var aliases = easyTierAdapters
+            .Where(a => !string.IsNullOrWhiteSpace(a.Name))
+            .Select(a => a.Name)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (aliases.Count == 0)
+            return new OperationResult(false, "未检测到 EasyTier 虚拟网卡");
+
+        string aliasArray = "@(" + string.Join(", ", aliases.Select(ProcessRunner.EscapePsSingleQuoted)) + ")";
+        string addScript = $$"""
+            $aliases = {{aliasArray}}
+            Remove-NetFirewallRule -Name '{{SmbBlockTcpRuleName}}' -ErrorAction SilentlyContinue
+            Remove-NetFirewallRule -Name '{{SmbBlockUdpRuleName}}' -ErrorAction SilentlyContinue
+            New-NetFirewallRule -Name '{{SmbBlockTcpRuleName}}' -DisplayName 'EasyTier 联机优化 - 阻止虚拟网文件/打印机共享 (TCP)' -Direction Inbound -Action Block -Protocol TCP -LocalPort 445,139 -InterfaceAlias $aliases -Profile Any -ErrorAction Stop | Out-Null
+            New-NetFirewallRule -Name '{{SmbBlockUdpRuleName}}' -DisplayName 'EasyTier 联机优化 - 阻止虚拟网文件/打印机共享 (UDP)' -Direction Inbound -Action Block -Protocol UDP -LocalPort 137,138 -InterfaceAlias $aliases -Profile Any -ErrorAction Stop | Out-Null
+            """;
+
+        var res = await ProcessRunner.RunPowerShellAsync(addScript, 15000, ct).ConfigureAwait(false);
+        if (res.ExitCode == 0)
+        {
+            snapshot.FirewallSmbBlockModified = true;
+            return new OperationResult(true, "已仅对 EasyTier 虚拟网卡拦截文件/打印机共享（不影响本地物理网络）");
+        }
+        return new OperationResult(false, FormatError("设置虚拟网共享拦截失败", res));
+    }
+
     public async Task<OperationResult> ApplyNetworkStackTweaksAsync(
         IReadOnlyList<AdapterInfo> targetAdapters,
         bool disableNagle,
@@ -488,10 +542,15 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
             sb.AppendLine("}");
         }
 
-        // 6. 移除插件创建的 ICMP 规则
+        // 6. 移除插件创建的 ICMP / SMB 隔离规则
         if (snapshot.FirewallIcmpModified)
         {
             sb.AppendLine($"Remove-NetFirewallRule -Name {ProcessRunner.EscapePsSingleQuoted(IcmpRuleName)} -ErrorAction SilentlyContinue");
+        }
+        if (snapshot.FirewallSmbBlockModified)
+        {
+            sb.AppendLine($"Remove-NetFirewallRule -Name {ProcessRunner.EscapePsSingleQuoted(SmbBlockTcpRuleName)} -ErrorAction SilentlyContinue");
+            sb.AppendLine($"Remove-NetFirewallRule -Name {ProcessRunner.EscapePsSingleQuoted(SmbBlockUdpRuleName)} -ErrorAction SilentlyContinue");
         }
 
         var res = await ProcessRunner.RunPowerShellAsync(sb.ToString(), 20000, ct).ConfigureAwait(false);
@@ -504,6 +563,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
             snapshot.Throttling = null;
             snapshot.FirewallDiscoveryModified = false;
             snapshot.FirewallIcmpModified = false;
+            snapshot.FirewallSmbBlockModified = false;
             return new OperationResult(true, "已还原所有记录的系统网络设置");
         }
         return new OperationResult(false, FormatError("还原设置时出现错误", res));
@@ -741,6 +801,8 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
             });
         }
 
+        state.SmbBlockedOnEasyTier = probe.SmbBlockEnabled;
+        state.SmbBlockedInterfaces = probe.SmbBlockedInterfaces ?? [];
         state.NetworkThrottlingRawValue = probe.ThrottlingValue;
         state.NetworkThrottlingDisabled = probe.ThrottlingValue == 0xFFFFFFFFL || probe.ThrottlingValue == -1L;
     }
@@ -843,6 +905,17 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
         $icmpCustom = Get-NetFirewallRule -Name '{{IcmpRuleName}}' -ErrorAction SilentlyContinue
         $icmpEnabled = (($null -ne $icmpDefault) -and ($icmpDefault.Enabled -eq 'True')) -or (($null -ne $icmpCustom) -and ($icmpCustom.Enabled -eq 'True'))
 
+        $smbTcp = Get-NetFirewallRule -Name '{{SmbBlockTcpRuleName}}' -ErrorAction SilentlyContinue
+        $smbUdp = Get-NetFirewallRule -Name '{{SmbBlockUdpRuleName}}' -ErrorAction SilentlyContinue
+        $smbEnabled = ($null -ne $smbTcp) -and ($smbTcp.Enabled -eq 'True') -and ($null -ne $smbUdp) -and ($smbUdp.Enabled -eq 'True')
+        $smbAliases = @()
+        if ($smbEnabled) {
+            $ifFilter = $smbTcp | Get-NetFirewallInterfaceFilter -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -ne $ifFilter -and $null -ne $ifFilter.InterfaceAlias) {
+                $smbAliases = @($ifFilter.InterfaceAlias | Where-Object { $_ -and $_ -ne 'Any' } | ForEach-Object { [string]$_ })
+            }
+        }
+
         $bRoute = Get-NetRoute -DestinationPrefix '255.255.255.255/32' -AddressFamily IPv4 -ErrorAction SilentlyContinue |
             Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
         $mRoute = Get-NetRoute -DestinationPrefix '224.0.0.0/4' -AddressFamily IPv4 -ErrorAction SilentlyContinue |
@@ -886,6 +959,8 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
             services = $services
             discovery_firewall_enabled = $discEnabled
             icmp_firewall_enabled = $icmpEnabled
+            smb_block_enabled = $smbEnabled
+            smb_blocked_interfaces = $smbAliases
             broadcast_interface_index = if ($bRoute) { [int]$bRoute.InterfaceIndex } else { $null }
             multicast_interface_index = if ($mRoute) { [int]$mRoute.InterfaceIndex } else { $null }
             game_rules = $gameRules
@@ -903,6 +978,8 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
         [JsonPropertyName("services")] public List<ServiceDto>? Services { get; set; }
         [JsonPropertyName("discovery_firewall_enabled")] public bool DiscoveryFirewallEnabled { get; set; }
         [JsonPropertyName("icmp_firewall_enabled")] public bool IcmpFirewallEnabled { get; set; }
+        [JsonPropertyName("smb_block_enabled")] public bool SmbBlockEnabled { get; set; }
+        [JsonPropertyName("smb_blocked_interfaces")] public List<string>? SmbBlockedInterfaces { get; set; }
         [JsonPropertyName("broadcast_interface_index")] public int? BroadcastInterfaceIndex { get; set; }
         [JsonPropertyName("multicast_interface_index")] public int? MulticastInterfaceIndex { get; set; }
         [JsonPropertyName("game_rules")] public List<GameRuleDto>? GameRules { get; set; }

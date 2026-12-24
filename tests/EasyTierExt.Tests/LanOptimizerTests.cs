@@ -311,4 +311,32 @@ public sealed class LanOptimizerTests
         Assert.Equal("游戏联机房", etSelect.Options![0].Label);
         Assert.Equal("以太网 3", physSelect.Options![0].Label);
     }
+
+    [Fact]
+    public void HealthChecks_ExposeOneClickSmbBlockAndLowLatencyStack_WithoutSettingsDuplicates()
+    {
+        var et = new AdapterInfo { Id = "{et1}", InterfaceIndex = 10, Name = "EasyTier_With_Extension", MatchedNetworkName = "游戏联机房", Kind = AdapterKind.EasyTier, IsUp = true, Ipv4Metric = 1 };
+        var eth = new AdapterInfo { Id = "{eth}", InterfaceIndex = 5, Name = "以太网 3", Kind = AdapterKind.Physical, IsUp = true, Ipv4Metric = 50 };
+        var state = new SystemNetworkState
+        {
+            Platform = "windows",
+            Adapters = [et, eth],
+            SmbBlockSupported = true,
+            SmbBlockedOnEasyTier = false,
+            NetworkThrottlingDisabled = false
+        };
+
+        var checks = AdapterClassifier.BuildHealthChecks(state, et, new OptimizerSettings(), eth);
+        var smb = Assert.Single(checks, c => c.Id == "smb_block");
+        Assert.Equal("一键拦截", smb.ActionLabel);
+
+        var stack = Assert.Single(checks, c => c.Id == "stack_tweaks");
+        Assert.Equal("一键优化", stack.ActionLabel);
+        Assert.Equal("apply_stack", stack.ActionId);
+
+        // 设置浮层不再重复放 Nagle / 网络节流开关
+        var schema = OptimizerUi.BuildSchema(state, et, new OptimizerSettings(), new OptimizerSnapshot(), ActiveOverlay.Settings, false, _ => true, true, eth);
+        var settingsSec = schema.Sections.First(s => s.Id == OptimizerUi.SectionSettings);
+        Assert.DoesNotContain(settingsSec.Items, i => i.Key is "disable_nagle" or "disable_throttling" or "apply_stack");
+    }
 }

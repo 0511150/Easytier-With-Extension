@@ -45,6 +45,12 @@ public interface ISystemNetworkBackend
         string ruleName,
         CancellationToken ct = default);
 
+    Task<OperationResult> SetSmbBlockOnEasyTierAsync(
+        IReadOnlyList<AdapterInfo> easyTierAdapters,
+        bool enable,
+        OptimizerSnapshot snapshot,
+        CancellationToken ct = default);
+
     Task<OperationResult> ApplyNetworkStackTweaksAsync(
         IReadOnlyList<AdapterInfo> targetAdapters,
         bool disableNagle,

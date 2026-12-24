@@ -46,14 +46,6 @@ public sealed class OptimizerSettings
     [JsonPropertyName("auto_restore_on_exit")]
     public bool AutoRestoreOnExit { get; set; }
 
-    /// <summary>是否关闭主网卡 Nagle 算法 / TCP 延迟确认（Windows）。</summary>
-    [JsonPropertyName("disable_nagle")]
-    public bool DisableNagle { get; set; }
-
-    /// <summary>是否关闭 Windows 多媒体网络节流索引（NetworkThrottlingIndex）。</summary>
-    [JsonPropertyName("disable_network_throttling")]
-    public bool DisableNetworkThrottling { get; set; }
-
     public void Normalize()
     {
         PrimaryMetric = Math.Clamp(PrimaryMetric, 1, 20);
@@ -94,6 +86,9 @@ public sealed class OptimizerSnapshot
     [JsonPropertyName("firewall_icmp_modified")]
     public bool FirewallIcmpModified { get; set; }
 
+    [JsonPropertyName("firewall_smb_block_modified")]
+    public bool FirewallSmbBlockModified { get; set; }
+
     public bool HasAnyChanges =>
         AdapterMetrics.Count > 0 ||
         NetworkCategories.Count > 0 ||
@@ -101,7 +96,8 @@ public sealed class OptimizerSnapshot
         NagleEntries.Count > 0 ||
         Throttling is not null ||
         FirewallDiscoveryModified ||
-        FirewallIcmpModified;
+        FirewallIcmpModified ||
+        FirewallSmbBlockModified;
 }
 
 public sealed class AdapterMetricSnapshot
@@ -266,6 +262,9 @@ public sealed class SystemNetworkState
     public DiscoveryStatus Discovery { get; set; } = new();
     public BroadcastRouteStatus BroadcastRoutes { get; set; } = new();
     public List<GameFirewallRule> GameFirewallRules { get; set; } = [];
+    public bool SmbBlockSupported { get; set; }
+    public bool SmbBlockedOnEasyTier { get; set; }
+    public List<string> SmbBlockedInterfaces { get; set; } = [];
     public bool NetworkThrottlingSupported { get; set; }
     public bool NetworkThrottlingDisabled { get; set; }
     public long? NetworkThrottlingRawValue { get; set; }

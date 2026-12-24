@@ -327,18 +327,6 @@ internal static class Program
             case OptimizerUi.KeyAutoRestoreExit when ev.Action == "change" && ParseBool(ev.Value) is bool autoRestore:
                 UpdateSettings(s => s.AutoRestoreOnExit = autoRestore);
                 break;
-
-            case OptimizerUi.KeyDisableNagle when ev.Action == "change" && ParseBool(ev.Value) is bool nagle:
-                UpdateSettings(s => s.DisableNagle = nagle);
-                break;
-
-            case OptimizerUi.KeyDisableThrottling when ev.Action == "change" && ParseBool(ev.Value) is bool thr:
-                UpdateSettings(s => s.DisableNetworkThrottling = thr);
-                break;
-
-            case OptimizerUi.KeyApplyStack:
-                await ApplyStackTweaksAsync();
-                break;
         }
     }
 
@@ -381,8 +369,11 @@ internal static class Program
                 });
                 break;
             }
+            case "smb_block":
+                await ToggleSmbBlockAsync();
+                break;
             case "stack_tweaks":
-                ToggleOverlay(ActiveOverlay.Settings);
+                await ToggleStackTweaksAsync();
                 break;
         }
     }
@@ -453,32 +444,75 @@ internal static class Program
                 if (!rRoute.Ok) failures.Add("广播路由");
             }
 
-            // 4. 若用户勾选了低延迟网络栈调优，一并作用于联机网卡与首选物理网卡
-            if (_backend.SupportsWindowsFeatures && (_settings.DisableNagle || _settings.DisableNetworkThrottling))
+            // 4. 仅对 EasyTier 虚拟网卡拦截文件/打印机共享（SMB/NetBIOS）
+            if (_backend.SupportsWindowsFeatures && _state.SmbBlockSupported)
+            {
+                var etAdapters = _state.Adapters.Where(a => a.Kind == AdapterKind.EasyTier).ToList();
+                if (etAdapters.Count > 0 && !_state.SmbBlockedOnEasyTier)
+                {
+                    var rSmb = await _backend.SetSmbBlockOnEasyTierAsync(etAdapters, enable: true, _snapshot, ct);
+                    if (!rSmb.Ok) failures.Add("共享隔离");
+                }
+            }
+
+            // 5. 低延迟网络栈调优（关闭联机/首选物理网卡 Nagle 与多媒体网络节流）
+            if (_backend.SupportsWindowsFeatures)
             {
                 var targets = BuildNagleTargets(primary, primaryPhys);
                 var rStack = await _backend.ApplyNetworkStackTweaksAsync(
-                    targets, _settings.DisableNagle, _settings.DisableNetworkThrottling, _snapshot, ct);
+                    targets, disableNagle: true, disableThrottling: true, _snapshot, ct);
                 if (!rStack.Ok) failures.Add("网络栈调优");
             }
 
             SaveSnapshot();
 
             return failures.Count == 0
-                ? new OperationResult(true, $"已完成 {primary.Name} 一键联机优化")
+                ? new OperationResult(true, $"已完成 {primary.DisplayName} 一键联机优化")
                 : new OperationResult(false, $"部分项未完成：{string.Join("、", failures)}");
         });
     }
 
-    private static async Task ApplyStackTweaksAsync()
+    private static async Task ToggleSmbBlockAsync()
+    {
+        bool currentlyBlocked;
+        List<AdapterInfo> etAdapters;
+        lock (StateLock)
+        {
+            currentlyBlocked = _state.SmbBlockedOnEasyTier;
+            etAdapters = _state.Adapters.Where(a => a.Kind == AdapterKind.EasyTier).ToList();
+        }
+
+        if (!currentlyBlocked && etAdapters.Count == 0)
+        {
+            _notices?.Show("未检测到 EasyTier 虚拟网卡", UiNotifySeverities.Warning);
+            return;
+        }
+
+        await RunOperationAsync(currentlyBlocked ? "解除虚拟网共享拦截" : "拦截虚拟网共享", async ct =>
+        {
+            var res = await _backend.SetSmbBlockOnEasyTierAsync(etAdapters, enable: !currentlyBlocked, _snapshot, ct);
+            SaveSnapshot();
+            return res;
+        });
+    }
+
+    private static async Task ToggleStackTweaksAsync()
     {
         var primary = GetPrimaryAdapter();
         var primaryPhys = GetPrimaryPhysicalAdapter();
+        bool alreadyAllOn;
+        lock (StateLock)
+        {
+            bool nagleOff = primary?.NagleDisabled == true || primaryPhys?.NagleDisabled == true;
+            alreadyAllOn = nagleOff && _state.NetworkThrottlingDisabled;
+        }
+
+        bool enable = !alreadyAllOn;
         var targets = BuildNagleTargets(primary, primaryPhys);
-        await RunOperationAsync("应用低延迟调优", async ct =>
+        await RunOperationAsync(enable ? "一键开启低延迟调优" : "恢复默认网络栈设置", async ct =>
         {
             var res = await _backend.ApplyNetworkStackTweaksAsync(
-                targets, _settings.DisableNagle, _settings.DisableNetworkThrottling, _snapshot, ct);
+                targets, disableNagle: enable, disableThrottling: enable, _snapshot, ct);
             SaveSnapshot();
             return res;
         });
