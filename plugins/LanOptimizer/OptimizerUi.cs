@@ -8,19 +8,24 @@ namespace LanOptimizer;
 internal enum ActiveOverlay
 {
     None,
-    Firewall
+    Firewall,
+    Settings
 }
 
 /// <summary>
 /// 联机优化插件声明式 UI 构建器：
-/// - 标题栏（Layout="title"）：单个汇总状态 chip「优化 (x/x)」 + 双网卡选择器 + 一键优化 / 一键还原 / 游戏放行 / 刷新；
-/// - 主卡片分三个页签（Tabs）：「网络总览（拓扑地图 Dashboard）」「联机体检（逐项优化与恢复）」「网卡状态（跃点与状态表）」。
+/// - 标题栏（Layout="title"）：状态 chip「优化: x/x」+「游戏网络：XX 通过 YY 访问」+ 操作按钮 + 右对齐双网卡选择器；
+/// - 主卡片分三个页签（Tabs）：
+///   1. 「网络总览」：面向当前选中游戏网络（如 MC）的玩家连接 Dashboard（P2P 直连 / 中继节点 / 实时延迟图谱）；
+///   2. 「优化项目」：4 张精简状态卡片（无副标题小字）+ 逐项优化与恢复列表；
+///   3. 「网卡状态」：本机网卡与跃点流量拓扑图 + 网卡跃点与状态表。
 /// </summary>
 internal static class OptimizerUi
 {
     public const string SectionToolbar = "toolbar";
     public const string SectionMain = "main_tabs";
     public const string SectionFirewall = "firewall_panel";
+    public const string SectionSettings = "settings_panel";
 
     public const string TabDashboard = "dashboard";
     public const string TabHealth = "health";
@@ -33,8 +38,17 @@ internal static class OptimizerUi
     public const string KeyRestoreAll = "restore_all";
     public const string KeyRefresh = "refresh";
     public const string KeyOpenFirewall = "open_firewall";
+    public const string KeyOpenSettings = "open_settings";
 
-    public const string KeyDashboardStats = "dashboard_stats";
+    public const string KeySettingPrimaryMetric = "setting_primary_metric";
+    public const string KeySettingPhysicalMetric = "setting_physical_metric";
+    public const string KeySettingSecondaryPhysicalMetric = "setting_secondary_physical_metric";
+    public const string KeySettingOtherMetric = "setting_other_metric";
+    public const string KeySettingIpv6 = "setting_ipv6";
+
+    public const string KeyGameStats = "game_stats";
+    public const string KeyGameCanvas = "game_canvas";
+    public const string KeyHealthStats = "health_stats";
     public const string KeyTopologyCanvas = "topology_canvas";
     public const string KeyHealthList = "health_list";
     public const string KeyHealthTable = "health_table";
@@ -59,7 +73,9 @@ internal static class OptimizerUi
         Func<string, bool> hasUiFeature,
         bool canPickFiles,
         AdapterInfo? primaryPhysicalAdapter = null,
-        string activeTab = TabDashboard)
+        string activeTab = TabDashboard,
+        IReadOnlyList<HostNetworkStatus>? networks = null,
+        IReadOnlyList<HostPeerInfo>? peers = null)
     {
         bool useSectionHeader = hasUiFeature(UiFeatures.SectionHeader);
         bool useChips = hasUiFeature(UiFeatures.Chips);
@@ -81,15 +97,22 @@ internal static class OptimizerUi
         var healthItems = AdapterClassifier.BuildHealthChecks(state, primaryAdapter, settings, effectivePhysical, snapshot);
         string resolvedTab = activeTab is TabDashboard or TabHealth or TabAdapters ? activeTab : TabDashboard;
 
+        var selectedNetwork = GameDashboardBuilder.ResolveSelectedNetwork(networks ?? [], primaryAdapter);
+        var remotePeers = GameDashboardBuilder.GetRemotePeers(peers ?? [], selectedNetwork);
+
         var sections = new List<UiSection>
         {
             BuildToolbarSection(state, primaryAdapter, effectivePhysical, healthItems, snapshot, busy, useSectionHeader, useChips),
-            BuildMainTabbedSection(state, primaryAdapter, effectivePhysical, settings, healthItems, busy, useItemList, useFill, useTabs, useCanvas, resolvedTab)
+            BuildMainTabbedSection(state, primaryAdapter, effectivePhysical, settings, healthItems, selectedNetwork, remotePeers, busy, useItemList, useFill, useTabs, useCanvas, resolvedTab)
         };
 
         if (overlay == ActiveOverlay.Firewall && state.Platform == "windows")
         {
             sections.Add(BuildFirewallSection(state, busy, useOverlay, canPickFiles));
+        }
+        else if (overlay == ActiveOverlay.Settings)
+        {
+            sections.Add(BuildSettingsSection(settings, busy, useOverlay));
         }
 
         return new UiPageSchema { Sections = sections };
@@ -107,7 +130,7 @@ internal static class OptimizerUi
     {
         var items = new List<UiItem>();
 
-        // 标题栏状态：精简 chip「优化: x/x」 + 当前游戏网络路径「游戏网络：MC 通过 以太网 3 访问」
+        // 标题栏左侧状态：单个汇总 chip「优化: x/x」
         if (useChips)
         {
             int okCount = checks.Count(c => c.Tone == "success");
@@ -118,40 +141,75 @@ internal static class OptimizerUi
                 ? $"全部 {total} 项联机优化已就绪" + (snapshot.HasAnyChanges ? "（已保存还原快照）" : "")
                 : $"待优化：{string.Join("、", pending)}";
 
-            var chipList = new List<object>
-            {
-                new
-                {
-                    text = $"优化: {okCount}/{total}",
-                    severity = allOk ? "success" : "warning",
-                    tip
-                }
-            };
-
-            if (primaryAdapter is not null && primaryPhysicalAdapter is not null)
-            {
-                chipList.Add(new
-                {
-                    text = $"游戏网络：{primaryAdapter.DisplayName} 通过 {primaryPhysicalAdapter.Name} 访问",
-                    severity = "info",
-                    tip = $"联机虚拟网卡：{primaryAdapter.DisplayName}（跃点 {primaryAdapter.Ipv4Metric?.ToString() ?? "-"}）→ 首选物理出口：{primaryPhysicalAdapter.Name}（跃点 {primaryPhysicalAdapter.Ipv4Metric?.ToString() ?? "-"}）"
-                });
-            }
-            else if (primaryAdapter is not null)
-            {
-                chipList.Add(new
-                {
-                    text = $"游戏网络：{primaryAdapter.DisplayName}",
-                    severity = "info",
-                    tip = $"当前联机网络：{primaryAdapter.DisplayName}"
-                });
-            }
-
             items.Add(new UiItem
             {
                 Key = KeyChips,
                 Type = "chips",
-                Value = UiValues.Json(chipList)
+                Value = UiValues.Json(new[]
+                {
+                    new
+                    {
+                        text = $"优化: {okCount}/{total}",
+                        severity = allOk ? "success" : "warning",
+                        tip
+                    }
+                })
+            });
+        }
+
+        // 融合后的游戏网络与物理出口选择器：紧接「优化: x/x」右侧（控件区靠左）
+        var easyTierCandidates = state.Adapters
+            .Where(a => a.Kind == AdapterKind.EasyTier && !AdapterClassifier.IsPrimaryBlacklisted(a))
+            .ToList();
+        var primaryPool = easyTierCandidates.Count > 0
+            ? easyTierCandidates
+            : state.Adapters.Where(a => !AdapterClassifier.IsPrimaryBlacklisted(a)).ToList();
+
+        var adapterOptions = new List<UiSelectOption>();
+        if (primaryPool.Count == 0)
+        {
+            adapterOptions.Add(UiValues.Option("游戏网络: 未检测到", ""));
+        }
+        else
+        {
+            if (primaryAdapter is null)
+                adapterOptions.Add(UiValues.Option("游戏网络: 请选择", ""));
+            adapterOptions.AddRange(primaryPool.Select(a => UiValues.Option($"游戏网络: {a.DisplayName}", a.Id)));
+        }
+
+        items.Add(new UiItem
+        {
+            Key = KeyPrimaryAdapter,
+            Type = "select",
+            Label = "选择游戏网络",
+            Placeholder = "游戏网络",
+            Value = UiValues.Json(primaryAdapter?.Id ?? ""),
+            Options = adapterOptions,
+            Disabled = busy || primaryPool.Count == 0
+        });
+
+        var physicalPool = state.Adapters
+            .Where(a => a.Kind == AdapterKind.Physical && !AdapterClassifier.IsPrimaryBlacklisted(a))
+            .ToList();
+        bool showPhysicalPicker = physicalPool.Count > 0 &&
+            !(physicalPool.Count == 1 && primaryAdapter is not null &&
+              string.Equals(physicalPool[0].Id, primaryAdapter.Id, StringComparison.OrdinalIgnoreCase));
+        if (showPhysicalPicker)
+        {
+            var physicalOptions = new List<UiSelectOption>();
+            if (primaryPhysicalAdapter is null)
+                physicalOptions.Add(UiValues.Option("通过 物理网卡 访问", ""));
+            physicalOptions.AddRange(physicalPool.Select(a => UiValues.Option($"通过 {a.Name} 访问", a.Id)));
+
+            items.Add(new UiItem
+            {
+                Key = KeyPrimaryPhysicalAdapter,
+                Type = "select",
+                Label = "选择出口物理网卡",
+                Placeholder = "出口物理网卡",
+                Value = UiValues.Json(primaryPhysicalAdapter?.Id ?? ""),
+                Options = physicalOptions,
+                Disabled = busy
             });
         }
 
@@ -203,61 +261,22 @@ internal static class OptimizerUi
                 Disabled = busy
             });
 
-        // 网卡选择器靠右排列（紧贴顶栏最右侧）
-        var easyTierCandidates = state.Adapters
-            .Where(a => a.Kind == AdapterKind.EasyTier && !AdapterClassifier.IsPrimaryBlacklisted(a))
-            .ToList();
-        var primaryPool = easyTierCandidates.Count > 0
-            ? easyTierCandidates
-            : state.Adapters.Where(a => !AdapterClassifier.IsPrimaryBlacklisted(a)).ToList();
-
-        var adapterOptions = new List<UiSelectOption>();
-        if (primaryPool.Count == 0)
-        {
-            adapterOptions.Add(UiValues.Option("未检测到 EasyTier 网络", ""));
-        }
-        else
-        {
-            if (primaryAdapter is null)
-                adapterOptions.Add(UiValues.Option("请选择联机网络", ""));
-            adapterOptions.AddRange(primaryPool.Select(a => UiValues.Option(a.DisplayName, a.Id)));
-        }
-
-        items.Add(new UiItem
-        {
-            Key = KeyPrimaryAdapter,
-            Type = "select",
-            Label = "选择游戏网络",
-            Placeholder = "联机网络",
-            Value = UiValues.Json(primaryAdapter?.Id ?? ""),
-            Options = adapterOptions,
-            Disabled = busy || primaryPool.Count == 0
-        });
-
-        var physicalPool = state.Adapters
-            .Where(a => a.Kind == AdapterKind.Physical && !AdapterClassifier.IsPrimaryBlacklisted(a))
-            .ToList();
-        bool showPhysicalPicker = physicalPool.Count > 0 &&
-            !(physicalPool.Count == 1 && primaryAdapter is not null &&
-              string.Equals(physicalPool[0].Id, primaryAdapter.Id, StringComparison.OrdinalIgnoreCase));
-        if (showPhysicalPicker)
-        {
-            var physicalOptions = new List<UiSelectOption>();
-            if (primaryPhysicalAdapter is null)
-                physicalOptions.Add(UiValues.Option("请选择物理网卡", ""));
-            physicalOptions.AddRange(physicalPool.Select(a => UiValues.Option(a.Name, a.Id)));
-
-            items.Add(new UiItem
+        items.Add(useSectionHeader
+            ? new UiItem
             {
-                Key = KeyPrimaryPhysicalAdapter,
-                Type = "select",
-                Label = "选择出口物理网卡",
-                Placeholder = "首选物理网卡",
-                Value = UiValues.Json(primaryPhysicalAdapter?.Id ?? ""),
-                Options = physicalOptions,
+                Key = KeyOpenSettings,
+                Type = "icon_button",
+                Icon = UiIconNames.Settings,
+                Label = "高级设置",
+                Disabled = busy
+            }
+            : new UiItem
+            {
+                Key = KeyOpenSettings,
+                Type = "button",
+                Label = "设置",
                 Disabled = busy
             });
-        }
 
         return new UiSection
         {
@@ -274,6 +293,8 @@ internal static class OptimizerUi
         AdapterInfo? primaryPhysicalAdapter,
         OptimizerSettings settings,
         IReadOnlyList<HealthCheckItem> checks,
+        HostNetworkStatus? selectedNetwork,
+        IReadOnlyList<HostPeerInfo> remotePeers,
         bool busy,
         bool useItemList,
         bool useFill,
@@ -284,30 +305,47 @@ internal static class OptimizerUi
         int pendingCount = checks.Count(c => c.Tone != "success");
         var items = new List<UiItem>();
 
-        // --- Tab 1: 网络总览 (Dashboard + 拓扑地图) ---
+        // --- Tab 1: 网络总览 (当前游戏网络的玩家连接 Dashboard) ---
         items.Add(new UiItem
         {
-            Key = KeyDashboardStats,
+            Key = KeyGameStats,
             Tab = TabDashboard,
             Type = "stats",
-            Value = UiValues.Json(BuildDashboardStats(state, primaryAdapter, primaryPhysicalAdapter, settings))
+            Value = UiValues.Json(GameDashboardBuilder.BuildGameStats(selectedNetwork, remotePeers, primaryAdapter, primaryPhysicalAdapter))
         });
 
         if (useCanvas)
         {
             items.Add(new UiItem
             {
-                Key = KeyTopologyCanvas,
+                Key = KeyGameCanvas,
                 Tab = TabDashboard,
+                Type = "canvas",
+                Value = UiValues.Json(GameDashboardBuilder.BuildCanvas(selectedNetwork, remotePeers, primaryAdapter, primaryPhysicalAdapter))
+            });
+        }
+
+        // --- Tab 2: 优化项目 (精简汇总卡片无副标题小字 + 逐项优化/恢复列表) ---
+        items.Add(new UiItem
+        {
+            Key = KeyHealthStats,
+            Tab = TabHealth,
+            Type = "stats",
+            Value = UiValues.Json(BuildHealthStats(state, primaryAdapter, primaryPhysicalAdapter, settings))
+        });
+        items.Add(BuildHealthItem(checks, busy, useItemList, TabHealth));
+
+        // --- Tab 3: 网卡状态 (本机网卡拓扑图 + 网卡跃点与状态表) ---
+        if (useCanvas)
+        {
+            items.Add(new UiItem
+            {
+                Key = KeyTopologyCanvas,
+                Tab = TabAdapters,
                 Type = "canvas",
                 Value = UiValues.Json(NetworkTopologyBuilder.BuildCanvas(state, primaryAdapter, primaryPhysicalAdapter, settings))
             });
         }
-
-        // --- Tab 2: 联机体检 ---
-        items.Add(BuildHealthItem(checks, busy, useItemList, TabHealth));
-
-        // --- Tab 3: 网卡状态 ---
         items.Add(BuildAdaptersTableItem(state, primaryAdapter, primaryPhysicalAdapter, busy, TabAdapters));
 
         var section = new UiSection
@@ -321,8 +359,8 @@ internal static class OptimizerUi
         {
             section.Tabs =
             [
-                new UiTab { Id = TabDashboard, Label = "网络总览" },
-                new UiTab { Id = TabHealth, Label = "联机体检", Badge = pendingCount > 0 ? pendingCount.ToString() : null },
+                new UiTab { Id = TabDashboard, Label = "网络总览", Badge = remotePeers.Count > 0 ? remotePeers.Count.ToString() : null },
+                new UiTab { Id = TabHealth, Label = "优化项目", Badge = pendingCount > 0 ? pendingCount.ToString() : null },
                 new UiTab { Id = TabAdapters, Label = "网卡状态", Badge = state.Adapters.Count > 0 ? state.Adapters.Count.ToString() : null }
             ];
             section.ActiveTab = activeTab;
@@ -335,7 +373,7 @@ internal static class OptimizerUi
         return section;
     }
 
-    private static List<object> BuildDashboardStats(
+    private static List<object> BuildHealthStats(
         SystemNetworkState state,
         AdapterInfo? primary,
         AdapterInfo? primaryPhys,
@@ -356,32 +394,24 @@ internal static class OptimizerUi
             {
                 label = "联机网络",
                 value = primary?.DisplayName ?? "待选择",
-                sub = primary is null
-                    ? "请在标题栏选择联机网络"
-                    : $"{primary.PrimaryIpv4} · 跃点 {primary.Ipv4Metric?.ToString() ?? "-"}" + (privOk ? " · 专用已隔离" : ""),
                 severity = primary is not null && metricOk && privOk ? "success" : "warning"
             },
             new
             {
                 label = "首选物理出口",
                 value = primaryPhys?.Name ?? "待选择",
-                sub = primaryPhys is null
-                    ? "请在标题栏选择物理网卡"
-                    : $"{(primaryPhys.IsWireless ? "无线" : "有线")} · {primaryPhys.PrimaryIpv4} · 跃点 {primaryPhys.Ipv4Metric?.ToString() ?? "-"}",
                 severity = primaryPhys is not null ? "info" : "warning"
             },
             new
             {
                 label = "广播 / 组播路由",
                 value = routeOk ? "已定向主通道" : "未绑定",
-                sub = state.Discovery.IsHealthy ? "网络发现与 Ping 正常" : "网络发现 / Ping 需修复",
                 severity = routeOk && state.Discovery.IsHealthy ? "success" : "warning"
             },
             new
             {
                 label = "代理 TUN 共存",
                 value = proxyTuns.Count > 0 ? string.Join(" / ", proxyTuns.Take(2).Select(p => p.Name)) : "无冲突",
-                sub = proxyTuns.Count > 0 ? "已保留原跃点 · 互不干扰" : "未检测到代理 TUN 网卡",
                 severity = "success"
             }
         ];
@@ -609,6 +639,76 @@ internal static class OptimizerUi
             Title = "游戏防火墙放行",
             Overlay = useOverlay ? KeyOpenFirewall : null,
             Items = items
+        };
+    }
+
+    private static UiSection BuildSettingsSection(OptimizerSettings settings, bool busy, bool useOverlay)
+    {
+        return new UiSection
+        {
+            Id = SectionSettings,
+            Title = "跃点与高级设置",
+            Overlay = useOverlay ? KeyOpenSettings : null,
+            Items =
+            [
+                new UiItem
+                {
+                    Key = KeySettingPrimaryMetric,
+                    Type = "number",
+                    Label = "联机虚拟网卡跃点",
+                    Subtitle = "越低优先级越高（默认 1）",
+                    Min = 1,
+                    Max = 20,
+                    Step = 1,
+                    Value = UiValues.Json(settings.PrimaryMetric),
+                    Disabled = busy
+                },
+                new UiItem
+                {
+                    Key = KeySettingPhysicalMetric,
+                    Type = "number",
+                    Label = "首选物理网卡跃点",
+                    Subtitle = "默认 50，高于联机虚拟网卡、低于备用物理网卡",
+                    Min = 10,
+                    Max = 150,
+                    Step = 5,
+                    Value = UiValues.Json(settings.PhysicalMetric),
+                    Disabled = busy
+                },
+                new UiItem
+                {
+                    Key = KeySettingSecondaryPhysicalMetric,
+                    Type = "number",
+                    Label = "备用物理网卡跃点",
+                    Subtitle = "默认 100，用于未选中的备用有线/无线网卡",
+                    Min = 20,
+                    Max = 500,
+                    Step = 10,
+                    Value = UiValues.Json(settings.SecondaryPhysicalMetric),
+                    Disabled = busy
+                },
+                new UiItem
+                {
+                    Key = KeySettingOtherMetric,
+                    Type = "number",
+                    Label = "其他虚拟网卡跃点",
+                    Subtitle = "默认 200，用于未选中的 EasyTier 及其他虚拟网卡（不改代理 TUN）",
+                    Min = 50,
+                    Max = 9999,
+                    Step = 10,
+                    Value = UiValues.Json(settings.OtherMetric),
+                    Disabled = busy
+                },
+                new UiItem
+                {
+                    Key = KeySettingIpv6,
+                    Type = "switch",
+                    Label = "同步优化 IPv6 跃点",
+                    Subtitle = "防止支持 IPv6 的游戏按 IPv6 跃点选错网卡",
+                    Value = UiValues.Json(settings.OptimizeIpv6Metric),
+                    Disabled = busy
+                }
+            ]
         };
     }
 }

@@ -24,6 +24,7 @@ internal static class Program
     private static PluginHost? _host;
     private static PluginNotifier? _notices;
     private static List<HostNetworkStatus> _networks = [];
+    private static Dictionary<string, List<HostPeerInfo>> _peersByNetwork = new(StringComparer.OrdinalIgnoreCase);
     private static SystemNetworkState _state = new();
     private static ActiveOverlay _overlay = ActiveOverlay.None;
     private static string _activeTab = OptimizerUi.TabDashboard;
@@ -54,6 +55,12 @@ internal static class Program
                 _ = HandleNetworksChangedAsync();
                 return Task.CompletedTask;
             },
+            PeersUpdated = ev =>
+            {
+                lock (StateLock) _peersByNetwork[ev.NetworkId] = ev.Peers ?? [];
+                RequestRender();
+                return Task.CompletedTask;
+            },
             PageOpened = ev =>
             {
                 _ = RefreshAllAsync(silent: true);
@@ -66,6 +73,7 @@ internal static class Program
         _notices = new PluginNotifier(_host, (_, _) => { });
 
         _networks = await _host.GetNetworksAsync();
+        await RefreshPeersAsync();
 
         // 先推送一版初始骨架，再异步完成系统体检，避免启动卡顿
         await RenderAsync();
@@ -144,6 +152,7 @@ internal static class Program
 
             var newState = await _backend.InspectAsync(nets, prefId, prefPhysId, _shutdownCts.Token);
             lock (StateLock) _state = newState;
+            await RefreshPeersAsync();
 
             if (!silent)
             {
@@ -230,6 +239,30 @@ internal static class Program
 
             case OptimizerUi.KeyOpenFirewall:
                 ToggleOverlay(ActiveOverlay.Firewall);
+                break;
+
+            case OptimizerUi.KeyOpenSettings:
+                ToggleOverlay(ActiveOverlay.Settings);
+                break;
+
+            case OptimizerUi.KeySettingPrimaryMetric when ev.Action == "change":
+                if (ParseInt(ev.Value) is int pm) UpdateSettings(s => s.PrimaryMetric = pm);
+                break;
+
+            case OptimizerUi.KeySettingPhysicalMetric when ev.Action == "change":
+                if (ParseInt(ev.Value) is int phm) UpdateSettings(s => s.PhysicalMetric = phm);
+                break;
+
+            case OptimizerUi.KeySettingSecondaryPhysicalMetric when ev.Action == "change":
+                if (ParseInt(ev.Value) is int spm) UpdateSettings(s => s.SecondaryPhysicalMetric = spm);
+                break;
+
+            case OptimizerUi.KeySettingOtherMetric when ev.Action == "change":
+                if (ParseInt(ev.Value) is int om) UpdateSettings(s => s.OtherMetric = om);
+                break;
+
+            case OptimizerUi.KeySettingIpv6 when ev.Action == "change":
+                if (ParseBool(ev.Value) is bool v6) UpdateSettings(s => s.OptimizeIpv6Metric = v6);
                 break;
 
             case OptimizerUi.KeyApplyAll:
@@ -708,6 +741,8 @@ internal static class Program
             ActiveOverlay overlay;
             string activeTab;
             bool busy;
+            List<HostNetworkStatus> networks;
+            List<HostPeerInfo> peers;
 
             lock (StateLock)
             {
@@ -717,6 +752,8 @@ internal static class Program
                 overlay = _overlay;
                 activeTab = _activeTab;
                 busy = _busy;
+                networks = _networks.ToList();
+                peers = _peersByNetwork.Values.SelectMany(list => list).ToList();
             }
 
             var primary = AdapterClassifier.ResolvePrimaryAdapter(state.Adapters, settings.PrimaryAdapterId);
@@ -731,7 +768,9 @@ internal static class Program
                 _host.HasUiFeature,
                 _host.HasHostFeature(HostFeatures.PickFiles),
                 primaryPhys,
-                activeTab);
+                activeTab,
+                networks,
+                peers);
 
             await _host.SetSchemaAsync(MainMenuId, schema);
         }
@@ -740,6 +779,25 @@ internal static class Program
         {
             RenderGate.Release();
         }
+    }
+
+    private static async Task RefreshPeersAsync()
+    {
+        if (_host is null || !_host.IsConnected) return;
+        try
+        {
+            var allPeers = await _host.Ipc.SendRequestAsync<List<HostPeerInfo>>(
+                IpcMethods.HostGetPeers,
+                new GetPeersParams()).ConfigureAwait(false) ?? [];
+
+            var grouped = allPeers
+                .Where(p => !string.IsNullOrWhiteSpace(p.NetworkId))
+                .GroupBy(p => p.NetworkId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+
+            lock (StateLock) _peersByNetwork = grouped;
+        }
+        catch { }
     }
 
     private static string? ParseString(JsonElement? el) =>

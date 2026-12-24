@@ -226,20 +226,21 @@ public sealed class LanOptimizerTests
         var settings = new OptimizerSettings();
         var snapshot = new OptimizerSnapshot();
 
-        // 标题栏带单一「优化 (x/x)」状态 chip，主界面分三个页签（网络总览 / 联机体检 / 网卡状态），总览带拓扑画布
+        // 标题栏带单一「优化: x/x」状态 chip 与设置入口，主界面分三个页签（网络总览 / 优化项目 / 网卡状态）
         var modern = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.None, false, _ => true, true);
         var toolbar = modern.Sections.First(s => s.Id == OptimizerUi.SectionToolbar);
         Assert.Equal("title", toolbar.Layout);
         Assert.Contains(toolbar.Items, i => i.Key == OptimizerUi.KeyChips);
-        Assert.DoesNotContain(toolbar.Items, i => i.Key == "open_settings");
+        Assert.Contains(toolbar.Items, i => i.Key == OptimizerUi.KeyOpenSettings);
 
         var main = modern.Sections.First(s => s.Id == OptimizerUi.SectionMain);
         Assert.Equal(3, main.Tabs!.Count);
         Assert.Equal(OptimizerUi.TabDashboard, main.Tabs[0].Id);
         Assert.Equal(OptimizerUi.TabHealth, main.Tabs[1].Id);
         Assert.Equal(OptimizerUi.TabAdapters, main.Tabs[2].Id);
-        Assert.Contains(main.Items, i => i.Key == OptimizerUi.KeyTopologyCanvas && i.Type == "canvas" && i.Tab == OptimizerUi.TabDashboard);
+        Assert.Contains(main.Items, i => i.Key == OptimizerUi.KeyGameCanvas && i.Type == "canvas" && i.Tab == OptimizerUi.TabDashboard);
         Assert.Contains(main.Items, i => i.Key == OptimizerUi.KeyHealthList && i.Type == "item_list" && i.Tab == OptimizerUi.TabHealth);
+        Assert.Contains(main.Items, i => i.Key == OptimizerUi.KeyTopologyCanvas && i.Type == "canvas" && i.Tab == OptimizerUi.TabAdapters);
         Assert.Contains(main.Items, i => i.Key == OptimizerUi.KeyAdaptersTable && i.Type == "table" && i.Tab == OptimizerUi.TabAdapters);
 
         var legacy = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.Firewall, false, _ => false, false);
@@ -328,12 +329,18 @@ public sealed class LanOptimizerTests
         var etSelect = toolbar.Items.First(i => i.Key == OptimizerUi.KeyPrimaryAdapter);
         var physSelect = toolbar.Items.First(i => i.Key == OptimizerUi.KeyPrimaryPhysicalAdapter);
 
-        Assert.Equal("游戏联机房", etSelect.Options![0].Label);
-        Assert.Equal("以太网 3", physSelect.Options![0].Label);
+        Assert.Equal("游戏网络: 游戏联机房", etSelect.Options![0].Label);
+        Assert.Equal("通过 以太网 3 访问", physSelect.Options![0].Label);
 
         var chips = toolbar.Items.First(i => i.Key == OptimizerUi.KeyChips).Value!.Value;
+        Assert.Single(chips.EnumerateArray());
         Assert.StartsWith("优化: ", chips[0].GetProperty("text").GetString());
-        Assert.Equal("游戏网络：游戏联机房 通过 以太网 3 访问", chips[1].GetProperty("text").GetString());
+
+        // 融合选择器位于「优化: x/x」紧右侧、操作按钮左侧，且保留高级设置按钮
+        int etIdx = toolbar.Items.FindIndex(i => i.Key == OptimizerUi.KeyPrimaryAdapter);
+        int applyIdx = toolbar.Items.FindIndex(i => i.Key == OptimizerUi.KeyApplyAll);
+        Assert.True(etIdx < applyIdx);
+        Assert.Contains(toolbar.Items, i => i.Key == OptimizerUi.KeyOpenSettings);
     }
 
     [Fact]
@@ -413,5 +420,53 @@ public sealed class LanOptimizerTests
         var after = Assert.Single(AdapterClassifier.BuildHealthChecks(state, et, new OptimizerSettings()), c => c.Id == "conflicts");
         Assert.Equal("success", after.Tone);
         Assert.Equal("已共存", after.StatusText);
+    }
+
+    [Fact]
+    public void Tabs_PlaceGameDashboardInOverview_HealthStatsWithoutSubInOptimizeTab_AndAdapterTopologyInAdaptersTab()
+    {
+        var et = new AdapterInfo { Id = "{et1}", InterfaceIndex = 10, Name = "EasyTier_With_Extension", MatchedNetworkName = "MC", Kind = AdapterKind.EasyTier, IsUp = true, Ipv4Addresses = ["10.10.10.10"], Ipv4Metric = 1 };
+        var eth = new AdapterInfo { Id = "{eth}", InterfaceIndex = 5, Name = "以太网 3", Kind = AdapterKind.Physical, IsUp = true, Ipv4Addresses = ["192.168.50.108"], Ipv4Metric = 50 };
+        var state = new SystemNetworkState { Platform = "windows", Adapters = [et, eth] };
+
+        var networks = new List<HostNetworkStatus>
+        {
+            new() { NetworkId = "net-mc", NetworkName = "mc-room", DisplayName = "MC", Running = true, Ipv4 = "10.10.10.10/24", Hostname = "MyPC", UptimeSec = 1800 }
+        };
+        var peers = new List<HostPeerInfo>
+        {
+            new() { NetworkId = "net-mc", Hostname = "Alex", Ipv4 = "10.10.10.11", RouteType = "p2p", LatencyMs = "14.2", TunnelProto = "udp", LossRate = "0%" },
+            new() { NetworkId = "net-mc", Hostname = "Steve", Ipv4 = "10.10.10.12", RouteType = "relay", LatencyMs = "68.5", TunnelProto = "tcp", LossRate = "0.5%" }
+        };
+
+        var schema = OptimizerUi.BuildSchema(state, et, new OptimizerSettings(), new OptimizerSnapshot(), ActiveOverlay.None, false, _ => true, true, eth, OptimizerUi.TabDashboard, networks, peers);
+        var main = schema.Sections.First(s => s.Id == OptimizerUi.SectionMain);
+
+        // 三个页签标题：网络总览 / 优化项目 / 网卡状态
+        Assert.Equal(["网络总览", "优化项目", "网卡状态"], main.Tabs!.Select(t => t.Label).ToArray());
+
+        // Tab 1: 游戏网络 Dashboard (stats + canvas)
+        var gameCanvas = main.Items.First(i => i.Key == OptimizerUi.KeyGameCanvas);
+        Assert.Equal(OptimizerUi.TabDashboard, gameCanvas.Tab);
+        var shapeTexts = gameCanvas.Value!.Value.GetProperty("shapes").EnumerateArray()
+            .Where(s => s.TryGetProperty("text", out _))
+            .Select(s => s.GetProperty("text").GetString() ?? "")
+            .ToList();
+        Assert.Contains(shapeTexts, t => t.Contains("MC"));
+        Assert.Contains(shapeTexts, t => t.Contains("Alex"));
+        Assert.Contains(shapeTexts, t => t.Contains("Steve"));
+        Assert.Contains(shapeTexts, t => t.Contains("中继转发节点"));
+
+        // Tab 2: 优化项目 (stats 无 sub 小字 + health_list)
+        var healthStats = main.Items.First(i => i.Key == OptimizerUi.KeyHealthStats);
+        Assert.Equal(OptimizerUi.TabHealth, healthStats.Tab);
+        foreach (var card in healthStats.Value!.Value.EnumerateArray())
+        {
+            Assert.False(card.TryGetProperty("sub", out _), "优化项目统计卡片不应包含 sub 小字");
+        }
+
+        // Tab 3: 网卡状态 (本机网卡拓扑图 + adapters_table)
+        var adapterCanvas = main.Items.First(i => i.Key == OptimizerUi.KeyTopologyCanvas);
+        Assert.Equal(OptimizerUi.TabAdapters, adapterCanvas.Tab);
     }
 }
