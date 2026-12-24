@@ -340,7 +340,19 @@ internal static class Program
                 await ApplyMetricsOnlyAsync();
                 break;
             case "conflicts":
-                await BypassConflictsAsync();
+                if (_state.Adapters.Any(a => a.Kind == AdapterKind.ConflictVirtual && a.IsUp && !AdapterClassifier.IsPrimaryBlacklisted(a)))
+                    await ApplyMetricsOnlyAsync();
+                else
+                {
+                    var primary = GetPrimaryAdapter();
+                    if (primary is null) { _notices?.Show("请先选择联机网络", UiNotifySeverities.Warning); return; }
+                    await RunOperationAsync("修复广播路由", async ct =>
+                    {
+                        var res = await _backend.FixBroadcastMulticastRoutesAsync(primary, _snapshot, ct);
+                        SaveSnapshot();
+                        return res;
+                    });
+                }
                 break;
             case "private_profile":
             {
@@ -477,17 +489,11 @@ internal static class Program
                 }
             }
 
-            // 3. 广播 / 组播路由 + 10.0.0.0/8 绕过代理 TUN 路由
+            // 3. 广播 / 组播路由（同时清理旧版遗留的 10.0.0.0/8 宽泛路由，避免破坏代理 TUN 与内网）
             if (_state.BroadcastRoutes.Supported)
             {
                 var rRoute = await _backend.FixBroadcastMulticastRoutesAsync(primary, _snapshot, ct);
                 if (!rRoute.Ok) failures.Add("广播路由");
-
-                if (primary.Kind == AdapterKind.EasyTier || _state.Adapters.Any(a => a.Kind == AdapterKind.ConflictVirtual && a.IsUp))
-                {
-                    var rBypass = await _backend.ApplyProxyBypassRouteAsync(primary, _snapshot, ct);
-                    if (!rBypass.Ok) failures.Add("代理TUN绕过");
-                }
             }
 
             // 4. 低延迟网络栈调优（关闭联机/首选物理网卡 Nagle 与多媒体网络节流）
@@ -503,57 +509,6 @@ internal static class Program
 
             return failures.Count == 0
                 ? new OperationResult(true, $"已完成 {primary.DisplayName} 一键联机优化")
-                : new OperationResult(false, $"部分项未完成：{string.Join("、", failures)}");
-        });
-    }
-
-    private static async Task BypassConflictsAsync()
-    {
-        var primary = GetPrimaryAdapter();
-        if (primary is null)
-        {
-            _notices?.Show("请先选择联机网络", UiNotifySeverities.Warning);
-            return;
-        }
-        var primaryPhys = GetPrimaryPhysicalAdapter();
-
-        await RunOperationAsync("一键绕过代理 TUN", async ct =>
-        {
-            var failures = new List<string>();
-
-            // 1. 调高冲突网卡跃点（若物理网卡已明确则直接按四级计划调整，否则仅调高冲突网卡与联机网卡）
-            List<MetricAdjustment> plan;
-            if (!AdapterClassifier.NeedsPhysicalSelection(_state.Adapters, primaryPhys))
-            {
-                plan = AdapterClassifier.BuildMetricPlan(_state.Adapters, primary, primaryPhys, _settings);
-            }
-            else
-            {
-                _settings.Normalize();
-                int conflictTarget = Math.Min(9999, _settings.OtherMetric + 100);
-                plan = _state.Adapters
-                    .Where(a => a.Kind == AdapterKind.ConflictVirtual)
-                    .Select(a => new MetricAdjustment(a, conflictTarget, false))
-                    .ToList();
-            }
-
-            if (plan.Count > 0)
-            {
-                var rMetric = await _backend.ApplyMetricsAsync(plan, _settings.OptimizeIpv6Metric, _snapshot, ct);
-                if (rMetric.Ok) _hasOptimizedMetricsOnce = true;
-                else failures.Add("冲突网卡跃点");
-            }
-
-            // 2. 添加 10.0.0.0/8 系统绕过路由指向选中的 EasyTier 网卡（最长前缀匹配压过 Clash/Mihomo TUN 的 0.0.0.0/1）
-            if (_state.BroadcastRoutes.Supported)
-            {
-                var rBypass = await _backend.ApplyProxyBypassRouteAsync(primary, _snapshot, ct);
-                if (!rBypass.Ok) failures.Add("10.0.0.0/8 绕过路由");
-            }
-
-            SaveSnapshot();
-            return failures.Count == 0
-                ? new OperationResult(true, $"已调高冲突网卡跃点并添加 10.0.0.0/8 绕过路由（自动跳过 Clash/代理 TUN）")
                 : new OperationResult(false, $"部分项未完成：{string.Join("、", failures)}");
         });
     }

@@ -87,17 +87,20 @@ public sealed class LanOptimizerTests
         var et2 = new AdapterInfo { Id = "{et2}", InterfaceIndex = 11, Name = "EasyTier_With_Extension_2", Kind = AdapterKind.EasyTier, IsUp = true, Ipv4Metric = 5 };
         var eth = new AdapterInfo { Id = "{eth}", InterfaceIndex = 5, Name = "以太网 3", Kind = AdapterKind.Physical, IsUp = true, HasDefaultGateway = true, IsWireless = false, Ipv4Metric = 35 };
         var wifi = new AdapterInfo { Id = "{wifi}", InterfaceIndex = 6, Name = "WLAN", Kind = AdapterKind.Physical, IsUp = true, HasDefaultGateway = true, IsWireless = true, Ipv4Metric = 25 };
-        var clash = new AdapterInfo { Id = "{clash}", InterfaceIndex = 12, Name = "Mihomo", Kind = AdapterKind.ConflictVirtual, IsUp = true, Ipv4Metric = 0 };
+        var clash = new AdapterInfo { Id = "{clash}", InterfaceIndex = 12, Name = "Mihomo", Description = "Meta Tunnel", Kind = AdapterKind.ConflictVirtual, IsUp = true, Ipv4Metric = 0 };
+        var vmware = new AdapterInfo { Id = "{vmnet8}", InterfaceIndex = 13, Name = "VMnet8", Description = "VMware Virtual Ethernet Adapter", Kind = AdapterKind.ConflictVirtual, IsUp = true, Ipv4Metric = 35 };
         var downNic = new AdapterInfo { Id = "{down}", InterfaceIndex = 15, Name = "未连接网卡", Kind = AdapterKind.Physical, IsUp = false, Ipv4Metric = 50 };
 
-        var plan = AdapterClassifier.BuildMetricPlan([et1, et2, eth, wifi, clash, downNic], et1, eth, settings);
+        var plan = AdapterClassifier.BuildMetricPlan([et1, et2, eth, wifi, clash, vmware, downNic], et1, eth, settings);
 
         Assert.Equal(5, plan.Count);
         Assert.Contains(plan, p => p.Adapter.Id == "{et1}" && p.IsPrimary && p.TargetMetric == 1);
         Assert.Contains(plan, p => p.Adapter.Id == "{eth}" && !p.IsPrimary && p.TargetMetric == 50);
         Assert.Contains(plan, p => p.Adapter.Id == "{wifi}" && !p.IsPrimary && p.TargetMetric == 100);
         Assert.Contains(plan, p => p.Adapter.Id == "{et2}" && !p.IsPrimary && p.TargetMetric == 200);
-        Assert.Contains(plan, p => p.Adapter.Id == "{clash}" && !p.IsPrimary && p.TargetMetric == 300);
+        Assert.Contains(plan, p => p.Adapter.Id == "{vmnet8}" && !p.IsPrimary && p.TargetMetric == 300);
+        // 代理 TUN（Mihomo/Clash）绝不能改其跃点，否则代理 TUN 会直接失效
+        Assert.DoesNotContain(plan, p => p.Adapter.Id == "{clash}");
         Assert.DoesNotContain(plan, p => p.Adapter.Id == "{down}");
     }
 
@@ -369,7 +372,7 @@ public sealed class LanOptimizerTests
     }
 
     [Fact]
-    public void ConflictCheck_MarksBypassedOnceMetricRaisedAnd10CidrRoutedToPrimary()
+    public void ConflictCheck_PreservesProxyTunMetricAndCoexistsOnceBroadcastRoutesMatchPrimary()
     {
         var et = new AdapterInfo { Id = "{et1}", InterfaceIndex = 10, Name = "EasyTier_With_Extension", MatchedNetworkName = "游戏联机房", Kind = AdapterKind.EasyTier, IsUp = true, Ipv4Metric = 1 };
         var clash = new AdapterInfo { Id = "{mihomo}", InterfaceIndex = 17, Name = "Mihomo", Description = "Meta Tunnel", Kind = AdapterKind.ConflictVirtual, ConflictReason = "Mihomo / Clash TUN 代理网卡", IsUp = true, Ipv4Metric = 0 };
@@ -380,21 +383,23 @@ public sealed class LanOptimizerTests
             BroadcastRoutes = new BroadcastRouteStatus
             {
                 Supported = true,
-                EasyTierCidrBypassInterfaceIndex = null,
-                EasyTierCidrBypassMatchesPrimary = false
+                BroadcastMatchesPrimary = false,
+                MulticastMatchesPrimary = false
             }
         };
 
+        // 即使 Mihomo 跃点为 0，只要不改它且其他网卡符合四级阶梯，IsMetricOptimized 也应通过
+        Assert.True(AdapterClassifier.IsMetricOptimized([et, clash], et, null, new OptimizerSettings()));
+
         var before = Assert.Single(AdapterClassifier.BuildHealthChecks(state, et, new OptimizerSettings()), c => c.Id == "conflicts");
         Assert.Equal("warning", before.Tone);
-        Assert.Equal("一键绕过", before.ActionLabel);
+        Assert.Equal("修复路由", before.ActionLabel);
 
-        clash.Ipv4Metric = 300;
-        state.BroadcastRoutes.EasyTierCidrBypassInterfaceIndex = 10;
-        state.BroadcastRoutes.EasyTierCidrBypassMatchesPrimary = true;
+        state.BroadcastRoutes.BroadcastMatchesPrimary = true;
+        state.BroadcastRoutes.MulticastMatchesPrimary = true;
 
         var after = Assert.Single(AdapterClassifier.BuildHealthChecks(state, et, new OptimizerSettings()), c => c.Id == "conflicts");
         Assert.Equal("success", after.Tone);
-        Assert.Equal("已绕过", after.StatusText);
+        Assert.Equal("已共存", after.StatusText);
     }
 }

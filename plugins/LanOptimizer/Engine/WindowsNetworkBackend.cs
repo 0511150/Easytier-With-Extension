@@ -222,6 +222,10 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
 
         int idx = primaryAdapter.InterfaceIndex;
         string script = $$"""
+            # 清理旧版本可能遗留的 10.0.0.0/8 宽泛路由，避免误伤校园网/内网/代理 Fake-IP
+            Get-NetRoute -DestinationPrefix '10.0.0.0/8' -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                Where-Object { $_.NextHop -eq '0.0.0.0' } |
+                ForEach-Object { Remove-NetRoute -DestinationPrefix '10.0.0.0/8' -InterfaceIndex $_.InterfaceIndex -NextHop 0.0.0.0 -Confirm:$false -ErrorAction SilentlyContinue }
             foreach ($prefix in @('255.255.255.255/32', '224.0.0.0/4')) {
                 $existing = Get-NetRoute -DestinationPrefix $prefix -InterfaceIndex {{idx}} -AddressFamily IPv4 -ErrorAction SilentlyContinue
                 if ($existing) {
@@ -384,8 +388,8 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
             $aliases = {{aliasArray}}
             Remove-NetFirewallRule -Name '{{SmbBlockTcpRuleName}}' -ErrorAction SilentlyContinue
             Remove-NetFirewallRule -Name '{{SmbBlockUdpRuleName}}' -ErrorAction SilentlyContinue
-            New-NetFirewallRule -Name '{{SmbBlockTcpRuleName}}' -DisplayName 'EasyTier 联机优化 - 阻止虚拟网文件/打印机共享 (TCP)' -Direction Inbound -Action Block -Protocol TCP -LocalPort 445,139 -InterfaceAlias $aliases -Profile Any -ErrorAction Stop | Out-Null
-            New-NetFirewallRule -Name '{{SmbBlockUdpRuleName}}' -DisplayName 'EasyTier 联机优化 - 阻止虚拟网文件/打印机共享 (UDP)' -Direction Inbound -Action Block -Protocol UDP -LocalPort 137,138 -InterfaceAlias $aliases -Profile Any -ErrorAction Stop | Out-Null
+            New-NetFirewallRule -Name '{{SmbBlockTcpRuleName}}' -DisplayName 'EasyTier 联机优化 - 阻止虚拟网文件/打印机共享 (TCP)' -Direction Inbound -Action Block -Protocol TCP -LocalPort @('445','139') -InterfaceAlias $aliases -Profile Any -ErrorAction Stop | Out-Null
+            New-NetFirewallRule -Name '{{SmbBlockUdpRuleName}}' -DisplayName 'EasyTier 联机优化 - 阻止虚拟网文件/打印机共享 (UDP)' -Direction Inbound -Action Block -Protocol UDP -LocalPort @('137','138') -InterfaceAlias $aliases -Profile Any -ErrorAction Stop | Out-Null
             """;
 
         var res = await ProcessRunner.RunPowerShellAsync(addScript, 15000, ct).ConfigureAwait(false);

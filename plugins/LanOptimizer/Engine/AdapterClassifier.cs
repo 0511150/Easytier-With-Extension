@@ -249,7 +249,12 @@ public static class AdapterClassifier
             if (IsSameAdapter(adapter, primaryAdapter) || IsSameAdapter(adapter, effectivePhysical))
                 continue;
 
-            // 未选中的其他 EasyTier 网卡和冲突虚拟网卡必须强制拉高跃点，防止出现两条 EasyTier 都是低跃点
+            // 代理 TUN 网卡（Clash/Mihomo/sing-box/V2Ray 等）强依赖自身的低跃点接管 DNS 与外网代理，
+            // 绝不能修改其 InterfaceMetric，否则 Clash TUN 会直接失效；广播/组播与精确子网通过路由表优先走 EasyTier 即可。
+            if (IsPrimaryBlacklisted(adapter))
+                continue;
+
+            // 未选中的其他 EasyTier 网卡和非代理冲突虚拟网卡（VMware/ZeroTier 等）必须强制拉高跃点
             bool forceAdjust = adapter.Kind is AdapterKind.EasyTier or AdapterKind.ConflictVirtual;
             if (!adapter.IsUp && !forceAdjust)
                 continue;
@@ -310,6 +315,10 @@ public static class AdapterClassifier
         foreach (var other in adapters)
         {
             if (IsSameAdapter(other, primaryAdapter) || IsSameAdapter(other, effectivePhysical))
+                continue;
+
+            // 代理 TUN 网卡保持自身跃点不参与调高校验，避免破坏 Clash/Mihomo TUN 代理
+            if (IsPrimaryBlacklisted(other))
                 continue;
 
             bool forceCheck = other.Kind is AdapterKind.EasyTier or AdapterKind.ConflictVirtual;
@@ -470,7 +479,7 @@ public static class AdapterClassifier
                 routeOk ? "outline" : "accent"));
         }
 
-        // 5. 冲突虚拟网卡检测与 10.0.0.0/8 绕过
+        // 5. 冲突虚拟网卡检测（代理 TUN 保持原跃点避免失效；VMware/VPN 等非代理冲突网卡调高跃点）
         var conflicts = state.Adapters.Where(a => a.Kind == AdapterKind.ConflictVirtual && a.IsUp).ToList();
         if (conflicts.Count == 0)
         {
@@ -480,27 +489,44 @@ public static class AdapterClassifier
         }
         else
         {
+            var proxyTuns = conflicts.Where(IsPrimaryBlacklisted).ToList();
+            var otherConflicts = conflicts.Where(c => !IsPrimaryBlacklisted(c)).ToList();
             var names = string.Join("、", conflicts.Take(3).Select(c => $"{c.Name}({c.ConflictReason ?? "虚拟网卡"})"));
-            bool metricsRaised = conflicts.All(c => c.Ipv4Metric is int m && m >= settings.OtherMetric);
-            bool cidrBypassed = !state.BroadcastRoutes.Supported || state.BroadcastRoutes.EasyTierCidrBypassMatchesPrimary;
-            bool allBypassed = primaryAdapter is not null && metricsRaised && cidrBypassed;
 
-            if (allBypassed)
+            bool otherMetricsRaised = otherConflicts.All(c => c.Ipv4Metric is int m && m >= settings.OtherMetric);
+            bool routesBound = !state.BroadcastRoutes.Supported ||
+                               (state.BroadcastRoutes.BroadcastMatchesPrimary && state.BroadcastRoutes.MulticastMatchesPrimary);
+
+            if (otherConflicts.Count == 0)
+            {
+                // 仅有 Clash/Mihomo 等代理 TUN：不改其跃点以免代理失效，只需广播/组播路由指向 EasyTier 即可共存
+                items.Add(new HealthCheckItem(
+                    "conflicts", "冲突虚拟网卡检测",
+                    routesBound
+                        ? $"检测到代理 TUN（{names}）：已保留其跃点以防代理失效，局域网广播/组播与 EasyTier 子网已直走联机网卡"
+                        : $"检测到代理 TUN（{names}）：为防代理失效不会调高其跃点，请修复上方广播/组播路由指向联机网卡",
+                    routesBound ? "success" : "warning",
+                    routesBound ? "已共存" : "需修路由",
+                    routesBound || primaryAdapter is null ? null : "apply_routes",
+                    routesBound || primaryAdapter is null ? null : "修复路由",
+                    "accent"));
+            }
+            else if (otherMetricsRaised)
             {
                 items.Add(new HealthCheckItem(
                     "conflicts", "冲突虚拟网卡检测",
-                    $"已调高 {names} 跃点并添加 10.0.0.0/8 绕过路由，EasyTier 流量直走 {primaryAdapter!.DisplayName}（跳过代理 TUN）",
-                    "success", "已绕过",
-                    "bypass_conflicts", "重新应用", "outline"));
+                    $"已调高 {string.Join("、", otherConflicts.Take(3).Select(c => c.Name))} 跃点" +
+                    (proxyTuns.Count > 0 ? $"；代理 TUN（{string.Join("、", proxyTuns.Select(c => c.Name))}）已保留原跃点避免失效" : ""),
+                    "success", "已隔离", null, null));
             }
             else
             {
                 items.Add(new HealthCheckItem(
                     "conflicts", "冲突虚拟网卡检测",
-                    $"检测到 {conflicts.Count} 个活跃虚拟网卡：{names}。点击一键调高其跃点并添加 10.0.0.0/8 绕过路由（自动跳过 Clash/代理 TUN）",
-                    "warning", $"{conflicts.Count} 个冲突",
-                    primaryAdapter is null ? null : "bypass_conflicts",
-                    primaryAdapter is null ? null : "一键绕过",
+                    $"检测到 {otherConflicts.Count} 个冲突虚拟网卡：{string.Join("、", otherConflicts.Take(3).Select(c => $"{c.Name}({c.ConflictReason ?? "虚拟网卡"})"))}，建议调高其跃点",
+                    "warning", $"{otherConflicts.Count} 个冲突",
+                    primaryAdapter is null ? null : "apply_metrics",
+                    primaryAdapter is null ? null : "调高跃点",
                     "accent"));
             }
         }
