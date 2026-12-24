@@ -209,6 +209,9 @@ public sealed class AdapterInfo
 
     public string PrimaryIpv4 => Ipv4Addresses.FirstOrDefault() ?? "-";
 
+    /// <summary>界面展示名：EasyTier 网卡优先显示宿主备注网络名，其余直接显示网卡名。</summary>
+    public string DisplayName => !string.IsNullOrWhiteSpace(MatchedNetworkName) ? MatchedNetworkName : Name;
+
     public string KindLabel => Kind switch
     {
         AdapterKind.EasyTier => "EasyTier",

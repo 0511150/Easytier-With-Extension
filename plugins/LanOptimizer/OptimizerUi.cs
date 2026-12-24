@@ -137,7 +137,7 @@ internal static class OptimizerUi
             });
         }
 
-        // 1. 联机虚拟网卡下拉框（存在 EasyTier 网卡时仅展示 EasyTier，避免误选物理网卡）
+        // 1. 联机虚拟网卡下拉框（直接显示 EasyTier 备注网络名，简洁不占空间）
         var easyTierCandidates = state.Adapters
             .Where(a => a.Kind == AdapterKind.EasyTier && !AdapterClassifier.IsPrimaryBlacklisted(a))
             .ToList();
@@ -145,17 +145,13 @@ internal static class OptimizerUi
             ? easyTierCandidates
             : state.Adapters.Where(a => !AdapterClassifier.IsPrimaryBlacklisted(a)).ToList();
 
-        var adapterOptions = primaryPool.Select(a =>
-        {
-            string tag = a.Kind == AdapterKind.EasyTier ? "[联机·EasyTier] " : "[主网卡] ";
-            string metricText = a.Ipv4Metric.HasValue ? $" · 跃点 {a.Ipv4Metric}" : "";
-            string ipText = a.Ipv4Addresses.Count > 0 ? $" ({a.PrimaryIpv4})" : "";
-            return UiValues.Option($"{tag}{a.Name}{ipText}{metricText}", a.Id);
-        }).ToList();
+        var adapterOptions = primaryPool
+            .Select(a => UiValues.Option(a.DisplayName, a.Id))
+            .ToList();
 
         if (adapterOptions.Count == 0)
         {
-            adapterOptions.Add(UiValues.Option("未检测到 EasyTier 虚拟网卡", ""));
+            adapterOptions.Add(UiValues.Option("未检测到 EasyTier 网络", ""));
         }
 
         items.Add(new UiItem
@@ -163,32 +159,28 @@ internal static class OptimizerUi
             Key = KeyPrimaryAdapter,
             Type = "select",
             Label = "",
-            Placeholder = "联机虚拟网卡（跃点 1）",
+            Placeholder = "联机网络",
             Value = UiValues.Json(primaryAdapter?.Id ?? ""),
             Options = adapterOptions,
             Disabled = busy || primaryPool.Count == 0
         });
 
-        // 2. 首选物理网卡下拉框（负责外网出口与 EasyTier 底层隧道，默认优先有线）
+        // 2. 首选物理网卡下拉框（直接显示网卡名，不堆砌 IP/跃点）
         var physicalPool = state.Adapters
             .Where(a => a.Kind == AdapterKind.Physical && !AdapterClassifier.IsPrimaryBlacklisted(a))
             .ToList();
         if (physicalPool.Count > 0 && primaryPhysicalAdapter is not null)
         {
-            var physicalOptions = physicalPool.Select(a =>
-            {
-                string tag = a.IsWireless ? "[出口·Wi-Fi] " : "[出口·有线] ";
-                string metricText = a.Ipv4Metric.HasValue ? $" · 跃点 {a.Ipv4Metric}" : "";
-                string ipText = a.Ipv4Addresses.Count > 0 ? $" ({a.PrimaryIpv4})" : "";
-                return UiValues.Option($"{tag}{a.Name}{ipText}{metricText}", a.Id);
-            }).ToList();
+            var physicalOptions = physicalPool
+                .Select(a => UiValues.Option(a.Name, a.Id))
+                .ToList();
 
             items.Add(new UiItem
             {
                 Key = KeyPrimaryPhysicalAdapter,
                 Type = "select",
                 Label = "",
-                Placeholder = "首选物理网卡（跃点 50）",
+                Placeholder = "首选物理网卡",
                 Value = UiValues.Json(primaryPhysicalAdapter.Id),
                 Options = physicalOptions,
                 Disabled = busy
@@ -372,12 +364,10 @@ internal static class OptimizerUi
                                      string.Equals(a.Id, primaryPhysicalAdapter.Id, StringComparison.OrdinalIgnoreCase);
 
             string nameText = isPrimary
-                ? $"★ [联机] {a.Name}"
+                ? $"★ {a.DisplayName}"
                 : isPrimaryPhysical
-                    ? $"◆ [出口] {a.Name}"
-                    : a.Name;
-            if (!string.IsNullOrWhiteSpace(a.MatchedNetworkName))
-                nameText += $" ({a.MatchedNetworkName})";
+                    ? $"◆ {a.DisplayName}"
+                    : a.DisplayName;
 
             string kindText = a.Kind switch
             {
@@ -689,7 +679,7 @@ internal static class OptimizerUi
         {
             text = metricOk ? $"跃点已优化 (#{primaryAdapter?.Ipv4Metric})" : "跃点待优化",
             severity = metricOk ? "success" : "warning",
-            tip = primaryAdapter is null ? "未检测到联机网卡" : $"联机网卡：{primaryAdapter.Name}{physTip}"
+            tip = primaryAdapter is null ? "未检测到联机网卡" : $"联机网络：{primaryAdapter.DisplayName}{physTip}"
         });
 
         if (state.Platform == "windows")

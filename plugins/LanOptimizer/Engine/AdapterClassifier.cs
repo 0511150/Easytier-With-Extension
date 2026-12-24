@@ -353,12 +353,12 @@ public static class AdapterClassifier
             string sub;
             if (metricOk)
             {
-                sub = $"联机网卡 {primaryAdapter.Name} 跃点最低（{curText}）{physText}，其余网卡已按级顺延调高";
+                sub = $"联机网络 {primaryAdapter.DisplayName} 跃点最低（{curText}）{physText}，其余网卡已按级顺延调高";
             }
             else if (lowOtherEasyTier.Count > 0)
             {
-                var names = string.Join("、", lowOtherEasyTier.Take(2).Select(a => $"{a.Name}(跃点 {a.Ipv4Metric})"));
-                sub = $"联机网卡 {primaryAdapter.Name}（{curText}）{physText}；另有未选中 EasyTier 网卡跃点偏低：{names}";
+                var names = string.Join("、", lowOtherEasyTier.Take(2).Select(a => $"{a.DisplayName}(跃点 {a.Ipv4Metric})"));
+                sub = $"联机网络 {primaryAdapter.DisplayName}（{curText}）{physText}；另有未选中 EasyTier 网络跃点偏低：{names}";
             }
             else
             {
@@ -367,7 +367,7 @@ public static class AdapterClassifier
                     .Select(a => a.Ipv4Metric!.Value)
                     .DefaultIfEmpty()
                     .Min();
-                sub = $"联机网卡 {primaryAdapter.Name}（{curText}）{physText}" + (otherLowest > 0 ? $"，其他网卡最低为 {otherLowest}" : "");
+                sub = $"联机网络 {primaryAdapter.DisplayName}（{curText}）{physText}" + (otherLowest > 0 ? $"，其他网卡最低为 {otherLowest}" : "");
             }
             items.Add(new HealthCheckItem(
                 "metric", "网卡跃点优先级", sub,
@@ -390,7 +390,7 @@ public static class AdapterClassifier
             };
             items.Add(new HealthCheckItem(
                 "private_profile", "专用网络配置",
-                primaryAdapter is null ? "请先选择主网卡" : $"{primaryAdapter.Name} · {catLabel}",
+                primaryAdapter is null ? "请先选择主网卡" : $"{primaryAdapter.DisplayName} · {catLabel}",
                 isPrivate ? "success" : "warning",
                 isPrivate ? "专用" : (primaryAdapter?.NetworkCategory ?? "未知"),
                 isPrivate || primaryAdapter is null ? null : "apply_private",
