@@ -476,5 +476,11 @@ public sealed class LanOptimizerTests
         // Tab 3: 网卡状态 (本机网卡拓扑图 + adapters_table)
         var adapterCanvas = main.Items.First(i => i.Key == OptimizerUi.KeyTopologyCanvas);
         Assert.Equal(OptimizerUi.TabAdapters, adapterCanvas.Tab);
+
+        // 无其他玩家时仅显示本机卡片，不绘制假房间节点
+        var soloCanvas = GameDashboardBuilder.BuildCanvas(networks[0], [], et, eth);
+        var soloShapes = (List<object>)soloCanvas["shapes"]!;
+        Assert.Contains(soloShapes, s => s is Dictionary<string, object?> d && d.TryGetValue("id", out var id) && (string?)id == "node_self");
+        Assert.DoesNotContain(soloShapes, s => s is Dictionary<string, object?> d && d.TryGetValue("id", out var id) && (string?)id == "room_ready");
     }
 }

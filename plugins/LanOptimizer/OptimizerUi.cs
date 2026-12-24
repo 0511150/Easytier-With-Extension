@@ -315,15 +315,7 @@ internal static class OptimizerUi
         int pendingCount = checks.Count(c => c.Tone != "success");
         var items = new List<UiItem>();
 
-        // --- Tab 1: 网络总览 (当前游戏网络的玩家连接 Dashboard) ---
-        items.Add(new UiItem
-        {
-            Key = KeyGameStats,
-            Tab = TabDashboard,
-            Type = "stats",
-            Value = UiValues.Json(GameDashboardBuilder.BuildGameStats(selectedNetwork, remotePeers, primaryAdapter, primaryPhysicalAdapter))
-        });
-
+        // --- Tab 1: 网络总览 (全画布游戏联机 Dashboard：顶部状态条 + 中央玩家连接图谱 + 底部图例) ---
         if (useCanvas)
         {
             items.Add(new UiItem
@@ -361,7 +353,7 @@ internal static class OptimizerUi
         var section = new UiSection
         {
             Id = SectionMain,
-            Fill = false,
+            Fill = useFill,
             Items = items
         };
 
