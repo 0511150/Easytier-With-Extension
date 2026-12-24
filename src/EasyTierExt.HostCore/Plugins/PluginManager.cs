@@ -4,6 +4,7 @@ using System.IO.Pipes;
 using System.Text.Json;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
+using EasyTierExt.HostCore.Diagnostics;
 using EasyTierExt.HostCore.Discovery;
 using EasyTierExt.HostCore.Gateway;
 using EasyTierExt.HostCore.Platform;
@@ -29,8 +30,14 @@ public sealed class PluginManager : IAsyncDisposable
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _lifecycleGates = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _lastFailure = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _desiredRunning = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Queue<DateTime>> _autoRestartHistory = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _resumeGate = new(1, 1);
     private readonly CancellationTokenSource _cts = new();
+
+    internal bool AutoRestartUnexpectedExit { get; set; } = true;
+    internal TimeSpan AutoRestartDelay { get; set; } = TimeSpan.FromSeconds(1.5);
+    private const int MaxAutoRestartsInWindow = 3;
+    private static readonly TimeSpan AutoRestartWindow = TimeSpan.FromMinutes(5);
 
     private Task? _pipeAcceptLoop;
     private Task? _resumeWatchLoop;
@@ -304,6 +311,7 @@ public sealed class PluginManager : IAsyncDisposable
             int exitCode = 0;
             try { exitCode = proc.ExitCode; } catch { }
             try { proc.Dispose(); } catch { }
+            ClientLog.Write($"插件 {pluginId} 进程意外退出：exitCode=0x{exitCode:X8} ({exitCode})，wasConnected={runtime.WasConnected}，disconnectReason={runtime.LastDisconnectReason ?? "none"}");
             _lastFailure[pluginId] = DescribeExit(exitCode);
             _discovery.UnregisterPlugin(pluginId);
             _gateway?.UnregisterPlugin(pluginId);
@@ -312,6 +320,30 @@ public sealed class PluginManager : IAsyncDisposable
                 p.Running = false;
             }
             NotifyPluginStopped(pluginId);
+
+            // 仅对“曾经成功握手运行过”的已启用插件在意外退出时自动拉起（启动即崩溃的坏插件不循环重启）
+            if (runtime.WasConnected && TryReserveAutoRestart(pluginId, out int attempt))
+            {
+                ClientLog.Write($"插件 {pluginId} 意外退出，将在 {AutoRestartDelay.TotalSeconds:0.#}s 后自动重启（第 {attempt}/{MaxAutoRestartsInWindow} 次）");
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(AutoRestartDelay, _cts.Token).ConfigureAwait(false);
+                        if (_disposed || _cts.IsCancellationRequested) return;
+                        if (!_desiredRunning.ContainsKey(pluginId) || _running.ContainsKey(pluginId)) return;
+                        if (!_installed.TryGetValue(pluginId, out var inst) || !inst.Enabled) return;
+                        await StartPluginAsync(pluginId).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                    catch (Exception ex)
+                    {
+                        ClientLog.Write($"插件 {pluginId} 自动重启失败：{ex.Message}");
+                    }
+                });
+            }
         }
 
         proc.Exited += (_, _) => HandleProcessExited();
@@ -577,6 +609,8 @@ public sealed class PluginManager : IAsyncDisposable
                 _running.TryGetValue(disconnectedId, out var rt) &&
                 ReferenceEquals(rt.Connection, conn))
             {
+                rt.LastDisconnectReason = conn.DisconnectReason;
+                ClientLog.Write($"插件 {disconnectedId} IPC 管道断开：{conn.DisconnectReason ?? "unknown"}");
                 rt.Connection = null;
                 if (rt.Process is null)
                 {
@@ -619,6 +653,7 @@ public sealed class PluginManager : IAsyncDisposable
                 }
 
                 authenticatedPluginId = hello.PluginId;
+                rt.WasConnected = true;
                 rt.Connection = conn;
                 if (!_running.TryGetValue(hello.PluginId, out var currentRt) || !ReferenceEquals(currentRt, rt))
                 {
@@ -1467,11 +1502,35 @@ public sealed class PluginManager : IAsyncDisposable
         _cts.Dispose();
     }
 
+    internal bool TryReserveAutoRestart(string pluginId, out int attempt)
+    {
+        attempt = 0;
+        if (_disposed || _cts.IsCancellationRequested || !AutoRestartUnexpectedExit) return false;
+        if (!_desiredRunning.ContainsKey(pluginId)) return false;
+        if (!_installed.TryGetValue(pluginId, out var info) || !info.Enabled) return false;
+
+        var now = DateTime.UtcNow;
+        var queue = _autoRestartHistory.GetOrAdd(pluginId, _ => new Queue<DateTime>());
+        lock (queue)
+        {
+            while (queue.Count > 0 && now - queue.Peek() > AutoRestartWindow)
+            {
+                queue.Dequeue();
+            }
+            if (queue.Count >= MaxAutoRestartsInWindow) return false;
+            queue.Enqueue(now);
+            attempt = queue.Count;
+            return true;
+        }
+    }
+
     private sealed class ActivePluginRuntime(string pluginId, Process? process)
     {
         public string PluginId { get; } = pluginId;
         public Process? Process { get; } = process;
         public DateTime StartedAtUtc { get; } = DateTime.UtcNow;
+        public bool WasConnected { get; set; }
+        public string? LastDisconnectReason { get; set; }
         public JsonRpcPipeConnection? Connection { get; set; }
         public ConcurrentDictionary<string, UiPageSchema> Schemas { get; } = new();
         public ConcurrentDictionary<string, Dictionary<string, JsonElement>> Values { get; } = new();

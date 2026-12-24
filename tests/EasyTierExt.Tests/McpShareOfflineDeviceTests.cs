@@ -85,4 +85,12 @@ public sealed class McpShareOfflineDeviceTests
         Assert.True(DeletedDeviceSync.PruneExpired(local, t0.AddDays(3).AddMinutes(11)));
         Assert.Empty(local);
     }
+
+    [Fact]
+    public void InferDeviceNameFromBinding_StripsShellAndServicePrefix()
+    {
+        Assert.Equal("osakastar", McpShare.McpShareApp.InferDeviceNameFromBinding("full-shell-access-for-cli-osakastar", "shell", Dev1Id));
+        Assert.Equal("gaming", McpShare.McpShareApp.InferDeviceNameFromBinding("tripo-gaming", "tripo", Dev1Id));
+        Assert.Equal("11111111", McpShare.McpShareApp.InferDeviceNameFromBinding("unknown-entry", "other", Dev1Id));
+    }
 }

@@ -17,7 +17,7 @@ internal sealed partial class McpShareApp
     private const string TrashOverlay = "trash";
     private bool _toolbarHasTrash;
 
-    /// <summary>启动时从已写入 AI 应用的 remote:&lt;deviceId&gt;/&lt;serviceId&gt; 绑定里回填已知设备，避免旧版升级后离线设备不可见。</summary>
+    /// <summary>启动时从已写入 AI 应用的 remote:&lt;deviceId&gt;/&lt;serviceId&gt; 绑定里回填已知设备，避免旧版升级后离线设备不可见；同时修复早期版本误用 MCP 条目名作设备名的记录。</summary>
     private void BackfillKnownDevicesFromBindingsLocked()
     {
         var nowUtc = DateTimeOffset.UtcNow;
@@ -28,16 +28,57 @@ internal sealed partial class McpShareApp
             var parts = b.Source["remote:".Length..].Split('/', 2);
             if (parts.Length != 2 || !CatalogProtocol.IsValidDeviceId(parts[0])) continue;
             string deviceId = parts[0];
+            string serviceId = parts[1];
             if (deviceId == _deviceId) continue;
             if (IsActivelyDeletedLocked(deviceId, nowUtc)) continue;
-            if (_settings.KnownDevices.Any(k => k.Id == deviceId)) continue;
+
+            string inferredName = InferDeviceNameFromBinding(b.EntryName, serviceId, deviceId);
+            var existing = _settings.KnownDevices.FirstOrDefault(k => k.Id == deviceId);
+            if (existing is not null)
+            {
+                // 兼容修复：1.8.25–1.8.28 曾直接把 b.EntryName（如 full-shell-access-for-cli-osakastar）当作设备名写入 KnownDevices
+                if (string.IsNullOrEmpty(existing.Ip)
+                    && string.Equals(existing.Name, b.EntryName, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(inferredName, existing.Name, StringComparison.Ordinal))
+                {
+                    existing.Name = inferredName;
+                }
+                continue;
+            }
+
             _settings.KnownDevices.Add(new KnownDevice
             {
                 Id = deviceId,
-                Name = b.EntryName,
+                Name = inferredName,
                 LastSeenUtc = nowUtc
             });
         }
+    }
+
+    /// <summary>
+    /// 从远程 MCP 绑定条目的名称（如 <c>full-shell-access-for-cli-osakastar</c> 或 <c>tripo-gaming</c>）中提取设备名，
+    /// 避免把服务/MCP 名称显示成离线设备名。
+    /// </summary>
+    internal static string InferDeviceNameFromBinding(string? entryName, string? serviceId, string deviceId)
+    {
+        string entry = (entryName ?? string.Empty).Trim();
+        string svc = (serviceId ?? string.Empty).Trim();
+        if (entry.Length > 0)
+        {
+            if (string.Equals(svc, Cli.ShellAccess.ServiceId, StringComparison.OrdinalIgnoreCase))
+            {
+                string shellPrefix = ServiceIds.FromName(Cli.ShellAccess.EntryBaseName) + "-";
+                if (entry.StartsWith(shellPrefix, StringComparison.OrdinalIgnoreCase) && entry.Length > shellPrefix.Length)
+                    return entry[shellPrefix.Length..];
+            }
+            if (svc.Length > 0)
+            {
+                string svcPrefix = svc + "-";
+                if (entry.StartsWith(svcPrefix, StringComparison.OrdinalIgnoreCase) && entry.Length > svcPrefix.Length)
+                    return entry[svcPrefix.Length..];
+            }
+        }
+        return deviceId.Length >= 8 ? deviceId[..8] : entry;
     }
 
     private bool IsActivelyDeletedLocked(string deviceId, DateTimeOffset nowUtc) =>

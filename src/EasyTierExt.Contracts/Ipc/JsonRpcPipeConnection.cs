@@ -28,6 +28,9 @@ public sealed class JsonRpcPipeConnection : IAsyncDisposable
 
     public event Action? Disconnected;
 
+    /// <summary>管道断开原因（用于诊断日志：EOF / 写超时 / 异常类型与消息）。</summary>
+    public string? DisconnectReason { get; private set; }
+
     public TimeSpan WriteTimeout { get; set; } = TimeSpan.FromSeconds(15);
 
     public JsonRpcPipeConnection(Stream stream)
@@ -145,6 +148,7 @@ public sealed class JsonRpcPipeConnection : IAsyncDisposable
             }
 
             // 两段等待均未完成（确认不是休眠唤醒瞬间的单次超时误触发）：关闭死管道并触发读循环结束
+            DisconnectReason ??= $"IPC pipe write timed out ({WriteTimeout.TotalSeconds:0.#}s)";
             try { writeCts.Cancel(); } catch { }
             try { _stream.Dispose(); } catch { }
             throw new TimeoutException("IPC pipe write timed out.");
@@ -164,6 +168,7 @@ public sealed class JsonRpcPipeConnection : IAsyncDisposable
                 var line = await _reader.ReadLineAsync(_cts.Token).ConfigureAwait(false);
                 if (line is null)
                 {
+                    DisconnectReason ??= "IPC pipe EOF (peer closed stream)";
                     break;
                 }
 
@@ -213,9 +218,11 @@ public sealed class JsonRpcPipeConnection : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
+            DisconnectReason ??= "IPC connection canceled/disposed";
         }
-        catch
+        catch (Exception ex)
         {
+            DisconnectReason ??= $"{ex.GetType().Name}: {ex.Message}";
         }
         finally
         {

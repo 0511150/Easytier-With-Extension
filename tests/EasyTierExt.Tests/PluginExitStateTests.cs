@@ -50,6 +50,19 @@ public class PluginExitStateTests
         }
     }
 
+    [Fact]
+    public async Task JsonRpcPipeConnection_RecordsDisconnectReason_OnEof()
+    {
+        using var ms = new MemoryStream();
+        await using var conn = new JsonRpcPipeConnection(ms);
+        var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        conn.Disconnected += () => disconnected.TrySetResult();
+        conn.Start(null, null);
+
+        await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains("EOF", conn.DisconnectReason ?? string.Empty);
+    }
+
     private sealed class Bridge : IHostUiBridge
     {
         public void OnPluginMenusChanged() { }

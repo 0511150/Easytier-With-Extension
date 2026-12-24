@@ -64,13 +64,39 @@ public static class PluginRunnerEntry
         }
         catch (TargetInvocationException tie) when (tie.InnerException is { } inner)
         {
+            WriteCrashLog(pluginArgs, pluginDllPath, inner);
             Console.Error.WriteLine(inner.ToString());
             return 1;
         }
         catch (Exception ex)
         {
+            WriteCrashLog(pluginArgs, pluginDllPath, ex);
             Console.Error.WriteLine(ex.ToString());
             return 1;
+        }
+    }
+
+    private static void WriteCrashLog(string[] pluginArgs, string pluginDllPath, Exception ex)
+    {
+        try
+        {
+            string? dataDir = null;
+            for (int i = 0; i + 1 < pluginArgs.Length; i++)
+            {
+                if (string.Equals(pluginArgs[i], "--data-dir", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(pluginArgs[i + 1]))
+                {
+                    dataDir = pluginArgs[i + 1];
+                    break;
+                }
+            }
+            if (string.IsNullOrEmpty(dataDir)) return;
+            Directory.CreateDirectory(dataDir);
+            var crashPath = Path.Combine(dataDir, "crash.log");
+            File.AppendAllText(crashPath,
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] Unhandled exception in {Path.GetFileName(pluginDllPath)}{Environment.NewLine}{ex}{Environment.NewLine}{Environment.NewLine}");
+        }
+        catch
+        {
         }
     }
 
