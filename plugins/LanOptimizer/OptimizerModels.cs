@@ -289,4 +289,5 @@ public sealed record HealthCheckItem(
     string StatusText,
     string? ActionId,
     string? ActionLabel,
-    string? ActionStyle = null);
+    string? ActionStyle = null,
+    bool CanRestore = false);

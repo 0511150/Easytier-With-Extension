@@ -308,8 +308,9 @@ public sealed class LanOptimizerTests
         Assert.DoesNotContain(select.Options!, o => o.Value.GetString() == "{mihomo}");
 
         var adaptersTable = schema.Sections.First(s => s.Id == OptimizerUi.SectionAdapters).Items[0];
-        var mihomoRow = adaptersTable.Rows!.First(r => r["row_id"].GetString() == "{mihomo}");
-        Assert.Equal("false", mihomoRow["can_select"].GetString());
+        Assert.Null(adaptersTable.RowActions);
+        var wlanRow = adaptersTable.Rows!.First(r => r["row_id"].GetString() == "{wlan2}");
+        Assert.Equal("物理网卡 (有线)", wlanRow["kind"].GetString());
     }
 
     [Fact]

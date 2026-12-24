@@ -40,10 +40,9 @@ internal static class OptimizerUi
     public const string KeyAddGameManual = "add_game_manual";
     public const string KeyGameRulesTable = "game_rules_table";
 
-    public const string ActionSetPrimary = "set_primary";
-    public const string ActionSetPrimaryPhysical = "set_primary_physical";
     public const string ActionRemoveGame = "remove_game";
     public const string ActionHealthFix = "fix";
+    public const string ActionHealthRestore = "restore";
 
     public static UiPageSchema BuildSchema(
         SystemNetworkState state,
@@ -72,7 +71,7 @@ internal static class OptimizerUi
             effectivePhysical = null;
         }
 
-        var healthItems = AdapterClassifier.BuildHealthChecks(state, primaryAdapter, settings, effectivePhysical);
+        var healthItems = AdapterClassifier.BuildHealthChecks(state, primaryAdapter, settings, effectivePhysical, snapshot);
 
         var sections = new List<UiSection>
         {
@@ -289,7 +288,7 @@ internal static class OptimizerUi
                 ["dot"] = c.Tone,
                 ["status"] = new { text = c.StatusText, tone = c.Tone },
                 ["has_action"] = !string.IsNullOrEmpty(c.ActionId) ? "true" : "false",
-                ["action_label"] = c.ActionLabel ?? ""
+                ["has_restore"] = c.CanRestore ? "true" : "false"
             }).ToList();
 
             var sec = new UiSection
@@ -312,6 +311,13 @@ internal static class OptimizerUi
                                 Label = "优化",
                                 WhenKey = "has_action",
                                 WhenEquals = UiValues.Json("true")
+                            },
+                            new UiRowAction
+                            {
+                                Id = ActionHealthRestore,
+                                Label = "恢复",
+                                WhenKey = "has_restore",
+                                WhenEquals = UiValues.Json("true")
                             }
                         ],
                         Disabled = busy
@@ -332,7 +338,8 @@ internal static class OptimizerUi
             ["item"] = UiValues.Json(c.Title),
             ["status"] = UiValues.Json(c.StatusText),
             ["detail"] = UiValues.Json(c.Subtitle),
-            ["has_action"] = UiValues.Json(!string.IsNullOrEmpty(c.ActionId) ? "true" : "false")
+            ["has_action"] = UiValues.Json(!string.IsNullOrEmpty(c.ActionId) ? "true" : "false"),
+            ["has_restore"] = UiValues.Json(c.CanRestore ? "true" : "false")
         }).ToList();
 
         var tableSec = new UiSection
@@ -359,6 +366,13 @@ internal static class OptimizerUi
                             Id = ActionHealthFix,
                             Label = "优化",
                             WhenKey = "has_action",
+                            WhenEquals = UiValues.Json("true")
+                        },
+                        new UiRowAction
+                        {
+                            Id = ActionHealthRestore,
+                            Label = "恢复",
+                            WhenKey = "has_restore",
                             WhenEquals = UiValues.Json("true")
                         }
                     ],
@@ -400,7 +414,7 @@ internal static class OptimizerUi
             string kindText = a.Kind switch
             {
                 AdapterKind.ConflictVirtual when !string.IsNullOrWhiteSpace(a.ConflictReason) => $"⚠ {a.ConflictReason}",
-                AdapterKind.Physical => a.IsWireless ? "物理网卡 (Wi-Fi)" : "物理网卡 (有线)",
+                AdapterKind.Physical => a.IsWireless ? "物理网卡 (无线)" : "物理网卡 (有线)",
                 _ => a.KindLabel
             };
 
@@ -416,10 +430,6 @@ internal static class OptimizerUi
                 _ => a.IsUp ? "已连接" : "已断开"
             };
 
-            bool isBlacklisted = AdapterClassifier.IsPrimaryBlacklisted(a);
-            bool canSelectPrimary = !isPrimary && !isBlacklisted && (a.Kind == AdapterKind.EasyTier || !hasEasyTier);
-            bool canSelectPhysical = !isPrimaryPhysical && !isPrimary && !isBlacklisted && a.Kind == AdapterKind.Physical;
-
             return new Dictionary<string, JsonElement>
             {
                 ["row_id"] = UiValues.Json(a.Id),
@@ -427,9 +437,7 @@ internal static class OptimizerUi
                 ["kind"] = UiValues.Json(kindText),
                 ["ipv4"] = UiValues.Json(a.PrimaryIpv4),
                 ["metric"] = UiValues.Json(metricText),
-                ["category"] = UiValues.Json(catText),
-                ["can_select"] = UiValues.Json(canSelectPrimary ? "true" : "false"),
-                ["can_select_physical"] = UiValues.Json(canSelectPhysical ? "true" : "false")
+                ["category"] = UiValues.Json(catText)
             };
         }).ToList();
 
@@ -454,23 +462,6 @@ internal static class OptimizerUi
                         new UiTableColumn { Key = "category", Label = "网络状态" }
                     ],
                     Rows = rows,
-                    RowActions =
-                    [
-                        new UiRowAction
-                        {
-                            Id = ActionSetPrimary,
-                            Label = "设为联机网卡",
-                            WhenKey = "can_select",
-                            WhenEquals = UiValues.Json("true")
-                        },
-                        new UiRowAction
-                        {
-                            Id = ActionSetPrimaryPhysical,
-                            Label = "设为首选物理",
-                            WhenKey = "can_select_physical",
-                            WhenEquals = UiValues.Json("true")
-                        }
-                    ],
                     Disabled = busy
                 }
             ]

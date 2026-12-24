@@ -63,6 +63,11 @@ public interface ISystemNetworkBackend
         OptimizerSnapshot snapshot,
         CancellationToken ct = default);
 
+    Task<OperationResult> RestoreMetricsAsync(OptimizerSnapshot snapshot, CancellationToken ct = default);
+    Task<OperationResult> RestorePrivateAndSmbAsync(OptimizerSnapshot snapshot, CancellationToken ct = default);
+    Task<OperationResult> RestoreDiscoveryAsync(OptimizerSnapshot snapshot, CancellationToken ct = default);
+    Task<OperationResult> RestoreRoutesAsync(OptimizerSnapshot snapshot, CancellationToken ct = default);
+
     Task<OperationResult> RestoreAllAsync(
         OptimizerSnapshot snapshot,
         CancellationToken ct = default);

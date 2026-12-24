@@ -214,44 +214,6 @@ internal static class Program
                 break;
             }
 
-            case OptimizerUi.KeyAdaptersTable when ev.Action == OptimizerUi.ActionSetPrimary && !string.IsNullOrEmpty(ev.RowId):
-            {
-                AdapterInfo? target;
-                lock (StateLock) target = _state.Adapters.FirstOrDefault(a => string.Equals(a.Id, ev.RowId, StringComparison.OrdinalIgnoreCase));
-                if (target is not null && AdapterClassifier.IsPrimaryBlacklisted(target))
-                {
-                    _notices?.Show($"{target.Name} 属于代理 TUN 网卡，已加入联机主网卡黑名单", UiNotifySeverities.Warning);
-                    break;
-                }
-                lock (StateLock)
-                {
-                    _settings.PrimaryAdapterId = ev.RowId;
-                    _store.Save(SettingsFile, _settings);
-                }
-                _notices?.Show("已切换联机虚拟网卡", UiNotifySeverities.Info);
-                await RefreshAllAsync(silent: true);
-                break;
-            }
-
-            case OptimizerUi.KeyAdaptersTable when ev.Action == OptimizerUi.ActionSetPrimaryPhysical && !string.IsNullOrEmpty(ev.RowId):
-            {
-                AdapterInfo? target;
-                lock (StateLock) target = _state.Adapters.FirstOrDefault(a => string.Equals(a.Id, ev.RowId, StringComparison.OrdinalIgnoreCase));
-                if (target is not null && target.Kind != AdapterKind.Physical)
-                {
-                    _notices?.Show("首选出口只能绑定物理网卡", UiNotifySeverities.Warning);
-                    break;
-                }
-                lock (StateLock)
-                {
-                    _settings.PreferredPhysicalAdapterId = ev.RowId;
-                    _store.Save(SettingsFile, _settings);
-                }
-                _notices?.Show("已切换首选物理网卡", UiNotifySeverities.Info);
-                await RefreshAllAsync(silent: true);
-                break;
-            }
-
             case OptimizerUi.KeyRefresh:
                 await RefreshAllAsync(silent: false);
                 break;
@@ -284,6 +246,10 @@ internal static class Program
 
             case OptimizerUi.KeyHealthList or OptimizerUi.KeyHealthTable when ev.Action == OptimizerUi.ActionHealthFix && !string.IsNullOrEmpty(ev.RowId):
                 await HandleHealthItemActionAsync(ev.RowId);
+                break;
+
+            case OptimizerUi.KeyHealthList or OptimizerUi.KeyHealthTable when ev.Action == OptimizerUi.ActionHealthRestore && !string.IsNullOrEmpty(ev.RowId):
+                await HandleHealthItemRestoreAsync(ev.RowId);
                 break;
 
             case OptimizerUi.KeyAddGameExe:
@@ -377,7 +343,77 @@ internal static class Program
                 break;
             }
             case "stack_tweaks":
-                await ToggleStackTweaksAsync();
+                await ApplyStackTweaksAsync(enable: true);
+                break;
+        }
+    }
+
+    private static async Task HandleHealthItemRestoreAsync(string checkId)
+    {
+        switch (checkId)
+        {
+            case "metric":
+                await RunOperationAsync("恢复网卡跃点", async ct =>
+                {
+                    var res = await _backend.RestoreMetricsAsync(_snapshot, ct);
+                    if (res.Ok)
+                    {
+                        _hasOptimizedMetricsOnce = false;
+                        SaveSnapshot();
+                    }
+                    return res;
+                });
+                break;
+            case "private_profile":
+                await RunOperationAsync("恢复专用网络与共享隔离", async ct =>
+                {
+                    var res = await _backend.RestorePrivateAndSmbAsync(_snapshot, ct);
+                    SaveSnapshot();
+                    return res;
+                });
+                break;
+            case "discovery":
+                await RunOperationAsync("恢复网络发现规则", async ct =>
+                {
+                    var res = await _backend.RestoreDiscoveryAsync(_snapshot, ct);
+                    SaveSnapshot();
+                    return res;
+                });
+                break;
+            case "broadcast_route":
+                await RunOperationAsync("恢复广播/组播路由", async ct =>
+                {
+                    var res = await _backend.RestoreRoutesAsync(_snapshot, ct);
+                    SaveSnapshot();
+                    return res;
+                });
+                break;
+            case "conflicts":
+                if (_snapshot.AdapterMetrics.Count > 0)
+                {
+                    await RunOperationAsync("恢复冲突网卡跃点", async ct =>
+                    {
+                        var res = await _backend.RestoreMetricsAsync(_snapshot, ct);
+                        if (res.Ok)
+                        {
+                            _hasOptimizedMetricsOnce = false;
+                            SaveSnapshot();
+                        }
+                        return res;
+                    });
+                }
+                else
+                {
+                    await RunOperationAsync("恢复广播/组播路由", async ct =>
+                    {
+                        var res = await _backend.RestoreRoutesAsync(_snapshot, ct);
+                        SaveSnapshot();
+                        return res;
+                    });
+                }
+                break;
+            case "stack_tweaks":
+                await ApplyStackTweaksAsync(enable: false);
                 break;
         }
     }
@@ -485,18 +521,10 @@ internal static class Program
         });
     }
 
-    private static async Task ToggleStackTweaksAsync()
+    private static async Task ApplyStackTweaksAsync(bool enable)
     {
         var primary = GetPrimaryAdapter();
         var primaryPhys = GetPrimaryPhysicalAdapter();
-        bool alreadyAllOn;
-        lock (StateLock)
-        {
-            bool nagleOff = primary?.NagleDisabled == true || primaryPhys?.NagleDisabled == true;
-            alreadyAllOn = nagleOff && _state.NetworkThrottlingDisabled;
-        }
-
-        bool enable = !alreadyAllOn;
         var targets = BuildNagleTargets(primary, primaryPhys);
         await RunOperationAsync(enable ? "一键开启低延迟调优" : "恢复默认网络栈设置", async ct =>
         {

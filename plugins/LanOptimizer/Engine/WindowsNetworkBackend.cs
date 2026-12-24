@@ -521,6 +521,90 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
         return new OperationResult(true, "已更新低延迟网络栈调优设置");
     }
 
+    public async Task<OperationResult> RestoreMetricsAsync(OptimizerSnapshot snapshot, CancellationToken ct = default)
+    {
+        if (snapshot.AdapterMetrics.Count == 0)
+            return new OperationResult(true, "当前没有需要恢复的跃点修改");
+
+        var sb = new StringBuilder();
+        foreach (var m in snapshot.AdapterMetrics)
+        {
+            if (m.InterfaceIndex <= 0) continue;
+            if (m.Ipv4AutomaticMetric == true)
+                sb.AppendLine($"try {{ Set-NetIPInterface -InterfaceIndex {m.InterfaceIndex} -AddressFamily IPv4 -AutomaticMetric Enabled -ErrorAction Stop }} catch {{ }}");
+            else if (m.Ipv4Metric is int v4)
+                sb.AppendLine($"try {{ Set-NetIPInterface -InterfaceIndex {m.InterfaceIndex} -AddressFamily IPv4 -InterfaceMetric {v4} -ErrorAction Stop }} catch {{ }}");
+
+            if (m.Ipv6AutomaticMetric == true)
+                sb.AppendLine($"try {{ Set-NetIPInterface -InterfaceIndex {m.InterfaceIndex} -AddressFamily IPv6 -AutomaticMetric Enabled -ErrorAction Stop }} catch {{ }}");
+            else if (m.Ipv6Metric is int v6)
+                sb.AppendLine($"try {{ Set-NetIPInterface -InterfaceIndex {m.InterfaceIndex} -AddressFamily IPv6 -InterfaceMetric {v6} -ErrorAction Stop }} catch {{ }}");
+        }
+
+        var res = await ProcessRunner.RunPowerShellAsync(sb.ToString(), 15000, ct).ConfigureAwait(false);
+        if (res.ExitCode == 0)
+        {
+            snapshot.AdapterMetrics.Clear();
+            return new OperationResult(true, "已恢复所有网卡原有跃点设置");
+        }
+        return new OperationResult(false, FormatError("恢复跃点失败", res));
+    }
+
+    public async Task<OperationResult> RestorePrivateAndSmbAsync(OptimizerSnapshot snapshot, CancellationToken ct = default)
+    {
+        var sb = new StringBuilder();
+        foreach (var c in snapshot.NetworkCategories)
+        {
+            if (c.InterfaceIndex <= 0) continue;
+            string cat = c.OriginalCategory is "Private" or "Public" ? c.OriginalCategory : "Public";
+            sb.AppendLine($"try {{ Set-NetConnectionProfile -InterfaceIndex {c.InterfaceIndex} -NetworkCategory {cat} -ErrorAction SilentlyContinue }} catch {{ }}");
+        }
+        sb.AppendLine($"Remove-NetFirewallRule -Name {ProcessRunner.EscapePsSingleQuoted(SmbBlockTcpRuleName)} -ErrorAction SilentlyContinue");
+        sb.AppendLine($"Remove-NetFirewallRule -Name {ProcessRunner.EscapePsSingleQuoted(SmbBlockUdpRuleName)} -ErrorAction SilentlyContinue");
+
+        var res = await ProcessRunner.RunPowerShellAsync(sb.ToString(), 15000, ct).ConfigureAwait(false);
+        if (res.ExitCode == 0)
+        {
+            snapshot.NetworkCategories.Clear();
+            snapshot.FirewallSmbBlockModified = false;
+            return new OperationResult(true, "已恢复专用网络配置并解除虚拟网共享拦截");
+        }
+        return new OperationResult(false, FormatError("恢复专用网络与共享隔离失败", res));
+    }
+
+    public async Task<OperationResult> RestoreDiscoveryAsync(OptimizerSnapshot snapshot, CancellationToken ct = default)
+    {
+        string script = $"Remove-NetFirewallRule -Name {ProcessRunner.EscapePsSingleQuoted(IcmpRuleName)} -ErrorAction SilentlyContinue";
+        var res = await ProcessRunner.RunPowerShellAsync(script, 15000, ct).ConfigureAwait(false);
+        if (res.ExitCode == 0)
+        {
+            snapshot.FirewallDiscoveryModified = false;
+            snapshot.FirewallIcmpModified = false;
+            return new OperationResult(true, "已移除插件添加的 ICMP 放行规则");
+        }
+        return new OperationResult(false, FormatError("恢复网络发现规则失败", res));
+    }
+
+    public async Task<OperationResult> RestoreRoutesAsync(OptimizerSnapshot snapshot, CancellationToken ct = default)
+    {
+        var sb = new StringBuilder();
+        foreach (var r in snapshot.RoutesAdded)
+        {
+            if (r.InterfaceIndex <= 0 || string.IsNullOrWhiteSpace(r.DestinationPrefix)) continue;
+            sb.AppendLine($"Remove-NetRoute -DestinationPrefix {ProcessRunner.EscapePsSingleQuoted(r.DestinationPrefix)} -InterfaceIndex {r.InterfaceIndex} -NextHop 0.0.0.0 -Confirm:$false -ErrorAction SilentlyContinue");
+        }
+        if (sb.Length == 0)
+            return new OperationResult(true, "当前没有需要恢复的广播/组播路由");
+
+        var res = await ProcessRunner.RunPowerShellAsync(sb.ToString(), 15000, ct).ConfigureAwait(false);
+        if (res.ExitCode == 0)
+        {
+            snapshot.RoutesAdded.Clear();
+            return new OperationResult(true, "已恢复广播与组播路由设置");
+        }
+        return new OperationResult(false, FormatError("恢复广播/组播路由失败", res));
+    }
+
     public async Task<OperationResult> RestoreAllAsync(OptimizerSnapshot snapshot, CancellationToken ct = default)
     {
         if (!snapshot.HasAnyChanges)

@@ -347,7 +347,8 @@ public static class AdapterClassifier
         SystemNetworkState state,
         AdapterInfo? primaryAdapter,
         OptimizerSettings settings,
-        AdapterInfo? primaryPhysicalAdapter = null)
+        AdapterInfo? primaryPhysicalAdapter = null,
+        OptimizerSnapshot? snapshot = null)
     {
         var items = new List<HealthCheckItem>();
         var effectivePhysical = primaryPhysicalAdapter
@@ -407,13 +408,15 @@ public static class AdapterClassifier
                     .Min();
                 sub = $"联机网络 {primaryAdapter.DisplayName}（{curText}）{physText}" + (otherLowest > 0 ? $"，其他网卡最低为 {otherLowest}" : "");
             }
+            bool canRestoreMetric = metricOk || (snapshot?.AdapterMetrics.Count > 0);
             items.Add(new HealthCheckItem(
                 "metric", "网卡跃点优先级", sub,
                 metricOk ? "success" : "warning",
                 metricOk ? "已优化" : "待优化",
                 metricOk ? null : "apply_metrics",
                 metricOk ? null : "优化跃点",
-                "accent"));
+                "accent",
+                CanRestore: metricOk && (snapshot is null || snapshot.AdapterMetrics.Count > 0)));
         }
 
         // 2. 专用网络与虚拟网共享隔离（Windows：设为专用时自动拦截 EasyTier 虚拟网卡的文件/打印机共享）
@@ -444,6 +447,7 @@ public static class AdapterClassifier
                 ? null
                 : (isPrivate ? "拦截共享" : "设为专用");
 
+            bool canRestorePriv = privAndIsolated && (snapshot is null || snapshot.NetworkCategories.Count > 0 || snapshot.FirewallSmbBlockModified || state.SmbBlockedOnEasyTier);
             items.Add(new HealthCheckItem(
                 "private_profile", "专用网络与共享隔离",
                 primaryAdapter is null ? "请先选择联机网络" : $"{primaryAdapter.DisplayName} · {catLabel}",
@@ -451,33 +455,38 @@ public static class AdapterClassifier
                 statusText,
                 actionLabel is null ? null : "apply_private",
                 actionLabel,
-                "accent"));
+                "accent",
+                CanRestore: canRestorePriv));
 
             // 3. 网络发现与 Ping
             int runningCount = state.Discovery.Services.Count(s => s.Running);
             int totalServices = state.Discovery.Services.Count;
             bool discOk = state.Discovery.IsHealthy;
             string discSub = $"发现服务 {runningCount}/{totalServices} 运行中 · 防火墙发现 {(state.Discovery.NetworkDiscoveryFirewallEnabled ? "已放行" : "未放行")} · Ping {(state.Discovery.IcmpFirewallEnabled ? "已放行" : "未放行")}";
+            bool canRestoreDisc = discOk && (snapshot is null || snapshot.FirewallIcmpModified || snapshot.FirewallDiscoveryModified);
             items.Add(new HealthCheckItem(
                 "discovery", "网络发现与 ICMP", discSub,
                 discOk ? "success" : "warning",
                 discOk ? "正常" : "需修复",
                 discOk ? null : "apply_discovery",
                 discOk ? null : "一键修复",
-                "accent"));
+                "accent",
+                CanRestore: canRestoreDisc));
         }
 
         // 4. 广播与组播路由
         if (state.BroadcastRoutes.Supported)
         {
             bool routeOk = state.BroadcastRoutes.BroadcastMatchesPrimary && state.BroadcastRoutes.MulticastMatchesPrimary;
+            bool canRestoreRoute = routeOk && (snapshot is null || snapshot.RoutesAdded.Count > 0);
             items.Add(new HealthCheckItem(
                 "broadcast_route", "广播与组播路由", state.BroadcastRoutes.Summary,
                 routeOk ? "success" : "warning",
                 routeOk ? "已指向主网卡" : "未绑定主网卡",
                 routeOk || primaryAdapter is null ? null : "apply_routes",
                 routeOk || primaryAdapter is null ? null : "修复路由",
-                "accent"));
+                "accent",
+                CanRestore: canRestoreRoute));
         }
 
         // 5. 冲突虚拟网卡检测（代理 TUN 保持原跃点避免失效；VMware/VPN 等非代理冲突网卡调高跃点）
@@ -500,7 +509,6 @@ public static class AdapterClassifier
 
             if (otherConflicts.Count == 0)
             {
-                // 仅有 Clash/Mihomo 等代理 TUN：不改其跃点以免代理失效，只需广播/组播路由指向 EasyTier 即可共存
                 items.Add(new HealthCheckItem(
                     "conflicts", "冲突虚拟网卡检测",
                     routesBound
@@ -510,7 +518,8 @@ public static class AdapterClassifier
                     routesBound ? "已共存" : "需修路由",
                     routesBound || primaryAdapter is null ? null : "apply_routes",
                     routesBound || primaryAdapter is null ? null : "修复路由",
-                    "accent"));
+                    "accent",
+                    CanRestore: routesBound && (snapshot is null || snapshot.RoutesAdded.Count > 0)));
             }
             else if (otherMetricsRaised)
             {
@@ -518,7 +527,8 @@ public static class AdapterClassifier
                     "conflicts", "冲突虚拟网卡检测",
                     $"已调高 {string.Join("、", otherConflicts.Take(3).Select(c => c.Name))} 跃点" +
                     (proxyTuns.Count > 0 ? $"；代理 TUN（{string.Join("、", proxyTuns.Select(c => c.Name))}）已保留原跃点避免失效" : ""),
-                    "success", "已隔离", null, null));
+                    "success", "已隔离", null, null,
+                    CanRestore: snapshot is null || snapshot.AdapterMetrics.Count > 0));
             }
             else
             {
@@ -532,7 +542,7 @@ public static class AdapterClassifier
             }
         }
 
-        // 6. 低延迟网络栈（Windows，直接一键优化/恢复默认）
+        // 6. 低延迟网络栈（Windows，支持一键优化与单项恢复）
         if (state.Platform == "windows")
         {
             bool nagleOff = primaryAdapter?.NagleDisabled == true || effectivePhysical?.NagleDisabled == true;
@@ -545,7 +555,8 @@ public static class AdapterClassifier
                 allOn ? "已优化" : (nagleOff || throttleOff ? "部分开启" : "默认"),
                 allOn ? null : "apply_stack",
                 allOn ? null : "一键优化",
-                "accent"));
+                "accent",
+                CanRestore: nagleOff || throttleOff));
         }
 
         return items;
