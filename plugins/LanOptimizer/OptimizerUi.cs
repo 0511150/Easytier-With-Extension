@@ -157,7 +157,8 @@ internal static class OptimizerUi
             });
         }
 
-        // 融合后的游戏网络与物理出口选择器：紧接「优化: x/x」右侧（控件区靠左）
+        // 靠左对齐（紧接「优化: x/x」右侧）：游戏网络：[MC ▼] 通过 [以太网 3 ▼] 访问
+        // 下拉选项保持纯名称，不把前缀文字写进选项里
         var easyTierCandidates = state.Adapters
             .Where(a => a.Kind == AdapterKind.EasyTier && !AdapterClassifier.IsPrimaryBlacklisted(a))
             .ToList();
@@ -168,21 +169,30 @@ internal static class OptimizerUi
         var adapterOptions = new List<UiSelectOption>();
         if (primaryPool.Count == 0)
         {
-            adapterOptions.Add(UiValues.Option("游戏网络: 未检测到", ""));
+            adapterOptions.Add(UiValues.Option("未检测到网络", ""));
         }
         else
         {
             if (primaryAdapter is null)
-                adapterOptions.Add(UiValues.Option("游戏网络: 请选择", ""));
-            adapterOptions.AddRange(primaryPool.Select(a => UiValues.Option($"游戏网络: {a.DisplayName}", a.Id)));
+                adapterOptions.Add(UiValues.Option("请选择", ""));
+            adapterOptions.AddRange(primaryPool.Select(a => UiValues.Option(a.DisplayName, a.Id)));
         }
+
+        items.Add(new UiItem
+        {
+            Key = "lbl_game_net",
+            Type = "text",
+            Column = "left",
+            Label = "游戏网络："
+        });
 
         items.Add(new UiItem
         {
             Key = KeyPrimaryAdapter,
             Type = "select",
+            Column = "left",
             Label = "选择游戏网络",
-            Placeholder = "游戏网络",
+            Placeholder = "联机网络",
             Value = UiValues.Json(primaryAdapter?.Id ?? ""),
             Options = adapterOptions,
             Disabled = busy || primaryPool.Count == 0
@@ -198,18 +208,35 @@ internal static class OptimizerUi
         {
             var physicalOptions = new List<UiSelectOption>();
             if (primaryPhysicalAdapter is null)
-                physicalOptions.Add(UiValues.Option("通过 物理网卡 访问", ""));
-            physicalOptions.AddRange(physicalPool.Select(a => UiValues.Option($"通过 {a.Name} 访问", a.Id)));
+                physicalOptions.Add(UiValues.Option("请选择", ""));
+            physicalOptions.AddRange(physicalPool.Select(a => UiValues.Option(a.Name, a.Id)));
+
+            items.Add(new UiItem
+            {
+                Key = "lbl_via",
+                Type = "text",
+                Column = "left",
+                Label = "通过"
+            });
 
             items.Add(new UiItem
             {
                 Key = KeyPrimaryPhysicalAdapter,
                 Type = "select",
+                Column = "left",
                 Label = "选择出口物理网卡",
-                Placeholder = "出口物理网卡",
+                Placeholder = "首选物理网卡",
                 Value = UiValues.Json(primaryPhysicalAdapter?.Id ?? ""),
                 Options = physicalOptions,
                 Disabled = busy
+            });
+
+            items.Add(new UiItem
+            {
+                Key = "lbl_access",
+                Type = "text",
+                Column = "left",
+                Label = "访问"
             });
         }
 
@@ -243,23 +270,6 @@ internal static class OptimizerUi
                 Disabled = busy
             });
         }
-
-        items.Add(useSectionHeader
-            ? new UiItem
-            {
-                Key = KeyRefresh,
-                Type = "icon_button",
-                Icon = UiIconNames.Refresh,
-                Label = "刷新状态",
-                Disabled = busy
-            }
-            : new UiItem
-            {
-                Key = KeyRefresh,
-                Type = "button",
-                Label = "刷新",
-                Disabled = busy
-            });
 
         items.Add(useSectionHeader
             ? new UiItem
@@ -351,7 +361,7 @@ internal static class OptimizerUi
         var section = new UiSection
         {
             Id = SectionMain,
-            Fill = useFill,
+            Fill = false,
             Items = items
         };
 

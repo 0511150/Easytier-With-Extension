@@ -94,10 +94,10 @@ public sealed partial class DeclarativePluginRenderer
             var items = titleSections.SelectMany(section => section.Items).ToList();
             if (TitleBarSupported)
             {
-                var status = items.Where(item => item.Type == "chips").ToList();
+                var status = items.Where(item => item.Type == "chips" || IsLeftTitleItem(item)).ToList();
                 if (status.Count > 0)
                     TitleBarStatus = CreateTitleChips(pluginId, menuId, status, cachedValues, leadingSeparator: true);
-                var tools = items.Where(IsTitleControl).ToList();
+                var tools = items.Where(item => !IsLeftTitleItem(item) && IsTitleControl(item)).ToList();
                 if (tools.Count > 0)
                     TitleBarContent = CreateTitleChips(pluginId, menuId, tools, cachedValues, leadingSeparator: false);
             }

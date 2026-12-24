@@ -45,25 +45,36 @@ internal static class GameDashboardBuilder
         return running.Count == 1 ? running[0] : null;
     }
 
-    /// <summary>筛选当前选中网络中的在线远端玩家（排除本机，P2P 优先、延迟从低到高排序）。</summary>
+    /// <summary>筛选当前选中网络中的在线远端玩家（排除本机及无虚拟 IP 的 EasyTier 公网中继/公共服务器，P2P 优先、延迟从低到高排序）。</summary>
     public static List<HostPeerInfo> GetRemotePeers(
         IReadOnlyList<HostPeerInfo> peers,
         HostNetworkStatus? network)
     {
         if (network is null || peers.Count == 0) return [];
         return peers
-            .Where(p => !p.IsSelf && string.Equals(p.NetworkId, network.NetworkId, StringComparison.OrdinalIgnoreCase))
+            .Where(p => !p.IsSelf &&
+                        string.Equals(p.NetworkId, network.NetworkId, StringComparison.OrdinalIgnoreCase) &&
+                        IsPlayerPeer(p))
             .OrderByDescending(IsP2p)
             .ThenBy(p => HostNetworks.ParseLatencyMs(p.LatencyMs))
             .ThenBy(p => p.Hostname, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
 
+    /// <summary>判断节点是否为真实联机玩家：必须分配了有效虚拟 IPv4，且不是 EasyTier 公网共享服务器（PublicServer_*）。</summary>
+    public static bool IsPlayerPeer(HostPeerInfo p)
+    {
+        if (HostNetworks.ParseAddress(p.Ipv4) is null) return false;
+        string host = (p.Hostname ?? string.Empty).Trim();
+        if (host.StartsWith("PublicServer", StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+
     public static bool IsP2p(HostPeerInfo p) =>
         string.Equals(p.RouteType, "p2p", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(p.RouteType, "direct", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>构建「网络总览」顶部的 4 张游戏网络汇总卡片（stats）。</summary>
+    /// <summary>构建「网络总览」顶部的 4 张精简游戏网络状态卡片（无多余小字）。</summary>
     public static List<object> BuildGameStats(
         HostNetworkStatus? network,
         IReadOnlyList<HostPeerInfo> remotePeers,
@@ -83,70 +94,46 @@ internal static class GameDashboardBuilder
             .ToList();
 
         string latencyValue;
-        string latencySub;
         string latencySeverity;
-        if (remotePeers.Count == 0)
+        if (remotePeers.Count == 0 || validLatencies.Count == 0)
         {
             latencyValue = "-";
-            latencySub = network is { Running: true } ? "等待其他玩家加入" : "网络未运行";
-            latencySeverity = "info";
-        }
-        else if (validLatencies.Count == 0)
-        {
-            latencyValue = "测速中";
-            latencySub = $"在线 {remotePeers.Count} 位玩家";
             latencySeverity = "info";
         }
         else
         {
             double avg = validLatencies.Average();
-            double min = validLatencies.Min();
-            double max = validLatencies.Max();
-            latencyValue = validLatencies.Count == 1
-                ? $"{Math.Round(avg)} ms"
-                : $"{Math.Round(min)}~{Math.Round(max)} ms";
-            latencySub = $"平均 {Math.Round(avg)} ms · 最佳 {Math.Round(min)} ms";
+            latencyValue = $"{Math.Round(avg)} ms";
             latencySeverity = avg < 50 ? "success" : avg < 120 ? "warning" : "error";
         }
 
         string connValue;
-        string connSub;
         string connSeverity;
         if (network is null || !network.Running)
         {
             connValue = "未连接";
-            connSub = "请在主界面启动或在顶栏选择网络";
             connSeverity = "warning";
         }
         else if (remotePeers.Count == 0)
         {
-            connValue = "房间已就绪";
-            connSub = network.UdpFec ? "UDP FEC 已开启 · 等待队友" : "局域网通道已就绪";
-            connSeverity = "success";
+            connValue = "等待加入";
+            connSeverity = "info";
         }
         else if (relayCount == 0)
         {
-            connValue = "全员 P2P 直连";
-            connSub = network.UdpFec ? "点对点低延迟 · UDP FEC" : "点对点低延迟传输";
+            connValue = "P2P 直连";
             connSeverity = "success";
         }
         else if (p2pCount > 0)
         {
             connValue = "P2P + 中继";
-            connSub = $"{p2pCount} 直连 · {relayCount} 中继转发";
             connSeverity = "warning";
         }
         else
         {
             connValue = "中继转发";
-            connSub = $"{relayCount} 位玩家经公网节点中转";
             connSeverity = "warning";
         }
-
-        string localIp = HostNetworks.StripPrefix(network?.Ipv4) ?? primaryAdapter?.PrimaryIpv4 ?? "-";
-        string netSub = network is { Running: true }
-            ? $"{localIp} · 在线 {FormatUptime(network.UptimeSec)}"
-            : (primaryPhysical is not null ? $"出口：{primaryPhysical.Name}" : "请选择联机网络");
 
         return
         [
@@ -154,34 +141,30 @@ internal static class GameDashboardBuilder
             {
                 label = "游戏网络",
                 value = netLabel,
-                sub = netSub,
                 severity = network is { Running: true } ? "success" : "warning"
             },
             new
             {
                 label = "在线玩家",
                 value = network is { Running: true } ? $"{remotePeers.Count + 1} 人" : "0 人",
-                sub = remotePeers.Count > 0 ? $"P2P 直连 {p2pCount} · 中继 {relayCount}" : "当前仅本机在线",
                 severity = remotePeers.Count > 0 ? "success" : "info"
             },
             new
             {
-                label = "联机延迟",
+                label = "平均延迟",
                 value = latencyValue,
-                sub = latencySub,
                 severity = latencySeverity
             },
             new
             {
-                label = "连接质量",
+                label = "连接方式",
                 value = connValue,
-                sub = connSub,
                 severity = connSeverity
             }
         ];
     }
 
-    /// <summary>构建「网络总览」的游戏玩家连接拓扑地图（canvas）。</summary>
+    /// <summary>构建「网络总览」的游戏玩家连接拓扑地图（canvas），紧凑无留白。</summary>
     public static Dictionary<string, object?> BuildCanvas(
         HostNetworkStatus? network,
         IReadOnlyList<HostPeerInfo> remotePeers,
@@ -198,89 +181,74 @@ internal static class GameDashboardBuilder
             : Environment.MachineName;
         string localIp = HostNetworks.StripPrefix(network?.Ipv4) ?? primaryAdapter?.PrimaryIpv4 ?? "-";
 
-        // 顶部标题栏
-        AddText(shapes, 28, 18, $"{Truncate(netName, 18)} · 游戏联机连接图谱", 13.5, "#F0F6FC", "left", true);
-
         int p2pCount = remotePeers.Count(IsP2p);
         int relayCount = remotePeers.Count - p2pCount;
-        string headerRight = network is { Running: true }
-            ? $"本机 {localIp}  ·  P2P 直连 {p2pCount}  ·  中继 {relayCount}" + (network.UdpFec ? "  ·  UDP FEC" : "")
-            : "等待选择或启动游戏网络";
-        AddText(shapes, CanvasWidth - 28, 20, headerRight, 11.5, "#8B949E", "right", false);
-
-        // 顶部细分隔线
-        AddLine(shapes, [[28, 44], [CanvasWidth - 28, 44]], "#21262D", 1, null, false);
 
         // 情况 1：未选择或未运行网络
         if (network is null || !network.Running)
         {
-            AddRect(shapes, "empty_box", 240, 150, 480, 136, 14, "#161B22", "#30363D", 1.5);
-            AddText(shapes, 480, 188, "尚未连接到正在运行的游戏网络", 15, "#F0F6FC", "center", true);
-            AddText(shapes, 480, 218, "请在顶栏右侧选择已启动的 EasyTier 游戏网络（如 MC）", 12, "#8B949E", "center", false);
-            AddText(shapes, 480, 242, "连接后此处将实时显示各玩家 P2P 直连 / 中继路径与延迟", 11.5, "#6E7681", "center", false);
-            return WrapCanvas(shapes);
+            const double h = 148;
+            AddRect(shapes, "empty_box", 230, 22, 500, 104, 12, "#161B22", "#30363D", 1.5);
+            AddText(shapes, 480, 50, "尚未连接到正在运行的游戏网络", 14.5, "#F0F6FC", "center", true);
+            AddText(shapes, 480, 80, "请在顶栏选择已启动的 EasyTier 游戏网络（如 MC）", 12, "#8B949E", "center", false);
+            return WrapCanvas(shapes, h);
         }
 
         // 情况 2：网络已运行，但房间内暂时只有本机（等待队友加入）
         if (remotePeers.Count == 0)
         {
-            const double hx = 78, hy = 152, hw = 250, hh = 136;
-            const double rx = 610, ry = 152, rw = 272, rh = 136;
+            const double hx = 64, hy = 22, hw = 260, hh = 110;
+            const double rx = 608, ry = 22, rw = 288, rh = 110;
+            const double canvasH = 172;
 
             AddLine(shapes, [[hx + hw, hy + hh / 2], [rx, ry + rh / 2]], "#3FB950", 2.2, [6.0, 6.0], true);
-            AddText(shapes, (hx + hw + rx) / 2, hy + hh / 2 - 20, "虚拟局域网已就绪", 11.5, "#7EE787", "center", true);
+            AddText(shapes, (hx + hw + rx) / 2, hy + hh / 2 - 20, "等待好友加入", 11.5, "#7EE787", "center", true);
 
             // 本机玩家卡片
-            AddRect(shapes, "local_player", hx, hy, hw, hh, 14, "#14241B", "#3FB950", 2,
+            AddRect(shapes, "local_player", hx, hy, hw, hh, 12, "#14241B", "#3FB950", 2,
                 tip: $"本机玩家：{localName}\n虚拟 IP：{localIp}\n网络：{netName}");
-            AddCircle(shapes, hx + 20, hy + 24, 5, "#3FB950");
-            AddText(shapes, hx + 34, hy + 15, $"{Truncate(localName, 14)} (本机)", 14, "#F0F6FC", "left", true);
-            AddText(shapes, hx + 18, hy + 48, $"虚拟 IP：{localIp}", 12, "#7EE787", "left", false);
-            AddText(shapes, hx + 18, hy + 72,
-                primaryPhysical is not null ? $"出口网卡：{Truncate(primaryPhysical.Name, 16)}" : "出口网卡：系统默认",
+            AddCircle(shapes, hx + 18, hy + 22, 5, "#3FB950");
+            AddText(shapes, hx + 32, hy + 13, $"{Truncate(localName, 14)} (本机)", 13.5, "#F0F6FC", "left", true);
+            AddText(shapes, hx + 16, hy + 46, $"虚拟 IP：{localIp}", 12, "#7EE787", "left", false);
+            AddText(shapes, hx + 16, hy + 72,
+                primaryPhysical is not null ? $"出口：{Truncate(primaryPhysical.Name, 16)}" : "出口：系统默认",
                 11.5, "#9CA3AF", "left", false);
-            AddText(shapes, hx + 18, hy + 96,
-                $"在线时长：{FormatUptime(network.UptimeSec)}",
-                11, "#8B949E", "left", false);
 
             // 房间状态卡片
-            AddRect(shapes, "room_ready", rx, ry, rw, rh, 14, "#161B22", "#388BFD", 1.8,
+            AddRect(shapes, "room_ready", rx, ry, rw, rh, 12, "#161B22", "#388BFD", 1.8,
                 tip: $"游戏网络 {netName} 已在线，等待其他玩家加入同一网络");
-            AddCircle(shapes, rx + 20, ry + 24, 5, "#58A6FF");
-            AddText(shapes, rx + 34, ry + 15, $"{Truncate(netName, 15)} 联机房间", 14, "#F0F6FC", "left", true);
-            AddText(shapes, rx + 18, ry + 48, "当前仅本机在线 · 等待好友加入", 12, "#79C0FF", "left", false);
-            AddText(shapes, rx + 18, ry + 74, "好友加入同一网络后，将自动显示", 11.5, "#9CA3AF", "left", false);
-            AddText(shapes, rx + 18, ry + 96, "P2P 直连 / 中继节点与实时延迟", 11.5, "#8B949E", "left", false);
+            AddCircle(shapes, rx + 18, ry + 22, 5, "#58A6FF");
+            AddText(shapes, rx + 32, ry + 13, $"{Truncate(netName, 15)} 联机房间", 13.5, "#F0F6FC", "left", true);
+            AddText(shapes, rx + 16, ry + 46, "房间已就绪 · 仅本机在线", 12, "#79C0FF", "left", false);
+            AddText(shapes, rx + 16, ry + 72, "好友加入后自动显示直连 / 中继路径", 11.5, "#8B949E", "left", false);
 
-            AddLegend(shapes);
-            return WrapCanvas(shapes);
+            AddLegend(shapes, canvasH - 18);
+            return WrapCanvas(shapes, canvasH);
         }
 
-        // 情况 3：有在线队友！绘制完整的玩家连接图谱
+        // 情况 3：有在线队友！根据人数自适应紧凑高度，不留大片空白
         bool hasRelay = relayCount > 0;
-        const double hostX = 32, hostW = 212, hostH = 132;
-        const double hostCenterY = 224;
-        const double hostY = hostCenterY - hostH / 2;
-
-        // 如果存在中继玩家，在中间放置“中继节点”枢纽；否则空间留给 P2P 连线与延迟标签
-        const double relayX = 356, relayW = 166, relayH = 74;
-        const double relayY = 294;
-
-        // 右侧玩家卡片列（最多展示 6 张卡片；若超过 6 位玩家，第 6 张为“+N 位更多玩家”汇总卡）
         const int maxDirectCards = 6;
         bool overflow = remotePeers.Count > maxDirectCards;
         var visiblePeers = overflow ? remotePeers.Take(maxDirectCards - 1).ToList() : remotePeers.ToList();
         int cardCount = visiblePeers.Count + (overflow ? 1 : 0);
 
-        const double peerX = 612, peerW = 316;
-        const double areaTop = 58, areaBottom = 396;
-        double gap = cardCount >= 5 ? 8 : 12;
-        double cardH = Math.Min(64, (areaBottom - areaTop - gap * (cardCount - 1)) / cardCount);
-        double totalH = cardH * cardCount + gap * (cardCount - 1);
-        double startY = areaTop + (areaBottom - areaTop - totalH) / 2;
+        const double hostX = 28, hostW = 216, hostH = 112;
+        const double relayX = 354, relayW = 166, relayH = 72;
+        const double peerX = 608, peerW = 324;
 
-        // 如果有中继玩家，把中继枢纽的 Y 坐标对齐到中继玩家的平均中心位置
-        double relayCenterY = relayY + relayH / 2;
+        const double areaTop = 20;
+        double gap = cardCount >= 5 ? 8 : 10;
+        double cardH = cardCount >= 5 ? 56 : 62;
+        double peersTotalH = cardH * cardCount + gap * (cardCount - 1);
+        double contentH = Math.Max(hostH, peersTotalH);
+        double canvasHPeers = areaTop + contentH + 40;
+
+        double hostCenterY = areaTop + contentH / 2;
+        double hostY = hostCenterY - hostH / 2;
+        double startY = areaTop + (contentH - peersTotalH) / 2;
+
+        double relayCenterY = hostCenterY;
         if (hasRelay)
         {
             var relayYs = new List<double>();
@@ -291,7 +259,7 @@ internal static class GameDashboardBuilder
             }
             if (relayYs.Count > 0)
             {
-                relayCenterY = Math.Clamp(relayYs.Average(), areaTop + relayH / 2 + 8, areaBottom - relayH / 2 - 8);
+                relayCenterY = Math.Clamp(relayYs.Average(), areaTop + relayH / 2, areaTop + contentH - relayH / 2);
             }
         }
         double actualRelayY = relayCenterY - relayH / 2;
@@ -358,11 +326,8 @@ internal static class GameDashboardBuilder
             primaryPhysical is not null ? $"出口：{Truncate(primaryPhysical.Name, 14)}" : "出口：系统默认",
             11.5, "#9CA3AF", "left", false);
         AddText(shapes, hostX + 16, hostY + 88,
-            $"↑ {FormatBytes(network.TxBytes)}  ↓ {FormatBytes(network.RxBytes)}",
+            $"网络：{Truncate(netName, 14)}",
             10.5, "#8B949E", "left", false);
-        AddText(shapes, hostX + 16, hostY + 108,
-            $"在线 {FormatUptime(network.UptimeSec)}",
-            10.5, "#6E7681", "left", false);
 
         // 3. 中继节点枢纽（仅当存在中继玩家时显示）
         if (hasRelay)
@@ -421,29 +386,29 @@ internal static class GameDashboardBuilder
             AddText(shapes, peerX + 16, y + (cardH >= 52 ? 36 : 30), Truncate(names, 38), 10.5, "#8B949E", "left", false);
         }
 
-        AddLegend(shapes);
-        return WrapCanvas(shapes);
+        AddLegend(shapes, canvasHPeers - 18);
+        return WrapCanvas(shapes, canvasHPeers);
     }
 
-    private static void AddLegend(List<object> shapes)
+    private static void AddLegend(List<object> shapes, double y)
     {
-        AddLine(shapes, [[28, 420], [56, 420]], "#3FB950", 2.5, null, false);
-        AddText(shapes, 64, 413, "P2P 直连 (<50ms)", 11, "#9CA3AF", "left", false);
+        AddLine(shapes, [[24, y], [52, y]], "#3FB950", 2.5, null, false);
+        AddText(shapes, 60, y - 7, "P2P 直连 (<50ms)", 11, "#9CA3AF", "left", false);
 
-        AddLine(shapes, [[184, 420], [212, 420]], "#D29922", 2.5, null, false);
-        AddText(shapes, 220, 413, "延迟偏高 (50~120ms)", 11, "#9CA3AF", "left", false);
+        AddLine(shapes, [[180, y], [208, y]], "#D29922", 2.5, null, false);
+        AddText(shapes, 216, y - 7, "延迟偏高 (50~120ms)", 11, "#9CA3AF", "left", false);
 
-        AddLine(shapes, [[358, 420], [386, 420]], "#D29922", 1.8, [5.0, 5.0], false);
-        AddText(shapes, 394, 413, "中继转发", 11, "#9CA3AF", "left", false);
+        AddLine(shapes, [[354, y], [382, y]], "#D29922", 1.8, [5.0, 5.0], false);
+        AddText(shapes, 390, y - 7, "中继转发", 11, "#9CA3AF", "left", false);
 
-        AddText(shapes, CanvasWidth - 28, 413, "悬停玩家节点可查看 NAT 与流量详情", 10.5, "#6E7681", "right", false);
+        AddText(shapes, CanvasWidth - 24, y - 7, "悬停玩家节点可查看 NAT 与流量详情", 10.5, "#6E7681", "right", false);
     }
 
-    private static Dictionary<string, object?> WrapCanvas(List<object> shapes) => new()
+    private static Dictionary<string, object?> WrapCanvas(List<object> shapes, double height) => new()
     {
         ["width"] = CanvasWidth,
-        ["height"] = CanvasHeight,
-        ["max_height"] = 430,
+        ["height"] = height,
+        ["max_height"] = Math.Min(450, height),
         ["background"] = "#11141B",
         ["shapes"] = shapes
     };

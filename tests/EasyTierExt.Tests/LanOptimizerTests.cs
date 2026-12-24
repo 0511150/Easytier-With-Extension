@@ -329,17 +329,22 @@ public sealed class LanOptimizerTests
         var etSelect = toolbar.Items.First(i => i.Key == OptimizerUi.KeyPrimaryAdapter);
         var physSelect = toolbar.Items.First(i => i.Key == OptimizerUi.KeyPrimaryPhysicalAdapter);
 
-        Assert.Equal("游戏网络: 游戏联机房", etSelect.Options![0].Label);
-        Assert.Equal("通过 以太网 3 访问", physSelect.Options![0].Label);
+        // 下拉选项保持纯名称，前缀文字在外部且整组靠左（Column="left"）
+        Assert.Equal("游戏联机房", etSelect.Options![0].Label);
+        Assert.Equal("以太网 3", physSelect.Options![0].Label);
+        Assert.Equal("left", etSelect.Column);
+        Assert.Equal("left", physSelect.Column);
+        Assert.Contains(toolbar.Items, i => i.Type == "text" && i.Column == "left" && i.Label == "游戏网络：");
+        Assert.Contains(toolbar.Items, i => i.Type == "text" && i.Column == "left" && i.Label == "通过");
+        Assert.Contains(toolbar.Items, i => i.Type == "text" && i.Column == "left" && i.Label == "访问");
 
         var chips = toolbar.Items.First(i => i.Key == OptimizerUi.KeyChips).Value!.Value;
         Assert.Single(chips.EnumerateArray());
         Assert.StartsWith("优化: ", chips[0].GetProperty("text").GetString());
 
-        // 融合选择器位于「优化: x/x」紧右侧、操作按钮左侧，且保留高级设置按钮
-        int etIdx = toolbar.Items.FindIndex(i => i.Key == OptimizerUi.KeyPrimaryAdapter);
-        int applyIdx = toolbar.Items.FindIndex(i => i.Key == OptimizerUi.KeyApplyAll);
-        Assert.True(etIdx < applyIdx);
+        // 操作按钮保留在右侧（非 left），且保留高级设置按钮
+        var applyBtn = toolbar.Items.First(i => i.Key == OptimizerUi.KeyApplyAll);
+        Assert.NotEqual("left", applyBtn.Column);
         Assert.Contains(toolbar.Items, i => i.Key == OptimizerUi.KeyOpenSettings);
     }
 
@@ -436,7 +441,9 @@ public sealed class LanOptimizerTests
         var peers = new List<HostPeerInfo>
         {
             new() { NetworkId = "net-mc", Hostname = "Alex", Ipv4 = "10.10.10.11", RouteType = "p2p", LatencyMs = "14.2", TunnelProto = "udp", LossRate = "0%" },
-            new() { NetworkId = "net-mc", Hostname = "Steve", Ipv4 = "10.10.10.12", RouteType = "relay", LatencyMs = "68.5", TunnelProto = "tcp", LossRate = "0.5%" }
+            new() { NetworkId = "net-mc", Hostname = "Steve", Ipv4 = "10.10.10.12", RouteType = "relay", LatencyMs = "68.5", TunnelProto = "tcp", LossRate = "0.5%" },
+            new() { NetworkId = "net-mc", Hostname = "PublicServer_EasyTier", Ipv4 = "", RouteType = "p2p", LatencyMs = "292", TunnelProto = "tcp", LossRate = "0%" },
+            new() { NetworkId = "net-mc", Hostname = "PublicServer_CN", Ipv4 = "10.10.10.254", RouteType = "p2p", LatencyMs = "40", TunnelProto = "tcp", LossRate = "0%" }
         };
 
         var schema = OptimizerUi.BuildSchema(state, et, new OptimizerSettings(), new OptimizerSnapshot(), ActiveOverlay.None, false, _ => true, true, eth, OptimizerUi.TabDashboard, networks, peers);
@@ -445,7 +452,7 @@ public sealed class LanOptimizerTests
         // 三个页签标题：网络总览 / 优化项目 / 网卡状态
         Assert.Equal(["网络总览", "优化项目", "网卡状态"], main.Tabs!.Select(t => t.Label).ToArray());
 
-        // Tab 1: 游戏网络 Dashboard (stats + canvas)
+        // Tab 1: 游戏网络 Dashboard (stats + canvas)，过滤掉 EasyTier 公网服务器
         var gameCanvas = main.Items.First(i => i.Key == OptimizerUi.KeyGameCanvas);
         Assert.Equal(OptimizerUi.TabDashboard, gameCanvas.Tab);
         var shapeTexts = gameCanvas.Value!.Value.GetProperty("shapes").EnumerateArray()
@@ -456,6 +463,7 @@ public sealed class LanOptimizerTests
         Assert.Contains(shapeTexts, t => t.Contains("Alex"));
         Assert.Contains(shapeTexts, t => t.Contains("Steve"));
         Assert.Contains(shapeTexts, t => t.Contains("中继转发节点"));
+        Assert.DoesNotContain(shapeTexts, t => t.Contains("PublicServer"));
 
         // Tab 2: 优化项目 (stats 无 sub 小字 + health_list)
         var healthStats = main.Items.First(i => i.Key == OptimizerUi.KeyHealthStats);

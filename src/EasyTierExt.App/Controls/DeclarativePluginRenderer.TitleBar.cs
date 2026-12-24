@@ -68,7 +68,11 @@ public sealed partial class DeclarativePluginRenderer
     internal const double TitleControlHeight = 30;
 
     /// <summary>可以放进顶栏的控件（<see cref="UiFeatures.TitleControls"/>）。</summary>
-    private static bool IsTitleControl(UiItem item) => IsIconToggle(item) || item.Type is "icon_button" or "button" or "select" or "number" or "input";
+    private static bool IsTitleControl(UiItem item) => IsIconToggle(item) || item.Type is "icon_button" or "button" or "select" or "number" or "input" or "text";
+
+    /// <summary>顶栏中显式声明靠左（标题/状态胶囊旁）排布的控件或文字。</summary>
+    private static bool IsLeftTitleItem(UiItem item) =>
+        string.Equals(item.Column, "left", StringComparison.OrdinalIgnoreCase) && IsTitleControl(item);
 
     /// <summary>顶栏数字框的宽度（两位数加上光标的余量）。</summary>
     internal const double TitleNumberWidth = 52;
@@ -168,6 +172,23 @@ public sealed partial class DeclarativePluginRenderer
         Control control;
         switch (item.Type)
         {
+            case "text":
+                var txt = new TextBlock
+                {
+                    Text = initial is { ValueKind: JsonValueKind.String } ? initial.Value.GetString() : item.Label,
+                    FontSize = 12.5,
+                    Foreground = Brush(Color.FromArgb(255, 176, 176, 184)),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                if (!string.IsNullOrEmpty(item.Key))
+                {
+                    _updaters[item.Key] = v =>
+                    {
+                        if (v.ValueKind == JsonValueKind.String) txt.Text = v.GetString() ?? string.Empty;
+                    };
+                }
+                control = txt;
+                break;
             case "input":
                 var input = CreateInput(pluginId, menuId, item, initial);
                 input.Width = Math.Clamp(item.Width ?? 160, 64, 300);
