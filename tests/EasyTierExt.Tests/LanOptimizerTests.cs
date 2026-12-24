@@ -341,10 +341,18 @@ public sealed class LanOptimizerTests
         Assert.Contains(toolbar.Items, i => i.Type == "text" && i.Column == "left" && i.Label == "访问");
         Assert.DoesNotContain(toolbar.Items, i => i.Key == OptimizerUi.KeyChips);
 
-        // 操作按钮保留在右侧（非 left），且保留高级设置按钮
+        // 未完全优化时显示「一键优化」且未改动时不显示「一键还原」；保留高级设置按钮
         var applyBtn = toolbar.Items.First(i => i.Key == OptimizerUi.KeyApplyAll);
         Assert.NotEqual("left", applyBtn.Column);
+        Assert.DoesNotContain(toolbar.Items, i => i.Key == OptimizerUi.KeyRestoreAll);
         Assert.Contains(toolbar.Items, i => i.Key == OptimizerUi.KeyOpenSettings);
+
+        // 只要有 1 项优化快照即显示「一键还原」
+        var partialSnap = new OptimizerSnapshot { FirewallIcmpModified = true };
+        var partialSchema = OptimizerUi.BuildSchema(state, et, new OptimizerSettings(), partialSnap, ActiveOverlay.None, false, _ => true, true, eth);
+        var partialToolbar = partialSchema.Sections.First(s => s.Id == OptimizerUi.SectionToolbar);
+        Assert.Contains(partialToolbar.Items, i => i.Key == OptimizerUi.KeyApplyAll);
+        Assert.Contains(partialToolbar.Items, i => i.Key == OptimizerUi.KeyRestoreAll);
     }
 
     [Fact]

@@ -213,24 +213,35 @@ internal static class OptimizerUi
         }
 
         bool needsPhysical = AdapterClassifier.NeedsPhysicalSelection(state.Adapters, primaryPhysicalAdapter);
-        items.Add(new UiItem
-        {
-            Key = KeyApplyAll,
-            Type = "button",
-            Label = busy ? "处理中…" : "一键优化",
-            Style = UiItemStyles.Accent,
-            Disabled = busy || primaryAdapter is null || needsPhysical
-        });
+        bool allOptimized = checks.Count > 0 && checks.All(c => c.Tone == "success");
+        bool hasAnyRestorable = snapshot.HasAnyChanges || checks.Any(c => c.CanRestore);
 
-        items.Add(new UiItem
+        // 完整优化后隐藏「一键优化」；只要有任意一项未优化或被取消，立即显示
+        if (!allOptimized)
         {
-            Key = KeyRestoreAll,
-            Type = "button",
-            Label = "一键还原",
-            Danger = snapshot.HasAnyChanges,
-            Style = snapshot.HasAnyChanges ? UiItemStyles.Danger : null,
-            Disabled = busy || !snapshot.HasAnyChanges
-        });
+            items.Add(new UiItem
+            {
+                Key = KeyApplyAll,
+                Type = "button",
+                Label = busy ? "处理中…" : "一键优化",
+                Style = UiItemStyles.Accent,
+                Disabled = busy || primaryAdapter is null || needsPhysical
+            });
+        }
+
+        // 未做任何优化时不显示「一键还原」；只要点过哪怕一项优化即显示
+        if (hasAnyRestorable)
+        {
+            items.Add(new UiItem
+            {
+                Key = KeyRestoreAll,
+                Type = "button",
+                Label = "一键还原",
+                Danger = true,
+                Style = UiItemStyles.Danger,
+                Disabled = busy
+            });
+        }
 
         if (state.Platform == "windows")
         {
