@@ -31,6 +31,7 @@ internal static class Program
     private static string _manualGamePath = string.Empty;
     private static bool _busy;
     private static bool _hasOptimizedMetricsOnce;
+    private static DateTimeOffset _lastInspectedAtUtc = DateTimeOffset.MinValue;
     private static int _renderQueued;
     private static CancellationTokenSource _shutdownCts = new();
 
@@ -63,7 +64,7 @@ internal static class Program
             },
             PageOpened = ev =>
             {
-                _ = RefreshAllAsync(silent: true);
+                _ = HandlePageOpenedAsync();
                 return Task.CompletedTask;
             },
             UiAction = PluginHostEvents.ForMenu(MainMenuId, HandleUiActionAsync)
@@ -134,12 +135,32 @@ internal static class Program
         catch { }
     }
 
+    private static async Task HandlePageOpenedAsync()
+    {
+        // 点进页面时不再置灰/显示“处理中…”：先立即静默同步在线玩家，系统网卡体检 20 秒内复用缓存，超期则在后台无感刷新
+        await RefreshPeersAsync();
+        RequestRender();
+
+        bool needInspect;
+        lock (StateLock)
+        {
+            needInspect = _state.Adapters.Count == 0 ||
+                          (DateTimeOffset.UtcNow - _lastInspectedAtUtc) > TimeSpan.FromSeconds(20);
+        }
+
+        if (needInspect)
+        {
+            await RefreshAllAsync(silent: true);
+        }
+    }
+
     private static async Task RefreshAllAsync(bool silent)
     {
         if (!await OpGate.WaitAsync(0)) return;
         try
         {
-            SetBusy(true);
+            // 仅显式刷新时才进入 busy 态；静默/后台刷新绝不锁死界面或显示“处理中…”
+            if (!silent) SetBusy(true);
             IReadOnlyList<HostNetworkStatus> nets;
             string? prefId;
             string? prefPhysId;
@@ -151,7 +172,11 @@ internal static class Program
             }
 
             var newState = await _backend.InspectAsync(nets, prefId, prefPhysId, _shutdownCts.Token);
-            lock (StateLock) _state = newState;
+            lock (StateLock)
+            {
+                _state = newState;
+                _lastInspectedAtUtc = DateTimeOffset.UtcNow;
+            }
             await RefreshPeersAsync();
 
             if (!silent)
@@ -169,7 +194,7 @@ internal static class Program
         }
         finally
         {
-            SetBusy(false);
+            if (!silent) SetBusy(false);
             OpGate.Release();
             RequestRender();
         }
@@ -653,7 +678,11 @@ internal static class Program
                 prefPhysId = _settings.PreferredPhysicalAdapterId;
             }
             var refreshed = await _backend.InspectAsync(nets, prefId, prefPhysId, _shutdownCts.Token);
-            lock (StateLock) _state = refreshed;
+            lock (StateLock)
+            {
+                _state = refreshed;
+                _lastInspectedAtUtc = DateTimeOffset.UtcNow;
+            }
 
             if (result.Ok)
             {
