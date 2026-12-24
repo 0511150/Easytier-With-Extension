@@ -356,16 +356,16 @@ public static class AdapterClassifier
         if (primaryAdapter is not null && IsSameAdapter(primaryAdapter, effectivePhysical))
             effectivePhysical = null;
 
-        // 1. 网卡跃点优先级（四级阶梯）
+        // 1. 网卡跃点优先级（精炼文案，不堆砌技术细节）
         int easyTierCount = state.Adapters.Count(a => a.Kind == AdapterKind.EasyTier && !IsPrimaryBlacklisted(a));
         int physicalCount = state.Adapters.Count(a => a.Kind == AdapterKind.Physical && !IsPrimaryBlacklisted(a));
         if (primaryAdapter is null)
         {
             string msg = easyTierCount > 1
-                ? $"检测到 {easyTierCount} 个 EasyTier 网络，请先在上方下拉框或表格中选择要优化的联机网络"
+                ? "请先选择要优化的联机网络"
                 : physicalCount > 1
-                    ? $"检测到 {physicalCount} 张物理网卡，请先选择主网卡"
-                    : "未检测到可用网卡，请先启动 EasyTier 网络";
+                    ? "请先选择主网卡"
+                    : "请先启动 EasyTier 网络";
             items.Add(new HealthCheckItem(
                 "metric", "网卡跃点优先级", msg,
                 "warning", easyTierCount > 1 || physicalCount > 1 ? "待选择" : "未就绪", null, null));
@@ -374,7 +374,7 @@ public static class AdapterClassifier
         {
             items.Add(new HealthCheckItem(
                 "metric", "网卡跃点优先级",
-                $"检测到 {physicalCount} 张物理网卡，请先在上方选择首选物理网卡再优化跃点",
+                "请先选择出口物理网卡",
                 "warning", "待选物理网卡", null, null));
         }
         else
@@ -385,30 +385,15 @@ public static class AdapterClassifier
                             !IsSameAdapter(a, primaryAdapter) &&
                             a.Ipv4Metric is int m && m < settings.OtherMetric)
                 .ToList();
-            string curText = primaryAdapter.Ipv4Metric.HasValue ? $"跃点 {primaryAdapter.Ipv4Metric}" : "未知";
+            string curText = primaryAdapter.Ipv4Metric.HasValue ? $"#{primaryAdapter.Ipv4Metric}" : "-";
             string physText = effectivePhysical is not null
-                ? $" · 首选物理 {effectivePhysical.Name}({(effectivePhysical.Ipv4Metric.HasValue ? $"跃点 {effectivePhysical.Ipv4Metric}" : "未知")})"
+                ? $" · {effectivePhysical.Name} ({(effectivePhysical.Ipv4Metric.HasValue ? $"#{effectivePhysical.Ipv4Metric}" : "-")})"
                 : "";
-            string sub;
-            if (metricOk)
-            {
-                sub = $"联机网络 {primaryAdapter.DisplayName} 跃点最低（{curText}）{physText}，其余网卡已按级顺延调高";
-            }
-            else if (lowOtherEasyTier.Count > 0)
-            {
-                var names = string.Join("、", lowOtherEasyTier.Take(2).Select(a => $"{a.DisplayName}(跃点 {a.Ipv4Metric})"));
-                sub = $"联机网络 {primaryAdapter.DisplayName}（{curText}）{physText}；另有未选中 EasyTier 网络跃点偏低：{names}";
-            }
-            else
-            {
-                var otherLowest = state.Adapters
-                    .Where(a => !IsSameAdapter(a, primaryAdapter) && !IsSameAdapter(a, effectivePhysical) && a.IsUp && a.Ipv4Metric.HasValue)
-                    .Select(a => a.Ipv4Metric!.Value)
-                    .DefaultIfEmpty()
-                    .Min();
-                sub = $"联机网络 {primaryAdapter.DisplayName}（{curText}）{physText}" + (otherLowest > 0 ? $"，其他网卡最低为 {otherLowest}" : "");
-            }
-            bool canRestoreMetric = metricOk || (snapshot?.AdapterMetrics.Count > 0);
+            string sub = metricOk
+                ? $"{primaryAdapter.DisplayName} ({curText}){physText}"
+                : lowOtherEasyTier.Count > 0
+                    ? $"{primaryAdapter.DisplayName} 与 {string.Join("、", lowOtherEasyTier.Take(2).Select(a => a.DisplayName))} 跃点冲突"
+                    : $"{primaryAdapter.DisplayName} 跃点待优化";
             items.Add(new HealthCheckItem(
                 "metric", "网卡跃点优先级", sub,
                 metricOk ? "success" : "warning",
@@ -419,7 +404,7 @@ public static class AdapterClassifier
                 CanRestore: metricOk && (snapshot is null || snapshot.AdapterMetrics.Count > 0)));
         }
 
-        // 2. 专用网络与虚拟网共享隔离（Windows：设为专用时自动拦截 EasyTier 虚拟网卡的文件/打印机共享）
+        // 2. 专用网络与共享隔离
         if (state.Platform == "windows")
         {
             bool isPrivate = string.Equals(primaryAdapter?.NetworkCategory, "Private", StringComparison.OrdinalIgnoreCase);
@@ -431,25 +416,23 @@ public static class AdapterClassifier
 
             string catLabel = primaryAdapter?.NetworkCategory switch
             {
-                "Private" => smbOk
-                    ? "专用网络 · 已拦截虚拟网文件/打印机共享（不影响本地物理网络）"
-                    : "已为专用网络，但尚未拦截虚拟网文件/打印机共享（TCP 445/139、UDP 137/138）",
-                "Public" => "公用网络（会拦截局域网联机；设为专用时将自动拦截虚拟网共享）",
-                "DomainAuthenticated" => smbOk ? "域网络 · 已拦截虚拟网共享" : "域网络（未拦截虚拟网文件/打印机共享）",
-                _ => "未识别（网络可能未连接）"
+                "Private" => smbOk ? "专用 · 已隔离共享" : "未隔离虚拟网共享",
+                "Public" => "当前为公用网络",
+                "DomainAuthenticated" => smbOk ? "域网络 · 已隔离共享" : "未隔离虚拟网共享",
+                _ => "网络未连接"
             };
             string statusText = privAndIsolated
-                ? "专用 · 已隔离"
+                ? "已优化"
                 : isPrivate
                     ? "未隔离共享"
-                    : (primaryAdapter?.NetworkCategory ?? "未知");
+                    : (primaryAdapter?.NetworkCategory == "Public" ? "公用网络" : "未就绪");
             string? actionLabel = primaryAdapter is null || privAndIsolated
                 ? null
                 : (isPrivate ? "拦截共享" : "设为专用");
 
             bool canRestorePriv = privAndIsolated && (snapshot is null || snapshot.NetworkCategories.Count > 0 || snapshot.FirewallSmbBlockModified || state.SmbBlockedOnEasyTier);
             items.Add(new HealthCheckItem(
-                "private_profile", "专用网络与共享隔离",
+                "private_profile", "专用网络与隔离共享",
                 primaryAdapter is null ? "请先选择联机网络" : $"{primaryAdapter.DisplayName} · {catLabel}",
                 privAndIsolated ? "success" : "warning",
                 statusText,
@@ -459,13 +442,11 @@ public static class AdapterClassifier
                 CanRestore: canRestorePriv));
 
             // 3. 网络发现与 Ping
-            int runningCount = state.Discovery.Services.Count(s => s.Running);
-            int totalServices = state.Discovery.Services.Count;
             bool discOk = state.Discovery.IsHealthy;
-            string discSub = $"发现服务 {runningCount}/{totalServices} 运行中 · 防火墙发现 {(state.Discovery.NetworkDiscoveryFirewallEnabled ? "已放行" : "未放行")} · Ping {(state.Discovery.IcmpFirewallEnabled ? "已放行" : "未放行")}";
+            string discSub = discOk ? "局域网发现与 Ping 已放行" : "网络发现或 Ping 受限";
             bool canRestoreDisc = discOk && (snapshot is null || snapshot.FirewallIcmpModified || snapshot.FirewallDiscoveryModified);
             items.Add(new HealthCheckItem(
-                "discovery", "网络发现与 ICMP", discSub,
+                "discovery", "网络发现与 PING 开放", discSub,
                 discOk ? "success" : "warning",
                 discOk ? "正常" : "需修复",
                 discOk ? null : "apply_discovery",
@@ -478,30 +459,36 @@ public static class AdapterClassifier
         if (state.BroadcastRoutes.Supported)
         {
             bool routeOk = state.BroadcastRoutes.BroadcastMatchesPrimary && state.BroadcastRoutes.MulticastMatchesPrimary;
+            string routeSub = primaryAdapter is null
+                ? "请先选择联机网络"
+                : routeOk
+                    ? $"已指向 {primaryAdapter.DisplayName}"
+                    : $"未指向 {primaryAdapter.DisplayName}";
             bool canRestoreRoute = routeOk && (snapshot is null || snapshot.RoutesAdded.Count > 0);
             items.Add(new HealthCheckItem(
-                "broadcast_route", "广播与组播路由", state.BroadcastRoutes.Summary,
+                "broadcast_route", "广播与组播路由", routeSub,
                 routeOk ? "success" : "warning",
-                routeOk ? "已指向主网卡" : "未绑定主网卡",
+                routeOk ? "已优化" : "待优化",
                 routeOk || primaryAdapter is null ? null : "apply_routes",
                 routeOk || primaryAdapter is null ? null : "修复路由",
                 "accent",
                 CanRestore: canRestoreRoute));
         }
 
-        // 5. 冲突虚拟网卡检测（代理 TUN 保持原跃点避免失效；VMware/VPN 等非代理冲突网卡调高跃点）
+        // 5. 冲突虚拟网卡检测
         var conflicts = state.Adapters.Where(a => a.Kind == AdapterKind.ConflictVirtual && a.IsUp).ToList();
         if (conflicts.Count == 0)
         {
             items.Add(new HealthCheckItem(
-                "conflicts", "冲突虚拟网卡检测", "未检测到正在运行的代理 TUN 或冲突虚拟网卡",
-                "success", "无冲突", null, null));
+                "conflicts", "冲突虚拟网卡检测", "无冲突网卡",
+                "success", "正常", null, null));
         }
         else
         {
             var proxyTuns = conflicts.Where(IsPrimaryBlacklisted).ToList();
             var otherConflicts = conflicts.Where(c => !IsPrimaryBlacklisted(c)).ToList();
-            var names = string.Join("、", conflicts.Take(3).Select(c => $"{c.Name}({c.ConflictReason ?? "虚拟网卡"})"));
+            string proxyNames = string.Join("、", proxyTuns.Take(3).Select(c => c.Name));
+            string otherNames = string.Join("、", otherConflicts.Take(3).Select(c => c.Name));
 
             bool otherMetricsRaised = otherConflicts.All(c => c.Ipv4Metric is int m && m >= settings.OtherMetric);
             bool routesBound = !state.BroadcastRoutes.Supported ||
@@ -511,9 +498,7 @@ public static class AdapterClassifier
             {
                 items.Add(new HealthCheckItem(
                     "conflicts", "冲突虚拟网卡检测",
-                    routesBound
-                        ? $"检测到代理 TUN（{names}）：已保留其跃点以防代理失效，局域网广播/组播与 EasyTier 子网已直走联机网卡"
-                        : $"检测到代理 TUN（{names}）：为防代理失效不会调高其跃点，请修复上方广播/组播路由指向联机网卡",
+                    routesBound ? $"{proxyNames} 已共存" : $"{proxyNames} 需修复广播路由",
                     routesBound ? "success" : "warning",
                     routesBound ? "已共存" : "需修路由",
                     routesBound || primaryAdapter is null ? null : "apply_routes",
@@ -525,16 +510,15 @@ public static class AdapterClassifier
             {
                 items.Add(new HealthCheckItem(
                     "conflicts", "冲突虚拟网卡检测",
-                    $"已调高 {string.Join("、", otherConflicts.Take(3).Select(c => c.Name))} 跃点" +
-                    (proxyTuns.Count > 0 ? $"；代理 TUN（{string.Join("、", proxyTuns.Select(c => c.Name))}）已保留原跃点避免失效" : ""),
-                    "success", "已隔离", null, null,
+                    proxyTuns.Count > 0 ? $"{otherNames} 已避让 · {proxyNames} 已共存" : $"{otherNames} 已避让",
+                    "success", "已避让", null, null,
                     CanRestore: snapshot is null || snapshot.AdapterMetrics.Count > 0));
             }
             else
             {
                 items.Add(new HealthCheckItem(
                     "conflicts", "冲突虚拟网卡检测",
-                    $"检测到 {otherConflicts.Count} 个冲突虚拟网卡：{string.Join("、", otherConflicts.Take(3).Select(c => $"{c.Name}({c.ConflictReason ?? "虚拟网卡"})"))}，建议调高其跃点",
+                    $"{otherNames} 需调高跃点",
                     "warning", $"{otherConflicts.Count} 个冲突",
                     primaryAdapter is null ? null : "apply_metrics",
                     primaryAdapter is null ? null : "调高跃点",
@@ -542,13 +526,13 @@ public static class AdapterClassifier
             }
         }
 
-        // 6. 低延迟网络栈（Windows，支持一键优化与单项恢复）
+        // 6. 低延迟网络栈
         if (state.Platform == "windows")
         {
             bool nagleOff = primaryAdapter?.NagleDisabled == true || effectivePhysical?.NagleDisabled == true;
             bool throttleOff = state.NetworkThrottlingDisabled;
             bool allOn = nagleOff && throttleOff;
-            string stackSub = $"Nagle 算法：{(nagleOff ? "已关闭（低延迟）" : "系统默认")} · 网络节流：{(throttleOff ? "已关闭" : "系统默认")}";
+            string stackSub = allOn ? "低延迟模式已开启" : (nagleOff || throttleOff ? "部分开启" : "系统默认");
             items.Add(new HealthCheckItem(
                 "stack_tweaks", "低延迟网络栈调优", stackSub,
                 allOn ? "success" : (nagleOff || throttleOff ? "warning" : "muted"),

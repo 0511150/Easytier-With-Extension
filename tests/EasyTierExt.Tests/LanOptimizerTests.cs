@@ -465,13 +465,9 @@ public sealed class LanOptimizerTests
         Assert.Contains(shapeTexts, t => t.Contains("中继转发节点"));
         Assert.DoesNotContain(shapeTexts, t => t.Contains("PublicServer"));
 
-        // Tab 2: 优化项目 (stats 无 sub 小字 + health_list)
-        var healthStats = main.Items.First(i => i.Key == OptimizerUi.KeyHealthStats);
-        Assert.Equal(OptimizerUi.TabHealth, healthStats.Tab);
-        foreach (var card in healthStats.Value!.Value.EnumerateArray())
-        {
-            Assert.False(card.TryGetProperty("sub", out _), "优化项目统计卡片不应包含 sub 小字");
-        }
+        // Tab 2: 优化项目 (无顶部统计卡，直接展示精炼优化列表)
+        Assert.DoesNotContain(main.Items, i => i.Key == OptimizerUi.KeyHealthStats);
+        Assert.Contains(main.Items, i => i.Key == OptimizerUi.KeyHealthList && i.Tab == OptimizerUi.TabHealth);
 
         // Tab 3: 网卡状态 (本机网卡拓扑图 + adapters_table)
         var adapterCanvas = main.Items.First(i => i.Key == OptimizerUi.KeyTopologyCanvas);

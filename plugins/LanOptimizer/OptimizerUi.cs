@@ -327,14 +327,7 @@ internal static class OptimizerUi
             });
         }
 
-        // --- Tab 2: 优化项目 (精简汇总卡片无副标题小字 + 逐项优化/恢复列表) ---
-        items.Add(new UiItem
-        {
-            Key = KeyHealthStats,
-            Tab = TabHealth,
-            Type = "stats",
-            Value = UiValues.Json(BuildHealthStats(state, primaryAdapter, primaryPhysicalAdapter, settings))
-        });
+        // --- Tab 2: 优化项目 (直接展示精炼后的逐项优化/恢复列表) ---
         items.Add(BuildHealthItem(checks, busy, useItemList, TabHealth));
 
         // --- Tab 3: 网卡状态 (本机网卡拓扑图 + 网卡跃点与状态表) ---
@@ -373,50 +366,6 @@ internal static class OptimizerUi
         }
 
         return section;
-    }
-
-    private static List<object> BuildHealthStats(
-        SystemNetworkState state,
-        AdapterInfo? primary,
-        AdapterInfo? primaryPhys,
-        OptimizerSettings settings)
-    {
-        bool metricOk = AdapterClassifier.IsMetricOptimized(state.Adapters, primary, primaryPhys, settings);
-        bool privOk = primary is not null &&
-                      string.Equals(primary.NetworkCategory, "Private", StringComparison.OrdinalIgnoreCase) &&
-                      (!state.SmbBlockSupported || state.SmbBlockedOnEasyTier);
-        bool routeOk = !state.BroadcastRoutes.Supported ||
-                       (state.BroadcastRoutes.BroadcastMatchesPrimary && state.BroadcastRoutes.MulticastMatchesPrimary);
-
-        var proxyTuns = state.Adapters.Where(a => a.IsUp && AdapterClassifier.IsPrimaryBlacklisted(a)).ToList();
-
-        return
-        [
-            new
-            {
-                label = "联机网络",
-                value = primary?.DisplayName ?? "待选择",
-                severity = primary is not null && metricOk && privOk ? "success" : "warning"
-            },
-            new
-            {
-                label = "首选物理出口",
-                value = primaryPhys?.Name ?? "待选择",
-                severity = primaryPhys is not null ? "info" : "warning"
-            },
-            new
-            {
-                label = "广播 / 组播路由",
-                value = routeOk ? "已定向主通道" : "未绑定",
-                severity = routeOk && state.Discovery.IsHealthy ? "success" : "warning"
-            },
-            new
-            {
-                label = "代理 TUN 共存",
-                value = proxyTuns.Count > 0 ? string.Join(" / ", proxyTuns.Take(2).Select(p => p.Name)) : "无冲突",
-                severity = "success"
-            }
-        ];
     }
 
     private static UiItem BuildHealthItem(IReadOnlyList<HealthCheckItem> checks, bool busy, bool useItemList, string tabId)
