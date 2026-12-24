@@ -688,9 +688,20 @@ internal static partial class NetworkConfigForms
     /// <param name="selectedChanged">切换标签时回调（调用方记住当前标签，重建页面时保持）。</param>
     /// <param name="select">原地切换标签（不重建内容，未保存的修改保留）。</param>
     internal static Border CreateTabbedCard(List<(string Title, Control Content, bool Saves)> tabs, Control saveRow,
-        string selected, Action<string> selectedChanged, out Action<string> select)
+        string selected, Action<string> selectedChanged, out Action<string> select) =>
+        CreateTabbedCard(tabs, saveRow, selected, selectedChanged, out select, out _, externalHeader: false);
+
+    internal static Border CreateTabbedCard(List<(string Title, Control Content, bool Saves)> tabs, Control saveRow,
+        string selected, Action<string> selectedChanged, out Action<string> select, out Control tabBarControl, bool externalHeader)
     {
-        var tabBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(10, 0, 10, 0) };
+        var tabBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = externalHeader ? 2 : 4,
+            Margin = externalHeader ? new Thickness(0) : new Thickness(10, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        tabBarControl = tabBar;
         var contentHost = new Border();
         var saveHost = new Border
         {
@@ -727,10 +738,10 @@ internal static partial class NetworkConfigForms
         for (int i = 0; i < tabs.Count; i++)
         {
             int index = i;
-            var text = new TextBlock { Text = tabs[i].Title, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+            var text = new TextBlock { Text = tabs[i].Title, FontSize = externalHeader ? 13.5 : 14, VerticalAlignment = VerticalAlignment.Center };
             var indicator = new Border { Height = 2, CornerRadius = new CornerRadius(1), VerticalAlignment = VerticalAlignment.Bottom };
             var cell = new Grid();
-            cell.Children.Add(new Border { Padding = new Thickness(14, 13, 14, 12), Child = text });
+            cell.Children.Add(new Border { Padding = externalHeader ? new Thickness(10, 8, 10, 8) : new Thickness(14, 13, 14, 12), Child = text });
             cell.Children.Add(indicator);
             var header = new Border { Background = Brushes.Transparent, Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand), Child = cell, Tag = "tab:" + tabs[i].Title };
             header.PointerPressed += (_, e) =>
@@ -741,18 +752,30 @@ internal static partial class NetworkConfigForms
             tabBar.Children.Add(header);
         }
 
-        var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
-        var barHost = new Border
+        var grid = externalHeader
+            ? new Grid { RowDefinitions = new RowDefinitions("*,Auto") }
+            : new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
+        if (externalHeader)
         {
-            Child = tabBar,
-            BorderBrush = RgbBrush(46, 46, 53),
-            BorderThickness = new Thickness(0, 0, 0, 1)
-        };
-        Grid.SetRow(contentHost, 1);
-        Grid.SetRow(saveHost, 2);
-        grid.Children.Add(barHost);
-        grid.Children.Add(contentHost);
-        grid.Children.Add(saveHost);
+            Grid.SetRow(contentHost, 0);
+            Grid.SetRow(saveHost, 1);
+            grid.Children.Add(contentHost);
+            grid.Children.Add(saveHost);
+        }
+        else
+        {
+            var barHost = new Border
+            {
+                Child = tabBar,
+                BorderBrush = RgbBrush(46, 46, 53),
+                BorderThickness = new Thickness(0, 0, 0, 1)
+            };
+            Grid.SetRow(contentHost, 1);
+            Grid.SetRow(saveHost, 2);
+            grid.Children.Add(barHost);
+            grid.Children.Add(contentHost);
+            grid.Children.Add(saveHost);
+        }
         Select(Math.Max(0, tabs.FindIndex(t => t.Title == selected)));
         select = title => { int i = tabs.FindIndex(t => t.Title == title); if (i >= 0) Select(i); };
         return new Border

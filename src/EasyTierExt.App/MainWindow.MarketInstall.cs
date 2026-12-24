@@ -213,10 +213,15 @@ public sealed partial class MainWindow
         bool wasRunning = inst?.Running == true;
         PluginManifest? manifest = null;
         bool holdsReplaceGate = false;
+        // 选择更新后立刻阻断使用并停止旧进程，禁止在更新期间运行或被自动拉起，避免占用 DLL/文件导致更新失败
+        _pluginManager.SetPluginUpdating(entry.Id, true);
         try
         {
-            // 下载与校验期间旧版本照常运行，只在替换文件前停止它（并等进程退出、释放文件）；
-            // 插件源在本次读取之后重新发布过（包的 SHA256 变了）时，服务会重新读取插件源并用新条目重试一次
+            if (isUpdate)
+            {
+                await _pluginManager.StopPluginAsync(entry.Id);
+            }
+
             async Task StopBeforeReplaceAsync(PluginManifest m)
             {
                 if (!holdsReplaceGate)
@@ -239,6 +244,8 @@ public sealed partial class MainWindow
                     : await _marketplace.InstallFromRegistryWithRefreshAsync(entry, item.SourceUrl, _config.GithubMirrorPrefix, progress,
                         beforeReplace: StopBeforeReplaceAsync);
             manifest = installedManifest;
+            // 文件替换已完成，解除更新阻断以便启动新版本
+            _pluginManager.SetPluginUpdating(entry.Id, false);
             // 新安装的插件启用并启动；更新保持原来的启用状态，用户停用过的插件更新后不会自己运行
             bool enable = inst is null || inst.Enabled;
             _pluginStates[manifest.Id] = enable;
@@ -299,6 +306,7 @@ public sealed partial class MainWindow
         }
         catch (Exception ex)
         {
+            _pluginManager.SetPluginUpdating(entry.Id, false);
             _marketJobs.Remove(entry.Id);
             if (manifest is null && wasRunning)
             {

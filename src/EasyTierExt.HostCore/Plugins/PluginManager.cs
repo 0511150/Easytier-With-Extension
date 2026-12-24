@@ -30,6 +30,7 @@ public sealed class PluginManager : IAsyncDisposable
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _lifecycleGates = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _lastFailure = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _desiredRunning = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _updatingPlugins = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Queue<DateTime>> _autoRestartHistory = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _resumeGate = new(1, 1);
     private readonly CancellationTokenSource _cts = new();
@@ -159,6 +160,16 @@ public sealed class PluginManager : IAsyncDisposable
     /// <summary>插件最近一次意外退出或启动失败的原因（再次启动成功或手动停止后清除）；插件页面在插件未运行时显示。</summary>
     public string? GetLastFailure(string pluginId) => _lastFailure.TryGetValue(pluginId, out var reason) ? reason : null;
 
+    /// <summary>标记插件正在更新中：更新期间阻断一切启动与自动拉起，避免进程占用文件导致替换失败。</summary>
+    public void SetPluginUpdating(string pluginId, bool updating)
+    {
+        if (updating) _updatingPlugins[pluginId] = 0;
+        else _updatingPlugins.TryRemove(pluginId, out _);
+    }
+
+    /// <summary>插件是否正处于更新阻断状态。</summary>
+    public bool IsPluginUpdating(string pluginId) => _updatingPlugins.ContainsKey(pluginId);
+
     /// <summary>插件本次运行了多久；未运行时为 null（页面据此判断插件是否迟迟没有发来界面）。</summary>
     public TimeSpan? GetRunningDuration(string pluginId) =>
         _running.TryGetValue(pluginId, out var rt) ? DateTime.UtcNow - rt.StartedAtUtc : null;
@@ -199,6 +210,11 @@ public sealed class PluginManager : IAsyncDisposable
         if (!_installed.TryGetValue(pluginId, out var info))
         {
             throw new KeyNotFoundException(Tr($"插件 {pluginId} 未安装。", $"Plugin {pluginId} is not installed."));
+        }
+
+        if (IsPluginUpdating(pluginId))
+        {
+            throw new InvalidOperationException(Tr($"插件“{info.Manifest.Name}”正在更新中，暂时禁止运行。", $"Plugin \"{info.Manifest.DisplayName}\" is currently updating and cannot be started."));
         }
 
         if (_running.ContainsKey(pluginId))
@@ -1428,6 +1444,7 @@ public sealed class PluginManager : IAsyncDisposable
             var toRecover = new List<string>();
             foreach (var pluginId in _desiredRunning.Keys.ToList())
             {
+                if (IsPluginUpdating(pluginId)) continue;
                 if (!_installed.TryGetValue(pluginId, out var info) || !info.Enabled)
                 {
                     _desiredRunning.TryRemove(pluginId, out _);
@@ -1506,6 +1523,7 @@ public sealed class PluginManager : IAsyncDisposable
     {
         attempt = 0;
         if (_disposed || _cts.IsCancellationRequested || !AutoRestartUnexpectedExit) return false;
+        if (IsPluginUpdating(pluginId)) return false;
         if (!_desiredRunning.ContainsKey(pluginId)) return false;
         if (!_installed.TryGetValue(pluginId, out var info) || !info.Enabled) return false;
 

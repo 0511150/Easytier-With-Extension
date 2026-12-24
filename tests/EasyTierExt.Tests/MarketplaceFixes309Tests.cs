@@ -478,7 +478,7 @@ public sealed class MarketplaceFixes309Tests : IDisposable
         try
         {
             await OpenMarketplaceAsync(window);
-            Buttons(window.ContentHost).Single(b => ToolTip.GetTip(b) as string == "来源管理")
+            Buttons(window.PluginTitleSlot).Single(b => ToolTip.GetTip(b) as string == "来源管理")
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             var popup = Assert.IsType<Avalonia.Controls.Primitives.Popup>(window.SourceManagerPopup);
@@ -518,7 +518,7 @@ public sealed class MarketplaceFixes309Tests : IDisposable
             requestSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             releaseResponse = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            Buttons(window.ContentHost).Single(b => ToolTip.GetTip(b) as string == "来源管理")
+            Buttons(window.PluginTitleSlot).Single(b => ToolTip.GetTip(b) as string == "来源管理")
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             popup = Assert.IsType<Avalonia.Controls.Primitives.Popup>(window.SourceManagerPopup);

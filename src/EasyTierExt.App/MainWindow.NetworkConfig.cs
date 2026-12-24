@@ -231,13 +231,27 @@ public sealed partial class MainWindow
             (NetworkTabLogs, logPanel, false)
         };
 
-        var page = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 14 };
-        var tabCard = CreateTabbedCard(tabs, saveRow);
-        Grid.SetRow(tabCard, 1);
-        page.Children.Add(CreateNetworkSelectorBar());
-        page.Children.Add(tabCard);
+        var tabCard = NetworkConfigForms.CreateTabbedCard(tabs, saveRow, _networkConfigTab, t => _networkConfigTab = t, out var select, out var tabBarControl, externalHeader: true);
+        _selectNetworkTabInPlace = select;
+
+        // 将标签切换栏与“当前编辑网络”选择器统一放到标题栏（PluginTitleSlot）
+        var topBarGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+            ColumnSpacing = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        Grid.SetColumn(tabBarControl, 0);
+        var selectorBar = CreateNetworkSelectorBar();
+        Grid.SetColumn(selectorBar, 2);
+        topBarGrid.Children.Add(tabBarControl);
+        topBarGrid.Children.Add(selectorBar);
+        PluginTitleSlot.HorizontalAlignment = HorizontalAlignment.Stretch;
+        PluginTitleSlot.Child = topBarGrid;
+
         ContentHost.Children.Clear();
-        ContentHost.Children.Add(page);
+        ContentHost.Children.Add(tabCard);
     }
 
     // 标签标题兼作标签的键（按当前语言；切换语言会重启界面，运行中不变）

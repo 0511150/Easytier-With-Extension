@@ -208,7 +208,24 @@ public sealed class MarketplaceUiTests : IDisposable
         {
             await OpenMarketplaceAsync(window);
 
-            var tabLabel = window.ContentHost.GetLogicalDescendants().OfType<TextBlock>().Single(t => t.Text == "第三方商店");
+            // 未添加第三方来源时顶栏只显示“官方商店”，不显示“第三方商店”
+            Assert.Contains("官方商店", Texts(window.PluginTitleSlot));
+            Assert.DoesNotContain("第三方商店", Texts(window.PluginTitleSlot));
+            Assert.DoesNotContain("第三方商店", Texts(window.ContentHost));
+
+            // 添加名为 "A" 的第三方来源后，顶栏直接显示 "A" 标签，点击即可切换到该商店
+            var extraRegistry = Path.Combine(_root, "store-a.json");
+            File.WriteAllText(extraRegistry, JsonSerializer.Serialize(new RegistryIndex
+            {
+                SchemaVersion = 3,
+                StoreName = "A",
+                Plugins = [CrossPlatformEntry("test.third", "Store A 插件", "网络工具")]
+            }));
+            window.ConfigForTest.MarketplaceSources.Add(new MarketplaceSourceConfig { Name = "A", Url = extraRegistry, Enabled = true });
+            Buttons(window.PluginTitleSlot).Single(b => ToolTip.GetTip(b) as string == "刷新").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitUntilAsync(() => Texts(window.PluginTitleSlot).Contains("A"), "等待显示商店 A 标签");
+
+            var tabLabel = window.PluginTitleSlot.GetLogicalDescendants().OfType<TextBlock>().Single(t => t.Text == "A");
             window.UpdateLayout();
             var point = tabLabel.TranslatePoint(new Point(4, 4), window) ?? throw new InvalidOperationException("无法定位商店标签");
 
@@ -216,18 +233,15 @@ public sealed class MarketplaceUiTests : IDisposable
             window.MouseDown(point, MouseButton.Right);
             window.MouseUp(point, MouseButton.Right);
             Dispatcher.UIThread.RunJobs();
-            Assert.DoesNotContain("尚未添加或启用第三方插件源", Texts(window.ContentHost));
+            Assert.Contains("Alpha 插件", Texts(window.ContentHost));
 
             window.MouseDown(point, MouseButton.Left);
             window.MouseUp(point, MouseButton.Left);
             Dispatcher.UIThread.RunJobs();
 
             var texts = Texts(window.ContentHost);
-            Assert.Contains("尚未添加或启用第三方插件源", texts);
-            Assert.Equal(1, texts.Count(t => t == "第三方商店"));
-            Assert.Contains("第三方商店", Texts(window.PluginTitleSlot));
+            Assert.Contains("Store A 插件", texts);
             Assert.DoesNotContain("Alpha 插件", texts);
-            Assert.Contains(Buttons(window.ContentHost), b => b.Content as string == "⚙ 打开来源管理");
         }
         finally
         {
@@ -247,7 +261,7 @@ public sealed class MarketplaceUiTests : IDisposable
             await OpenMarketplaceAsync(window);
 
             // 来源管理是画在主窗口内的浮层（不是独立窗口），锚在按钮下方
-            Buttons(window.ContentHost).Single(b => ToolTip.GetTip(b) as string == "来源管理")
+            Buttons(window.PluginTitleSlot).Single(b => ToolTip.GetTip(b) as string == "来源管理")
                 .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Dispatcher.UIThread.RunJobs();
             Assert.Empty(window.OwnedWindows);
@@ -488,20 +502,20 @@ public sealed class MarketplaceUiTests : IDisposable
         {
             await OpenMarketplaceAsync(window);
             // 只有 alpha、beta 有新版本
-            var all = Buttons(window.ContentHost).Single(b => b.Content as string == "全部更新 (2)");
+            var all = Buttons(window.PluginTitleSlot).Single(b => b.Content as string == "全部更新 (2)");
             all.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            await WaitUntilAsync(() => Buttons(window.ContentHost).Any(b => b.Content as string == "更新中 0/2"), "开始更新");
+            await WaitUntilAsync(() => Buttons(window.PluginTitleSlot).Any(b => b.Content as string == "更新中 0/2"), "开始更新");
             // 两个插件同时更新（并行上限 4），没有排队等待的
             await WaitUntilAsync(() => window.MarketJobs.Count == 2 && window.MarketJobs.Values.All(j => !j.Waiting), "两个同时进行");
             Assert.DoesNotContain(Buttons(window.ContentHost), b => b.Content as string == "等待更新");
 
             // 后开始的先完成也可以
             release["test.beta"].SetResult();
-            await WaitUntilAsync(() => Buttons(window.ContentHost).Any(b => b.Content as string == "更新中 1/2"), "beta 先完成");
+            await WaitUntilAsync(() => Buttons(window.PluginTitleSlot).Any(b => b.Content as string == "更新中 1/2"), "beta 先完成");
             Assert.True(window.MarketJobs.ContainsKey("test.alpha"));
             release["test.alpha"].SetResult();
             await WaitUntilAsync(() => window.MarketJobs.Count == 0 && Buttons(window.ContentHost).Count(b => b.Content as string == "已安装") == 3, "全部更新完成");
-            Assert.DoesNotContain(Buttons(window.ContentHost), b => b.IsVisible && (b.Content as string ?? "").StartsWith("全部更新", StringComparison.Ordinal));
+            Assert.DoesNotContain(Buttons(window.PluginTitleSlot), b => b.IsVisible && (b.Content as string ?? "").StartsWith("全部更新", StringComparison.Ordinal));
             Assert.Equal("已更新 2 个插件", window.Notification.DisplayText);
         }
         finally
@@ -524,7 +538,7 @@ public sealed class MarketplaceUiTests : IDisposable
         try
         {
             await OpenMarketplaceAsync(window);
-            Buttons(window.ContentHost).Single(b => b.Content as string == $"全部更新 ({ids.Count})").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Buttons(window.PluginTitleSlot).Single(b => b.Content as string == $"全部更新 ({ids.Count})").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await WaitUntilAsync(() => window.MarketJobs.Values.Count(j => !j.Waiting) == MainWindow.MarketUpdateConcurrency, "前 4 个同时进行");
             Assert.Equal(1, window.MarketJobs.Values.Count(j => j.Waiting));
 

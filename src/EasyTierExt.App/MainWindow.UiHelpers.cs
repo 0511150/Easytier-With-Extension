@@ -24,10 +24,16 @@ public sealed partial class MainWindow
 
     private Control CreateNetworkSelectorBar()
     {
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        var bar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center
+        };
         bar.Children.Add(new TextBlock
         {
             Text = Tr("当前编辑网络:", "Editing network:"),
+            FontSize = 12.5,
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = RgbBrush(156, 163, 175)
         });
@@ -41,7 +47,14 @@ public sealed partial class MainWindow
 
     private ComboBox CreateNetworkSelectorCombo(Action<string> onChanged)
     {
-        var combo = new ComboBox { MinWidth = 240 };
+        var combo = new ComboBox
+        {
+            MinWidth = 170,
+            Height = 30,
+            MinHeight = 30,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
         int idx = 0;
         for (int i = 0; i < _config.Networks.Count; i++)
         {

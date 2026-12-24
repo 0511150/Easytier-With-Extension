@@ -182,6 +182,7 @@ public sealed partial class MainWindow
         }
 
         // 顶栏小标签只属于当前插件页面；插件页面渲染时再放上
+        PluginTitleSlot.HorizontalAlignment = HorizontalAlignment.Right;
         PluginTitleSlot.Child = null;
         PluginStatusSlot.Child = null;
         StatusPill.SetAction(null, null);
@@ -218,6 +219,7 @@ public sealed partial class MainWindow
         catch (Exception ex)
         {
             StatusPill.SetAction(null, null);
+            PluginTitleSlot.HorizontalAlignment = HorizontalAlignment.Right;
             PluginTitleSlot.Child = null;
             PluginStatusSlot.Child = null;
             SetViewerLayout(false);
@@ -242,6 +244,7 @@ public sealed partial class MainWindow
             _activePluginRenderer?.CloseOverlaysSilently();
             _activePluginRenderer = null;
             _viewportController.HideAll();
+            PluginTitleSlot.HorizontalAlignment = HorizontalAlignment.Right;
             PluginTitleSlot.Child = null;
             PluginStatusSlot.Child = null;
             StatusPill.SetAction(null, null);
@@ -352,13 +355,23 @@ public sealed partial class MainWindow
     /// </summary>
     private Control CreatePluginPendingView(string pluginId, string menuId)
     {
-        var running = _pluginManager.GetRunningDuration(pluginId);
         var panel = new StackPanel
         {
             Spacing = 12,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
+        if (_pluginManager.IsPluginUpdating(pluginId))
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = Tr("插件正在更新中，暂时不可用，请稍候...", "Plugin is updating and temporarily unavailable. Please wait..."),
+                Foreground = RgbBrush(156, 163, 175),
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            return panel;
+        }
+        var running = _pluginManager.GetRunningDuration(pluginId);
         if (running is { } elapsed && elapsed < PluginUiTimeout)
         {
             panel.Children.Add(new TextBlock { Text = Tr("正在等待插件初始化界面...", "Waiting for the plugin to load its page..."), Foreground = RgbBrush(156, 163, 175) });

@@ -26,9 +26,16 @@ public sealed partial class MainWindow
 {
     private const string MarketRoute = "market:main";
     private const string MarketTabOfficial = "official";
-    private const string MarketTabThirdParty = "third_party";
+    private const string MarketTabSourcePrefix = "source:";
     private const string MarketAllCategories = "__all__";
     private static readonly string[] NetworkCategories = ["公用网络", "专用网络", "无需网络"];
+
+    private static string MarketTabForSource(string sourceId) => MarketTabSourcePrefix + sourceId;
+
+    private string? ActiveThirdPartySourceId() =>
+        _activeMarketTab.StartsWith(MarketTabSourcePrefix, StringComparison.Ordinal)
+            ? _activeMarketTab[MarketTabSourcePrefix.Length..]
+            : null;
 
     private List<SourcedRegistryPlugin> _cachedOfficialItems = [];
     private List<SourcedRegistryPlugin> _cachedThirdPartyItems = [];
@@ -54,24 +61,34 @@ public sealed partial class MainWindow
 
     private void RenderMarketplacePage()
     {
-        var stack = new StackPanel { Spacing = 14 };
+        var thirdPartySources = _config.MarketplaceSources
+            .Where(s => !s.IsOfficial && s.Enabled)
+            .ToList();
 
-        // 1. 顶部：官方 / 第三方商店切换 + 操作按钮
-        var topRow = new Grid { ColumnSpacing = 12 };
-        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        // 若当前选中的第三方来源已被停用或删除，自动回到官方商店
+        if (ActiveThirdPartySourceId() is { } activeSrcId &&
+            !thirdPartySources.Any(s => string.Equals(s.Id, activeSrcId, StringComparison.Ordinal)))
+        {
+            _activeMarketTab = MarketTabOfficial;
+        }
 
+        // 1. 商店标签、搜索（占满剩余宽度）、分类、全部更新、刷新、来源管理统一放到顶栏（PluginTitleSlot）
         var tabsBar = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 24,
-            VerticalAlignment = VerticalAlignment.Bottom
+            Spacing = 16,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 4, 0)
         };
         tabsBar.Children.Add(MarketCreateTabButton(MarketTabOfficial, Tr("官方商店", "Official Store")));
-        tabsBar.Children.Add(MarketCreateTabButton(MarketTabThirdParty, Tr("第三方商店", "Third-party Stores")));
+        foreach (var src in thirdPartySources)
+        {
+            string label = string.IsNullOrWhiteSpace(src.Name) ? src.Url : src.Name;
+            tabsBar.Children.Add(MarketCreateTabButton(MarketTabForSource(src.Id), label));
+        }
 
-        var actionBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        var sourceMgrBtn = UiIcons.IconButton(UiIconNames.Settings, Tr("来源管理", "Manage sources"));
+        var sourceMgrBtn = UiIcons.IconButton(UiIconNames.Settings, Tr("来源管理", "Manage sources"), size: 30);
+        sourceMgrBtn.VerticalAlignment = VerticalAlignment.Center;
         sourceMgrBtn.Click += (_, _) => MarketShowSourceManager(sourceMgrBtn);
         if (_sourceManagerPopup is { IsOpen: true })
         {
@@ -79,37 +96,24 @@ public sealed partial class MainWindow
             _sourceManagerPopup.PlacementTarget = sourceMgrBtn;
         }
 
-        actionBar.Children.Add(CreateMarketUpdateAllButton());
-        actionBar.Children.Add(sourceMgrBtn);
-        Grid.SetColumn(tabsBar, 0);
-        Grid.SetColumn(actionBar, 1);
-        topRow.Children.Add(tabsBar);
-        topRow.Children.Add(actionBar);
-        stack.Children.Add(topRow);
-        stack.Children.Add(new Border { Height = 1, Background = MarketBrush(40, 40, 46), Margin = new Thickness(0, -10, 0, 2) });
+        var updateAllBtn = CreateMarketUpdateAllButton();
+        updateAllBtn.Height = 30;
+        updateAllBtn.MinHeight = 30;
+        updateAllBtn.VerticalAlignment = VerticalAlignment.Center;
 
-        // 2. 标题、搜索、分类、刷新放到顶栏 Plugin Center 右侧空白区域（PluginTitleSlot）
         var filterGrid = new Grid
         {
             ColumnSpacing = 8,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Margin = new Thickness(8, 0, 12, 0)
+            Margin = new Thickness(0)
         };
         filterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         filterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         filterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         filterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var headingText = new TextBlock
-        {
-            Text = _activeMarketTab == MarketTabOfficial ? Tr("官方商店", "Official Store") : Tr("第三方商店", "Third-party Stores"),
-            FontSize = 13.5,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = MarketBrush(209, 213, 219),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 4, 0)
-        };
+        filterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        filterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var refreshBtn = UiIcons.IconButton(UiIconNames.Refresh, _registryLoading ? Tr("刷新中...", "Refreshing...") : Tr("刷新", "Refresh"), size: 30);
         refreshBtn.IsEnabled = !_registryLoading;
@@ -126,10 +130,11 @@ public sealed partial class MainWindow
         {
             Watermark = Tr("搜索插件...", "Search plugins..."),
             Text = _marketSearchQuery,
-            MinWidth = 120,
+            MinWidth = 100,
             Height = 30,
             MinHeight = 30,
             Padding = new Thickness(10, 4),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -146,7 +151,7 @@ public sealed partial class MainWindow
 
         var catCombo = new ComboBox
         {
-            MinWidth = 136,
+            MinWidth = 128,
             Height = 30,
             MinHeight = 30,
             VerticalContentAlignment = VerticalAlignment.Center,
@@ -180,18 +185,22 @@ public sealed partial class MainWindow
             }
         };
 
-        Grid.SetColumn(headingText, 0);
+        Grid.SetColumn(tabsBar, 0);
         Grid.SetColumn(searchBox, 1);
         Grid.SetColumn(catCombo, 2);
-        Grid.SetColumn(refreshBtn, 3);
-        filterGrid.Children.Add(headingText);
+        Grid.SetColumn(updateAllBtn, 3);
+        Grid.SetColumn(refreshBtn, 4);
+        Grid.SetColumn(sourceMgrBtn, 5);
+        filterGrid.Children.Add(tabsBar);
         filterGrid.Children.Add(searchBox);
         filterGrid.Children.Add(catCombo);
+        filterGrid.Children.Add(updateAllBtn);
         filterGrid.Children.Add(refreshBtn);
+        filterGrid.Children.Add(sourceMgrBtn);
+        PluginTitleSlot.HorizontalAlignment = HorizontalAlignment.Stretch;
         PluginTitleSlot.Child = filterGrid;
-        Controls.WindowChrome.ArrangeTitleTools(TopBarGrid, PluginStatusSlot, PluginTitleSlot, NotificationLayer);
 
-        // 3. 插件卡片列表：上面的切换栏与搜索栏固定，只有列表滚动（3.0.4 起）
+        // 2. 插件卡片列表占满内容区
         _marketCardsContainer = new StackPanel { Spacing = 10 };
 
         if (!_registryLoaded && !_registryLoading)
@@ -201,12 +210,8 @@ public sealed partial class MainWindow
         MarketRefreshCardsList();
 
         ContentHost.Children.Clear();
-        var page = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 14 };
-        page.Children.Add(stack);
         var listScroll = new ScrollViewer { Content = _marketCardsContainer, Tag = MarketListScrollTag };
-        Grid.SetRow(listScroll, 1);
-        page.Children.Add(listScroll);
-        ContentHost.Children.Add(page);
+        ContentHost.Children.Add(listScroll);
     }
 
     /// <summary>插件卡片列表的滚动区（测试用）。</summary>
@@ -272,7 +277,10 @@ public sealed partial class MainWindow
         }
 
         var installed = _pluginManager.GetInstalledPlugins();
-        var activeItems = _activeMarketTab == MarketTabOfficial ? _cachedOfficialItems : CurrentThirdPartyItems();
+        string? activeSourceId = ActiveThirdPartySourceId();
+        var activeItems = activeSourceId is null
+            ? _cachedOfficialItems
+            : CurrentThirdPartyItems().Where(x => string.Equals(x.SourceId, activeSourceId, StringComparison.Ordinal)).ToList();
         var query = _marketSearchQuery.Trim();
 
         var filtered = activeItems
@@ -297,18 +305,16 @@ public sealed partial class MainWindow
             });
         }
 
-        if (_activeMarketTab == MarketTabThirdParty)
+        if (activeSourceId is not null)
         {
-            var failedSources = _config.MarketplaceSources
-                .Where(s => !s.IsOfficial && s.Enabled && s.LastLoadFailed)
-                .Select(s => string.IsNullOrWhiteSpace(s.Name) ? s.Url : s.Name)
-                .ToList();
-            if (failedSources.Count > 0)
+            var activeSrc = _config.MarketplaceSources.FirstOrDefault(s => string.Equals(s.Id, activeSourceId, StringComparison.Ordinal));
+            if (activeSrc is { LastLoadFailed: true })
             {
+                string srcName = string.IsNullOrWhiteSpace(activeSrc.Name) ? activeSrc.Url : activeSrc.Name;
                 _marketCardsContainer.Children.Add(new TextBlock
                 {
-                    Text = Tr($"以下插件源加载失败（网络不通或地址有误），其中的插件没有显示：{string.Join("、", failedSources)}。可点击右上角「刷新」重试。",
-                        $"These plugin sources failed to load (no network or wrong address), so their plugins are not shown: {string.Join(", ", failedSources)}. Click Refresh at the top right to try again."),
+                    Text = Tr($"插件源「{srcName}」加载失败（网络不通或地址有误），其中的插件没有显示。可点击右上角「刷新」重试。",
+                        $"Plugin source \"{srcName}\" failed to load (no network or wrong address), so its plugins are not shown. Click Refresh at the top right to try again."),
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = MarketBrush(251, 191, 36),
                     Margin = new Thickness(4, 4, 4, 8)
@@ -318,60 +324,19 @@ public sealed partial class MainWindow
 
         if (filtered.Count == 0)
         {
-            if (_activeMarketTab == MarketTabThirdParty && !_config.MarketplaceSources.Any(s => !s.IsOfficial && s.Enabled))
+            var officialFailed = _activeMarketTab == MarketTabOfficial
+                && string.IsNullOrEmpty(query)
+                && _marketSelectedCategory == MarketAllCategories
+                && (_config.MarketplaceSources.FirstOrDefault(s => s.IsOfficial)?.LastLoadFailed == true);
+            _marketCardsContainer.Children.Add(new TextBlock
             {
-                var emptyCard = new Border
-                {
-                    Background = MarketBrush(30, 30, 35),
-                    BorderBrush = MarketBrush(46, 46, 53),
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(10),
-                    Padding = new Thickness(24)
-                };
-                var emptyStack = new StackPanel { Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center };
-                emptyStack.Children.Add(new TextBlock
-                {
-                    Text = Tr("尚未添加或启用第三方插件源", "No third-party plugin sources added or enabled"),
-                    FontSize = 14,
-                    FontWeight = FontWeight.SemiBold,
-                    Foreground = MarketBrush(229, 231, 235),
-                    HorizontalAlignment = HorizontalAlignment.Center
-                });
-                emptyStack.Children.Add(new TextBlock
-                {
-                    Text = Tr("点击右上角「来源管理」可订阅其他厂商或社区维护的插件仓库。", "Click Manage sources at the top right to subscribe to plugin stores from other vendors or the community."),
-                    FontSize = 12.5,
-                    TextWrapping = TextWrapping.Wrap,
-                    TextAlignment = TextAlignment.Center,
-                    Foreground = MarketBrush(156, 163, 175),
-                    HorizontalAlignment = HorizontalAlignment.Center
-                });
-                var openMgrBtn = new Button
-                {
-                    Content = Tr("⚙ 打开来源管理", "⚙ Manage sources"),
-                    HorizontalAlignment = HorizontalAlignment.Center
-                };
-                openMgrBtn.Click += (_, _) => MarketShowSourceManager(openMgrBtn);
-                emptyStack.Children.Add(openMgrBtn);
-                emptyCard.Child = emptyStack;
-                _marketCardsContainer.Children.Add(emptyCard);
-            }
-            else
-            {
-                var officialFailed = _activeMarketTab == MarketTabOfficial
-                    && string.IsNullOrEmpty(query)
-                    && _marketSelectedCategory == MarketAllCategories
-                    && (_config.MarketplaceSources.FirstOrDefault(s => s.IsOfficial)?.LastLoadFailed == true);
-                _marketCardsContainer.Children.Add(new TextBlock
-                {
-                    Text = officialFailed
-                        ? Tr("无法连接官方插件商店，请检查网络后点击右上角「刷新」重试", "Can't reach the Official Store. Check your network, then click Refresh at the top right.")
-                        : Tr("暂无匹配的插件", "No matching plugins"),
-                    TextWrapping = TextWrapping.Wrap,
-                    Foreground = MarketBrush(107, 114, 128),
-                    Margin = new Thickness(4, 12, 4, 4)
-                });
-            }
+                Text = officialFailed
+                    ? Tr("无法连接官方插件商店，请检查网络后点击右上角「刷新」重试", "Can't reach the Official Store. Check your network, then click Refresh at the top right.")
+                    : Tr("暂无匹配的插件", "No matching plugins"),
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = MarketBrush(107, 114, 128),
+                Margin = new Thickness(4, 12, 4, 4)
+            });
         }
         else
         {
