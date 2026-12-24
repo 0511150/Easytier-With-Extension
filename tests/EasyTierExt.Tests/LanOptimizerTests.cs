@@ -226,18 +226,20 @@ public sealed class LanOptimizerTests
         var settings = new OptimizerSettings();
         var snapshot = new OptimizerSnapshot();
 
-        // 标题栏带单一「优化: x/x」状态 chip 与设置入口，主界面分三个页签（网络总览 / 优化项目 / 网卡状态）
+        // 标题栏带外置文字左对齐选择器与设置入口，主界面分三个页签（网络总览 / 优化项目 [x/x] / 网卡状态）
         var modern = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.None, false, _ => true, true);
         var toolbar = modern.Sections.First(s => s.Id == OptimizerUi.SectionToolbar);
         Assert.Equal("title", toolbar.Layout);
-        Assert.Contains(toolbar.Items, i => i.Key == OptimizerUi.KeyChips);
+        Assert.DoesNotContain(toolbar.Items, i => i.Key == OptimizerUi.KeyChips);
         Assert.Contains(toolbar.Items, i => i.Key == OptimizerUi.KeyOpenSettings);
 
         var main = modern.Sections.First(s => s.Id == OptimizerUi.SectionMain);
         Assert.Equal(3, main.Tabs!.Count);
         Assert.Equal(OptimizerUi.TabDashboard, main.Tabs[0].Id);
         Assert.Equal(OptimizerUi.TabHealth, main.Tabs[1].Id);
+        Assert.Contains("/", main.Tabs[1].Badge);
         Assert.Equal(OptimizerUi.TabAdapters, main.Tabs[2].Id);
+        Assert.Null(main.Tabs[2].Badge);
         Assert.Contains(main.Items, i => i.Key == OptimizerUi.KeyGameCanvas && i.Type == "canvas" && i.Tab == OptimizerUi.TabDashboard);
         Assert.Contains(main.Items, i => i.Key == OptimizerUi.KeyHealthList && i.Type == "item_list" && i.Tab == OptimizerUi.TabHealth);
         Assert.Contains(main.Items, i => i.Key == OptimizerUi.KeyTopologyCanvas && i.Type == "canvas" && i.Tab == OptimizerUi.TabAdapters);
@@ -337,10 +339,7 @@ public sealed class LanOptimizerTests
         Assert.Contains(toolbar.Items, i => i.Type == "text" && i.Column == "left" && i.Label == "游戏网络：");
         Assert.Contains(toolbar.Items, i => i.Type == "text" && i.Column == "left" && i.Label == "通过");
         Assert.Contains(toolbar.Items, i => i.Type == "text" && i.Column == "left" && i.Label == "访问");
-
-        var chips = toolbar.Items.First(i => i.Key == OptimizerUi.KeyChips).Value!.Value;
-        Assert.Single(chips.EnumerateArray());
-        Assert.StartsWith("优化: ", chips[0].GetProperty("text").GetString());
+        Assert.DoesNotContain(toolbar.Items, i => i.Key == OptimizerUi.KeyChips);
 
         // 操作按钮保留在右侧（非 left），且保留高级设置按钮
         var applyBtn = toolbar.Items.First(i => i.Key == OptimizerUi.KeyApplyAll);

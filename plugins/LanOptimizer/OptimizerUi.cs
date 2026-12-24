@@ -130,35 +130,7 @@ internal static class OptimizerUi
     {
         var items = new List<UiItem>();
 
-        // 标题栏左侧状态：单个汇总 chip「优化: x/x」
-        if (useChips)
-        {
-            int okCount = checks.Count(c => c.Tone == "success");
-            int total = checks.Count;
-            bool allOk = total > 0 && okCount == total;
-            var pending = checks.Where(c => c.Tone != "success").Select(c => c.Title).ToList();
-            string tip = allOk
-                ? $"全部 {total} 项联机优化已就绪" + (snapshot.HasAnyChanges ? "（已保存还原快照）" : "")
-                : $"待优化：{string.Join("、", pending)}";
-
-            items.Add(new UiItem
-            {
-                Key = KeyChips,
-                Type = "chips",
-                Value = UiValues.Json(new[]
-                {
-                    new
-                    {
-                        text = $"优化: {okCount}/{total}",
-                        severity = allOk ? "success" : "warning",
-                        tip
-                    }
-                })
-            });
-        }
-
-        // 靠左对齐（紧接「优化: x/x」右侧）：游戏网络：[MC ▼] 通过 [以太网 3 ▼] 访问
-        // 下拉选项保持纯名称，不把前缀文字写进选项里
+        // 标题栏：靠左对齐（紧接标题右侧）游戏网络：[MC ▼] 通过 [以太网 3 ▼] 访问；「6/6」移至「优化项目」页签角标
         var easyTierCandidates = state.Adapters
             .Where(a => a.Kind == AdapterKind.EasyTier && !AdapterClassifier.IsPrimaryBlacklisted(a))
             .ToList();
@@ -315,7 +287,14 @@ internal static class OptimizerUi
         int pendingCount = checks.Count(c => c.Tone != "success");
         var items = new List<UiItem>();
 
-        // --- Tab 1: 网络总览 (全画布游戏联机 Dashboard：顶部状态条 + 中央玩家连接图谱 + 底部图例) ---
+        // --- Tab 1: 网络总览 (顶部贴边状态胶囊 + 全画布游戏玩家连接图谱) ---
+        items.Add(new UiItem
+        {
+            Key = KeyGameStats,
+            Tab = TabDashboard,
+            Type = "chips",
+            Value = UiValues.Json(GameDashboardBuilder.BuildTopChips(selectedNetwork, remotePeers, primaryAdapter))
+        });
         if (useCanvas)
         {
             items.Add(new UiItem
@@ -352,11 +331,13 @@ internal static class OptimizerUi
 
         if (useTabs)
         {
+            int okCount = checks.Count(c => c.Tone == "success");
+            int total = checks.Count;
             section.Tabs =
             [
                 new UiTab { Id = TabDashboard, Label = "网络总览", Badge = remotePeers.Count > 0 ? remotePeers.Count.ToString() : null },
-                new UiTab { Id = TabHealth, Label = "优化项目", Badge = pendingCount > 0 ? pendingCount.ToString() : null },
-                new UiTab { Id = TabAdapters, Label = "网卡状态", Badge = state.Adapters.Count > 0 ? state.Adapters.Count.ToString() : null }
+                new UiTab { Id = TabHealth, Label = "优化项目", Badge = total > 0 ? $"{okCount}/{total}" : null },
+                new UiTab { Id = TabAdapters, Label = "网卡状态" }
             ];
             section.ActiveTab = activeTab;
         }
@@ -498,7 +479,6 @@ internal static class OptimizerUi
                 ["row_id"] = UiValues.Json(a.Id),
                 ["name"] = UiValues.Json(nameText),
                 ["kind"] = UiValues.Json(kindText),
-                ["ipv4"] = UiValues.Json(a.PrimaryIpv4),
                 ["metric"] = UiValues.Json(metricText),
                 ["category"] = UiValues.Json(catText)
             };
@@ -514,8 +494,7 @@ internal static class OptimizerUi
             [
                 new UiTableColumn { Key = "name", Label = "网卡名称" },
                 new UiTableColumn { Key = "kind", Label = "类型" },
-                new UiTableColumn { Key = "ipv4", Label = "IPv4 地址" },
-                new UiTableColumn { Key = "metric", Label = "IPv4 跃点" },
+                new UiTableColumn { Key = "metric", Label = "跃点" },
                 new UiTableColumn { Key = "category", Label = "网络状态" }
             ],
             Rows = rows,

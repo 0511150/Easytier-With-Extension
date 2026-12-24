@@ -13,7 +13,7 @@ namespace LanOptimizer;
 internal static class GameDashboardBuilder
 {
     public const double CanvasWidth = 960;
-    public const double CanvasHeight = 500;
+    public const double CanvasHeight = 540;
 
     /// <summary>匹配当前选中的联机虚拟网卡对应的宿主 EasyTier 网络状态。</summary>
     public static HostNetworkStatus? ResolveSelectedNetwork(
@@ -73,7 +73,57 @@ internal static class GameDashboardBuilder
         string.Equals(p.RouteType, "p2p", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(p.RouteType, "direct", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>构建「网络总览」全画布游戏联机 Dashboard（顶栏状态条 + 中央玩家拓扑 + 底栏图例）。</summary>
+    /// <summary>构建「网络总览」顶部贴边状态胶囊（原生 chips，紧贴页签下方，不浪费垂直空间）。</summary>
+    public static List<object> BuildTopChips(
+        HostNetworkStatus? network,
+        IReadOnlyList<HostPeerInfo> remotePeers,
+        AdapterInfo? primaryAdapter)
+    {
+        bool running = network is { Running: true };
+        string netName = network is not null
+            ? NetworkLabel.Of(network.DisplayName, network.NetworkName)
+            : (primaryAdapter?.DisplayName ?? "未选择");
+
+        int p2pCount = remotePeers.Count(IsP2p);
+        int relayCount = remotePeers.Count - p2pCount;
+
+        string connText;
+        string connSeverity;
+        if (!running)
+        {
+            connText = "未连接";
+            connSeverity = "warning";
+        }
+        else if (remotePeers.Count == 0)
+        {
+            connText = "仅本机在线";
+            connSeverity = "info";
+        }
+        else if (relayCount == 0)
+        {
+            connText = "P2P 直连";
+            connSeverity = "success";
+        }
+        else if (p2pCount > 0)
+        {
+            connText = $"P2P {p2pCount} · 中继 {relayCount}";
+            connSeverity = "warning";
+        }
+        else
+        {
+            connText = "中继转发";
+            connSeverity = "warning";
+        }
+
+        return
+        [
+            new { text = $"游戏网络: {netName}", severity = running ? "success" : "warning" },
+            new { text = $"在线玩家: {(running ? remotePeers.Count + 1 : 0)} 人", severity = remotePeers.Count > 0 ? "success" : "info" },
+            new { text = $"连接方式: {connText}", severity = connSeverity }
+        ];
+    }
+
+    /// <summary>构建「网络总览」全画布游戏联机 Dashboard（中央玩家拓扑 + 底部贴边图例）。</summary>
     public static Dictionary<string, object?> BuildCanvas(
         HostNetworkStatus? network,
         IReadOnlyList<HostPeerInfo> remotePeers,
@@ -93,12 +143,9 @@ internal static class GameDashboardBuilder
         int p2pCount = remotePeers.Count(IsP2p);
         int relayCount = remotePeers.Count - p2pCount;
 
-        // 1. 顶部贴边状态条（与底部图例呼应，靠上对齐）
-        AddTopStatusBar(shapes, network, netName, remotePeers, p2pCount, relayCount);
-
-        // 2. 中央画布区（y: 56 .. 462）
-        const double areaTop = 56;
-        const double areaBottom = 462;
+        // 中央画布区（顶部状态条已作为原生 chips 紧贴画布上方，这里整块都给拓扑图，底部贴边放图例）
+        const double areaTop = 18;
+        const double areaBottom = 506;
         double areaCenterY = (areaTop + areaBottom) / 2;
 
         // 情况 A：未连网或房间内只有本机自己 -> 只显示本机自己一张居中卡片，不画多余假房间节点
@@ -295,78 +342,26 @@ internal static class GameDashboardBuilder
         return WrapCanvas(shapes);
     }
 
-    private static void AddTopStatusBar(
-        List<object> shapes,
-        HostNetworkStatus? network,
-        string netName,
-        IReadOnlyList<HostPeerInfo> remotePeers,
-        int p2pCount,
-        int relayCount)
-    {
-        bool running = network is { Running: true };
-
-        string connText;
-        string connColor;
-        if (!running)
-        {
-            connText = "未连接";
-            connColor = "#D29922";
-        }
-        else if (remotePeers.Count == 0)
-        {
-            connText = "仅本机在线";
-            connColor = "#58A6FF";
-        }
-        else if (relayCount == 0)
-        {
-            connText = "P2P 直连";
-            connColor = "#3FB950";
-        }
-        else if (p2pCount > 0)
-        {
-            connText = "P2P + 中继";
-            connColor = "#D29922";
-        }
-        else
-        {
-            connText = "中继转发";
-            connColor = "#D29922";
-        }
-
-        // 顶部贴边精简状态栏（与底部图例同一风格，只保留有用项：游戏网络 / 在线玩家 / 连接方式）
-        const double y = 14;
-        AddText(shapes, 24, y, "游戏网络", 11.5, "#8B949E", "left", false);
-        AddText(shapes, 84, y, Truncate(netName, 16), 12, running ? "#3FB950" : "#D29922", "left", true);
-
-        AddText(shapes, 260, y, "在线玩家", 11.5, "#8B949E", "left", false);
-        AddText(shapes, 320, y, running ? $"{remotePeers.Count + 1} 人" : "0 人", 12, remotePeers.Count > 0 ? "#3FB950" : "#58A6FF", "left", true);
-
-        AddText(shapes, 456, y, "连接方式", 11.5, "#8B949E", "left", false);
-        AddText(shapes, 516, y, connText, 12, connColor, "left", true);
-
-        AddLine(shapes, [[24, 38], [CanvasWidth - 24, 38]], "#21262D", 1, null, false);
-    }
-
     private static void AddBottomLegend(List<object> shapes)
     {
-        double y = CanvasHeight - 16;
-        AddLine(shapes, [[24, y], [52, y]], "#3FB950", 2.5, null, false);
-        AddText(shapes, 60, y - 7, "P2P 直连 (<50ms)", 11, "#9CA3AF", "left", false);
+        double y = CanvasHeight - 12;
+        AddLine(shapes, [[20, y], [48, y]], "#3FB950", 2.5, null, false);
+        AddText(shapes, 56, y - 7, "P2P 直连 (<50ms)", 11, "#9CA3AF", "left", false);
 
-        AddLine(shapes, [[180, y], [208, y]], "#D29922", 2.5, null, false);
-        AddText(shapes, 216, y - 7, "延迟偏高 (50~120ms)", 11, "#9CA3AF", "left", false);
+        AddLine(shapes, [[176, y], [204, y]], "#D29922", 2.5, null, false);
+        AddText(shapes, 212, y - 7, "延迟偏高 (50~120ms)", 11, "#9CA3AF", "left", false);
 
-        AddLine(shapes, [[354, y], [382, y]], "#D29922", 1.8, [5.0, 5.0], false);
-        AddText(shapes, 390, y - 7, "中继转发", 11, "#9CA3AF", "left", false);
+        AddLine(shapes, [[350, y], [378, y]], "#D29922", 1.8, [5.0, 5.0], false);
+        AddText(shapes, 386, y - 7, "中继转发", 11, "#9CA3AF", "left", false);
 
-        AddText(shapes, CanvasWidth - 24, y - 7, "悬停玩家节点可查看 NAT 与流量详情", 10.5, "#6E7681", "right", false);
+        AddText(shapes, CanvasWidth - 20, y - 7, "悬停玩家节点可查看 NAT 与流量详情", 10.5, "#6E7681", "right", false);
     }
 
     private static Dictionary<string, object?> WrapCanvas(List<object> shapes) => new()
     {
         ["width"] = CanvasWidth,
         ["height"] = CanvasHeight,
-        ["max_height"] = 540,
+        ["max_height"] = 580,
         ["background"] = "#11141B",
         ["shapes"] = shapes
     };
