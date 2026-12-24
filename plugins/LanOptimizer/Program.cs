@@ -26,7 +26,7 @@ internal static class Program
     private static List<HostNetworkStatus> _networks = [];
     private static SystemNetworkState _state = new();
     private static ActiveOverlay _overlay = ActiveOverlay.None;
-    private static bool _healthExpanded;
+    private static string _activeTab = OptimizerUi.TabDashboard;
     private static string _manualGamePath = string.Empty;
     private static bool _busy;
     private static bool _hasOptimizedMetricsOnce;
@@ -218,13 +218,18 @@ internal static class Program
                 await RefreshAllAsync(silent: false);
                 break;
 
+            case OptimizerUi.SectionMain when ev.Action == "tab":
+            {
+                string? tab = ParseString(ev.Value);
+                if (tab is OptimizerUi.TabDashboard or OptimizerUi.TabHealth or OptimizerUi.TabAdapters)
+                {
+                    lock (StateLock) _activeTab = tab;
+                }
+                break;
+            }
+
             case OptimizerUi.KeyOpenFirewall:
                 ToggleOverlay(ActiveOverlay.Firewall);
-                break;
-
-            case OptimizerUi.KeyToggleHealthDetails:
-                lock (StateLock) _healthExpanded = !_healthExpanded;
-                RequestRender();
                 break;
 
             case OptimizerUi.KeyApplyAll:
@@ -701,7 +706,7 @@ internal static class Program
             OptimizerSettings settings;
             OptimizerSnapshot snapshot;
             ActiveOverlay overlay;
-            bool healthExpanded;
+            string activeTab;
             bool busy;
 
             lock (StateLock)
@@ -710,7 +715,7 @@ internal static class Program
                 settings = _settings;
                 snapshot = _snapshot;
                 overlay = _overlay;
-                healthExpanded = _healthExpanded;
+                activeTab = _activeTab;
                 busy = _busy;
             }
 
@@ -726,7 +731,7 @@ internal static class Program
                 _host.HasUiFeature,
                 _host.HasHostFeature(HostFeatures.PickFiles),
                 primaryPhys,
-                healthExpanded);
+                activeTab);
 
             await _host.SetSchemaAsync(MainMenuId, schema);
         }

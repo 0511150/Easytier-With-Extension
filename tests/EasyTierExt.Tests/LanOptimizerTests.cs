@@ -226,23 +226,25 @@ public sealed class LanOptimizerTests
         var settings = new OptimizerSettings();
         var snapshot = new OptimizerSnapshot();
 
-        // 操作栏放到标题栏（Layout="title"），联机体检默认折叠且状态 chips 与标题同行，设置面板已彻底移除
-        var collapsed = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.None, false, _ => true, true, healthExpanded: false);
-        var toolbar = collapsed.Sections.First(s => s.Id == OptimizerUi.SectionToolbar);
+        // 标题栏带单一「优化 (x/x)」状态 chip，主界面分三个页签（网络总览 / 联机体检 / 网卡状态），总览带拓扑画布
+        var modern = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.None, false, _ => true, true);
+        var toolbar = modern.Sections.First(s => s.Id == OptimizerUi.SectionToolbar);
         Assert.Equal("title", toolbar.Layout);
+        Assert.Contains(toolbar.Items, i => i.Key == OptimizerUi.KeyChips);
         Assert.DoesNotContain(toolbar.Items, i => i.Key == "open_settings");
 
-        var healthCollapsed = collapsed.Sections.First(s => s.Id == OptimizerUi.SectionHealth);
-        Assert.Empty(healthCollapsed.Items);
-        Assert.Contains(healthCollapsed.HeaderItems!, i => i.Key == OptimizerUi.KeyChips);
-        Assert.Contains(healthCollapsed.HeaderItems!, i => i.Key == OptimizerUi.KeyToggleHealthDetails);
+        var main = modern.Sections.First(s => s.Id == OptimizerUi.SectionMain);
+        Assert.Equal(3, main.Tabs!.Count);
+        Assert.Equal(OptimizerUi.TabDashboard, main.Tabs[0].Id);
+        Assert.Equal(OptimizerUi.TabHealth, main.Tabs[1].Id);
+        Assert.Equal(OptimizerUi.TabAdapters, main.Tabs[2].Id);
+        Assert.Contains(main.Items, i => i.Key == OptimizerUi.KeyTopologyCanvas && i.Type == "canvas" && i.Tab == OptimizerUi.TabDashboard);
+        Assert.Contains(main.Items, i => i.Key == OptimizerUi.KeyHealthList && i.Type == "item_list" && i.Tab == OptimizerUi.TabHealth);
+        Assert.Contains(main.Items, i => i.Key == OptimizerUi.KeyAdaptersTable && i.Type == "table" && i.Tab == OptimizerUi.TabAdapters);
 
-        var expandedModern = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.None, false, _ => true, true, healthExpanded: true);
-        Assert.Contains(expandedModern.Sections, s => s.Id == OptimizerUi.SectionHealth && s.Items[0].Type == "item_list");
-
-        var legacy = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.Firewall, false, _ => false, false, healthExpanded: true);
+        var legacy = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.Firewall, false, _ => false, false);
         Assert.Contains(legacy.Sections, s => s.Id == OptimizerUi.SectionFirewall && s.Overlay is null);
-        Assert.Contains(legacy.Sections, s => s.Id == OptimizerUi.SectionHealth && s.Items.Any(i => i.Type == "table"));
+        Assert.Contains(legacy.Sections.First(s => s.Id == OptimizerUi.SectionMain).Items, i => i.Type == "table");
     }
 
     [Fact]
@@ -307,7 +309,7 @@ public sealed class LanOptimizerTests
         var select = toolbar.Items.First(i => i.Key == OptimizerUi.KeyPrimaryAdapter);
         Assert.DoesNotContain(select.Options!, o => o.Value.GetString() == "{mihomo}");
 
-        var adaptersTable = schema.Sections.First(s => s.Id == OptimizerUi.SectionAdapters).Items[0];
+        var adaptersTable = schema.Sections.First(s => s.Id == OptimizerUi.SectionMain).Items.First(i => i.Key == OptimizerUi.KeyAdaptersTable);
         Assert.Null(adaptersTable.RowActions);
         var wlanRow = adaptersTable.Rows!.First(r => r["row_id"].GetString() == "{wlan2}");
         Assert.Equal("物理网卡 (有线)", wlanRow["kind"].GetString());

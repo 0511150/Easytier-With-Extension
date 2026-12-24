@@ -11,29 +11,34 @@ internal enum ActiveOverlay
     Firewall
 }
 
-/// <summary>联机优化插件的声明式 UI 构建器（支持新主程序浮层/标签/紧凑列表，并自动降级兼容旧主程序）。</summary>
+/// <summary>
+/// 联机优化插件声明式 UI 构建器：
+/// - 标题栏（Layout="title"）：单个汇总状态 chip「优化 (x/x)」 + 双网卡选择器 + 一键优化 / 一键还原 / 游戏放行 / 刷新；
+/// - 主卡片分三个页签（Tabs）：「网络总览（拓扑地图 Dashboard）」「联机体检（逐项优化与恢复）」「网卡状态（跃点与状态表）」。
+/// </summary>
 internal static class OptimizerUi
 {
     public const string SectionToolbar = "toolbar";
-    public const string SectionHealth = "health";
-    public const string SectionAdapters = "adapters";
+    public const string SectionMain = "main_tabs";
     public const string SectionFirewall = "firewall_panel";
 
+    public const string TabDashboard = "dashboard";
+    public const string TabHealth = "health";
+    public const string TabAdapters = "adapters";
+
     public const string KeyChips = "status_chips";
-    public const string KeyStatusSummary = "status_summary";
     public const string KeyPrimaryAdapter = "primary_adapter";
     public const string KeyPrimaryPhysicalAdapter = "primary_physical_adapter";
     public const string KeyApplyAll = "apply_all";
     public const string KeyRestoreAll = "restore_all";
     public const string KeyRefresh = "refresh";
     public const string KeyOpenFirewall = "open_firewall";
-    public const string KeyToggleHealthDetails = "toggle_health_details";
 
-    public const string KeyHealthSummary = "health_summary";
+    public const string KeyDashboardStats = "dashboard_stats";
+    public const string KeyTopologyCanvas = "topology_canvas";
     public const string KeyHealthList = "health_list";
     public const string KeyHealthTable = "health_table";
     public const string KeyAdaptersTable = "adapters_table";
-    public const string KeyAdapterCountBadge = "adapter_count_badge";
 
     public const string KeyAddGameExe = "add_game_exe";
     public const string KeyManualGamePath = "manual_game_path";
@@ -54,13 +59,15 @@ internal static class OptimizerUi
         Func<string, bool> hasUiFeature,
         bool canPickFiles,
         AdapterInfo? primaryPhysicalAdapter = null,
-        bool healthExpanded = false)
+        string activeTab = TabDashboard)
     {
         bool useSectionHeader = hasUiFeature(UiFeatures.SectionHeader);
         bool useChips = hasUiFeature(UiFeatures.Chips);
         bool useItemList = hasUiFeature(UiFeatures.ItemList);
         bool useOverlay = hasUiFeature(UiFeatures.Overlay);
         bool useFill = hasUiFeature(UiFeatures.SectionFill);
+        bool useTabs = hasUiFeature(UiFeatures.SectionTabs);
+        bool useCanvas = hasUiFeature(UiFeatures.Canvas);
 
         var effectivePhysical = primaryPhysicalAdapter
             ?? AdapterClassifier.ResolvePrimaryPhysicalAdapter(state.Adapters, settings.PreferredPhysicalAdapterId);
@@ -72,12 +79,12 @@ internal static class OptimizerUi
         }
 
         var healthItems = AdapterClassifier.BuildHealthChecks(state, primaryAdapter, settings, effectivePhysical, snapshot);
+        string resolvedTab = activeTab is TabDashboard or TabHealth or TabAdapters ? activeTab : TabDashboard;
 
         var sections = new List<UiSection>
         {
-            BuildToolbarSection(state, primaryAdapter, effectivePhysical, settings, snapshot, busy, useSectionHeader),
-            BuildHealthSection(state, primaryAdapter, effectivePhysical, settings, snapshot, healthItems, busy, useItemList, useSectionHeader, useChips, healthExpanded),
-            BuildAdaptersSection(state, primaryAdapter, effectivePhysical, snapshot, busy, useSectionHeader, useFill)
+            BuildToolbarSection(state, primaryAdapter, effectivePhysical, healthItems, snapshot, busy, useSectionHeader, useChips),
+            BuildMainTabbedSection(state, primaryAdapter, effectivePhysical, settings, healthItems, busy, useItemList, useFill, useTabs, useCanvas, resolvedTab)
         };
 
         if (overlay == ActiveOverlay.Firewall && state.Platform == "windows")
@@ -92,14 +99,42 @@ internal static class OptimizerUi
         SystemNetworkState state,
         AdapterInfo? primaryAdapter,
         AdapterInfo? primaryPhysicalAdapter,
-        OptimizerSettings settings,
+        IReadOnlyList<HealthCheckItem> checks,
         OptimizerSnapshot snapshot,
         bool busy,
-        bool useSectionHeader)
+        bool useSectionHeader,
+        bool useChips)
     {
         var items = new List<UiItem>();
 
-        // 1. 联机虚拟网卡下拉框（直接显示 EasyTier 备注网络名；2 个及以上且未选时显示提示项，不自动选择）
+        // 标题栏状态：单个精简 chip「优化 (x/x)」
+        if (useChips)
+        {
+            int okCount = checks.Count(c => c.Tone == "success");
+            int total = checks.Count;
+            bool allOk = total > 0 && okCount == total;
+            var pending = checks.Where(c => c.Tone != "success").Select(c => c.Title).ToList();
+            string tip = allOk
+                ? $"全部 {total} 项联机优化已就绪" + (snapshot.HasAnyChanges ? "（已保存还原快照）" : "")
+                : $"待优化：{string.Join("、", pending)}";
+
+            items.Add(new UiItem
+            {
+                Key = KeyChips,
+                Type = "chips",
+                Value = UiValues.Json(new object[]
+                {
+                    new
+                    {
+                        text = $"优化 ({okCount}/{total})",
+                        severity = allOk ? "success" : "warning",
+                        tip
+                    }
+                })
+            });
+        }
+
+        // 1. 联机虚拟网卡下拉框（2 个及以上且未选时不自动选）
         var easyTierCandidates = state.Adapters
             .Where(a => a.Kind == AdapterKind.EasyTier && !AdapterClassifier.IsPrimaryBlacklisted(a))
             .ToList();
@@ -130,7 +165,7 @@ internal static class OptimizerUi
             Disabled = busy || primaryPool.Count == 0
         });
 
-        // 2. 首选物理网卡下拉框（直接显示网卡名；2 张及以上且未选时显示提示项，不自动选择）
+        // 2. 首选物理网卡下拉框（2 张及以上且未选时不自动选）
         var physicalPool = state.Adapters
             .Where(a => a.Kind == AdapterKind.Physical && !AdapterClassifier.IsPrimaryBlacklisted(a))
             .ToList();
@@ -193,7 +228,7 @@ internal static class OptimizerUi
                 Key = KeyRefresh,
                 Type = "icon_button",
                 Icon = UiIconNames.Refresh,
-                Label = "刷新联机体检",
+                Label = "刷新状态",
                 Disabled = busy
             }
             : new UiItem
@@ -204,7 +239,6 @@ internal static class OptimizerUi
                 Disabled = busy
             });
 
-        // Layout = "title"：主程序直接把操作控件放进窗口标题栏那一行，零垂直占位
         return new UiSection
         {
             Id = SectionToolbar,
@@ -214,70 +248,127 @@ internal static class OptimizerUi
         };
     }
 
-    private static UiSection BuildHealthSection(
+    private static UiSection BuildMainTabbedSection(
         SystemNetworkState state,
         AdapterInfo? primaryAdapter,
         AdapterInfo? primaryPhysicalAdapter,
         OptimizerSettings settings,
-        OptimizerSnapshot snapshot,
         IReadOnlyList<HealthCheckItem> checks,
         bool busy,
         bool useItemList,
-        bool useSectionHeader,
-        bool useChips,
-        bool expanded)
+        bool useFill,
+        bool useTabs,
+        bool useCanvas,
+        string activeTab)
     {
-        int okCount = checks.Count(c => c.Tone == "success");
-        var pending = checks.Where(c => c.Tone != "success").ToList();
+        int pendingCount = checks.Count(c => c.Tone != "success");
+        var items = new List<UiItem>();
 
-        var headerItems = new List<UiItem>();
-        if (useChips)
+        // --- Tab 1: 网络总览 (Dashboard + 拓扑地图) ---
+        items.Add(new UiItem
         {
-            headerItems.Add(new UiItem
+            Key = KeyDashboardStats,
+            Tab = TabDashboard,
+            Type = "stats",
+            Value = UiValues.Json(BuildDashboardStats(state, primaryAdapter, primaryPhysicalAdapter, settings))
+        });
+
+        if (useCanvas)
+        {
+            items.Add(new UiItem
             {
-                Key = KeyChips,
-                Type = "chips",
-                Value = UiValues.Json(BuildStatusChips(state, primaryAdapter, primaryPhysicalAdapter, settings, snapshot))
+                Key = KeyTopologyCanvas,
+                Tab = TabDashboard,
+                Type = "canvas",
+                Value = UiValues.Json(NetworkTopologyBuilder.BuildCanvas(state, primaryAdapter, primaryPhysicalAdapter, settings))
             });
         }
-        var toggleBtn = new UiItem
+
+        // --- Tab 2: 联机体检 ---
+        items.Add(BuildHealthItem(checks, busy, useItemList, TabHealth));
+
+        // --- Tab 3: 网卡状态 ---
+        items.Add(BuildAdaptersTableItem(state, primaryAdapter, primaryPhysicalAdapter, busy, TabAdapters));
+
+        var section = new UiSection
         {
-            Key = KeyToggleHealthDetails,
-            Type = "button",
-            Label = expanded ? "收起详情" : $"展开详情 ({okCount}/{checks.Count})",
-            Disabled = busy
+            Id = SectionMain,
+            Fill = useFill,
+            Items = items
         };
-        headerItems.Add(toggleBtn);
 
-        if (!expanded)
+        if (useTabs)
         {
-            string summary = pending.Count == 0
-                ? $"全部 {checks.Count} 项联机优化已就绪"
-                : $"有 {pending.Count} 项待优化：{string.Join("、", pending.Select(p => p.Title))}";
-
-            var collapsed = new UiSection
-            {
-                Id = SectionHealth,
-                Title = "联机体检",
-                Compact = true,
-                Items = useSectionHeader
-                    ? []
-                    :
-                    [
-                        new UiItem
-                        {
-                            Key = KeyHealthSummary,
-                            Type = "status",
-                            Value = UiValues.Json(summary)
-                        },
-                        toggleBtn
-                    ]
-            };
-            if (useSectionHeader)
-                collapsed.HeaderItems = headerItems;
-            return collapsed;
+            section.Tabs =
+            [
+                new UiTab { Id = TabDashboard, Label = "网络总览" },
+                new UiTab { Id = TabHealth, Label = "联机体检", Badge = pendingCount > 0 ? pendingCount.ToString() : null },
+                new UiTab { Id = TabAdapters, Label = "网卡状态", Badge = state.Adapters.Count > 0 ? state.Adapters.Count.ToString() : null }
+            ];
+            section.ActiveTab = activeTab;
+        }
+        else
+        {
+            section.Title = "联机优化";
         }
 
+        return section;
+    }
+
+    private static List<object> BuildDashboardStats(
+        SystemNetworkState state,
+        AdapterInfo? primary,
+        AdapterInfo? primaryPhys,
+        OptimizerSettings settings)
+    {
+        bool metricOk = AdapterClassifier.IsMetricOptimized(state.Adapters, primary, primaryPhys, settings);
+        bool privOk = primary is not null &&
+                      string.Equals(primary.NetworkCategory, "Private", StringComparison.OrdinalIgnoreCase) &&
+                      (!state.SmbBlockSupported || state.SmbBlockedOnEasyTier);
+        bool routeOk = !state.BroadcastRoutes.Supported ||
+                       (state.BroadcastRoutes.BroadcastMatchesPrimary && state.BroadcastRoutes.MulticastMatchesPrimary);
+
+        var proxyTuns = state.Adapters.Where(a => a.IsUp && AdapterClassifier.IsPrimaryBlacklisted(a)).ToList();
+
+        return
+        [
+            new
+            {
+                label = "联机网络",
+                value = primary?.DisplayName ?? "待选择",
+                sub = primary is null
+                    ? "请在标题栏选择联机网络"
+                    : $"{primary.PrimaryIpv4} · 跃点 {primary.Ipv4Metric?.ToString() ?? "-"}" + (privOk ? " · 专用已隔离" : ""),
+                severity = primary is not null && metricOk && privOk ? "success" : "warning"
+            },
+            new
+            {
+                label = "首选物理出口",
+                value = primaryPhys?.Name ?? "待选择",
+                sub = primaryPhys is null
+                    ? "请在标题栏选择物理网卡"
+                    : $"{(primaryPhys.IsWireless ? "无线" : "有线")} · {primaryPhys.PrimaryIpv4} · 跃点 {primaryPhys.Ipv4Metric?.ToString() ?? "-"}",
+                severity = primaryPhys is not null ? "info" : "warning"
+            },
+            new
+            {
+                label = "广播 / 组播路由",
+                value = routeOk ? "已定向主通道" : "未绑定",
+                sub = state.Discovery.IsHealthy ? "网络发现与 Ping 正常" : "网络发现 / Ping 需修复",
+                severity = routeOk && state.Discovery.IsHealthy ? "success" : "warning"
+            },
+            new
+            {
+                label = "代理 TUN 共存",
+                value = proxyTuns.Count > 0 ? string.Join(" / ", proxyTuns.Take(2).Select(p => p.Name)) : "无冲突",
+                sub = proxyTuns.Count > 0 ? "已保留原跃点 · 互不干扰" : "未检测到代理 TUN 网卡",
+                severity = "success"
+            }
+        ];
+    }
+
+    private static UiItem BuildHealthItem(IReadOnlyList<HealthCheckItem> checks, bool busy, bool useItemList, string tabId)
+    {
         if (useItemList)
         {
             var rows = checks.Select(c => new Dictionary<string, object?>
@@ -291,47 +382,34 @@ internal static class OptimizerUi
                 ["has_restore"] = c.CanRestore ? "true" : "false"
             }).ToList();
 
-            var sec = new UiSection
+            return new UiItem
             {
-                Id = SectionHealth,
-                Title = "联机体检",
-                Items =
+                Key = KeyHealthList,
+                Tab = tabId,
+                Type = "item_list",
+                Placeholder = "正在检测本机联机环境…",
+                Value = UiValues.Json(rows),
+                RowActions =
                 [
-                    new UiItem
+                    new UiRowAction
                     {
-                        Key = KeyHealthList,
-                        Type = "item_list",
-                        Placeholder = "正在检测本机联机环境…",
-                        Value = UiValues.Json(rows),
-                        RowActions =
-                        [
-                            new UiRowAction
-                            {
-                                Id = ActionHealthFix,
-                                Label = "优化",
-                                WhenKey = "has_action",
-                                WhenEquals = UiValues.Json("true")
-                            },
-                            new UiRowAction
-                            {
-                                Id = ActionHealthRestore,
-                                Label = "恢复",
-                                WhenKey = "has_restore",
-                                WhenEquals = UiValues.Json("true")
-                            }
-                        ],
-                        Disabled = busy
+                        Id = ActionHealthFix,
+                        Label = "优化",
+                        WhenKey = "has_action",
+                        WhenEquals = UiValues.Json("true")
+                    },
+                    new UiRowAction
+                    {
+                        Id = ActionHealthRestore,
+                        Label = "恢复",
+                        WhenKey = "has_restore",
+                        WhenEquals = UiValues.Json("true")
                     }
-                ]
+                ],
+                Disabled = busy
             };
-            if (useSectionHeader)
-                sec.HeaderItems = headerItems;
-            else
-                sec.Items.Insert(0, toggleBtn);
-            return sec;
         }
 
-        // 旧主程序降级为表格
         var tableRows = checks.Select(c => new Dictionary<string, JsonElement>
         {
             ["row_id"] = UiValues.Json(c.Id),
@@ -342,62 +420,46 @@ internal static class OptimizerUi
             ["has_restore"] = UiValues.Json(c.CanRestore ? "true" : "false")
         }).ToList();
 
-        var tableSec = new UiSection
+        return new UiItem
         {
-            Id = SectionHealth,
-            Title = "联机体检",
-            Items =
+            Key = KeyHealthTable,
+            Tab = tabId,
+            Type = "table",
+            Columns =
             [
-                new UiItem
+                new UiTableColumn { Key = "item", Label = "检查项" },
+                new UiTableColumn { Key = "status", Label = "状态" },
+                new UiTableColumn { Key = "detail", Label = "说明" }
+            ],
+            Rows = tableRows,
+            RowActions =
+            [
+                new UiRowAction
                 {
-                    Key = KeyHealthTable,
-                    Type = "table",
-                    Columns =
-                    [
-                        new UiTableColumn { Key = "item", Label = "检查项" },
-                        new UiTableColumn { Key = "status", Label = "状态" },
-                        new UiTableColumn { Key = "detail", Label = "说明" }
-                    ],
-                    Rows = tableRows,
-                    RowActions =
-                    [
-                        new UiRowAction
-                        {
-                            Id = ActionHealthFix,
-                            Label = "优化",
-                            WhenKey = "has_action",
-                            WhenEquals = UiValues.Json("true")
-                        },
-                        new UiRowAction
-                        {
-                            Id = ActionHealthRestore,
-                            Label = "恢复",
-                            WhenKey = "has_restore",
-                            WhenEquals = UiValues.Json("true")
-                        }
-                    ],
-                    Disabled = busy
+                    Id = ActionHealthFix,
+                    Label = "优化",
+                    WhenKey = "has_action",
+                    WhenEquals = UiValues.Json("true")
+                },
+                new UiRowAction
+                {
+                    Id = ActionHealthRestore,
+                    Label = "恢复",
+                    WhenKey = "has_restore",
+                    WhenEquals = UiValues.Json("true")
                 }
-            ]
+            ],
+            Disabled = busy
         };
-        if (useSectionHeader)
-            tableSec.HeaderItems = headerItems;
-        else
-            tableSec.Items.Insert(0, toggleBtn);
-        return tableSec;
     }
 
-    private static UiSection BuildAdaptersSection(
+    private static UiItem BuildAdaptersTableItem(
         SystemNetworkState state,
         AdapterInfo? primaryAdapter,
         AdapterInfo? primaryPhysicalAdapter,
-        OptimizerSnapshot snapshot,
         bool busy,
-        bool useSectionHeader,
-        bool useFill)
+        string tabId)
     {
-        bool hasEasyTier = state.Adapters.Any(a => a.Kind == AdapterKind.EasyTier);
-
         var rows = state.Adapters.Select(a =>
         {
             bool isPrimary = primaryAdapter is not null &&
@@ -441,48 +503,23 @@ internal static class OptimizerUi
             };
         }).ToList();
 
-        var section = new UiSection
+        return new UiItem
         {
-            Id = SectionAdapters,
-            Title = "网卡跃点与状态",
-            Fill = useFill,
-            Items =
+            Key = KeyAdaptersTable,
+            Tab = tabId,
+            Type = "table",
+            Placeholder = "未检测到网络适配器",
+            Columns =
             [
-                new UiItem
-                {
-                    Key = KeyAdaptersTable,
-                    Type = "table",
-                    Placeholder = "未检测到网络适配器",
-                    Columns =
-                    [
-                        new UiTableColumn { Key = "name", Label = "网卡名称" },
-                        new UiTableColumn { Key = "kind", Label = "类型" },
-                        new UiTableColumn { Key = "ipv4", Label = "IPv4 地址" },
-                        new UiTableColumn { Key = "metric", Label = "IPv4 跃点" },
-                        new UiTableColumn { Key = "category", Label = "网络状态" }
-                    ],
-                    Rows = rows,
-                    Disabled = busy
-                }
-            ]
+                new UiTableColumn { Key = "name", Label = "网卡名称" },
+                new UiTableColumn { Key = "kind", Label = "类型" },
+                new UiTableColumn { Key = "ipv4", Label = "IPv4 地址" },
+                new UiTableColumn { Key = "metric", Label = "IPv4 跃点" },
+                new UiTableColumn { Key = "category", Label = "网络状态" }
+            ],
+            Rows = rows,
+            Disabled = busy
         };
-
-        if (useSectionHeader)
-        {
-            string badgeText = snapshot.HasAnyChanges ? $"共 {state.Adapters.Count} 张 · 已保存还原快照" : $"共 {state.Adapters.Count} 张网卡";
-            section.HeaderItems =
-            [
-                new UiItem
-                {
-                    Key = KeyAdapterCountBadge,
-                    Type = "badge",
-                    Severity = snapshot.HasAnyChanges ? "success" : "info",
-                    Value = UiValues.Json(badgeText)
-                }
-            ];
-        }
-
-        return section;
     }
 
     private static UiSection BuildFirewallSection(SystemNetworkState state, bool busy, bool useOverlay, bool canPickFiles)
@@ -553,94 +590,5 @@ internal static class OptimizerUi
             Overlay = useOverlay ? KeyOpenFirewall : null,
             Items = items
         };
-    }
-
-    private static List<object> BuildStatusChips(
-        SystemNetworkState state,
-        AdapterInfo? primaryAdapter,
-        AdapterInfo? primaryPhysicalAdapter,
-        OptimizerSettings settings,
-        OptimizerSnapshot snapshot)
-    {
-        var chips = new List<object>();
-
-        bool metricOk = AdapterClassifier.IsMetricOptimized(state.Adapters, primaryAdapter, primaryPhysicalAdapter, settings);
-        string physTip = primaryPhysicalAdapter is not null ? $" · 首选物理：{primaryPhysicalAdapter.Name}" : "";
-        chips.Add(new
-        {
-            text = metricOk ? $"跃点已优化 (#{primaryAdapter?.Ipv4Metric})" : "跃点待优化",
-            severity = metricOk ? "success" : "warning",
-            tip = primaryAdapter is null ? "未检测到联机网卡" : $"联机网络：{primaryAdapter.DisplayName}{physTip}"
-        });
-
-        if (state.Platform == "windows")
-        {
-            bool isPriv = string.Equals(primaryAdapter?.NetworkCategory, "Private", StringComparison.OrdinalIgnoreCase);
-            bool needSmb = state.SmbBlockSupported &&
-                           (primaryAdapter?.Kind == AdapterKind.EasyTier ||
-                            state.Adapters.Any(a => a.Kind == AdapterKind.EasyTier));
-            bool privAndIsolated = isPriv && (!needSmb || state.SmbBlockedOnEasyTier);
-            chips.Add(new
-            {
-                text = privAndIsolated ? "专用 · 已隔离" : (isPriv ? "未隔离共享" : "公用网络"),
-                severity = privAndIsolated ? "success" : "warning",
-                tip = privAndIsolated
-                    ? "已设为专用网络并仅对 EasyTier 拦截文件/打印机共享"
-                    : isPriv
-                        ? "已为专用网络（可能由主程序信任网络开启），但尚未拦截虚拟网文件/打印机共享"
-                        : "建议切换为专用网络并自动拦截虚拟网文件/打印机共享"
-            });
-
-            chips.Add(new
-            {
-                text = state.Discovery.IsHealthy ? "网络发现正常" : "网络发现需修复",
-                severity = state.Discovery.IsHealthy ? "success" : "warning",
-                tip = "包含 FDResPub / SSDP 服务、网络发现防火墙组与 ICMPv4 Ping"
-            });
-        }
-
-        var nonProxyConflicts = state.Adapters
-            .Where(a => a.Kind == AdapterKind.ConflictVirtual && a.IsUp && !AdapterClassifier.IsPrimaryBlacklisted(a))
-            .ToList();
-        if (nonProxyConflicts.Count > 0)
-        {
-            bool raised = nonProxyConflicts.All(c => c.Ipv4Metric is int m && m >= settings.OtherMetric);
-            if (!raised)
-            {
-                chips.Add(new
-                {
-                    text = $"{nonProxyConflicts.Count} 个冲突网卡",
-                    severity = "warning",
-                    tip = "检测到活跃虚拟网卡（如 VMware/VPN），建议调高跃点"
-                });
-            }
-        }
-
-        if (snapshot.HasAnyChanges)
-        {
-            chips.Add(new
-            {
-                text = "可一键还原",
-                severity = "info",
-                tip = "已保存修改前的系统网络快照"
-            });
-        }
-
-        return chips;
-    }
-
-    private static string BuildPlainStatusSummary(
-        SystemNetworkState state,
-        AdapterInfo? primaryAdapter,
-        AdapterInfo? primaryPhysicalAdapter,
-        OptimizerSettings settings,
-        OptimizerSnapshot snapshot)
-    {
-        bool metricOk = AdapterClassifier.IsMetricOptimized(state.Adapters, primaryAdapter, primaryPhysicalAdapter, settings);
-        string metricStr = metricOk ? $"跃点已优化(#{primaryAdapter?.Ipv4Metric})" : "跃点待优化";
-        string snapStr = snapshot.HasAnyChanges ? " · 已保存还原快照" : "";
-        return primaryAdapter is null
-            ? "未检测到联机网络"
-            : $"联机网络：{primaryAdapter.DisplayName} · {metricStr}{snapStr}";
     }
 }
