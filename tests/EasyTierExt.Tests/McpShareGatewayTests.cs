@@ -1167,6 +1167,29 @@ public sealed class McpShareGatewayTests
     }
 
     [Fact]
+    public async Task Server_ResumesEvictedOrRestartedSession_OnGetSseAndPost()
+    {
+        using var cts = Timeout();
+        await using var h = CliHarness();
+        const string staleSid = "cc240c735f6986300ccb0222637c954c";
+
+        // 模拟服务端重启或 6h 淘汰后，Antigravity 直接带旧 Mcp-Session-Id 重连独立 GET SSE 流
+        using var getReq = new HttpRequestMessage(HttpMethod.Get, h.Url);
+        getReq.Headers.TryAddWithoutValidation("Accept", "text/event-stream");
+        getReq.Headers.TryAddWithoutValidation(StreamableHttpServer.SessionHeader, staleSid);
+        using var getResp = await McpClient.Http.SendAsync(getReq, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        Assert.Equal(HttpStatusCode.OK, getResp.StatusCode);
+        Assert.Equal("text/event-stream", getResp.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(1, h.Server.SessionCount);
+
+        // 随后带同一个旧 Mcp-Session-Id 发 POST tools/list 也无缝成功
+        using var postResp = await McpClient.Http.SendAsync(Post(h.Url, JsonRpc.Request(7, "tools/list").ToJsonString(), "application/json", staleSid), cts.Token);
+        Assert.Equal(HttpStatusCode.OK, postResp.StatusCode);
+        var body = JsonNode.Parse(await postResp.Content.ReadAsStringAsync(cts.Token))!;
+        Assert.Equal(["run", "help"], body["result"]!["tools"]!.AsArray().Select(x => x!["name"]!.GetValue<string>()));
+    }
+
+    [Fact]
     public async Task Server_MaxSessions_Returns503_AndDisposeClosesSessions()
     {
         using var cts = Timeout();

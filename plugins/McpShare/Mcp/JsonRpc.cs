@@ -108,4 +108,13 @@ public interface IMcpSession : IAsyncDisposable
 public interface IMcpBackend
 {
     Task<IMcpSession> StartSessionAsync(McpCaller caller, CancellationToken ct);
+
+    /// <summary>
+    /// 当客户端携带之前已建立但因服务端重启或空闲淘汰而丢失的 <c>Mcp-Session-Id</c> 重连（如独立 GET SSE 流重连或后续 POST）时，
+    /// 是否允许服务端自动以原会话 ID 恢复后端会话，避免客户端（如 Antigravity）在重连 SSE 流时直接报 404 致命错误。
+    /// </summary>
+    bool SupportsSessionResume => false;
+
+    /// <summary>以恢复模式创建后端会话（默认与 <see cref="StartSessionAsync"/> 相同）。</summary>
+    Task<IMcpSession> StartResumedSessionAsync(McpCaller caller, CancellationToken ct) => StartSessionAsync(caller, ct);
 }

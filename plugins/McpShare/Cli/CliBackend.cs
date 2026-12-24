@@ -24,6 +24,8 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
 {
     public const int DefaultTimeoutSec = 300;
 
+    public bool SupportsSessionResume => true;
+
     public Task<IMcpSession> StartSessionAsync(McpCaller caller, CancellationToken ct) =>
         Task.FromResult<IMcpSession>(new CliSession(target, caller, audit, elevated));
 

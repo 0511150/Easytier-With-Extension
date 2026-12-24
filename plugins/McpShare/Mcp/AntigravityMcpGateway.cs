@@ -323,6 +323,18 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         }
     }
 
+    bool IMcpBackend.SupportsSessionResume => true;
+
+    Task<IMcpSession> IMcpBackend.StartResumedSessionAsync(McpCaller caller, CancellationToken ct)
+    {
+        // 插件重启或 6h 空闲淘汰后由客户端用旧 Mcp-Session-Id 重连（如独立 GET SSE 流）：
+        // 仅恢复当前会话以接收 notifications/tools/list_changed 和工具调用，不推进原生重载水位线。
+        long seq = Volatile.Read(ref _sessionSequence);
+        var session = new GatewaySession(this, seq);
+        _sessions[session] = 0;
+        return Task.FromResult<IMcpSession>(session);
+    }
+
     async Task<IMcpSession> IMcpBackend.StartSessionAsync(McpCaller caller, CancellationToken ct)
     {
         long seq = Interlocked.Increment(ref _sessionSequence);

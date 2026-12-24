@@ -36,6 +36,8 @@ public sealed class StreamableHttpServer : IAsyncDisposable
     private readonly Func<IPEndPoint, HttpHead, CancellationToken, Task<(AccessDecision Decision, McpCaller Caller)>> _authorize;
     private readonly Action<IMcpSession>? _onGetStreamClosed;
     private readonly ConcurrentDictionary<string, Session> _sessions = new(StringComparer.Ordinal);
+    /// <summary>客户端显式通过 DELETE 终止的会话 ID：这些会话不再自动恢复，继续返回 404。</summary>
+    private readonly ConcurrentDictionary<string, byte> _deletedSessions = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _cts = new();
     private readonly Timer _sweeper;
 
@@ -117,10 +119,11 @@ public sealed class StreamableHttpServer : IAsyncDisposable
         switch (request.Method)
         {
             case "POST": return await HandlePostAsync(stream, request, body, caller, ct).ConfigureAwait(false);
-            case "GET": return await HandleGetAsync(stream, request, ct).ConfigureAwait(false);
+            case "GET": return await HandleGetAsync(stream, request, caller, ct).ConfigureAwait(false);
             case "DELETE":
                 if (request.Get(SessionHeader) is { } sid && _sessions.TryRemove(sid, out var s))
                 {
+                    MarkSessionDeleted(sid);
                     await s.DisposeAsync().ConfigureAwait(false);
                     await HttpResponses.WriteAsync(stream, 200, null, ReadOnlyMemory<byte>.Empty, ct).ConfigureAwait(false);
                 }
@@ -195,8 +198,14 @@ public sealed class StreamableHttpServer : IAsyncDisposable
         }
         else if (!_sessions.TryGetValue(sid, out session))
         {
-            await WriteRpcErrorAsync(stream, 404, -32001, Tr("会话不存在或已结束，请重新 initialize", "The session doesn't exist or has ended. Send initialize again."), ct).ConfigureAwait(false);
-            return true;
+            var (resumed, resumeStatus, resumeError) = await TryResumeSessionAsync(sid, caller, ct).ConfigureAwait(false);
+            if (resumed is null)
+            {
+                await WriteRpcErrorAsync(stream, resumeStatus, resumeStatus == 404 ? -32001 : -32000,
+                    resumeError ?? Tr("会话不存在或已结束，请重新 initialize", "The session doesn't exist or has ended. Send initialize again."), ct).ConfigureAwait(false);
+                return true;
+            }
+            session = resumed;
         }
         session.Touch();
 
@@ -253,7 +262,7 @@ public sealed class StreamableHttpServer : IAsyncDisposable
         }
     }
 
-    private async Task<bool> HandleGetAsync(Stream stream, HttpHead request, CancellationToken ct)
+    private async Task<bool> HandleGetAsync(Stream stream, HttpHead request, McpCaller caller, CancellationToken ct)
     {
         if (request.Get("Accept") is not { } accept || !accept.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
         {
@@ -261,11 +270,22 @@ public sealed class StreamableHttpServer : IAsyncDisposable
             return true;
         }
         var getSid = request.Get(SessionHeader);
-        if (getSid is null || !_sessions.TryGetValue(getSid, out var session))
+        if (getSid is null)
         {
-            await HttpResponses.WriteErrorAsync(stream, getSid is null ? 400 : 404, Tr("会话不存在", "Session not found"), ct).ConfigureAwait(false);
+            await HttpResponses.WriteErrorAsync(stream, 400, Tr("会话不存在", "Session not found"), ct).ConfigureAwait(false);
             return true;
         }
+        if (!_sessions.TryGetValue(getSid, out var session))
+        {
+            var (resumed, resumeStatus, resumeError) = await TryResumeSessionAsync(getSid, caller, ct).ConfigureAwait(false);
+            if (resumed is null)
+            {
+                await HttpResponses.WriteErrorAsync(stream, resumeStatus, resumeError ?? Tr("会话不存在", "Session not found"), ct).ConfigureAwait(false);
+                return true;
+            }
+            session = resumed;
+        }
+        session.Touch();
         var get = session.OpenGet();
         using var disconnectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var disconnectWatcher = Task.Run(async () =>
@@ -311,6 +331,55 @@ public sealed class StreamableHttpServer : IAsyncDisposable
                 _onGetStreamClosed?.Invoke(session.Backend);
             _ = disconnectWatcher;
         }
+    }
+
+    private static bool IsValidResumableSessionId(string sid)
+    {
+        // StreamableHttpServer 颁发的 Mcp-Session-Id 始终为 32 位十六进制字符串（16 字节随机数）
+        if (sid.Length != 32) return false;
+        foreach (char c in sid)
+        {
+            if (!char.IsAsciiHexDigit(c)) return false;
+        }
+        return true;
+    }
+
+    private void MarkSessionDeleted(string sid)
+    {
+        if (_deletedSessions.Count >= 512) _deletedSessions.Clear();
+        _deletedSessions[sid] = 0;
+    }
+
+    private async Task<(Session? Session, int ErrorStatus, string? ErrorMessage)> TryResumeSessionAsync(string sid, McpCaller caller, CancellationToken ct)
+    {
+        if (!_backend.SupportsSessionResume || !IsValidResumableSessionId(sid) || _deletedSessions.ContainsKey(sid))
+            return (null, 404, null);
+        if (MaxSessions > 0 && _sessions.Count >= MaxSessions)
+        {
+            Sweep();
+            if (_sessions.Count >= MaxSessions)
+                return (null, 503, Tr($"会话数已达上限（{MaxSessions}）", $"Too many sessions (limit {MaxSessions})"));
+        }
+        IMcpSession backend;
+        try
+        {
+            backend = await _backend.StartResumedSessionAsync(caller, _cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.Message;
+            return (null, 500, Tr("恢复 MCP 会话失败：", "Failed to resume the MCP session: ") + ex.Message);
+        }
+        var candidate = new Session(sid, caller, backend, this);
+        if (_sessions.TryAdd(sid, candidate))
+        {
+            candidate.Start();
+            return (candidate, 200, null);
+        }
+        await candidate.DisposeAsync().ConfigureAwait(false);
+        return _sessions.TryGetValue(sid, out var existing)
+            ? (existing, 200, null)
+            : (null, 404, null);
     }
 
     private static Task WriteRpcErrorAsync(Stream stream, int status, int code, string message, CancellationToken ct) =>

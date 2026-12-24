@@ -151,6 +151,43 @@ public sealed class StdioSession : IMcpSession
 /// <summary>按 stdio 定义为每个会话启动一个进程。</summary>
 public sealed class StdioBackend(Func<McpDefinition> definition) : IMcpBackend
 {
+    public bool SupportsSessionResume => true;
+
     public Task<IMcpSession> StartSessionAsync(McpCaller caller, CancellationToken ct) =>
         Task.FromResult<IMcpSession>(StdioSession.Start(definition()));
+
+    public async Task<IMcpSession> StartResumedSessionAsync(McpCaller caller, CancellationToken ct)
+    {
+        var session = StdioSession.Start(definition());
+        try
+        {
+            const string initId = "et-resume-init";
+            string expectedIdKey = JsonRpc.IdKey(new JsonObject { ["id"] = initId });
+            await session.SendAsync(JsonRpc.Request(initId, "initialize", new JsonObject
+            {
+                ["protocolVersion"] = JsonRpc.ProtocolVersion,
+                ["capabilities"] = new JsonObject(),
+                ["clientInfo"] = new JsonObject { ["name"] = "easytier-mcp-resume", ["version"] = "1.0" }
+            }), ct).ConfigureAwait(false);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            while (await session.Output.WaitToReadAsync(timeout.Token).ConfigureAwait(false))
+            {
+                while (session.Output.TryRead(out var msg))
+                {
+                    if (JsonRpc.IsResponse(msg) && JsonRpc.IdKey(msg) == expectedIdKey)
+                    {
+                        await session.SendAsync(JsonRpc.Notification("notifications/initialized"), ct).ConfigureAwait(false);
+                        return session;
+                    }
+                }
+            }
+            throw new IOException(session.ExitReason ?? Tr("MCP 服务器在恢复初始化前已退出", "The MCP server exited before completing resume initialization"));
+        }
+        catch
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
 }
