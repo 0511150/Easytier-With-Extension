@@ -330,6 +330,10 @@ public sealed class LanOptimizerTests
 
         Assert.Equal("游戏联机房", etSelect.Options![0].Label);
         Assert.Equal("以太网 3", physSelect.Options![0].Label);
+
+        var chips = toolbar.Items.First(i => i.Key == OptimizerUi.KeyChips).Value!.Value;
+        Assert.StartsWith("优化: ", chips[0].GetProperty("text").GetString());
+        Assert.Equal("游戏网络：游戏联机房 通过 以太网 3 访问", chips[1].GetProperty("text").GetString());
     }
 
     [Fact]

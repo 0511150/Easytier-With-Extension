@@ -107,7 +107,7 @@ internal static class OptimizerUi
     {
         var items = new List<UiItem>();
 
-        // 标题栏状态：单个精简 chip「优化 (x/x)」
+        // 标题栏状态：精简 chip「优化: x/x」 + 当前游戏网络路径「游戏网络：MC 通过 以太网 3 访问」
         if (useChips)
         {
             int okCount = checks.Count(c => c.Tone == "success");
@@ -118,76 +118,40 @@ internal static class OptimizerUi
                 ? $"全部 {total} 项联机优化已就绪" + (snapshot.HasAnyChanges ? "（已保存还原快照）" : "")
                 : $"待优化：{string.Join("、", pending)}";
 
+            var chipList = new List<object>
+            {
+                new
+                {
+                    text = $"优化: {okCount}/{total}",
+                    severity = allOk ? "success" : "warning",
+                    tip
+                }
+            };
+
+            if (primaryAdapter is not null && primaryPhysicalAdapter is not null)
+            {
+                chipList.Add(new
+                {
+                    text = $"游戏网络：{primaryAdapter.DisplayName} 通过 {primaryPhysicalAdapter.Name} 访问",
+                    severity = "info",
+                    tip = $"联机虚拟网卡：{primaryAdapter.DisplayName}（跃点 {primaryAdapter.Ipv4Metric?.ToString() ?? "-"}）→ 首选物理出口：{primaryPhysicalAdapter.Name}（跃点 {primaryPhysicalAdapter.Ipv4Metric?.ToString() ?? "-"}）"
+                });
+            }
+            else if (primaryAdapter is not null)
+            {
+                chipList.Add(new
+                {
+                    text = $"游戏网络：{primaryAdapter.DisplayName}",
+                    severity = "info",
+                    tip = $"当前联机网络：{primaryAdapter.DisplayName}"
+                });
+            }
+
             items.Add(new UiItem
             {
                 Key = KeyChips,
                 Type = "chips",
-                Value = UiValues.Json(new object[]
-                {
-                    new
-                    {
-                        text = $"优化 ({okCount}/{total})",
-                        severity = allOk ? "success" : "warning",
-                        tip
-                    }
-                })
-            });
-        }
-
-        // 1. 联机虚拟网卡下拉框（2 个及以上且未选时不自动选）
-        var easyTierCandidates = state.Adapters
-            .Where(a => a.Kind == AdapterKind.EasyTier && !AdapterClassifier.IsPrimaryBlacklisted(a))
-            .ToList();
-        var primaryPool = easyTierCandidates.Count > 0
-            ? easyTierCandidates
-            : state.Adapters.Where(a => !AdapterClassifier.IsPrimaryBlacklisted(a)).ToList();
-
-        var adapterOptions = new List<UiSelectOption>();
-        if (primaryPool.Count == 0)
-        {
-            adapterOptions.Add(UiValues.Option("未检测到 EasyTier 网络", ""));
-        }
-        else
-        {
-            if (primaryAdapter is null)
-                adapterOptions.Add(UiValues.Option("请选择联机网络", ""));
-            adapterOptions.AddRange(primaryPool.Select(a => UiValues.Option(a.DisplayName, a.Id)));
-        }
-
-        items.Add(new UiItem
-        {
-            Key = KeyPrimaryAdapter,
-            Type = "select",
-            Label = "",
-            Placeholder = "联机网络",
-            Value = UiValues.Json(primaryAdapter?.Id ?? ""),
-            Options = adapterOptions,
-            Disabled = busy || primaryPool.Count == 0
-        });
-
-        // 2. 首选物理网卡下拉框（2 张及以上且未选时不自动选）
-        var physicalPool = state.Adapters
-            .Where(a => a.Kind == AdapterKind.Physical && !AdapterClassifier.IsPrimaryBlacklisted(a))
-            .ToList();
-        bool showPhysicalPicker = physicalPool.Count > 0 &&
-            !(physicalPool.Count == 1 && primaryAdapter is not null &&
-              string.Equals(physicalPool[0].Id, primaryAdapter.Id, StringComparison.OrdinalIgnoreCase));
-        if (showPhysicalPicker)
-        {
-            var physicalOptions = new List<UiSelectOption>();
-            if (primaryPhysicalAdapter is null)
-                physicalOptions.Add(UiValues.Option("请选择物理网卡", ""));
-            physicalOptions.AddRange(physicalPool.Select(a => UiValues.Option(a.Name, a.Id)));
-
-            items.Add(new UiItem
-            {
-                Key = KeyPrimaryPhysicalAdapter,
-                Type = "select",
-                Label = "",
-                Placeholder = "首选物理网卡",
-                Value = UiValues.Json(primaryPhysicalAdapter?.Id ?? ""),
-                Options = physicalOptions,
-                Disabled = busy
+                Value = UiValues.Json(chipList)
             });
         }
 
@@ -238,6 +202,62 @@ internal static class OptimizerUi
                 Label = "刷新",
                 Disabled = busy
             });
+
+        // 网卡选择器靠右排列（紧贴顶栏最右侧）
+        var easyTierCandidates = state.Adapters
+            .Where(a => a.Kind == AdapterKind.EasyTier && !AdapterClassifier.IsPrimaryBlacklisted(a))
+            .ToList();
+        var primaryPool = easyTierCandidates.Count > 0
+            ? easyTierCandidates
+            : state.Adapters.Where(a => !AdapterClassifier.IsPrimaryBlacklisted(a)).ToList();
+
+        var adapterOptions = new List<UiSelectOption>();
+        if (primaryPool.Count == 0)
+        {
+            adapterOptions.Add(UiValues.Option("未检测到 EasyTier 网络", ""));
+        }
+        else
+        {
+            if (primaryAdapter is null)
+                adapterOptions.Add(UiValues.Option("请选择联机网络", ""));
+            adapterOptions.AddRange(primaryPool.Select(a => UiValues.Option(a.DisplayName, a.Id)));
+        }
+
+        items.Add(new UiItem
+        {
+            Key = KeyPrimaryAdapter,
+            Type = "select",
+            Label = "选择游戏网络",
+            Placeholder = "联机网络",
+            Value = UiValues.Json(primaryAdapter?.Id ?? ""),
+            Options = adapterOptions,
+            Disabled = busy || primaryPool.Count == 0
+        });
+
+        var physicalPool = state.Adapters
+            .Where(a => a.Kind == AdapterKind.Physical && !AdapterClassifier.IsPrimaryBlacklisted(a))
+            .ToList();
+        bool showPhysicalPicker = physicalPool.Count > 0 &&
+            !(physicalPool.Count == 1 && primaryAdapter is not null &&
+              string.Equals(physicalPool[0].Id, primaryAdapter.Id, StringComparison.OrdinalIgnoreCase));
+        if (showPhysicalPicker)
+        {
+            var physicalOptions = new List<UiSelectOption>();
+            if (primaryPhysicalAdapter is null)
+                physicalOptions.Add(UiValues.Option("请选择物理网卡", ""));
+            physicalOptions.AddRange(physicalPool.Select(a => UiValues.Option(a.Name, a.Id)));
+
+            items.Add(new UiItem
+            {
+                Key = KeyPrimaryPhysicalAdapter,
+                Type = "select",
+                Label = "选择出口物理网卡",
+                Placeholder = "首选物理网卡",
+                Value = UiValues.Json(primaryPhysicalAdapter?.Id ?? ""),
+                Options = physicalOptions,
+                Disabled = busy
+            });
+        }
 
         return new UiSection
         {
