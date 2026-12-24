@@ -226,13 +226,23 @@ public sealed class LanOptimizerTests
         var settings = new OptimizerSettings();
         var snapshot = new OptimizerSnapshot();
 
-        var modern = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.Settings, false, _ => true, true);
-        Assert.Contains(modern.Sections, s => s.Id == OptimizerUi.SectionSettings && s.Overlay == OptimizerUi.KeyOpenSettings);
-        Assert.Contains(modern.Sections, s => s.Id == OptimizerUi.SectionHealth && s.Items[0].Type == "item_list");
+        // 操作栏放到标题栏（Layout="title"），联机体检默认折叠且状态 chips 与标题同行，设置面板已彻底移除
+        var collapsed = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.None, false, _ => true, true, healthExpanded: false);
+        var toolbar = collapsed.Sections.First(s => s.Id == OptimizerUi.SectionToolbar);
+        Assert.Equal("title", toolbar.Layout);
+        Assert.DoesNotContain(toolbar.Items, i => i.Key == "open_settings");
 
-        var legacy = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.Firewall, false, _ => false, false);
+        var healthCollapsed = collapsed.Sections.First(s => s.Id == OptimizerUi.SectionHealth);
+        Assert.Empty(healthCollapsed.Items);
+        Assert.Contains(healthCollapsed.HeaderItems!, i => i.Key == OptimizerUi.KeyChips);
+        Assert.Contains(healthCollapsed.HeaderItems!, i => i.Key == OptimizerUi.KeyToggleHealthDetails);
+
+        var expandedModern = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.None, false, _ => true, true, healthExpanded: true);
+        Assert.Contains(expandedModern.Sections, s => s.Id == OptimizerUi.SectionHealth && s.Items[0].Type == "item_list");
+
+        var legacy = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.Firewall, false, _ => false, false, healthExpanded: true);
         Assert.Contains(legacy.Sections, s => s.Id == OptimizerUi.SectionFirewall && s.Overlay is null);
-        Assert.Contains(legacy.Sections, s => s.Id == OptimizerUi.SectionHealth && s.Items[0].Type == "table");
+        Assert.Contains(legacy.Sections, s => s.Id == OptimizerUi.SectionHealth && s.Items.Any(i => i.Type == "table"));
     }
 
     [Fact]
@@ -364,11 +374,6 @@ public sealed class LanOptimizerTests
         var stack = Assert.Single(checks, c => c.Id == "stack_tweaks");
         Assert.Equal("一键优化", stack.ActionLabel);
         Assert.Equal("apply_stack", stack.ActionId);
-
-        // 设置浮层不再重复放 Nagle / 网络节流开关
-        var schema = OptimizerUi.BuildSchema(state, et, new OptimizerSettings(), new OptimizerSnapshot(), ActiveOverlay.Settings, false, _ => true, true, eth);
-        var settingsSec = schema.Sections.First(s => s.Id == OptimizerUi.SectionSettings);
-        Assert.DoesNotContain(settingsSec.Items, i => i.Key is "disable_nagle" or "disable_throttling" or "apply_stack");
     }
 
     [Fact]

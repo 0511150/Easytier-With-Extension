@@ -411,8 +411,9 @@ public static class AdapterClassifier
                 "metric", "网卡跃点优先级", sub,
                 metricOk ? "success" : "warning",
                 metricOk ? "已优化" : "待优化",
-                "apply_metrics", metricOk ? "重新应用" : "优化跃点",
-                metricOk ? "outline" : "accent"));
+                metricOk ? null : "apply_metrics",
+                metricOk ? null : "优化跃点",
+                "accent"));
         }
 
         // 2. 专用网络与虚拟网共享隔离（Windows：设为专用时自动拦截 EasyTier 虚拟网卡的文件/打印机共享）
@@ -474,9 +475,9 @@ public static class AdapterClassifier
                 "broadcast_route", "广播与组播路由", state.BroadcastRoutes.Summary,
                 routeOk ? "success" : "warning",
                 routeOk ? "已指向主网卡" : "未绑定主网卡",
-                primaryAdapter is null ? null : "apply_routes",
-                routeOk ? "重新修正" : "修复路由",
-                routeOk ? "outline" : "accent"));
+                routeOk || primaryAdapter is null ? null : "apply_routes",
+                routeOk || primaryAdapter is null ? null : "修复路由",
+                "accent"));
         }
 
         // 5. 冲突虚拟网卡检测（代理 TUN 保持原跃点避免失效；VMware/VPN 等非代理冲突网卡调高跃点）
@@ -531,7 +532,7 @@ public static class AdapterClassifier
             }
         }
 
-        // 6. 低延迟网络栈（Windows，直接一键优化/恢复默认，不再藏在设置页）
+        // 6. 低延迟网络栈（Windows，直接一键优化/恢复默认）
         if (state.Platform == "windows")
         {
             bool nagleOff = primaryAdapter?.NagleDisabled == true || effectivePhysical?.NagleDisabled == true;
@@ -542,9 +543,9 @@ public static class AdapterClassifier
                 "stack_tweaks", "低延迟网络栈调优", stackSub,
                 allOn ? "success" : (nagleOff || throttleOff ? "warning" : "muted"),
                 allOn ? "已优化" : (nagleOff || throttleOff ? "部分开启" : "默认"),
-                allOn ? "restore_stack" : "apply_stack",
-                allOn ? "恢复默认" : "一键优化",
-                allOn ? "outline" : "accent"));
+                allOn ? null : "apply_stack",
+                allOn ? null : "一键优化",
+                "accent"));
         }
 
         return items;

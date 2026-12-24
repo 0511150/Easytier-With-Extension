@@ -26,6 +26,7 @@ internal static class Program
     private static List<HostNetworkStatus> _networks = [];
     private static SystemNetworkState _state = new();
     private static ActiveOverlay _overlay = ActiveOverlay.None;
+    private static bool _healthExpanded;
     private static string _manualGamePath = string.Empty;
     private static bool _busy;
     private static bool _hasOptimizedMetricsOnce;
@@ -37,6 +38,9 @@ internal static class Program
         var launch = PluginLaunchArgs.Parse(args, "lan-optimizer");
         _store = new JsonFileStore(launch.DataDirectory, StateLock);
         _settings = _store.Load<OptimizerSettings>(SettingsFile) ?? new OptimizerSettings();
+        // 固定最稳妥默认策略：网卡重建后自动守护跃点（开）、退出插件不自动还原（关）
+        _settings.AutoGuardMetrics = true;
+        _settings.AutoRestoreOnExit = false;
         _settings.Normalize();
         _snapshot = _store.Load<OptimizerSnapshot>(SnapshotFile) ?? new OptimizerSnapshot();
 
@@ -256,16 +260,13 @@ internal static class Program
                 ToggleOverlay(ActiveOverlay.Firewall);
                 break;
 
-            case OptimizerUi.KeyOpenSettings:
-                ToggleOverlay(ActiveOverlay.Settings);
+            case OptimizerUi.KeyToggleHealthDetails:
+                lock (StateLock) _healthExpanded = !_healthExpanded;
+                RequestRender();
                 break;
 
             case OptimizerUi.KeyApplyAll:
                 await ApplyAllOptimizationsAsync();
-                break;
-
-            case OptimizerUi.KeyApplyMetrics:
-                await ApplyMetricsOnlyAsync();
                 break;
 
             case OptimizerUi.KeyRestoreAll:
@@ -299,35 +300,6 @@ internal static class Program
 
             case OptimizerUi.KeyGameRulesTable when ev.Action == OptimizerUi.ActionRemoveGame && !string.IsNullOrEmpty(ev.RowId):
                 await RunOperationAsync("移除防火墙规则", ct => _backend.RemoveGameFirewallRuleAsync(ev.RowId, ct));
-                break;
-
-            // 高级设置项变更
-            case OptimizerUi.KeyPrimaryMetric when ev.Action == "change" && ParseInt(ev.Value) is int pm:
-                UpdateSettings(s => s.PrimaryMetric = pm);
-                break;
-
-            case OptimizerUi.KeyPhysicalMetric when ev.Action == "change" && ParseInt(ev.Value) is int phm:
-                UpdateSettings(s => s.PhysicalMetric = phm);
-                break;
-
-            case OptimizerUi.KeySecondaryPhysicalMetric when ev.Action == "change" && ParseInt(ev.Value) is int spm:
-                UpdateSettings(s => s.SecondaryPhysicalMetric = spm);
-                break;
-
-            case OptimizerUi.KeyOtherMetric when ev.Action == "change" && ParseInt(ev.Value) is int om:
-                UpdateSettings(s => s.OtherMetric = om);
-                break;
-
-            case OptimizerUi.KeyOptimizeIpv6 when ev.Action == "change" && ParseBool(ev.Value) is bool v6:
-                UpdateSettings(s => s.OptimizeIpv6Metric = v6);
-                break;
-
-            case OptimizerUi.KeyAutoGuard when ev.Action == "change" && ParseBool(ev.Value) is bool guard:
-                UpdateSettings(s => s.AutoGuardMetrics = guard);
-                break;
-
-            case OptimizerUi.KeyAutoRestoreExit when ev.Action == "change" && ParseBool(ev.Value) is bool autoRestore:
-                UpdateSettings(s => s.AutoRestoreOnExit = autoRestore);
                 break;
         }
     }
@@ -701,6 +673,7 @@ internal static class Program
             OptimizerSettings settings;
             OptimizerSnapshot snapshot;
             ActiveOverlay overlay;
+            bool healthExpanded;
             bool busy;
 
             lock (StateLock)
@@ -709,6 +682,7 @@ internal static class Program
                 settings = _settings;
                 snapshot = _snapshot;
                 overlay = _overlay;
+                healthExpanded = _healthExpanded;
                 busy = _busy;
             }
 
@@ -723,7 +697,8 @@ internal static class Program
                 busy,
                 _host.HasUiFeature,
                 _host.HasHostFeature(HostFeatures.PickFiles),
-                primaryPhys);
+                primaryPhys,
+                healthExpanded);
 
             await _host.SetSchemaAsync(MainMenuId, schema);
         }

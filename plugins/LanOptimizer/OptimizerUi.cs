@@ -8,8 +8,7 @@ namespace LanOptimizer;
 internal enum ActiveOverlay
 {
     None,
-    Firewall,
-    Settings
+    Firewall
 }
 
 /// <summary>联机优化插件的声明式 UI 构建器（支持新主程序浮层/标签/紧凑列表，并自动降级兼容旧主程序）。</summary>
@@ -19,7 +18,6 @@ internal static class OptimizerUi
     public const string SectionHealth = "health";
     public const string SectionAdapters = "adapters";
     public const string SectionFirewall = "firewall_panel";
-    public const string SectionSettings = "settings_panel";
 
     public const string KeyChips = "status_chips";
     public const string KeyStatusSummary = "status_summary";
@@ -29,9 +27,9 @@ internal static class OptimizerUi
     public const string KeyRestoreAll = "restore_all";
     public const string KeyRefresh = "refresh";
     public const string KeyOpenFirewall = "open_firewall";
-    public const string KeyOpenSettings = "open_settings";
-    public const string KeyApplyMetrics = "apply_metrics";
+    public const string KeyToggleHealthDetails = "toggle_health_details";
 
+    public const string KeyHealthSummary = "health_summary";
     public const string KeyHealthList = "health_list";
     public const string KeyHealthTable = "health_table";
     public const string KeyAdaptersTable = "adapters_table";
@@ -41,14 +39,6 @@ internal static class OptimizerUi
     public const string KeyManualGamePath = "manual_game_path";
     public const string KeyAddGameManual = "add_game_manual";
     public const string KeyGameRulesTable = "game_rules_table";
-
-    public const string KeyPrimaryMetric = "primary_metric";
-    public const string KeyPhysicalMetric = "physical_metric";
-    public const string KeySecondaryPhysicalMetric = "secondary_physical_metric";
-    public const string KeyOtherMetric = "other_metric";
-    public const string KeyOptimizeIpv6 = "optimize_ipv6";
-    public const string KeyAutoGuard = "auto_guard";
-    public const string KeyAutoRestoreExit = "auto_restore_exit";
 
     public const string ActionSetPrimary = "set_primary";
     public const string ActionSetPrimaryPhysical = "set_primary_physical";
@@ -64,7 +54,8 @@ internal static class OptimizerUi
         bool busy,
         Func<string, bool> hasUiFeature,
         bool canPickFiles,
-        AdapterInfo? primaryPhysicalAdapter = null)
+        AdapterInfo? primaryPhysicalAdapter = null,
+        bool healthExpanded = false)
     {
         bool useSectionHeader = hasUiFeature(UiFeatures.SectionHeader);
         bool useChips = hasUiFeature(UiFeatures.Chips);
@@ -85,18 +76,14 @@ internal static class OptimizerUi
 
         var sections = new List<UiSection>
         {
-            BuildToolbarSection(state, primaryAdapter, effectivePhysical, settings, snapshot, busy, useSectionHeader, useChips),
-            BuildHealthSection(healthItems, busy, useItemList),
+            BuildToolbarSection(state, primaryAdapter, effectivePhysical, settings, snapshot, busy, useSectionHeader),
+            BuildHealthSection(state, primaryAdapter, effectivePhysical, settings, snapshot, healthItems, busy, useItemList, useSectionHeader, useChips, healthExpanded),
             BuildAdaptersSection(state, primaryAdapter, effectivePhysical, snapshot, busy, useSectionHeader, useFill)
         };
 
         if (overlay == ActiveOverlay.Firewall && state.Platform == "windows")
         {
             sections.Add(BuildFirewallSection(state, busy, useOverlay, canPickFiles));
-        }
-        else if (overlay == ActiveOverlay.Settings)
-        {
-            sections.Add(BuildSettingsSection(state, settings, busy, useOverlay));
         }
 
         return new UiPageSchema { Sections = sections };
@@ -109,30 +96,9 @@ internal static class OptimizerUi
         OptimizerSettings settings,
         OptimizerSnapshot snapshot,
         bool busy,
-        bool useSectionHeader,
-        bool useChips)
+        bool useSectionHeader)
     {
         var items = new List<UiItem>();
-
-        if (useChips)
-        {
-            items.Add(new UiItem
-            {
-                Key = KeyChips,
-                Type = "chips",
-                Value = UiValues.Json(BuildStatusChips(state, primaryAdapter, primaryPhysicalAdapter, settings, snapshot))
-            });
-        }
-        else
-        {
-            items.Add(new UiItem
-            {
-                Key = KeyStatusSummary,
-                Type = "status",
-                Label = "状态",
-                Value = UiValues.Json(BuildPlainStatusSummary(state, primaryAdapter, primaryPhysicalAdapter, settings, snapshot))
-            });
-        }
 
         // 1. 联机虚拟网卡下拉框（直接显示 EasyTier 备注网络名；2 个及以上且未选时显示提示项，不自动选择）
         var easyTierCandidates = state.Adapters
@@ -239,33 +205,80 @@ internal static class OptimizerUi
                 Disabled = busy
             });
 
-        items.Add(useSectionHeader
-            ? new UiItem
-            {
-                Key = KeyOpenSettings,
-                Type = "icon_button",
-                Icon = UiIconNames.Settings,
-                Label = "高级调优与设置",
-                Disabled = busy
-            }
-            : new UiItem
-            {
-                Key = KeyOpenSettings,
-                Type = "button",
-                Label = "高级调优",
-                Disabled = busy
-            });
-
+        // Layout = "title"：主程序直接把操作控件放进窗口标题栏那一行，零垂直占位
         return new UiSection
         {
             Id = SectionToolbar,
+            Layout = "title",
             Compact = true,
             Items = items
         };
     }
 
-    private static UiSection BuildHealthSection(IReadOnlyList<HealthCheckItem> checks, bool busy, bool useItemList)
+    private static UiSection BuildHealthSection(
+        SystemNetworkState state,
+        AdapterInfo? primaryAdapter,
+        AdapterInfo? primaryPhysicalAdapter,
+        OptimizerSettings settings,
+        OptimizerSnapshot snapshot,
+        IReadOnlyList<HealthCheckItem> checks,
+        bool busy,
+        bool useItemList,
+        bool useSectionHeader,
+        bool useChips,
+        bool expanded)
     {
+        int okCount = checks.Count(c => c.Tone == "success");
+        var pending = checks.Where(c => c.Tone != "success").ToList();
+
+        var headerItems = new List<UiItem>();
+        if (useChips)
+        {
+            headerItems.Add(new UiItem
+            {
+                Key = KeyChips,
+                Type = "chips",
+                Value = UiValues.Json(BuildStatusChips(state, primaryAdapter, primaryPhysicalAdapter, settings, snapshot))
+            });
+        }
+        var toggleBtn = new UiItem
+        {
+            Key = KeyToggleHealthDetails,
+            Type = "button",
+            Label = expanded ? "收起详情" : $"展开详情 ({okCount}/{checks.Count})",
+            Disabled = busy
+        };
+        headerItems.Add(toggleBtn);
+
+        if (!expanded)
+        {
+            string summary = pending.Count == 0
+                ? $"全部 {checks.Count} 项联机优化已就绪"
+                : $"有 {pending.Count} 项待优化：{string.Join("、", pending.Select(p => p.Title))}";
+
+            var collapsed = new UiSection
+            {
+                Id = SectionHealth,
+                Title = "联机体检",
+                Compact = true,
+                Items = useSectionHeader
+                    ? []
+                    :
+                    [
+                        new UiItem
+                        {
+                            Key = KeyHealthSummary,
+                            Type = "status",
+                            Value = UiValues.Json(summary)
+                        },
+                        toggleBtn
+                    ]
+            };
+            if (useSectionHeader)
+                collapsed.HeaderItems = headerItems;
+            return collapsed;
+        }
+
         if (useItemList)
         {
             var rows = checks.Select(c => new Dictionary<string, object?>
@@ -279,7 +292,7 @@ internal static class OptimizerUi
                 ["action_label"] = c.ActionLabel ?? ""
             }).ToList();
 
-            return new UiSection
+            var sec = new UiSection
             {
                 Id = SectionHealth,
                 Title = "联机体检",
@@ -305,6 +318,11 @@ internal static class OptimizerUi
                     }
                 ]
             };
+            if (useSectionHeader)
+                sec.HeaderItems = headerItems;
+            else
+                sec.Items.Insert(0, toggleBtn);
+            return sec;
         }
 
         // 旧主程序降级为表格
@@ -317,7 +335,7 @@ internal static class OptimizerUi
             ["has_action"] = UiValues.Json(!string.IsNullOrEmpty(c.ActionId) ? "true" : "false")
         }).ToList();
 
-        return new UiSection
+        var tableSec = new UiSection
         {
             Id = SectionHealth,
             Title = "联机体检",
@@ -348,6 +366,11 @@ internal static class OptimizerUi
                 }
             ]
         };
+        if (useSectionHeader)
+            tableSec.HeaderItems = headerItems;
+        else
+            tableSec.Items.Insert(0, toggleBtn);
+        return tableSec;
     }
 
     private static UiSection BuildAdaptersSection(
@@ -464,14 +487,6 @@ internal static class OptimizerUi
                     Type = "badge",
                     Severity = snapshot.HasAnyChanges ? "success" : "info",
                     Value = UiValues.Json(badgeText)
-                },
-                new UiItem
-                {
-                    Key = KeyApplyMetrics,
-                    Type = "button",
-                    Label = "仅优化跃点",
-                    Style = UiItemStyles.Accent,
-                    Disabled = busy || primaryAdapter is null || AdapterClassifier.NeedsPhysicalSelection(state.Adapters, primaryPhysicalAdapter)
                 }
             ];
         }
@@ -545,95 +560,6 @@ internal static class OptimizerUi
             Id = SectionFirewall,
             Title = "游戏防火墙放行",
             Overlay = useOverlay ? KeyOpenFirewall : null,
-            Items = items
-        };
-    }
-
-    private static UiSection BuildSettingsSection(SystemNetworkState state, OptimizerSettings settings, bool busy, bool useOverlay)
-    {
-        var items = new List<UiItem>
-        {
-            new()
-            {
-                Key = KeyPrimaryMetric,
-                Type = "number",
-                Label = "联机虚拟网卡跃点（第 1 级）",
-                Subtitle = "选中的 EasyTier 虚拟网卡，越低优先级越高（推荐 1）",
-                Min = 1,
-                Max = 20,
-                Step = 1,
-                Value = UiValues.Json(settings.PrimaryMetric),
-                Disabled = busy
-            },
-            new()
-            {
-                Key = KeyPhysicalMetric,
-                Type = "number",
-                Label = "首选物理网卡跃点（第 2 级）",
-                Subtitle = "负责上网出口与 EasyTier 底层隧道，高于联机网卡、低于备用 Wi-Fi（推荐 50）",
-                Min = 10,
-                Max = 150,
-                Step = 5,
-                Value = UiValues.Json(settings.PhysicalMetric),
-                Disabled = busy
-            },
-            new()
-            {
-                Key = KeySecondaryPhysicalMetric,
-                Type = "number",
-                Label = "备用物理网卡跃点（第 3 级）",
-                Subtitle = "未选中的备用 Wi-Fi/以太网，有线在线时不抢出口、断线时自动顶上（推荐 100）",
-                Min = 20,
-                Max = 500,
-                Step = 10,
-                Value = UiValues.Json(settings.SecondaryPhysicalMetric),
-                Disabled = busy
-            },
-            new()
-            {
-                Key = KeyOtherMetric,
-                Type = "number",
-                Label = "其他虚拟/未选中 EasyTier 跃点（第 4 级）",
-                Subtitle = "未选中的其他 EasyTier 及虚拟网卡目标跃点，Clash/VMware 等冲突网卡会自动再 +100",
-                Min = 50,
-                Max = 9999,
-                Step = 10,
-                Value = UiValues.Json(settings.OtherMetric),
-                Disabled = busy
-            },
-            new()
-            {
-                Key = KeyOptimizeIpv6,
-                Type = "switch",
-                Label = "同步优化 IPv6 跃点",
-                Value = UiValues.Json(settings.OptimizeIpv6Metric),
-                Disabled = busy
-            },
-            new()
-            {
-                Key = KeyAutoGuard,
-                Type = "switch",
-                Label = "网卡重建后自动守护跃点",
-                Subtitle = "EasyTier 网络重启重建 WinTun 网卡时自动重新应用跃点",
-                Value = UiValues.Json(settings.AutoGuardMetrics),
-                Disabled = busy
-            },
-            new()
-            {
-                Key = KeyAutoRestoreExit,
-                Type = "switch",
-                Label = "退出插件时自动还原修改",
-                Subtitle = "停用插件或关闭主程序时恢复修改前的跃点与系统设置",
-                Value = UiValues.Json(settings.AutoRestoreOnExit),
-                Disabled = busy
-            }
-        };
-
-        return new UiSection
-        {
-            Id = SectionSettings,
-            Title = "跃点与守护设置",
-            Overlay = useOverlay ? KeyOpenSettings : null,
             Items = items
         };
     }
