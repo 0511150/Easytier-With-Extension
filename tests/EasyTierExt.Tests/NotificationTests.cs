@@ -228,8 +228,8 @@ public sealed class NotificationTests : IDisposable
         window.Show();
         try
         {
-            // 先在顶栏无右侧按钮的设置页验证：通知浮在页面标题右侧、顶栏之内（垂直居中）
-            window.NavigateTo("core:quick");
+            // 先在顶栏无右侧按钮的页面验证：通知浮在页面标题右侧、顶栏之内（垂直居中）
+            window.NavigateTo("plugin:missing.plugin:main");
             Settle();
             var note = window.Notification;
             Assert.False(note.IsVisible);

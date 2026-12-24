@@ -132,8 +132,8 @@ public sealed class MainWindowHeadlessTests : IDisposable
 
             window.NavigateTo("core:quick");
             AssertPageRendered(window, "设置");
-            Assert.Contains(Texts(window.ContentHost), t => t == "普通设置");
-            Assert.Contains(Texts(window.ContentHost), t => t == "客户端设置");
+            Assert.Contains(Texts(window.PluginTitleSlot), t => t == "普通设置");
+            Assert.Contains(Texts(window.PluginTitleSlot), t => t == "客户端设置");
 
             // 插件未运行时说明原因并给出“重新启动”，而不是一直停在“正在等待”或抛出异常
             window.NavigateTo("plugin:missing.plugin:main");
