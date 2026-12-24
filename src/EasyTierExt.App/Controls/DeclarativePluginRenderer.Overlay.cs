@@ -114,16 +114,20 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>非浮层分组的结构 JSON（不含控件的 <c>value</c>：值变化用 <see cref="ApplyValues"/> 原地更新）。</summary>
     private static string BaseJson(UiPageSchema schema)
     {
+        static void StripItemValues(System.Text.Json.Nodes.JsonArray? items)
+        {
+            if (items is null) return;
+            foreach (var item in items.OfType<System.Text.Json.Nodes.JsonObject>())
+            {
+                item.Remove("value");
+                if (item["items"] is System.Text.Json.Nodes.JsonArray nested) StripItemValues(nested);
+            }
+        }
         var node = JsonSerializer.SerializeToNode(schema.Sections.Where(s => !IsOverlaySection(s)).ToList())!.AsArray();
         foreach (var section in node.OfType<System.Text.Json.Nodes.JsonObject>())
         {
-            foreach (var list in new[] { "items", "header_items" })
-            {
-                if (section[list] is System.Text.Json.Nodes.JsonArray items)
-                {
-                    foreach (var item in items.OfType<System.Text.Json.Nodes.JsonObject>()) item.Remove("value");
-                }
-            }
+            StripItemValues(section["items"] as System.Text.Json.Nodes.JsonArray);
+            StripItemValues(section["header_items"] as System.Text.Json.Nodes.JsonArray);
         }
         var action = JsonSerializer.SerializeToNode(schema.NetworkAction)?.AsObject();
         action?.Remove("value");
@@ -135,14 +139,20 @@ public sealed partial class DeclarativePluginRenderer
     private static Dictionary<string, string> BaseValues(UiPageSchema schema)
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        void Collect(IEnumerable<UiItem> items)
+        {
+            foreach (var i in items)
+            {
+                if (i.Value is { } v && !string.IsNullOrEmpty(i.Key)) values[i.Key] = v.GetRawText();
+                if (i.Items is { Count: > 0 }) Collect(i.Items);
+            }
+        }
         if (schema.NetworkAction is { Value: { } value } action)
             values[action.Key] = value.GetRawText();
         foreach (var s in schema.Sections.Where(s => !IsOverlaySection(s)))
         {
-            foreach (var i in s.Items.Concat(s.HeaderItems ?? []))
-            {
-                if (i.Value is { } v && !string.IsNullOrEmpty(i.Key)) values[i.Key] = v.GetRawText();
-            }
+            Collect(s.Items);
+            if (s.HeaderItems is { Count: > 0 }) Collect(s.HeaderItems);
         }
         return values;
     }

@@ -67,12 +67,21 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>顶栏里的控件高度（顶栏高 46）。</summary>
     internal const double TitleControlHeight = 30;
 
-    /// <summary>可以放进顶栏的控件（<see cref="UiFeatures.TitleControls"/>）。</summary>
-    private static bool IsTitleControl(UiItem item) => IsIconToggle(item) || item.Type is "icon_button" or "button" or "select" or "number" or "input" or "text";
+    /// <summary>可以放进顶栏的控件（<see cref="UiFeatures.TitleControls"/> / <see cref="UiFeatures.TitleRich"/>）。</summary>
+    private static bool IsTitleControl(UiItem item) =>
+        IsIconToggle(item) || item.Type is "icon_button" or "button" or "select" or "number" or "input" or "text"
+            or "badge" or "status" or "switch" or "checkbox" or "segmented" or "link" or "divider" or "progress" or "tabs";
 
     /// <summary>顶栏中显式声明靠左（标题/状态胶囊旁）排布的控件或文字。</summary>
     private static bool IsLeftTitleItem(UiItem item) =>
-        string.Equals(item.Column, "left", StringComparison.OrdinalIgnoreCase) && IsTitleControl(item);
+        (string.Equals(item.Column, "left", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(item.Align, "left", StringComparison.OrdinalIgnoreCase)) && IsTitleControl(item);
+
+    /// <summary>顶栏中显式声明靠右排布的 <c>chips</c>。</summary>
+    private static bool IsRightTitleChips(UiItem item) =>
+        item.Type == "chips" &&
+        (string.Equals(item.Column, "right", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(item.Align, "right", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>顶栏数字框的宽度（两位数加上光标的余量）。</summary>
     internal const double TitleNumberWidth = 52;
@@ -91,7 +100,7 @@ public sealed partial class DeclarativePluginRenderer
             bool any = false;
             foreach (var (sep, chips) in groups)
             {
-                bool visible = chips.Children.Count > 0;
+                bool visible = chips.Children.Any(c => c.IsVisible);
                 chips.IsVisible = visible;
                 sep.IsVisible = visible && (any || leadingSeparator);
                 any |= visible;
@@ -112,6 +121,11 @@ public sealed partial class DeclarativePluginRenderer
         WrapPanel? controls = null;
         foreach (var item in items)
         {
+            if (item.Type == "divider")
+            {
+                controls = null;
+                continue;
+            }
             if (item.Type != "chips")
             {
                 if (!IsTitleControl(item)) continue;
@@ -123,22 +137,19 @@ public sealed partial class DeclarativePluginRenderer
                     row.Children.Add(controlSep);
                     row.Children.Add(controls);
                 }
-                controls.Children.Add(CreateTitleControl(pluginId, menuId, item, ResolveValue(item, cachedValues)));
+                var createdControl = CreateTitleControl(pluginId, menuId, item, ResolveValue(item, cachedValues));
+                createdControl.PropertyChanged += (_, e) =>
+                {
+                    if (e.Property == Visual.IsVisibleProperty) Refresh();
+                };
+                controls.Children.Add(createdControl);
                 continue;
             }
             controls = null;
-            var sep = new Border
-            {
-                Width = 1,
-                Height = 14,
-                Margin = new Thickness(10, 0, 10, 0),
-                Background = Brush(Color.FromArgb(255, 58, 58, 66)),
-                VerticalAlignment = VerticalAlignment.Center,
-                Tag = TitleSeparatorTag
-            };
+            var sep = NewSeparator();
             var chips = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 6, VerticalAlignment = VerticalAlignment.Center };
             var plain = new UiItem { Key = item.Key, Type = "chips" };
-            var created = CreateChips(plain, ResolveValue(item, cachedValues));
+            var created = CreateChips(plain, ResolveValue(item, cachedValues), pluginId: pluginId, menuId: menuId);
             // CreateChips 返回不带标题的 WrapPanel：把其中的标签挪到本行（保留它登记的刷新函数，刷新后同步竖线）
             if (created is WrapPanel source)
             {
@@ -173,22 +184,163 @@ public sealed partial class DeclarativePluginRenderer
         switch (item.Type)
         {
             case "text":
+            {
                 var txt = new TextBlock
                 {
                     Text = initial is { ValueKind: JsonValueKind.String } ? initial.Value.GetString() : item.Label,
                     FontSize = 12.5,
-                    Foreground = Brush(Color.FromArgb(255, 176, 176, 184)),
+                    Foreground = Brush(item.Severity is null ? Color.FromArgb(255, 176, 176, 184) : SeverityColor(item.Severity)),
                     VerticalAlignment = VerticalAlignment.Center
                 };
+                if (!string.IsNullOrWhiteSpace(item.Subtitle)) ToolTip.SetTip(txt, item.Subtitle);
                 if (!string.IsNullOrEmpty(item.Key))
                 {
                     _updaters[item.Key] = v =>
                     {
                         if (v.ValueKind == JsonValueKind.String) txt.Text = v.GetString() ?? string.Empty;
+                        else if (v.ValueKind == JsonValueKind.Object)
+                        {
+                            if (v.TryGetProperty("text", out var tv) && tv.ValueKind == JsonValueKind.String) txt.Text = tv.GetString() ?? string.Empty;
+                            if (v.TryGetProperty("severity", out var sv) && sv.ValueKind == JsonValueKind.String)
+                                txt.Foreground = Brush(SeverityColor(sv.GetString()));
+                        }
                     };
                 }
-                control = txt;
+                if (UiIcons.Create(item.Icon, 14, txt.Foreground) is { } txtIcon)
+                {
+                    txtIcon.VerticalAlignment = VerticalAlignment.Center;
+                    var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+                    sp.Children.Add(txtIcon);
+                    sp.Children.Add(txt);
+                    control = sp;
+                }
+                else
+                {
+                    control = txt;
+                }
                 break;
+            }
+            case "badge":
+            {
+                var badge = CreateBadge(item, initial);
+                badge.VerticalAlignment = VerticalAlignment.Center;
+                control = badge;
+                break;
+            }
+            case "status":
+            {
+                control = CreateInlineStatus(item, initial, 12.5);
+                break;
+            }
+            case "switch" when !IsIconToggle(item):
+            {
+                var sw = CreateSwitch(pluginId, menuId, item, initial);
+                sw.OnContent = null;
+                sw.OffContent = null;
+                sw.VerticalAlignment = VerticalAlignment.Center;
+                if (!string.IsNullOrWhiteSpace(item.Label))
+                {
+                    ToolTip.SetTip(sw, item.Label);
+                    var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+                    sp.Children.Add(new TextBlock { Text = item.Label, FontSize = 12.5, Foreground = Brush(TextSecondary), VerticalAlignment = VerticalAlignment.Center });
+                    sp.Children.Add(sw);
+                    control = sp;
+                }
+                else
+                {
+                    control = sw;
+                }
+                break;
+            }
+            case "checkbox" when !IsIconToggle(item):
+            {
+                var cb = new CheckBox
+                {
+                    Content = string.IsNullOrWhiteSpace(item.Label) ? null : new TextBlock { Text = item.Label, FontSize = 12.5, Foreground = Brush(TextNormal), VerticalAlignment = VerticalAlignment.Center },
+                    IsChecked = initial?.ValueKind == JsonValueKind.True,
+                    MinHeight = 0,
+                    MinWidth = 0,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    IsEnabled = !item.Disabled
+                };
+                if (!string.IsNullOrWhiteSpace(item.Subtitle)) ToolTip.SetTip(cb, item.Subtitle);
+                cb.Click += async (_, _) =>
+                {
+                    if (_suppressEvents) return;
+                    await RaiseAsync(pluginId, menuId, item.Key, "change", JsonSerializer.SerializeToElement(cb.IsChecked == true));
+                };
+                _updaters[item.Key] = v =>
+                {
+                    if (v.ValueKind is JsonValueKind.True or JsonValueKind.False) cb.IsChecked = v.ValueKind == JsonValueKind.True;
+                    else if (v.ValueKind == JsonValueKind.Object)
+                    {
+                        if (v.TryGetProperty("value", out var vv)) cb.IsChecked = vv.ValueKind == JsonValueKind.True;
+                        if (v.TryGetProperty("disabled", out var dv)) cb.IsEnabled = dv.ValueKind != JsonValueKind.True;
+                    }
+                };
+                control = cb;
+                break;
+            }
+            case "segmented":
+            {
+                var seg = CreateSegmented(pluginId, menuId, item, initial, compact: true);
+                if (seg is Panel sp)
+                {
+                    foreach (var b in sp.Children.OfType<Button>())
+                    {
+                        b.Height = TitleControlHeight;
+                        b.FontSize = 12.5;
+                    }
+                }
+                control = seg;
+                break;
+            }
+            case "link":
+            {
+                var link = CreateLink(pluginId, menuId, item, initial);
+                if (link is HyperlinkButton hb) hb.FontSize = 12.5;
+                control = link;
+                break;
+            }
+            case "progress":
+            {
+                var bar = new ProgressBar
+                {
+                    Minimum = 0,
+                    Maximum = item.Max ?? 100,
+                    Width = Math.Clamp(item.Width ?? 90, 48, 200),
+                    Height = 6,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                var pText = new TextBlock { FontSize = 11.5, Foreground = Brush(TextSecondary), VerticalAlignment = VerticalAlignment.Center };
+                void UpdateProgress(JsonElement? v)
+                {
+                    double? value = null;
+                    string? label = null;
+                    if (v is { ValueKind: JsonValueKind.Number } n) value = n.GetDouble();
+                    else if (v is { ValueKind: JsonValueKind.Object } o)
+                    {
+                        if (o.TryGetProperty("value", out var pv) && pv.ValueKind == JsonValueKind.Number) value = pv.GetDouble();
+                        if (o.TryGetProperty("text", out var pt) && pt.ValueKind == JsonValueKind.String) label = pt.GetString();
+                    }
+                    bar.IsIndeterminate = value is null or < 0;
+                    if (value is >= 0) bar.Value = Math.Min(value.Value, bar.Maximum);
+                    pText.Text = label ?? (value is >= 0 ? $"{value.Value / bar.Maximum * 100:0}%" : string.Empty);
+                    pText.IsVisible = !string.IsNullOrEmpty(pText.Text);
+                }
+                UpdateProgress(initial);
+                if (!string.IsNullOrEmpty(item.Key)) _updaters[item.Key] = v => UpdateProgress(v);
+                var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+                sp.Children.Add(bar);
+                sp.Children.Add(pText);
+                control = sp;
+                break;
+            }
+            case "tabs":
+            {
+                control = CreateInlineTabs(pluginId, menuId, item, initial, compact: true);
+                break;
+            }
             case "input":
                 var input = CreateInput(pluginId, menuId, item, initial);
                 input.Width = Math.Clamp(item.Width ?? 160, 64, 300);

@@ -189,6 +189,20 @@ public sealed class UiItem
     [JsonPropertyName("subtitle")]
     public string? Subtitle { get; set; }
 
+    /// <summary>
+    /// 水平对齐方式（<see cref="UiFeatures.LayoutContainers"/>）：<c>"left"</c>、<c>"center"</c>、<c>"right"</c>、<c>"between"</c>、<c>"stretch"</c>。
+    /// 用于 <c>row</c> 容器的子项排布，或单个控件在容器内的对齐。旧主程序忽略。
+    /// </summary>
+    [JsonPropertyName("align")]
+    public string? Align { get; set; }
+
+    /// <summary>
+    /// 容器控件的子项列表（<see cref="UiFeatures.LayoutContainers"/>）：用于 <c>row</c> / <c>column</c> / <c>grid</c> / <c>card</c> / <c>collapsible</c>。
+    /// 旧主程序忽略。
+    /// </summary>
+    [JsonPropertyName("items")]
+    public List<UiItem>? Items { get; set; }
+
     [JsonPropertyName("column")]
     public string? Column { get; set; }
 
@@ -342,8 +356,14 @@ public static class UiItemStyles
     /// <summary>红色（与 <c>danger: true</c> 相同）。</summary>
     public const string Danger = "danger";
 
-    /// <summary>描边按钮（透明底 + 边框，<c>file_list</c> 行按钮，<see cref="UiFeatures.FileList"/>）。</summary>
+    /// <summary>描边按钮（透明底 + 边框，<c>file_list</c> 行按钮及普通 <c>button</c>）。</summary>
     public const string Outline = "outline";
+
+    /// <summary>透明幽灵按钮（无边框透明底，悬停时高亮）。</summary>
+    public const string Ghost = "ghost";
+
+    /// <summary>搜索框样式（<c>input</c> 带放大镜图标与防抖实时输入回传）。</summary>
+    public const string Search = "search";
 
     /// <summary><c>item_list</c> 单行显示：说明（subtitle）接在标题后面同一行，放不下时截断（主程序 2.2.3 起；旧主程序仍分两行）。</summary>
     public const string Inline = "inline";
@@ -708,11 +728,34 @@ public static class UiFeatures
     /// </summary>
     public const string ScreenLayoutGroups = "screen_layout_groups";
 
+    /// <summary>
+    /// 顶栏富控件与左右对齐（主程序 3.2.19 起）：<c>layout: "title"</c> 支持 <c>column: "left" | "right"</c> 控制左右排布，
+    /// 支持 <c>text</c> / <c>badge</c> / <c>status</c> / <c>switch</c> / <c>checkbox</c> / <c>segmented</c> / <c>link</c> / <c>divider</c> / <c>progress</c> / <c>tabs</c>，
+    /// 且顶栏 <c>chips</c> 支持点击回传。
+    /// </summary>
+    public const string TitleRich = "title_rich";
+
+    /// <summary>
+    /// 声明式布局容器与灵活对齐（主程序 3.2.19 起）：支持 <c>row</c> / <c>column</c> / <c>grid</c> / <c>card</c> / <c>collapsible</c> / <c>spacer</c> 容器控件、
+    /// <c>UiItem.align</c>、<c>section.layout: "row" | "grid"</c>，以及卡片/页面标题行与紧凑工具栏的完整左右对齐与控件类型支持。
+    /// </summary>
+    public const string LayoutContainers = "layout_containers";
+
+    /// <summary>普通 <c>button</c> 与 <c>icon_button</c> 支持 <c>menu</c> 下拉弹出菜单（主程序 3.2.19 起）。</summary>
+    public const string ButtonMenu = "button_menu";
+
+    /// <summary>
+    /// 动态选项与禁用状态更新（主程序 3.2.19 起）：<c>select</c> / <c>segmented</c> / <c>radio</c> / <c>checklist</c> 支持通过 <c>ui.updateValues</c>
+    /// 传入 <c>{ value?, options?, disabled? }</c> 原地更新选项与禁用状态；输入与开关类控件支持 <c>{ value?, disabled? }</c>。
+    /// </summary>
+    public const string DynamicOptions = "dynamic_options";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
         Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage, ViewerLayout,
         SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleBar, TitleChips, IconToggle, TitleControls, TitleNumber, ViewportOverlay, ItemListChecks, ItemListCheckLinks,
-        NetworkConfig, ItemListCheckAddr, ItemListExpand, ItemListGrid, CardClick, PageFileDrop, HeaderChips, ScreenLayoutGroups];
+        NetworkConfig, ItemListCheckAddr, ItemListExpand, ItemListGrid, CardClick, PageFileDrop, HeaderChips, ScreenLayoutGroups,
+        TitleRich, LayoutContainers, ButtonMenu, DynamicOptions];
 }
 
 public sealed class UiSelectOption

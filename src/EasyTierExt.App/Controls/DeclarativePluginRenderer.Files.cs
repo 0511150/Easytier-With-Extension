@@ -57,19 +57,25 @@ public sealed partial class DeclarativePluginRenderer
         foreach (var item in section.Items)
         {
             var initial = ResolveValue(item, cachedValues);
-            bool toRight = string.Equals(item.Column, "right", StringComparison.OrdinalIgnoreCase);
+            bool toLeft = string.Equals(item.Column, "left", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(item.Align, "left", StringComparison.OrdinalIgnoreCase);
+            bool toRight = string.Equals(item.Column, "right", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(item.Align, "right", StringComparison.OrdinalIgnoreCase);
             switch (item.Type)
             {
                 case "status":
-                    (toRight ? right : left).Children.Add(CreateInlineStatus(item, initial, toRight ? 13.5 : 13));
+                    (toRight ? right : left).Children.Add(WrapItem(item, CreateInlineStatus(item, initial, toRight ? 13.5 : 13)));
                     break;
                 case "badge":
                     var badge = CreateBadge(item, initial);
                     badge.VerticalAlignment = VerticalAlignment.Center;
-                    (toRight ? right : left).Children.Add(badge);
+                    (toRight ? right : left).Children.Add(WrapItem(item, badge));
                     break;
                 case "icon_button":
-                    right.Children.Add(CreateIconButton(pluginId, menuId, item, initial));
+                    (toLeft ? left : right).Children.Add(WrapItem(item, CreateIconButton(pluginId, menuId, item, initial)));
+                    break;
+                case "button" or "link" or "select" or "input" or "number" or "switch" or "checkbox" or "segmented" or "tabs" or "text" or "chips" or "divider" when toLeft || toRight:
+                    (toLeft ? left : right).Children.Add(CreateInlineControl(pluginId, menuId, item, cachedValues));
                     break;
                 default:
                     below.Add(CreateItem(pluginId, menuId, item, initial));
@@ -157,31 +163,37 @@ public sealed partial class DeclarativePluginRenderer
         foreach (var item in section.HeaderItems ?? [])
         {
             var initial = ResolveValue(item, cachedValues);
+            bool explicitLeft = string.Equals(item.Column, "left", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(item.Align, "left", StringComparison.OrdinalIgnoreCase);
+            bool explicitRight = string.Equals(item.Column, "right", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(item.Align, "right", StringComparison.OrdinalIgnoreCase);
+            FlowPanel Target(bool defaultRight) => explicitLeft ? left : (explicitRight ? right : (defaultRight ? right : left));
             switch (item.Type)
             {
                 case "badge":
                     var badge = CreateBadge(item, initial);
                     badge.VerticalAlignment = VerticalAlignment.Center;
-                    left.Children.Add(badge);
+                    Target(defaultRight: false).Children.Add(WrapItem(item, badge));
                     break;
                 case "status":
-                    left.Children.Add(CreateInlineStatus(item, initial, 12.5));
+                    Target(defaultRight: false).Children.Add(WrapItem(item, CreateInlineStatus(item, initial, 12.5)));
                     break;
                 case "chips":
                 {
-                    // 胶囊标签直接流入标题行左侧（与标题同行、宽度不足时自然换行），避免整块被挤到下一行
+                    var chipHost = Target(defaultRight: false);
+                    // 胶囊标签直接流入标题行（与标题同行、宽度不足时自然换行），避免整块被挤到下一行
                     var owned = new List<Control>();
                     var capturedItem = item;
                     void RebuildHeaderChips(JsonElement v)
                     {
-                        int insertAt = owned.Count > 0 ? left.Children.IndexOf(owned[0]) : left.Children.Count;
-                        if (insertAt < 0) insertAt = left.Children.Count;
-                        foreach (var old in owned) left.Children.Remove(old);
+                        int insertAt = owned.Count > 0 ? chipHost.Children.IndexOf(owned[0]) : chipHost.Children.Count;
+                        if (insertAt < 0) insertAt = chipHost.Children.Count;
+                        foreach (var old in owned) chipHost.Children.Remove(old);
                         owned.Clear();
                         foreach (var chip in BuildChipControls(pluginId, menuId, capturedItem.Key, v))
                         {
                             owned.Add(chip);
-                            left.Children.Insert(insertAt++, chip);
+                            chipHost.Children.Insert(insertAt++, chip);
                         }
                     }
                     if (initial is { } init) RebuildHeaderChips(init);
@@ -189,7 +201,7 @@ public sealed partial class DeclarativePluginRenderer
                     break;
                 }
                 case "icon_button":
-                    right.Children.Add(CreateIconButton(pluginId, menuId, item, initial));
+                    Target(defaultRight: true).Children.Add(WrapItem(item, CreateIconButton(pluginId, menuId, item, initial)));
                     break;
                 case "button":
                     var btn = CreateButton(pluginId, menuId, item, initial);
@@ -197,10 +209,14 @@ public sealed partial class DeclarativePluginRenderer
                     btn.Padding = new Thickness(14, 0, 14, 0);
                     btn.CornerRadius = new CornerRadius(8);
                     btn.VerticalContentAlignment = VerticalAlignment.Center;
-                    right.Children.Add(btn);
+                    Target(defaultRight: true).Children.Add(WrapItem(item, btn));
                     break;
                 case "link":
-                    right.Children.Add(CreateLink(pluginId, menuId, item, initial));
+                    Target(defaultRight: true).Children.Add(WrapItem(item, CreateLink(pluginId, menuId, item, initial)));
+                    break;
+                default:
+                    if (IsTitleControl(item))
+                        Target(defaultRight: item.Type is not "text").Children.Add(CreateInlineControl(pluginId, menuId, item, cachedValues));
                     break;
             }
         }
@@ -263,7 +279,39 @@ public sealed partial class DeclarativePluginRenderer
         SetLabel(label);
         SetIcon(item.Icon);
         SetSeverity(item.Severity);
-        btn.Click += async (_, _) => await RaiseAsync(pluginId, menuId, item.Key, "click", null);
+        ContextMenu? popupMenu = null;
+        void ApplyMenu(JsonElement? menuEl)
+        {
+            if (menuEl is { ValueKind: JsonValueKind.Array } arr && arr.GetArrayLength() > 0)
+            {
+                var menu = new ContextMenu { Placement = PlacementMode.BottomEdgeAlignedRight };
+                foreach (var mi in ScreenLayoutView.BuildMenuItems(arr, itemId =>
+                {
+                    menu.Close();
+                    _ = RaiseAsync(pluginId, menuId, item.Key, "menu", JsonSerializer.SerializeToElement(itemId));
+                }))
+                {
+                    menu.Items.Add(mi);
+                }
+                popupMenu = menu;
+                btn.ContextMenu = menu;
+            }
+            else
+            {
+                popupMenu = null;
+                btn.ContextMenu = null;
+            }
+        }
+        ApplyMenu(item.Menu);
+        btn.Click += async (_, _) =>
+        {
+            if (popupMenu is not null)
+            {
+                popupMenu.Open(btn);
+                return;
+            }
+            await RaiseAsync(pluginId, menuId, item.Key, "click", null);
+        };
         RegisterAnchor(item.Key, btn); // 浮层（overlay）可锚定在图标按钮下方
         _updaters[item.Key] = v =>
         {
@@ -278,6 +326,7 @@ public sealed partial class DeclarativePluginRenderer
             if (v.TryGetProperty("icon", out var ic) && ic.ValueKind == JsonValueKind.String) SetIcon(ic.GetString());
             if (v.TryGetProperty("severity", out var sv)) SetSeverity(sv.ValueKind == JsonValueKind.String ? sv.GetString() : null);
             if (v.TryGetProperty("busy", out var bz)) SetBusy(bz.ValueKind == JsonValueKind.True);
+            if (v.TryGetProperty("menu", out var menuProp)) ApplyMenu(menuProp);
         };
         btn.IsEnabled = !disabled;
         btn.Opacity = disabled ? 0.38 : 1.0;

@@ -87,7 +87,7 @@ internal static class WindowChrome
             bool narrow = hasTools && grid.Bounds.Width < 650;
             bool shareRow = hasTools && !narrow;
             grid.ColumnDefinitions[2].Width = shareRow ? GridLength.Auto : new GridLength(0);
-            status.MaxWidth = shareRow ? grid.Bounds.Width * 0.4 : double.PositiveInfinity;
+            status.MaxWidth = shareRow ? grid.Bounds.Width * 0.55 : double.PositiveInfinity;
             Grid.SetColumnSpan(status, shareRow ? 1 : 2);
             Grid.SetRow(slot, narrow ? 1 : 0);
             Grid.SetColumn(slot, narrow ? 0 : 3);

@@ -94,10 +94,10 @@ public sealed partial class DeclarativePluginRenderer
             var items = titleSections.SelectMany(section => section.Items).ToList();
             if (TitleBarSupported)
             {
-                var status = items.Where(item => item.Type == "chips" || IsLeftTitleItem(item)).ToList();
+                var status = items.Where(item => (item.Type == "chips" && !IsRightTitleChips(item)) || IsLeftTitleItem(item)).ToList();
                 if (status.Count > 0)
                     TitleBarStatus = CreateTitleChips(pluginId, menuId, status, cachedValues, leadingSeparator: true);
-                var tools = items.Where(item => !IsLeftTitleItem(item) && IsTitleControl(item)).ToList();
+                var tools = items.Where(item => IsRightTitleChips(item) || (!IsLeftTitleItem(item) && IsTitleControl(item))).ToList();
                 if (tools.Count > 0)
                     TitleBarContent = CreateTitleChips(pluginId, menuId, tools, cachedValues, leadingSeparator: false);
             }
@@ -253,6 +253,20 @@ public sealed partial class DeclarativePluginRenderer
         else if (section.Compact)
         {
             stack.Children.Add(CreateCompactToolbar(pluginId, menuId, section, cachedValues));
+        }
+        else if (string.Equals(section.Layout, "row", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(section.Layout, "toolbar", StringComparison.OrdinalIgnoreCase))
+        {
+            stack.Children.Add(BuildHorizontalItems(pluginId, menuId, section.Items, null, cachedValues));
+        }
+        else if (string.Equals(section.Layout, "grid", StringComparison.OrdinalIgnoreCase))
+        {
+            var gridPanel = new UniformWrapPanel { MinItemWidth = 220, ColumnSpacing = 12, RowSpacing = 12 };
+            foreach (var item in section.Items)
+            {
+                gridPanel.Children.Add(CreateItem(pluginId, menuId, item, ResolveValue(item, cachedValues)));
+            }
+            stack.Children.Add(gridPanel);
         }
         else if (string.Equals(section.Layout, "split", StringComparison.OrdinalIgnoreCase))
         {
@@ -556,20 +570,26 @@ public sealed partial class DeclarativePluginRenderer
         foreach (var item in section.Items)
         {
             var initial = ResolveValue(item, cachedValues);
+            bool explicitLeft = string.Equals(item.Column, "left", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(item.Align, "left", StringComparison.OrdinalIgnoreCase);
+            bool explicitRight = string.Equals(item.Column, "right", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(item.Align, "right", StringComparison.OrdinalIgnoreCase);
             if (item.Type == "status")
             {
                 var tb = WrapText(FormatJsonValue(initial), 13, TextBody);
                 _updaters[item.Key] = v => tb.Text = FormatJsonValue(v);
-                statusStack.Children.Add(tb);
+                (explicitRight ? (Panel)buttons : statusStack).Children.Add(tb);
+            }
+            else if (explicitLeft && item.Type != "status")
+            {
+                leftButtons ??= new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+                leftButtons.Children.Add(item.Type == "icon_button"
+                    ? CreateIconButton(pluginId, menuId, item, initial)
+                    : CreateInlineControl(pluginId, menuId, item, cachedValues));
             }
             else if (item.Type == "button")
             {
                 buttons.Children.Add(CreateButton(pluginId, menuId, item, initial));
-            }
-            else if (item.Type == "icon_button" && string.Equals(item.Column, "left", StringComparison.OrdinalIgnoreCase))
-            {
-                leftButtons ??= new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-                leftButtons.Children.Add(CreateIconButton(pluginId, menuId, item, initial));
             }
             else if (item.Type == "icon_button")
             {
@@ -591,6 +611,10 @@ public sealed partial class DeclarativePluginRenderer
                 var input = CreateInput(pluginId, menuId, item, initial);
                 input.VerticalAlignment = VerticalAlignment.Center;
                 buttons.Children.Add(input);
+            }
+            else if (explicitRight)
+            {
+                buttons.Children.Add(CreateInlineControl(pluginId, menuId, item, cachedValues));
             }
             else
             {
@@ -691,13 +715,22 @@ public sealed partial class DeclarativePluginRenderer
     /// <summary>设置了 <c>hidden</c> 的控件包一层可动画显示切换的容器（DeclarativePluginRenderer.Motion.cs）。</summary>
     private Control CreateItem(string pluginId, string menuId, UiItem item, JsonElement? initial, FlowPanel? legend = null)
     {
-        var control = WrapItem(item, CreateItemCore(pluginId, menuId, item, initial, legend));
+        var core = CreateItemCore(pluginId, menuId, item, initial, legend);
+        if (item.Type is not ("row" or "column" or "stack" or "grid")) ApplyItemAlignment(core, item.Align);
+        var control = WrapItem(item, core);
         RegisterAnchor(item.Key, control);
         return control;
     }
 
     private Control CreateItemCore(string pluginId, string menuId, UiItem item, JsonElement? initial, FlowPanel? legend = null) => item.Type switch
     {
+        "row" => CreateRowContainer(pluginId, menuId, item, _renderValues),
+        "column" or "stack" => CreateColumnContainer(pluginId, menuId, item, _renderValues),
+        "grid" => CreateGridContainer(pluginId, menuId, item, _renderValues),
+        "card" => CreateCardContainer(pluginId, menuId, item, _renderValues),
+        "collapsible" or "expander" => CreateCollapsibleContainer(pluginId, menuId, item, _renderValues),
+        "spacer" => new Border { MinWidth = 8, Background = Brushes.Transparent },
+        "tabs" => WithOptionalHeader(item, CreateInlineTabs(pluginId, menuId, item, initial, compact: false)),
         "table" when NeedsRichTable(item) => CreateRichTable(pluginId, menuId, item, initial),
         "table" => CreateTable(pluginId, menuId, item, initial),
         "item_list" => CreateItemList(pluginId, menuId, item, initial),
@@ -859,7 +892,20 @@ public sealed partial class DeclarativePluginRenderer
             if (_suppressEvents) return;
             await RaiseAsync(pluginId, menuId, item.Key, "change", JsonSerializer.SerializeToElement(toggle.IsChecked == true));
         };
-        _updaters[item.Key] = v => toggle.IsChecked = v.ValueKind == JsonValueKind.True;
+        _updaters[item.Key] = v =>
+        {
+            if (v.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                toggle.IsChecked = v.ValueKind == JsonValueKind.True;
+            }
+            else if (v.ValueKind == JsonValueKind.Object)
+            {
+                if (v.TryGetProperty("value", out var vv) && vv.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    toggle.IsChecked = vv.ValueKind == JsonValueKind.True;
+                if (v.TryGetProperty("disabled", out var dv))
+                    toggle.IsEnabled = dv.ValueKind != JsonValueKind.True;
+            }
+        };
         return toggle;
     }
 
@@ -873,25 +919,32 @@ public sealed partial class DeclarativePluginRenderer
             IsEnabled = !item.Disabled
         };
         if (item.Width is > 0 and var width) combo.Width = width;
-        var options = item.Options ?? [];
-        bool toned = options.Any(o => !string.IsNullOrEmpty(o.Tone));
-        foreach (var opt in options)
+        var options = (item.Options ?? []).ToList();
+        bool toned = false;
+
+        void PopulateOptions(List<UiSelectOption> list)
         {
-            // 选项带颜色（tone）时下拉项与选中后的文字都用该颜色，如“本机 / 组网”按颜色区分
-            if (toned) combo.Items.Add(new ComboBoxItem
+            options = list;
+            toned = options.Any(o => !string.IsNullOrEmpty(o.Tone));
+            combo.Items.Clear();
+            foreach (var opt in options)
             {
-                Content = opt.Label,
-                Padding = new Thickness(10, 5),
-                MinHeight = 32,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                Foreground = string.IsNullOrEmpty(opt.Tone) ? Brush(TextTitle) : Brush(MetricTone(opt.Tone))
-            });
-            else combo.Items.Add(opt.Label);
+                // 选项带颜色（tone）时下拉项与选中后的文字都用该颜色，如“本机 / 组网”按颜色区分
+                if (toned) combo.Items.Add(new ComboBoxItem
+                {
+                    Content = opt.Label,
+                    Padding = new Thickness(10, 5),
+                    MinHeight = 32,
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    Foreground = string.IsNullOrEmpty(opt.Tone) ? Brush(TextTitle) : Brush(MetricTone(opt.Tone))
+                });
+                else combo.Items.Add(opt.Label);
+            }
         }
         void ApplyTone()
         {
             if (!toned) return;
-            var tone = combo.SelectedIndex >= 0 ? options[combo.SelectedIndex].Tone : null;
+            var tone = combo.SelectedIndex >= 0 && combo.SelectedIndex < options.Count ? options[combo.SelectedIndex].Tone : null;
             combo.Foreground = string.IsNullOrEmpty(tone) ? Brush(TextTitle) : Brush(MetricTone(tone));
         }
 
@@ -909,20 +962,39 @@ public sealed partial class DeclarativePluginRenderer
             }
         }
 
+        PopulateOptions(options);
         SelectByJson(initial);
         ApplyTone();
         combo.SelectionChanged += async (_, _) =>
         {
             ApplyTone();
-            if (_suppressEvents || combo.SelectedIndex < 0) return;
+            if (_suppressEvents || combo.SelectedIndex < 0 || combo.SelectedIndex >= options.Count) return;
             await RaiseAsync(pluginId, menuId, item.Key, "change", options[combo.SelectedIndex].Value.Clone());
         };
-        _updaters[item.Key] = v => SelectByJson(v);
+        _updaters[item.Key] = v =>
+        {
+            if (v.ValueKind == JsonValueKind.Object && (v.TryGetProperty("options", out _) || v.TryGetProperty("value", out _) || v.TryGetProperty("disabled", out _)))
+            {
+                JsonElement? currentVal = combo.SelectedIndex >= 0 && combo.SelectedIndex < options.Count ? options[combo.SelectedIndex].Value : null;
+                if (v.TryGetProperty("options", out var optsEl) && optsEl.ValueKind == JsonValueKind.Array)
+                {
+                    var next = optsEl.Deserialize<List<UiSelectOption>>() ?? [];
+                    PopulateOptions(next);
+                }
+                if (v.TryGetProperty("value", out var valEl)) SelectByJson(valEl);
+                else if (currentVal is not null) SelectByJson(currentVal);
+                if (v.TryGetProperty("disabled", out var disEl)) combo.IsEnabled = disEl.ValueKind != JsonValueKind.True;
+                ApplyTone();
+                return;
+            }
+            SelectByJson(v);
+        };
         return combo;
     }
 
     private TextBox CreateInput(string pluginId, string menuId, UiItem item, JsonElement? initial)
     {
+        bool isSearch = string.Equals(item.Style, UiItemStyles.Search, StringComparison.OrdinalIgnoreCase);
         var tb = new TextBox
         {
             MinWidth = item.Width is > 0 ? 0 : 220,
@@ -931,8 +1003,32 @@ public sealed partial class DeclarativePluginRenderer
             Watermark = item.Placeholder ?? string.Empty,
             IsEnabled = !item.Disabled
         };
+        if (isSearch && UiIcons.Create(UiIconNames.Search, 14, Brush(TextMuted)) is { } searchIcon)
+        {
+            searchIcon.Margin = new Thickness(8, 0, 0, 0);
+            searchIcon.VerticalAlignment = VerticalAlignment.Center;
+            tb.InnerLeftContent = searchIcon;
+        }
+        DispatcherTimer? debounce = null;
+        if (isSearch)
+        {
+            debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+            debounce.Tick += async (_, _) =>
+            {
+                debounce.Stop();
+                if (_suppressEvents) return;
+                await RaiseAsync(pluginId, menuId, item.Key, "change", JsonSerializer.SerializeToElement(tb.Text ?? string.Empty));
+            };
+            tb.TextChanged += (_, _) =>
+            {
+                if (_suppressEvents) return;
+                debounce.Stop();
+                debounce.Start();
+            };
+        }
         tb.LostFocus += async (_, _) =>
         {
+            debounce?.Stop();
             if (_suppressEvents) return;
             await RaiseAsync(pluginId, menuId, item.Key, "change", JsonSerializer.SerializeToElement(tb.Text ?? string.Empty));
         };
@@ -940,9 +1036,21 @@ public sealed partial class DeclarativePluginRenderer
         tb.KeyDown += async (_, e) =>
         {
             if (_suppressEvents || e.Key != Avalonia.Input.Key.Enter) return;
+            debounce?.Stop();
             await RaiseAsync(pluginId, menuId, item.Key, "change", JsonSerializer.SerializeToElement(tb.Text ?? string.Empty));
         };
-        _updaters[item.Key] = v => tb.Text = FormatJsonValue(v);
+        _updaters[item.Key] = v =>
+        {
+            if (v.ValueKind == JsonValueKind.Object)
+            {
+                if (v.TryGetProperty("value", out var vv)) tb.Text = FormatJsonValue(vv);
+                if (v.TryGetProperty("disabled", out var dv)) tb.IsEnabled = dv.ValueKind != JsonValueKind.True;
+            }
+            else
+            {
+                tb.Text = FormatJsonValue(v);
+            }
+        };
         return tb;
     }
 
@@ -1290,18 +1398,69 @@ public sealed partial class DeclarativePluginRenderer
             {
                 btn.Background = Brush(fill);
                 btn.Foreground = Brush(Colors.White);
+                btn.ClearValue(TemplatedControl.BorderBrushProperty);
+                btn.ClearValue(TemplatedControl.BorderThicknessProperty);
+            }
+            else if (string.Equals(style, UiItemStyles.Outline, StringComparison.OrdinalIgnoreCase))
+            {
+                btn.Background = Brushes.Transparent;
+                btn.BorderBrush = Brush(OutlineBorder);
+                btn.BorderThickness = new Thickness(1);
+                btn.Foreground = Brush(TextNormal);
+            }
+            else if (string.Equals(style, UiItemStyles.Ghost, StringComparison.OrdinalIgnoreCase))
+            {
+                btn.Background = Brushes.Transparent;
+                btn.BorderBrush = Brushes.Transparent;
+                btn.BorderThickness = new Thickness(0);
+                btn.Foreground = Brush(TextNormal);
             }
             else
             {
                 btn.ClearValue(TemplatedControl.BackgroundProperty);
                 btn.ClearValue(TemplatedControl.ForegroundProperty);
+                btn.ClearValue(TemplatedControl.BorderBrushProperty);
+                btn.ClearValue(TemplatedControl.BorderThicknessProperty);
             }
         }
 
         ApplyButtonTheme();
         if (!item.Primary) KeepButtonWidth(pluginId, menuId, item.Key, btn);
 
-        btn.Click += async (_, _) => await RaiseAsync(pluginId, menuId, item.Key, "click", null);
+        ContextMenu? popupMenu = null;
+        void ApplyMenu(JsonElement? menuEl)
+        {
+            if (menuEl is { ValueKind: JsonValueKind.Array } arr && arr.GetArrayLength() > 0)
+            {
+                var menu = new ContextMenu { Placement = PlacementMode.BottomEdgeAlignedRight };
+                foreach (var mi in ScreenLayoutView.BuildMenuItems(arr, itemId =>
+                {
+                    menu.Close();
+                    _ = RaiseAsync(pluginId, menuId, item.Key, "menu", JsonSerializer.SerializeToElement(itemId));
+                }))
+                {
+                    menu.Items.Add(mi);
+                }
+                popupMenu = menu;
+                btn.ContextMenu = menu;
+            }
+            else
+            {
+                popupMenu = null;
+                btn.ContextMenu = null;
+            }
+        }
+        ApplyMenu(item.Menu);
+
+        btn.Click += async (_, _) =>
+        {
+            if (popupMenu is not null)
+            {
+                popupMenu.Open(btn);
+                return;
+            }
+            await RaiseAsync(pluginId, menuId, item.Key, "click", null);
+        };
         RegisterAnchor(item.Key, btn);
         _updaters[item.Key] = v =>
         {
@@ -1326,6 +1485,7 @@ public sealed partial class DeclarativePluginRenderer
                     style = sty.ValueKind == JsonValueKind.String ? sty.GetString() : null;
                     restyle = true;
                 }
+                if (v.TryGetProperty("menu", out var menuProp)) ApplyMenu(menuProp);
                 if (restyle) ApplyButtonTheme();
             }
         };
@@ -1435,21 +1595,51 @@ public sealed partial class DeclarativePluginRenderer
     private Control CreateText(UiItem item, JsonElement? initial)
     {
         var stack = new StackPanel { Spacing = 4 };
+        Color textColor = item.Severity is null ? TextSecondary : SeverityColor(item.Severity);
         if (!string.IsNullOrWhiteSpace(item.Label))
         {
-            stack.Children.Add(new TextBlock
+            var titleText = new TextBlock
             {
                 Text = item.Label,
                 FontSize = 13.5,
                 FontWeight = FontWeight.SemiBold,
-                Foreground = Brush(TextNormal),
-                TextWrapping = TextWrapping.Wrap
-            });
+                Foreground = Brush(item.Severity is null ? TextNormal : textColor),
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            if (UiIcons.Create(item.Icon, 15, Brush(item.Severity is null ? TextNormal : textColor)) is { } icon)
+            {
+                icon.VerticalAlignment = VerticalAlignment.Center;
+                stack.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { icon, titleText } });
+            }
+            else
+            {
+                stack.Children.Add(titleText);
+            }
         }
-        var body = SelectableText(initial is null ? item.Subtitle ?? string.Empty : FormatJsonValue(initial), 13, TextSecondary);
+        string initialBody = initial is null ? item.Subtitle ?? string.Empty : FormatJsonValue(initial);
+        var body = SelectableText(initialBody, 13, textColor);
         body.LineHeight = 20;
+        body.IsVisible = !string.IsNullOrEmpty(initialBody) || string.IsNullOrWhiteSpace(item.Label);
         stack.Children.Add(body);
-        _updaters[item.Key] = v => body.Text = FormatJsonValue(v);
+        _updaters[item.Key] = v =>
+        {
+            if (v.ValueKind == JsonValueKind.Object)
+            {
+                if (v.TryGetProperty("text", out var tv))
+                {
+                    body.Text = FormatJsonValue(tv);
+                    body.IsVisible = !string.IsNullOrEmpty(body.Text) || string.IsNullOrWhiteSpace(item.Label);
+                }
+                if (v.TryGetProperty("severity", out var sv) && sv.ValueKind == JsonValueKind.String)
+                    body.Foreground = Brush(SeverityColor(sv.GetString()));
+            }
+            else
+            {
+                body.Text = FormatJsonValue(v);
+                body.IsVisible = !string.IsNullOrEmpty(body.Text) || string.IsNullOrWhiteSpace(item.Label);
+            }
+        };
         return stack;
     }
 
