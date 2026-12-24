@@ -39,34 +39,38 @@ public sealed class LanOptimizerTests
     }
 
     [Fact]
-    public void ResolvePrimaryAdapter_PrefersEasyTier_AndResolvesWiredPrimaryPhysical()
+    public void ResolvePrimaryAdapter_AutoSelectsOnlyWhenSingle_AndRequiresManualWhenMultiple()
     {
-        var adapters = new List<AdapterInfo>
+        var singleSet = new List<AdapterInfo>
         {
-            new() { Id = "{wifi}", InterfaceIndex = 6, Name = "WLAN", Kind = AdapterKind.Physical, IsUp = true, HasDefaultGateway = true, IsWireless = true, Ipv4Metric = 25 },
-            new() { Id = "{eth}", InterfaceIndex = 5, Name = "以太网 3", Kind = AdapterKind.Physical, IsUp = true, HasDefaultGateway = true, IsWireless = false, Ipv4Metric = 35 },
+            new() { Id = "{eth}", InterfaceIndex = 5, Name = "以太网 3", Kind = AdapterKind.Physical, IsUp = true, HasDefaultGateway = true, IsWireless = false },
+            new() { Id = "{et1}", InterfaceIndex = 10, Name = "EasyTier_With_Extension", Kind = AdapterKind.EasyTier, IsUp = true }
+        };
+
+        // 只有 1 个 EasyTier、1 张物理网卡时自动选中
+        Assert.Equal("{et1}", AdapterClassifier.ResolvePrimaryAdapter(singleSet, null)?.Id);
+        Assert.Equal("{eth}", AdapterClassifier.ResolvePrimaryPhysicalAdapter(singleSet, null)?.Id);
+
+        var multiSet = new List<AdapterInfo>
+        {
+            new() { Id = "{wifi}", InterfaceIndex = 6, Name = "WLAN", Kind = AdapterKind.Physical, IsUp = true, HasDefaultGateway = true, IsWireless = true },
+            new() { Id = "{eth}", InterfaceIndex = 5, Name = "以太网 3", Kind = AdapterKind.Physical, IsUp = true, HasDefaultGateway = true, IsWireless = false },
             new() { Id = "{et1}", InterfaceIndex = 10, Name = "EasyTier_With_Extension", Kind = AdapterKind.EasyTier, IsUp = true },
             new() { Id = "{et2}", InterfaceIndex = 11, Name = "EasyTier_With_Extension_2", Kind = AdapterKind.EasyTier, IsUp = true }
         };
 
-        var autoPrimary = AdapterClassifier.ResolvePrimaryAdapter(adapters, null);
-        Assert.Equal("{et1}", autoPrimary?.Id);
+        // 有 2 个 EasyTier 网络时，未手动选择则不自动选
+        Assert.Null(AdapterClassifier.ResolvePrimaryAdapter(multiSet, null));
+        // 有 2 张物理网卡时，未手动选择则不自动选
+        Assert.Null(AdapterClassifier.ResolvePrimaryPhysicalAdapter(multiSet, null));
+        Assert.True(AdapterClassifier.NeedsPhysicalSelection(multiSet, null));
 
-        // 存在 EasyTier 网卡时，即使旧配置指定了物理网卡，联机虚拟网卡槽位仍优先保证绑定在 EasyTier 上
-        var legacyPref = AdapterClassifier.ResolvePrimaryAdapter(adapters, "{eth}");
-        Assert.Equal("{et1}", legacyPref?.Id);
+        // 存在 EasyTier 网卡时，即使旧配置指定了物理网卡，也不会把物理网卡绑到联机网络槽位
+        Assert.Null(AdapterClassifier.ResolvePrimaryAdapter(multiSet, "{eth}"));
 
-        // 手动切换到第二条 EasyTier 网卡
-        var manualEt2 = AdapterClassifier.ResolvePrimaryAdapter(adapters, "{et2}");
-        Assert.Equal("{et2}", manualEt2?.Id);
-
-        // 首选物理网卡自动优先有线（即使 Wi-Fi 原跃点更低）
-        var autoPhys = AdapterClassifier.ResolvePrimaryPhysicalAdapter(adapters, null);
-        Assert.Equal("{eth}", autoPhys?.Id);
-
-        // 也支持手动指定 Wi-Fi 为首选物理网卡
-        var manualPhys = AdapterClassifier.ResolvePrimaryPhysicalAdapter(adapters, "{wifi}");
-        Assert.Equal("{wifi}", manualPhys?.Id);
+        // 手动选择后正确返回
+        Assert.Equal("{et2}", AdapterClassifier.ResolvePrimaryAdapter(multiSet, "{et2}")?.Id);
+        Assert.Equal("{wifi}", AdapterClassifier.ResolvePrimaryPhysicalAdapter(multiSet, "{wifi}")?.Id);
     }
 
     [Fact]
@@ -313,9 +317,19 @@ public sealed class LanOptimizerTests
     }
 
     [Fact]
-    public void HealthChecks_ExposeOneClickSmbBlockAndLowLatencyStack_WithoutSettingsDuplicates()
+    public void HealthChecks_MergeSmbBlockIntoPrivateProfile_AndKeepOneClickLowLatencyStack()
     {
-        var et = new AdapterInfo { Id = "{et1}", InterfaceIndex = 10, Name = "EasyTier_With_Extension", MatchedNetworkName = "游戏联机房", Kind = AdapterKind.EasyTier, IsUp = true, Ipv4Metric = 1 };
+        var et = new AdapterInfo
+        {
+            Id = "{et1}",
+            InterfaceIndex = 10,
+            Name = "EasyTier_With_Extension",
+            MatchedNetworkName = "游戏联机房",
+            Kind = AdapterKind.EasyTier,
+            IsUp = true,
+            Ipv4Metric = 1,
+            NetworkCategory = "Private" // 模拟主程序“信任网络”已将其设为专用网络
+        };
         var eth = new AdapterInfo { Id = "{eth}", InterfaceIndex = 5, Name = "以太网 3", Kind = AdapterKind.Physical, IsUp = true, Ipv4Metric = 50 };
         var state = new SystemNetworkState
         {
@@ -327,8 +341,22 @@ public sealed class LanOptimizerTests
         };
 
         var checks = AdapterClassifier.BuildHealthChecks(state, et, new OptimizerSettings(), eth);
-        var smb = Assert.Single(checks, c => c.Id == "smb_block");
-        Assert.Equal("一键拦截", smb.ActionLabel);
+
+        // 不单独设 smb_block 开关项
+        Assert.DoesNotContain(checks, c => c.Id == "smb_block");
+
+        // 即使主程序已设为 Private，未拦截共享时“专用网络与共享隔离”仍提示并给出一键拦截按钮
+        var priv = Assert.Single(checks, c => c.Id == "private_profile");
+        Assert.Equal("warning", priv.Tone);
+        Assert.Equal("apply_private", priv.ActionId);
+        Assert.Equal("拦截共享", priv.ActionLabel);
+
+        // 拦截生效后才变为 success 且无待修复按钮
+        state.SmbBlockedOnEasyTier = true;
+        var checksAfter = AdapterClassifier.BuildHealthChecks(state, et, new OptimizerSettings(), eth);
+        var privAfter = Assert.Single(checksAfter, c => c.Id == "private_profile");
+        Assert.Equal("success", privAfter.Tone);
+        Assert.Null(privAfter.ActionId);
 
         var stack = Assert.Single(checks, c => c.Id == "stack_tweaks");
         Assert.Equal("一键优化", stack.ActionLabel);

@@ -134,7 +134,7 @@ internal static class OptimizerUi
             });
         }
 
-        // 1. 联机虚拟网卡下拉框（直接显示 EasyTier 备注网络名，简洁不占空间）
+        // 1. 联机虚拟网卡下拉框（直接显示 EasyTier 备注网络名；2 个及以上且未选时显示提示项，不自动选择）
         var easyTierCandidates = state.Adapters
             .Where(a => a.Kind == AdapterKind.EasyTier && !AdapterClassifier.IsPrimaryBlacklisted(a))
             .ToList();
@@ -142,13 +142,16 @@ internal static class OptimizerUi
             ? easyTierCandidates
             : state.Adapters.Where(a => !AdapterClassifier.IsPrimaryBlacklisted(a)).ToList();
 
-        var adapterOptions = primaryPool
-            .Select(a => UiValues.Option(a.DisplayName, a.Id))
-            .ToList();
-
-        if (adapterOptions.Count == 0)
+        var adapterOptions = new List<UiSelectOption>();
+        if (primaryPool.Count == 0)
         {
             adapterOptions.Add(UiValues.Option("未检测到 EasyTier 网络", ""));
+        }
+        else
+        {
+            if (primaryAdapter is null)
+                adapterOptions.Add(UiValues.Option("请选择联机网络", ""));
+            adapterOptions.AddRange(primaryPool.Select(a => UiValues.Option(a.DisplayName, a.Id)));
         }
 
         items.Add(new UiItem
@@ -162,15 +165,19 @@ internal static class OptimizerUi
             Disabled = busy || primaryPool.Count == 0
         });
 
-        // 2. 首选物理网卡下拉框（直接显示网卡名，不堆砌 IP/跃点）
+        // 2. 首选物理网卡下拉框（直接显示网卡名；2 张及以上且未选时显示提示项，不自动选择）
         var physicalPool = state.Adapters
             .Where(a => a.Kind == AdapterKind.Physical && !AdapterClassifier.IsPrimaryBlacklisted(a))
             .ToList();
-        if (physicalPool.Count > 0 && primaryPhysicalAdapter is not null)
+        bool showPhysicalPicker = physicalPool.Count > 0 &&
+            !(physicalPool.Count == 1 && primaryAdapter is not null &&
+              string.Equals(physicalPool[0].Id, primaryAdapter.Id, StringComparison.OrdinalIgnoreCase));
+        if (showPhysicalPicker)
         {
-            var physicalOptions = physicalPool
-                .Select(a => UiValues.Option(a.Name, a.Id))
-                .ToList();
+            var physicalOptions = new List<UiSelectOption>();
+            if (primaryPhysicalAdapter is null)
+                physicalOptions.Add(UiValues.Option("请选择物理网卡", ""));
+            physicalOptions.AddRange(physicalPool.Select(a => UiValues.Option(a.Name, a.Id)));
 
             items.Add(new UiItem
             {
@@ -178,19 +185,20 @@ internal static class OptimizerUi
                 Type = "select",
                 Label = "",
                 Placeholder = "首选物理网卡",
-                Value = UiValues.Json(primaryPhysicalAdapter.Id),
+                Value = UiValues.Json(primaryPhysicalAdapter?.Id ?? ""),
                 Options = physicalOptions,
                 Disabled = busy
             });
         }
 
+        bool needsPhysical = AdapterClassifier.NeedsPhysicalSelection(state.Adapters, primaryPhysicalAdapter);
         items.Add(new UiItem
         {
             Key = KeyApplyAll,
             Type = "button",
             Label = busy ? "处理中…" : "一键优化",
             Style = UiItemStyles.Accent,
-            Disabled = busy || primaryAdapter is null
+            Disabled = busy || primaryAdapter is null || needsPhysical
         });
 
         items.Add(new UiItem
@@ -463,7 +471,7 @@ internal static class OptimizerUi
                     Type = "button",
                     Label = "仅优化跃点",
                     Style = UiItemStyles.Accent,
-                    Disabled = busy || primaryAdapter is null
+                    Disabled = busy || primaryAdapter is null || AdapterClassifier.NeedsPhysicalSelection(state.Adapters, primaryPhysicalAdapter)
                 }
             ];
         }
@@ -651,11 +659,19 @@ internal static class OptimizerUi
         if (state.Platform == "windows")
         {
             bool isPriv = string.Equals(primaryAdapter?.NetworkCategory, "Private", StringComparison.OrdinalIgnoreCase);
+            bool needSmb = state.SmbBlockSupported &&
+                           (primaryAdapter?.Kind == AdapterKind.EasyTier ||
+                            state.Adapters.Any(a => a.Kind == AdapterKind.EasyTier));
+            bool privAndIsolated = isPriv && (!needSmb || state.SmbBlockedOnEasyTier);
             chips.Add(new
             {
-                text = isPriv ? "专用网络" : "公用网络",
-                severity = isPriv ? "success" : "warning",
-                tip = isPriv ? "主网卡已设为专用网络" : "建议切换为专用网络以免拦截局域网联机"
+                text = privAndIsolated ? "专用 · 已隔离" : (isPriv ? "未隔离共享" : "公用网络"),
+                severity = privAndIsolated ? "success" : "warning",
+                tip = privAndIsolated
+                    ? "已设为专用网络并仅对 EasyTier 拦截文件/打印机共享"
+                    : isPriv
+                        ? "已为专用网络（可能由主程序信任网络开启），但尚未拦截虚拟网文件/打印机共享"
+                        : "建议切换为专用网络并自动拦截虚拟网文件/打印机共享"
             });
 
             chips.Add(new

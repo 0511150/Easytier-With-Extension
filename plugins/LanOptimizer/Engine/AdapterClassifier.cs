@@ -138,7 +138,12 @@ public static class AdapterClassifier
         return false;
     }
 
-    /// <summary>选择联机虚拟网卡：优先用户手动选择（非黑名单），否则优先在线 EasyTier 网卡；仅在无 EasyTier 网卡时退回首选物理网卡。</summary>
+    /// <summary>
+    /// 选择联机虚拟网卡：
+    /// 1) 优先匹配用户手动选择（非黑名单）；
+    /// 2) 未手动选择时，仅当只有 1 张 EasyTier 网卡才自动选中；存在 2 张及以上 EasyTier 网卡时不自动选择（返回 null）；
+    /// 3) 若无 EasyTier 网卡，仅当可用非黑名单网卡只有 1 张时自动选中。
+    /// </summary>
     public static AdapterInfo? ResolvePrimaryAdapter(IReadOnlyList<AdapterInfo> adapters, string? preferredAdapterId)
     {
         var eligible = adapters.Where(a => !IsPrimaryBlacklisted(a)).ToList();
@@ -154,14 +159,25 @@ public static class AdapterClassifier
                 return matched;
         }
 
-        return easyTierAdapters.FirstOrDefault(a => a.IsUp)
-            ?? easyTierAdapters.FirstOrDefault()
-            ?? ResolvePrimaryPhysicalAdapter(adapters, null)
-            ?? eligible.FirstOrDefault(a => a.IsUp)
-            ?? eligible.FirstOrDefault();
+        if (easyTierAdapters.Count == 1)
+            return easyTierAdapters[0];
+        if (easyTierAdapters.Count > 1)
+            return null;
+
+        var physicals = eligible.Where(a => a.Kind == AdapterKind.Physical).ToList();
+        if (physicals.Count == 1)
+            return physicals[0];
+        if (physicals.Count > 1)
+            return null;
+
+        return eligible.Count == 1 ? eligible[0] : null;
     }
 
-    /// <summary>选择首选上网物理网卡：优先用户手动指定的物理网卡，否则自动按“在线 → 有默认网关 → 有线优先于 Wi-Fi → 原跃点最低”选择。</summary>
+    /// <summary>
+    /// 选择首选上网物理网卡：
+    /// 1) 优先匹配用户手动指定的物理网卡；
+    /// 2) 未手动指定时，仅当只有 1 张物理网卡才自动选中；存在 2 张及以上物理网卡时不自动选择（返回 null）。
+    /// </summary>
     public static AdapterInfo? ResolvePrimaryPhysicalAdapter(IReadOnlyList<AdapterInfo> adapters, string? preferredPhysicalAdapterId)
     {
         var physicals = adapters
@@ -179,14 +195,13 @@ public static class AdapterClassifier
                 return matched;
         }
 
-        return physicals
-            .OrderByDescending(a => a.IsUp)
-            .ThenByDescending(a => a.HasDefaultGateway)
-            .ThenBy(a => a.IsWireless)
-            .ThenBy(a => a.Ipv4Metric ?? int.MaxValue)
-            .ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
-            .FirstOrDefault();
+        return physicals.Count == 1 ? physicals[0] : null;
     }
+
+    /// <summary>检查是否存在多张物理网卡但尚未选定首选物理网卡。</summary>
+    public static bool NeedsPhysicalSelection(IReadOnlyList<AdapterInfo> adapters, AdapterInfo? primaryPhysicalAdapter) =>
+        primaryPhysicalAdapter is null &&
+        adapters.Count(a => a.Kind == AdapterKind.Physical && !IsPrimaryBlacklisted(a)) > 1;
 
     private static bool IsSameAdapter(AdapterInfo a, AdapterInfo? b) =>
         b is not null &&
@@ -332,11 +347,25 @@ public static class AdapterClassifier
             effectivePhysical = null;
 
         // 1. 网卡跃点优先级（四级阶梯）
+        int easyTierCount = state.Adapters.Count(a => a.Kind == AdapterKind.EasyTier && !IsPrimaryBlacklisted(a));
+        int physicalCount = state.Adapters.Count(a => a.Kind == AdapterKind.Physical && !IsPrimaryBlacklisted(a));
         if (primaryAdapter is null)
         {
+            string msg = easyTierCount > 1
+                ? $"检测到 {easyTierCount} 个 EasyTier 网络，请先在上方下拉框或表格中选择要优化的联机网络"
+                : physicalCount > 1
+                    ? $"检测到 {physicalCount} 张物理网卡，请先选择主网卡"
+                    : "未检测到可用网卡，请先启动 EasyTier 网络";
             items.Add(new HealthCheckItem(
-                "metric", "网卡跃点优先级", "未检测到可用网卡，请先启动 EasyTier 网络",
-                "warning", "未就绪", null, null));
+                "metric", "网卡跃点优先级", msg,
+                "warning", easyTierCount > 1 || physicalCount > 1 ? "待选择" : "未就绪", null, null));
+        }
+        else if (NeedsPhysicalSelection(state.Adapters, effectivePhysical))
+        {
+            items.Add(new HealthCheckItem(
+                "metric", "网卡跃点优先级",
+                $"检测到 {physicalCount} 张物理网卡，请先在上方选择首选物理网卡再优化跃点",
+                "warning", "待选物理网卡", null, null));
         }
         else
         {
@@ -377,24 +406,41 @@ public static class AdapterClassifier
                 metricOk ? "outline" : "accent"));
         }
 
-        // 2. 专用网络配置（Windows）
+        // 2. 专用网络与虚拟网共享隔离（Windows：设为专用时自动拦截 EasyTier 虚拟网卡的文件/打印机共享）
         if (state.Platform == "windows")
         {
             bool isPrivate = string.Equals(primaryAdapter?.NetworkCategory, "Private", StringComparison.OrdinalIgnoreCase);
+            bool needSmbBlock = state.SmbBlockSupported &&
+                                (primaryAdapter?.Kind == AdapterKind.EasyTier ||
+                                 state.Adapters.Any(a => a.Kind == AdapterKind.EasyTier));
+            bool smbOk = !needSmbBlock || state.SmbBlockedOnEasyTier;
+            bool privAndIsolated = isPrivate && smbOk;
+
             string catLabel = primaryAdapter?.NetworkCategory switch
             {
-                "Private" => "专用网络",
-                "Public" => "公用网络（会拦截局域网联机）",
-                "DomainAuthenticated" => "域网络",
+                "Private" => smbOk
+                    ? "专用网络 · 已拦截虚拟网文件/打印机共享（不影响本地物理网络）"
+                    : "已为专用网络，但尚未拦截虚拟网文件/打印机共享（TCP 445/139、UDP 137/138）",
+                "Public" => "公用网络（会拦截局域网联机；设为专用时将自动拦截虚拟网共享）",
+                "DomainAuthenticated" => smbOk ? "域网络 · 已拦截虚拟网共享" : "域网络（未拦截虚拟网文件/打印机共享）",
                 _ => "未识别（网络可能未连接）"
             };
+            string statusText = privAndIsolated
+                ? "专用 · 已隔离"
+                : isPrivate
+                    ? "未隔离共享"
+                    : (primaryAdapter?.NetworkCategory ?? "未知");
+            string? actionLabel = primaryAdapter is null || privAndIsolated
+                ? null
+                : (isPrivate ? "拦截共享" : "设为专用");
+
             items.Add(new HealthCheckItem(
-                "private_profile", "专用网络配置",
-                primaryAdapter is null ? "请先选择主网卡" : $"{primaryAdapter.DisplayName} · {catLabel}",
-                isPrivate ? "success" : "warning",
-                isPrivate ? "专用" : (primaryAdapter?.NetworkCategory ?? "未知"),
-                isPrivate || primaryAdapter is null ? null : "apply_private",
-                isPrivate || primaryAdapter is null ? null : "设为专用",
+                "private_profile", "专用网络与共享隔离",
+                primaryAdapter is null ? "请先选择联机网络" : $"{primaryAdapter.DisplayName} · {catLabel}",
+                privAndIsolated ? "success" : "warning",
+                statusText,
+                actionLabel is null ? null : "apply_private",
+                actionLabel,
                 "accent"));
 
             // 3. 网络发现与 Ping
@@ -442,26 +488,7 @@ public static class AdapterClassifier
                 "apply_metrics", "调高跃点", "accent"));
         }
 
-        // 6. 虚拟网共享隔离（仅对 EasyTier 虚拟网卡拦截 SMB/打印机共享）
-        if (state.Platform == "windows" && state.SmbBlockSupported)
-        {
-            bool hasEasyTier = state.Adapters.Any(a => a.Kind == AdapterKind.EasyTier);
-            bool blocked = state.SmbBlockedOnEasyTier;
-            string smbSub = !hasEasyTier
-                ? "未检测到 EasyTier 虚拟网卡"
-                : blocked
-                    ? "已仅对 EasyTier 虚拟网卡拦截 SMB/打印机共享（TCP 445/139、UDP 137/138），不影响本地物理网络"
-                    : "仅阻止来自 EasyTier 虚拟网卡的文件/打印机共享入站，不影响家庭/公司物理局域网与游戏联机";
-            items.Add(new HealthCheckItem(
-                "smb_block", "虚拟网共享隔离", smbSub,
-                blocked ? "success" : (hasEasyTier ? "warning" : "muted"),
-                blocked ? "已拦截" : "未拦截",
-                hasEasyTier ? (blocked ? "remove_smb_block" : "apply_smb_block") : null,
-                hasEasyTier ? (blocked ? "解除拦截" : "一键拦截") : null,
-                blocked ? "outline" : "accent"));
-        }
-
-        // 7. 低延迟网络栈（Windows，直接一键优化/恢复默认，不再藏在设置页）
+        // 6. 低延迟网络栈（Windows，直接一键优化/恢复默认，不再藏在设置页）
         if (state.Platform == "windows")
         {
             bool nagleOff = primaryAdapter?.NagleDisabled == true || effectivePhysical?.NagleDisabled == true;

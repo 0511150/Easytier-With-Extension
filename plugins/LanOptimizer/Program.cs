@@ -105,7 +105,9 @@ internal static class Program
             {
                 var primary = AdapterClassifier.ResolvePrimaryAdapter(_state.Adapters, _settings.PrimaryAdapterId);
                 var primaryPhys = AdapterClassifier.ResolvePrimaryPhysicalAdapter(_state.Adapters, _settings.PreferredPhysicalAdapterId);
-                if (primary is not null && !AdapterClassifier.IsMetricOptimized(_state.Adapters, primary, primaryPhys, _settings))
+                if (primary is not null &&
+                    !AdapterClassifier.NeedsPhysicalSelection(_state.Adapters, primaryPhys) &&
+                    !AdapterClassifier.IsMetricOptimized(_state.Adapters, primary, primaryPhys, _settings))
                 {
                     await RunOperationAsync("自动守护跃点", async ct =>
                     {
@@ -340,12 +342,30 @@ internal static class Program
             case "private_profile":
             {
                 var primary = GetPrimaryAdapter();
-                if (primary is null) { _notices?.Show("请先选择主网卡", UiNotifySeverities.Warning); return; }
-                await RunOperationAsync("设置专用网络", async ct =>
+                if (primary is null) { _notices?.Show("请先选择联机网络", UiNotifySeverities.Warning); return; }
+                await RunOperationAsync("设置专用网络并隔离共享", async ct =>
                 {
-                    var res = await _backend.SetPrivateNetworkAsync(primary, _snapshot, ct);
+                    if (!string.Equals(primary.NetworkCategory, "Private", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var privRes = await _backend.SetPrivateNetworkAsync(primary, _snapshot, ct);
+                        if (!privRes.Ok) return privRes;
+                    }
+
+                    // 无论此前是否已由主程序“信任网络”设为专用，均随专用网络一并拦截 EasyTier 虚拟网卡的文件/打印机共享
+                    var etAdapters = _state.Adapters.Where(a => a.Kind == AdapterKind.EasyTier).ToList();
+                    if (etAdapters.Count == 0 && primary.Kind == AdapterKind.EasyTier)
+                        etAdapters.Add(primary);
+                    if (_state.SmbBlockSupported && etAdapters.Count > 0)
+                    {
+                        var smbRes = await _backend.SetSmbBlockOnEasyTierAsync(etAdapters, enable: true, _snapshot, ct);
+                        SaveSnapshot();
+                        return smbRes.Ok
+                            ? new OperationResult(true, $"已将 {primary.DisplayName} 设为专用网络并拦截虚拟网文件/打印机共享")
+                            : smbRes;
+                    }
+
                     SaveSnapshot();
-                    return res;
+                    return new OperationResult(true, $"已将 {primary.DisplayName} 设为专用网络");
                 });
                 break;
             }
@@ -360,7 +380,7 @@ internal static class Program
             case "broadcast_route":
             {
                 var primary = GetPrimaryAdapter();
-                if (primary is null) { _notices?.Show("请先选择主网卡", UiNotifySeverities.Warning); return; }
+                if (primary is null) { _notices?.Show("请先选择联机网络", UiNotifySeverities.Warning); return; }
                 await RunOperationAsync("修复广播路由", async ct =>
                 {
                     var res = await _backend.FixBroadcastMulticastRoutesAsync(primary, _snapshot, ct);
@@ -369,9 +389,6 @@ internal static class Program
                 });
                 break;
             }
-            case "smb_block":
-                await ToggleSmbBlockAsync();
-                break;
             case "stack_tweaks":
                 await ToggleStackTweaksAsync();
                 break;
@@ -383,10 +400,15 @@ internal static class Program
         var primary = GetPrimaryAdapter();
         if (primary is null)
         {
-            _notices?.Show("未找到可用的联机主网卡", UiNotifySeverities.Warning);
+            _notices?.Show("请先选择联机网络", UiNotifySeverities.Warning);
             return;
         }
         var primaryPhys = GetPrimaryPhysicalAdapter();
+        if (AdapterClassifier.NeedsPhysicalSelection(_state.Adapters, primaryPhys))
+        {
+            _notices?.Show("检测到多张物理网卡，请先选择首选物理网卡", UiNotifySeverities.Warning);
+            return;
+        }
 
         await RunOperationAsync("优化网卡跃点", async ct =>
         {
@@ -406,10 +428,15 @@ internal static class Program
         var primary = GetPrimaryAdapter();
         if (primary is null)
         {
-            _notices?.Show("未找到可用的联机主网卡", UiNotifySeverities.Warning);
+            _notices?.Show("请先选择联机网络", UiNotifySeverities.Warning);
             return;
         }
         var primaryPhys = GetPrimaryPhysicalAdapter();
+        if (AdapterClassifier.NeedsPhysicalSelection(_state.Adapters, primaryPhys))
+        {
+            _notices?.Show("检测到多张物理网卡，请先选择首选物理网卡", UiNotifySeverities.Warning);
+            return;
+        }
 
         await RunOperationAsync("一键联机优化", async ct =>
         {
@@ -421,13 +448,23 @@ internal static class Program
             if (rMetric.Ok) _hasOptimizedMetricsOnce = true;
             else failures.Add("跃点");
 
-            // 2. 专用网络 + 网络发现（Windows）
+            // 2. 专用网络 + 跟随开启虚拟网共享隔离（即使主程序已设为专用，仍补齐 SMB 拦截）+ 网络发现
             if (_backend.SupportsWindowsFeatures)
             {
                 if (!string.Equals(primary.NetworkCategory, "Private", StringComparison.OrdinalIgnoreCase))
                 {
                     var rPriv = await _backend.SetPrivateNetworkAsync(primary, _snapshot, ct);
                     if (!rPriv.Ok) failures.Add("专用网络");
+                }
+
+                if (_state.SmbBlockSupported)
+                {
+                    var etAdapters = _state.Adapters.Where(a => a.Kind == AdapterKind.EasyTier).ToList();
+                    if (etAdapters.Count > 0 && !_state.SmbBlockedOnEasyTier)
+                    {
+                        var rSmb = await _backend.SetSmbBlockOnEasyTierAsync(etAdapters, enable: true, _snapshot, ct);
+                        if (!rSmb.Ok) failures.Add("共享隔离");
+                    }
                 }
 
                 if (!_state.Discovery.IsHealthy)
@@ -444,18 +481,7 @@ internal static class Program
                 if (!rRoute.Ok) failures.Add("广播路由");
             }
 
-            // 4. 仅对 EasyTier 虚拟网卡拦截文件/打印机共享（SMB/NetBIOS）
-            if (_backend.SupportsWindowsFeatures && _state.SmbBlockSupported)
-            {
-                var etAdapters = _state.Adapters.Where(a => a.Kind == AdapterKind.EasyTier).ToList();
-                if (etAdapters.Count > 0 && !_state.SmbBlockedOnEasyTier)
-                {
-                    var rSmb = await _backend.SetSmbBlockOnEasyTierAsync(etAdapters, enable: true, _snapshot, ct);
-                    if (!rSmb.Ok) failures.Add("共享隔离");
-                }
-            }
-
-            // 5. 低延迟网络栈调优（关闭联机/首选物理网卡 Nagle 与多媒体网络节流）
+            // 4. 低延迟网络栈调优（关闭联机/首选物理网卡 Nagle 与多媒体网络节流）
             if (_backend.SupportsWindowsFeatures)
             {
                 var targets = BuildNagleTargets(primary, primaryPhys);
@@ -469,30 +495,6 @@ internal static class Program
             return failures.Count == 0
                 ? new OperationResult(true, $"已完成 {primary.DisplayName} 一键联机优化")
                 : new OperationResult(false, $"部分项未完成：{string.Join("、", failures)}");
-        });
-    }
-
-    private static async Task ToggleSmbBlockAsync()
-    {
-        bool currentlyBlocked;
-        List<AdapterInfo> etAdapters;
-        lock (StateLock)
-        {
-            currentlyBlocked = _state.SmbBlockedOnEasyTier;
-            etAdapters = _state.Adapters.Where(a => a.Kind == AdapterKind.EasyTier).ToList();
-        }
-
-        if (!currentlyBlocked && etAdapters.Count == 0)
-        {
-            _notices?.Show("未检测到 EasyTier 虚拟网卡", UiNotifySeverities.Warning);
-            return;
-        }
-
-        await RunOperationAsync(currentlyBlocked ? "解除虚拟网共享拦截" : "拦截虚拟网共享", async ct =>
-        {
-            var res = await _backend.SetSmbBlockOnEasyTierAsync(etAdapters, enable: !currentlyBlocked, _snapshot, ct);
-            SaveSnapshot();
-            return res;
         });
     }
 
