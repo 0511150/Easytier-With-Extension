@@ -4,7 +4,7 @@ namespace EasyTierExt.HostCore.Configuration;
 /// 普通设置里的 Peer 地址：协议单独选择，地址只写主机（可带端口）。
 /// <list type="bullet">
 /// <item>不写端口时用该协议的默认端口（与 easytier-core 以 11010 为基准生成的监听一致：tcp / udp 11010，ws / wg 11011，wss / quic 11012，faketcp 11013）。</item>
-/// <item>wss 不写端口时同时连接默认端口与 443（常见的 HTTPS 反向代理）。</item>
+/// <item>ws / wss 不写端口时同时连接默认端口与 443（常见的反向代理端口）。</item>
 /// <item>写了 <c>协议://</c> 的条目原样使用（不写端口时同样补默认端口）。</item>
 /// </list>
 /// 配置文件里保存完整的 URI；显示时按所选协议还原成简写（<see cref="Compact"/>）。
@@ -19,8 +19,10 @@ public static class PeerAddresses
     public const string Wg = "wg";
     public const string FakeTcp = "faketcp";
 
-    /// <summary>wss 不写端口时额外连接的端口。</summary>
+    /// <summary>ws / wss 不写端口时额外连接的端口。</summary>
     public const int WssExtraPort = 443;
+
+    private static bool UsesExtra443(string scheme) => scheme is Ws or Wss;
 
     /// <summary>界面里可选的协议（显示顺序）。</summary>
     public static readonly IReadOnlyList<(string Scheme, string Label)> Choices =
@@ -88,14 +90,14 @@ public static class PeerAddresses
                 continue;
             }
             Add($"{s}://{host}:{DefaultPort(s)}{path}");
-            if (s == Wss) Add($"{s}://{host}:{WssExtraPort}{path}");
+            if (UsesExtra443(s)) Add($"{s}://{host}:{WssExtraPort}{path}");
         }
         return result;
     }
 
     /// <summary>
     /// 配置里的 URI 还原为界面显示：选用最多的协议；该协议的条目只显示主机（非默认端口时带端口），
-    /// wss 的默认端口与 443 合并为一条；其他协议的条目显示完整 URI。没有 Peer 时协议为 TCP。
+    /// ws / wss 的默认端口与 443 合并为一条；其他协议的条目显示完整 URI。没有 Peer 时协议为 TCP。
     /// </summary>
     public static (string Scheme, IReadOnlyList<string> Entries) Compact(IEnumerable<string> uris)
     {
@@ -112,8 +114,8 @@ public static class PeerAddresses
                 continue;
             }
             bool defaultPort = p.Port == DefaultPort(scheme);
-            if (scheme == Wss && p.Port == WssExtraPort &&
-                parsed.Any(o => o.Scheme == Wss && o.Host == p.Host && o.Port == DefaultPort(Wss) && o.Path == p.Path))
+            if (UsesExtra443(scheme) && p.Port == WssExtraPort &&
+                parsed.Any(o => o.Scheme == scheme && o.Host == p.Host && o.Port == DefaultPort(scheme) && o.Path == p.Path))
             {
                 continue; // 与默认端口合并显示
             }
@@ -126,7 +128,7 @@ public static class PeerAddresses
 
     /// <summary>
     /// 把配置里的 Peer URI 拆分为逐行（协议 + 主机/简写），用于普通设置里的多行 Peer 编辑器：
-    /// 已知协议把默认端口省略显示，wss 的默认端口与 443 合并为同一行；未知协议保留完整 URI。
+    /// 已知协议把默认端口省略显示，ws / wss 的默认端口与 443 合并为同一行；未知协议保留完整 URI。
     /// </summary>
     public static IReadOnlyList<(string Scheme, string Entry)> SplitRows(IEnumerable<string> uris)
     {
@@ -142,8 +144,8 @@ public static class PeerAddresses
                 if (seen.Add(item)) rows.Add(item);
                 continue;
             }
-            if (p.Scheme == Wss && p.Port == WssExtraPort &&
-                parsed.Any(o => o.Scheme == Wss && o.Host == p.Host && o.Port == DefaultPort(Wss) && o.Path == p.Path))
+            if (UsesExtra443(p.Scheme) && p.Port == WssExtraPort &&
+                parsed.Any(o => o.Scheme == p.Scheme && o.Host == p.Host && o.Port == DefaultPort(p.Scheme) && o.Path == p.Path))
             {
                 continue; // 与默认端口合并显示
             }

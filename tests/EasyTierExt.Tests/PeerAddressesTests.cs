@@ -26,12 +26,14 @@ public class PeerAddressesTests
     }
 
     [Fact]
-    public void Expand_FillsDefaultPorts_AndWssAlsoUses443()
+    public void Expand_FillsDefaultPorts_AndWsWssAlsoUse443()
     {
         Assert.Equal(["tcp://a.example.com:11010", "tcp://b:12345"], PeerAddresses.Expand("tcp", ["a.example.com", "b:12345"]));
         Assert.Equal(["quic://1.2.3.4:11012"], PeerAddresses.Expand("quic", ["1.2.3.4"]));
+        Assert.Equal(["ws://h:11011", "ws://h:443"], PeerAddresses.Expand("ws", ["h"]));
         Assert.Equal(["wss://h:11012", "wss://h:443"], PeerAddresses.Expand("wss", ["h"]));
         // 写了端口就只用这个端口
+        Assert.Equal(["ws://h:8080"], PeerAddresses.Expand("ws", ["h:8080"]));
         Assert.Equal(["wss://h:8443"], PeerAddresses.Expand("wss", ["h:8443"]));
         // 写了协议的条目按自己的协议，不写端口同样补默认端口
         Assert.Equal(["udp://x:11010", "tcp://y:5"], PeerAddresses.Expand("tcp", ["udp://x", "tcp://y:5"]));
@@ -52,6 +54,11 @@ public class PeerAddressesTests
         Assert.Equal(["h", "k:8443", "udp://u:11010"], e2);
         Assert.Equal(["wss://h:11012", "wss://h:443", "wss://k:8443", "udp://u:11010"], PeerAddresses.Expand(s2, e2));
 
+        var (sWs, eWs) = PeerAddresses.Compact(["ws://h:11011", "ws://h:443", "ws://k:8080"]);
+        Assert.Equal("ws", sWs);
+        Assert.Equal(["h", "k:8080"], eWs);
+        Assert.Equal(["ws://h:11011", "ws://h:443", "ws://k:8080"], PeerAddresses.Expand(sWs, eWs));
+
         // 没有 Peer：协议 TCP
         var (s3, e3) = PeerAddresses.Compact([]);
         Assert.Equal("tcp", s3);
@@ -59,11 +66,11 @@ public class PeerAddressesTests
     }
 
     [Fact]
-    public void SplitRows_AndExpandRows_PreserveMultipleSchemesAndWssFallback()
+    public void SplitRows_AndExpandRows_PreserveMultipleSchemesAndWsWssFallback()
     {
-        var rows = PeerAddresses.SplitRows(["tcp://a.com:11010", "wss://h:11012", "wss://h:443", "udp://b.com:12345"]);
-        Assert.Equal([("tcp", "a.com"), ("wss", "h"), ("udp", "b.com:12345")], rows);
-        Assert.Equal(["tcp://a.com:11010", "wss://h:11012", "wss://h:443", "udp://b.com:12345"], PeerAddresses.ExpandRows(rows));
+        var rows = PeerAddresses.SplitRows(["tcp://a.com:11010", "ws://w.com:11011", "ws://w.com:443", "wss://h:11012", "wss://h:443", "udp://b.com:12345"]);
+        Assert.Equal([("tcp", "a.com"), ("ws", "w.com"), ("wss", "h"), ("udp", "b.com:12345")], rows);
+        Assert.Equal(["tcp://a.com:11010", "ws://w.com:11011", "ws://w.com:443", "wss://h:11012", "wss://h:443", "udp://b.com:12345"], PeerAddresses.ExpandRows(rows));
         Assert.Empty(PeerAddresses.SplitRows([]));
     }
 
