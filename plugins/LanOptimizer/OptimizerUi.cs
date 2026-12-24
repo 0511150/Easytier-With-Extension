@@ -9,8 +9,7 @@ internal enum ActiveOverlay
 {
     None,
     Firewall,
-    Settings,
-    Peers
+    Settings
 }
 
 /// <summary>联机优化插件的声明式 UI 构建器（支持新主程序浮层/标签/紧凑列表，并自动降级兼容旧主程序）。</summary>
@@ -21,16 +20,15 @@ internal static class OptimizerUi
     public const string SectionAdapters = "adapters";
     public const string SectionFirewall = "firewall_panel";
     public const string SectionSettings = "settings_panel";
-    public const string SectionPeers = "peers_panel";
 
     public const string KeyChips = "status_chips";
     public const string KeyStatusSummary = "status_summary";
     public const string KeyPrimaryAdapter = "primary_adapter";
+    public const string KeyPrimaryPhysicalAdapter = "primary_physical_adapter";
     public const string KeyApplyAll = "apply_all";
     public const string KeyRestoreAll = "restore_all";
     public const string KeyRefresh = "refresh";
     public const string KeyOpenFirewall = "open_firewall";
-    public const string KeyOpenPeers = "open_peers";
     public const string KeyOpenSettings = "open_settings";
     public const string KeyApplyMetrics = "apply_metrics";
 
@@ -45,6 +43,8 @@ internal static class OptimizerUi
     public const string KeyGameRulesTable = "game_rules_table";
 
     public const string KeyPrimaryMetric = "primary_metric";
+    public const string KeyPhysicalMetric = "physical_metric";
+    public const string KeySecondaryPhysicalMetric = "secondary_physical_metric";
     public const string KeyOtherMetric = "other_metric";
     public const string KeyOptimizeIpv6 = "optimize_ipv6";
     public const string KeyAutoGuard = "auto_guard";
@@ -53,22 +53,21 @@ internal static class OptimizerUi
     public const string KeyDisableThrottling = "disable_throttling";
     public const string KeyApplyStack = "apply_stack";
 
-    public const string KeyPeersTable = "peers_table";
-
     public const string ActionSetPrimary = "set_primary";
+    public const string ActionSetPrimaryPhysical = "set_primary_physical";
     public const string ActionRemoveGame = "remove_game";
     public const string ActionHealthFix = "fix";
 
     public static UiPageSchema BuildSchema(
         SystemNetworkState state,
         AdapterInfo? primaryAdapter,
-        IReadOnlyList<HostPeerInfo> peers,
         OptimizerSettings settings,
         OptimizerSnapshot snapshot,
         ActiveOverlay overlay,
         bool busy,
         Func<string, bool> hasUiFeature,
-        bool canPickFiles)
+        bool canPickFiles,
+        AdapterInfo? primaryPhysicalAdapter = null)
     {
         bool useSectionHeader = hasUiFeature(UiFeatures.SectionHeader);
         bool useChips = hasUiFeature(UiFeatures.Chips);
@@ -76,13 +75,22 @@ internal static class OptimizerUi
         bool useOverlay = hasUiFeature(UiFeatures.Overlay);
         bool useFill = hasUiFeature(UiFeatures.SectionFill);
 
-        var healthItems = AdapterClassifier.BuildHealthChecks(state, primaryAdapter, peers, settings);
+        var effectivePhysical = primaryPhysicalAdapter
+            ?? AdapterClassifier.ResolvePrimaryPhysicalAdapter(state.Adapters, settings.PreferredPhysicalAdapterId);
+        if (primaryAdapter is not null && effectivePhysical is not null &&
+            primaryAdapter.InterfaceIndex == effectivePhysical.InterfaceIndex &&
+            string.Equals(primaryAdapter.Id, effectivePhysical.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            effectivePhysical = null;
+        }
+
+        var healthItems = AdapterClassifier.BuildHealthChecks(state, primaryAdapter, settings, effectivePhysical);
 
         var sections = new List<UiSection>
         {
-            BuildToolbarSection(state, primaryAdapter, peers, settings, snapshot, busy, useSectionHeader, useChips),
+            BuildToolbarSection(state, primaryAdapter, effectivePhysical, settings, snapshot, busy, useSectionHeader, useChips),
             BuildHealthSection(healthItems, busy, useItemList),
-            BuildAdaptersSection(state, primaryAdapter, snapshot, busy, useSectionHeader, useFill)
+            BuildAdaptersSection(state, primaryAdapter, effectivePhysical, snapshot, busy, useSectionHeader, useFill)
         };
 
         if (overlay == ActiveOverlay.Firewall && state.Platform == "windows")
@@ -93,10 +101,6 @@ internal static class OptimizerUi
         {
             sections.Add(BuildSettingsSection(state, settings, busy, useOverlay));
         }
-        else if (overlay == ActiveOverlay.Peers)
-        {
-            sections.Add(BuildPeersSection(peers, useOverlay));
-        }
 
         return new UiPageSchema { Sections = sections };
     }
@@ -104,7 +108,7 @@ internal static class OptimizerUi
     private static UiSection BuildToolbarSection(
         SystemNetworkState state,
         AdapterInfo? primaryAdapter,
-        IReadOnlyList<HostPeerInfo> peers,
+        AdapterInfo? primaryPhysicalAdapter,
         OptimizerSettings settings,
         OptimizerSnapshot snapshot,
         bool busy,
@@ -119,7 +123,7 @@ internal static class OptimizerUi
             {
                 Key = KeyChips,
                 Type = "chips",
-                Value = UiValues.Json(BuildStatusChips(state, primaryAdapter, peers, settings, snapshot))
+                Value = UiValues.Json(BuildStatusChips(state, primaryAdapter, primaryPhysicalAdapter, settings, snapshot))
             });
         }
         else
@@ -129,29 +133,29 @@ internal static class OptimizerUi
                 Key = KeyStatusSummary,
                 Type = "status",
                 Label = "状态",
-                Value = UiValues.Json(BuildPlainStatusSummary(state, primaryAdapter, settings, snapshot))
+                Value = UiValues.Json(BuildPlainStatusSummary(state, primaryAdapter, primaryPhysicalAdapter, settings, snapshot))
             });
         }
 
-        var adapterOptions = state.Adapters
-            .Where(a => !AdapterClassifier.IsPrimaryBlacklisted(a))
-            .Select(a =>
-            {
-                string tag = a.Kind switch
-                {
-                    AdapterKind.EasyTier => "[EasyTier] ",
-                    AdapterKind.ConflictVirtual => "[冲突] ",
-                    AdapterKind.Physical => "[物理] ",
-                    _ => "[虚拟] "
-                };
-                string metricText = a.Ipv4Metric.HasValue ? $" · 跃点 {a.Ipv4Metric}" : "";
-                string ipText = a.Ipv4Addresses.Count > 0 ? $" ({a.PrimaryIpv4})" : "";
-                return UiValues.Option($"{tag}{a.Name}{ipText}{metricText}", a.Id);
-            }).ToList();
+        // 1. 联机虚拟网卡下拉框（存在 EasyTier 网卡时仅展示 EasyTier，避免误选物理网卡）
+        var easyTierCandidates = state.Adapters
+            .Where(a => a.Kind == AdapterKind.EasyTier && !AdapterClassifier.IsPrimaryBlacklisted(a))
+            .ToList();
+        var primaryPool = easyTierCandidates.Count > 0
+            ? easyTierCandidates
+            : state.Adapters.Where(a => !AdapterClassifier.IsPrimaryBlacklisted(a)).ToList();
+
+        var adapterOptions = primaryPool.Select(a =>
+        {
+            string tag = a.Kind == AdapterKind.EasyTier ? "[联机·EasyTier] " : "[主网卡] ";
+            string metricText = a.Ipv4Metric.HasValue ? $" · 跃点 {a.Ipv4Metric}" : "";
+            string ipText = a.Ipv4Addresses.Count > 0 ? $" ({a.PrimaryIpv4})" : "";
+            return UiValues.Option($"{tag}{a.Name}{ipText}{metricText}", a.Id);
+        }).ToList();
 
         if (adapterOptions.Count == 0)
         {
-            adapterOptions.Add(UiValues.Option("未检测到可用网卡", ""));
+            adapterOptions.Add(UiValues.Option("未检测到 EasyTier 虚拟网卡", ""));
         }
 
         items.Add(new UiItem
@@ -159,11 +163,37 @@ internal static class OptimizerUi
             Key = KeyPrimaryAdapter,
             Type = "select",
             Label = "",
-            Placeholder = "选择联机主网卡（默认自动识别 EasyTier 虚拟网卡）",
+            Placeholder = "联机虚拟网卡（跃点 1）",
             Value = UiValues.Json(primaryAdapter?.Id ?? ""),
             Options = adapterOptions,
-            Disabled = busy || state.Adapters.Count == 0
+            Disabled = busy || primaryPool.Count == 0
         });
+
+        // 2. 首选物理网卡下拉框（负责外网出口与 EasyTier 底层隧道，默认优先有线）
+        var physicalPool = state.Adapters
+            .Where(a => a.Kind == AdapterKind.Physical && !AdapterClassifier.IsPrimaryBlacklisted(a))
+            .ToList();
+        if (physicalPool.Count > 0 && primaryPhysicalAdapter is not null)
+        {
+            var physicalOptions = physicalPool.Select(a =>
+            {
+                string tag = a.IsWireless ? "[出口·Wi-Fi] " : "[出口·有线] ";
+                string metricText = a.Ipv4Metric.HasValue ? $" · 跃点 {a.Ipv4Metric}" : "";
+                string ipText = a.Ipv4Addresses.Count > 0 ? $" ({a.PrimaryIpv4})" : "";
+                return UiValues.Option($"{tag}{a.Name}{ipText}{metricText}", a.Id);
+            }).ToList();
+
+            items.Add(new UiItem
+            {
+                Key = KeyPrimaryPhysicalAdapter,
+                Type = "select",
+                Label = "",
+                Placeholder = "首选物理网卡（跃点 50）",
+                Value = UiValues.Json(primaryPhysicalAdapter.Id),
+                Options = physicalOptions,
+                Disabled = busy
+            });
+        }
 
         items.Add(new UiItem
         {
@@ -194,14 +224,6 @@ internal static class OptimizerUi
                 Disabled = busy
             });
         }
-
-        items.Add(new UiItem
-        {
-            Key = KeyOpenPeers,
-            Type = "button",
-            Label = "联机链路",
-            Disabled = busy
-        });
 
         items.Add(useSectionHeader
             ? new UiItem
@@ -334,23 +356,35 @@ internal static class OptimizerUi
     private static UiSection BuildAdaptersSection(
         SystemNetworkState state,
         AdapterInfo? primaryAdapter,
+        AdapterInfo? primaryPhysicalAdapter,
         OptimizerSnapshot snapshot,
         bool busy,
         bool useSectionHeader,
         bool useFill)
     {
+        bool hasEasyTier = state.Adapters.Any(a => a.Kind == AdapterKind.EasyTier);
+
         var rows = state.Adapters.Select(a =>
         {
             bool isPrimary = primaryAdapter is not null &&
                              string.Equals(a.Id, primaryAdapter.Id, StringComparison.OrdinalIgnoreCase);
+            bool isPrimaryPhysical = primaryPhysicalAdapter is not null &&
+                                     string.Equals(a.Id, primaryPhysicalAdapter.Id, StringComparison.OrdinalIgnoreCase);
 
-            string nameText = isPrimary ? $"★ {a.Name}" : a.Name;
+            string nameText = isPrimary
+                ? $"★ [联机] {a.Name}"
+                : isPrimaryPhysical
+                    ? $"◆ [出口] {a.Name}"
+                    : a.Name;
             if (!string.IsNullOrWhiteSpace(a.MatchedNetworkName))
                 nameText += $" ({a.MatchedNetworkName})";
 
-            string kindText = a.Kind == AdapterKind.ConflictVirtual && !string.IsNullOrWhiteSpace(a.ConflictReason)
-                ? $"⚠ {a.ConflictReason}"
-                : a.KindLabel;
+            string kindText = a.Kind switch
+            {
+                AdapterKind.ConflictVirtual when !string.IsNullOrWhiteSpace(a.ConflictReason) => $"⚠ {a.ConflictReason}",
+                AdapterKind.Physical => a.IsWireless ? "物理网卡 (Wi-Fi)" : "物理网卡 (有线)",
+                _ => a.KindLabel
+            };
 
             string metricText = a.Ipv4Metric.HasValue
                 ? $"{a.Ipv4Metric}" + (a.Ipv4AutomaticMetric == true ? " (自动)" : a.Ipv4AutomaticMetric == false ? " (手动)" : "")
@@ -365,6 +399,8 @@ internal static class OptimizerUi
             };
 
             bool isBlacklisted = AdapterClassifier.IsPrimaryBlacklisted(a);
+            bool canSelectPrimary = !isPrimary && !isBlacklisted && (a.Kind == AdapterKind.EasyTier || !hasEasyTier);
+            bool canSelectPhysical = !isPrimaryPhysical && !isPrimary && !isBlacklisted && a.Kind == AdapterKind.Physical;
 
             return new Dictionary<string, JsonElement>
             {
@@ -374,7 +410,8 @@ internal static class OptimizerUi
                 ["ipv4"] = UiValues.Json(a.PrimaryIpv4),
                 ["metric"] = UiValues.Json(metricText),
                 ["category"] = UiValues.Json(catText),
-                ["can_select"] = UiValues.Json(isPrimary || isBlacklisted ? "false" : "true")
+                ["can_select"] = UiValues.Json(canSelectPrimary ? "true" : "false"),
+                ["can_select_physical"] = UiValues.Json(canSelectPhysical ? "true" : "false")
             };
         }).ToList();
 
@@ -404,8 +441,15 @@ internal static class OptimizerUi
                         new UiRowAction
                         {
                             Id = ActionSetPrimary,
-                            Label = "设为主网卡",
+                            Label = "设为联机网卡",
                             WhenKey = "can_select",
+                            WhenEquals = UiValues.Json("true")
+                        },
+                        new UiRowAction
+                        {
+                            Id = ActionSetPrimaryPhysical,
+                            Label = "设为首选物理",
+                            WhenKey = "can_select_physical",
                             WhenEquals = UiValues.Json("true")
                         }
                     ],
@@ -518,21 +562,45 @@ internal static class OptimizerUi
             {
                 Key = KeyPrimaryMetric,
                 Type = "number",
-                Label = "主网卡目标跃点",
-                Subtitle = "越低优先级越高（推荐 1 ~ 5）",
+                Label = "联机虚拟网卡跃点（第 1 级）",
+                Subtitle = "选中的 EasyTier 虚拟网卡，越低优先级越高（推荐 1）",
                 Min = 1,
-                Max = 50,
+                Max = 20,
                 Step = 1,
                 Value = UiValues.Json(settings.PrimaryMetric),
                 Disabled = busy
             },
             new()
             {
+                Key = KeyPhysicalMetric,
+                Type = "number",
+                Label = "首选物理网卡跃点（第 2 级）",
+                Subtitle = "负责上网出口与 EasyTier 底层隧道，高于联机网卡、低于备用 Wi-Fi（推荐 50）",
+                Min = 10,
+                Max = 150,
+                Step = 5,
+                Value = UiValues.Json(settings.PhysicalMetric),
+                Disabled = busy
+            },
+            new()
+            {
+                Key = KeySecondaryPhysicalMetric,
+                Type = "number",
+                Label = "备用物理网卡跃点（第 3 级）",
+                Subtitle = "未选中的备用 Wi-Fi/以太网，有线在线时不抢出口、断线时自动顶上（推荐 100）",
+                Min = 20,
+                Max = 500,
+                Step = 10,
+                Value = UiValues.Json(settings.SecondaryPhysicalMetric),
+                Disabled = busy
+            },
+            new()
+            {
                 Key = KeyOtherMetric,
                 Type = "number",
-                Label = "其他网卡目标跃点",
-                Subtitle = "调高非主网卡跃点，冲突虚拟网卡会自动再 +100（不影响正常上网）",
-                Min = 10,
+                Label = "其他虚拟/未选中 EasyTier 跃点（第 4 级）",
+                Subtitle = "未选中的其他 EasyTier 及虚拟网卡目标跃点，Clash/VMware 等冲突网卡会自动再 +100",
+                Min = 50,
                 Max = 9999,
                 Step = 10,
                 Value = UiValues.Json(settings.OtherMetric),
@@ -573,8 +641,8 @@ internal static class OptimizerUi
             {
                 Key = KeyDisableNagle,
                 Type = "switch",
-                Label = "关闭主网卡 Nagle 算法",
-                Subtitle = "写入 TcpAckFrequency=1 与 TCPNoDelay=1，降低小包联机游戏延迟",
+                Label = "关闭联机/首选物理网卡 Nagle 算法",
+                Subtitle = "写入 TcpAckFrequency=1 与 TCPNoDelay=1，降低小包联机游戏与底层隧道延迟",
                 Value = UiValues.Json(settings.DisableNagle),
                 Disabled = busy
             });
@@ -606,67 +674,22 @@ internal static class OptimizerUi
         };
     }
 
-    private static UiSection BuildPeersSection(IReadOnlyList<HostPeerInfo> peers, bool useOverlay)
-    {
-        var remotePeers = peers.Where(p => !p.IsSelf).ToList();
-        var rows = remotePeers.Select(p =>
-        {
-            bool isP2p = string.Equals(p.RouteType, "p2p", StringComparison.OrdinalIgnoreCase);
-            return new Dictionary<string, JsonElement>
-            {
-                ["row_id"] = UiValues.Json($"{p.NetworkId}|{p.PeerId}"),
-                ["hostname"] = UiValues.Json(string.IsNullOrWhiteSpace(p.Hostname) ? p.PeerId : p.Hostname),
-                ["ipv4"] = UiValues.Json(string.IsNullOrWhiteSpace(p.Ipv4) ? "-" : p.Ipv4),
-                ["network"] = UiValues.Json(string.IsNullOrWhiteSpace(p.NetworkName) ? p.NetworkId : p.NetworkName),
-                ["route"] = UiValues.Json(isP2p ? "直连 (P2P)" : $"中转 ({p.RouteType})"),
-                ["latency"] = UiValues.Json(string.IsNullOrWhiteSpace(p.LatencyMs) || p.LatencyMs == "-" ? "-" : $"{p.LatencyMs} ms"),
-                ["loss"] = UiValues.Json(string.IsNullOrWhiteSpace(p.LossRate) ? "-" : p.LossRate),
-                ["nat"] = UiValues.Json(string.IsNullOrWhiteSpace(p.NatType) ? "-" : p.NatType)
-            };
-        }).ToList();
-
-        return new UiSection
-        {
-            Id = SectionPeers,
-            Title = "EasyTier 联机链路详情",
-            Overlay = useOverlay ? KeyOpenPeers : null,
-            Items =
-            [
-                new UiItem
-                {
-                    Key = KeyPeersTable,
-                    Type = "table",
-                    Placeholder = "当前暂无其他在线队友节点",
-                    Columns =
-                    [
-                        new UiTableColumn { Key = "hostname", Label = "节点名" },
-                        new UiTableColumn { Key = "ipv4", Label = "虚拟 IP" },
-                        new UiTableColumn { Key = "route", Label = "连接方式" },
-                        new UiTableColumn { Key = "latency", Label = "延迟" },
-                        new UiTableColumn { Key = "loss", Label = "丢包" },
-                        new UiTableColumn { Key = "nat", Label = "NAT" }
-                    ],
-                    Rows = rows
-                }
-            ]
-        };
-    }
-
     private static List<object> BuildStatusChips(
         SystemNetworkState state,
         AdapterInfo? primaryAdapter,
-        IReadOnlyList<HostPeerInfo> peers,
+        AdapterInfo? primaryPhysicalAdapter,
         OptimizerSettings settings,
         OptimizerSnapshot snapshot)
     {
         var chips = new List<object>();
 
-        bool metricOk = AdapterClassifier.IsMetricOptimized(state.Adapters, primaryAdapter, settings);
+        bool metricOk = AdapterClassifier.IsMetricOptimized(state.Adapters, primaryAdapter, primaryPhysicalAdapter, settings);
+        string physTip = primaryPhysicalAdapter is not null ? $" · 首选物理：{primaryPhysicalAdapter.Name}" : "";
         chips.Add(new
         {
             text = metricOk ? $"跃点已优化 (#{primaryAdapter?.Ipv4Metric})" : "跃点待优化",
             severity = metricOk ? "success" : "warning",
-            tip = primaryAdapter is null ? "未检测到主网卡" : $"当前主网卡：{primaryAdapter.Name}"
+            tip = primaryAdapter is null ? "未检测到联机网卡" : $"联机网卡：{primaryAdapter.Name}{physTip}"
         });
 
         if (state.Platform == "windows")
@@ -698,18 +721,6 @@ internal static class OptimizerUi
             });
         }
 
-        int remoteCount = peers.Count(p => !p.IsSelf);
-        if (remoteCount > 0)
-        {
-            int p2p = peers.Count(p => !p.IsSelf && string.Equals(p.RouteType, "p2p", StringComparison.OrdinalIgnoreCase));
-            chips.Add(new
-            {
-                text = p2p == remoteCount ? $"{remoteCount} 队友全直连" : $"直连 {p2p}/{remoteCount}",
-                severity = p2p == remoteCount ? "success" : "info",
-                tip = "EasyTier 虚拟网在线队友链路状态"
-            });
-        }
-
         if (snapshot.HasAnyChanges)
         {
             chips.Add(new
@@ -726,10 +737,11 @@ internal static class OptimizerUi
     private static string BuildPlainStatusSummary(
         SystemNetworkState state,
         AdapterInfo? primaryAdapter,
+        AdapterInfo? primaryPhysicalAdapter,
         OptimizerSettings settings,
         OptimizerSnapshot snapshot)
     {
-        bool metricOk = AdapterClassifier.IsMetricOptimized(state.Adapters, primaryAdapter, settings);
+        bool metricOk = AdapterClassifier.IsMetricOptimized(state.Adapters, primaryAdapter, primaryPhysicalAdapter, settings);
         string metricStr = metricOk ? $"跃点已优化(#{primaryAdapter?.Ipv4Metric})" : "跃点待优化";
         string snapStr = snapshot.HasAnyChanges ? " · 已保存还原快照" : "";
         return primaryAdapter is null

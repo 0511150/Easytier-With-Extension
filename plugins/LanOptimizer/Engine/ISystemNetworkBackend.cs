@@ -14,6 +14,7 @@ public interface ISystemNetworkBackend
     Task<SystemNetworkState> InspectAsync(
         IReadOnlyList<HostNetworkStatus> hostNetworks,
         string? primaryAdapterId,
+        string? preferredPhysicalAdapterId = null,
         CancellationToken ct = default);
 
     Task<OperationResult> ApplyMetricsAsync(
@@ -45,7 +46,7 @@ public interface ISystemNetworkBackend
         CancellationToken ct = default);
 
     Task<OperationResult> ApplyNetworkStackTweaksAsync(
-        AdapterInfo? primaryAdapter,
+        IReadOnlyList<AdapterInfo> targetAdapters,
         bool disableNagle,
         bool disableThrottling,
         OptimizerSnapshot snapshot,

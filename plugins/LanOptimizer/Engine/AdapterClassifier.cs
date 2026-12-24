@@ -138,31 +138,80 @@ public static class AdapterClassifier
         return false;
     }
 
-    /// <summary>选择主网卡：优先用户手动选择，否则优先在线 EasyTier 网卡，再退回首个活动物理网卡（自动跳过代理 TUN 黑名单）。</summary>
+    /// <summary>选择联机虚拟网卡：优先用户手动选择（非黑名单），否则优先在线 EasyTier 网卡；仅在无 EasyTier 网卡时退回首选物理网卡。</summary>
     public static AdapterInfo? ResolvePrimaryAdapter(IReadOnlyList<AdapterInfo> adapters, string? preferredAdapterId)
     {
         var eligible = adapters.Where(a => !IsPrimaryBlacklisted(a)).ToList();
+        var easyTierAdapters = eligible.Where(a => a.Kind == AdapterKind.EasyTier).ToList();
 
         if (!string.IsNullOrWhiteSpace(preferredAdapterId))
         {
             var matched = eligible.FirstOrDefault(a =>
                 string.Equals(a.Id, preferredAdapterId, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(a.Name, preferredAdapterId, StringComparison.OrdinalIgnoreCase));
-            if (matched is not null)
+            // 存在 EasyTier 网卡时，联机虚拟网卡槽位优先保证绑定在 EasyTier 上，避免旧配置把物理网卡当联机网卡导致 EasyTier 全部被拉高
+            if (matched is not null && (matched.Kind == AdapterKind.EasyTier || easyTierAdapters.Count == 0))
                 return matched;
         }
 
-        return eligible.FirstOrDefault(a => a.Kind == AdapterKind.EasyTier && a.IsUp)
-            ?? eligible.FirstOrDefault(a => a.Kind == AdapterKind.EasyTier)
-            ?? eligible.FirstOrDefault(a => a.Kind == AdapterKind.Physical && a.IsUp)
+        return easyTierAdapters.FirstOrDefault(a => a.IsUp)
+            ?? easyTierAdapters.FirstOrDefault()
+            ?? ResolvePrimaryPhysicalAdapter(adapters, null)
             ?? eligible.FirstOrDefault(a => a.IsUp)
             ?? eligible.FirstOrDefault();
     }
 
-    /// <summary>生成跃点调整计划：主网卡设为低跃点，其他活动网卡（或冲突虚拟网卡）调高跃点。</summary>
+    /// <summary>选择首选上网物理网卡：优先用户手动指定的物理网卡，否则自动按“在线 → 有默认网关 → 有线优先于 Wi-Fi → 原跃点最低”选择。</summary>
+    public static AdapterInfo? ResolvePrimaryPhysicalAdapter(IReadOnlyList<AdapterInfo> adapters, string? preferredPhysicalAdapterId)
+    {
+        var physicals = adapters
+            .Where(a => a.Kind == AdapterKind.Physical && !IsPrimaryBlacklisted(a))
+            .ToList();
+        if (physicals.Count == 0)
+            return null;
+
+        if (!string.IsNullOrWhiteSpace(preferredPhysicalAdapterId))
+        {
+            var matched = physicals.FirstOrDefault(a =>
+                string.Equals(a.Id, preferredPhysicalAdapterId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(a.Name, preferredPhysicalAdapterId, StringComparison.OrdinalIgnoreCase));
+            if (matched is not null)
+                return matched;
+        }
+
+        return physicals
+            .OrderByDescending(a => a.IsUp)
+            .ThenByDescending(a => a.HasDefaultGateway)
+            .ThenBy(a => a.IsWireless)
+            .ThenBy(a => a.Ipv4Metric ?? int.MaxValue)
+            .ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault();
+    }
+
+    private static bool IsSameAdapter(AdapterInfo a, AdapterInfo? b) =>
+        b is not null &&
+        a.InterfaceIndex == b.InterfaceIndex &&
+        string.Equals(a.Id, b.Id, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>生成四级顺延跃点计划（兼容重载，自动解析首选物理网卡）。</summary>
     public static List<MetricAdjustment> BuildMetricPlan(
         IReadOnlyList<AdapterInfo> adapters,
         AdapterInfo primaryAdapter,
+        OptimizerSettings settings) =>
+        BuildMetricPlan(adapters, primaryAdapter, ResolvePrimaryPhysicalAdapter(adapters, settings.PreferredPhysicalAdapterId), settings);
+
+    /// <summary>
+    /// 生成四级顺延跃点计划：
+    /// 1) 选中的联机虚拟网卡 → PrimaryMetric (默认 1)
+    /// 2) 选中的首选物理网卡 → PhysicalMetric (默认 50，保证有线优先于 Wi-Fi)
+    /// 3) 其他活动物理网卡（备用 Wi-Fi）→ SecondaryPhysicalMetric (默认 100)
+    /// 4) 未选中的其他 EasyTier 网卡及其他虚拟网卡 → OtherMetric (默认 200)
+    /// 5) 冲突虚拟网卡（Clash/VMware 等）→ OtherMetric + 100 (默认 300)
+    /// </summary>
+    public static List<MetricAdjustment> BuildMetricPlan(
+        IReadOnlyList<AdapterInfo> adapters,
+        AdapterInfo primaryAdapter,
+        AdapterInfo? primaryPhysicalAdapter,
         OptimizerSettings settings)
     {
         settings.Normalize();
@@ -171,21 +220,31 @@ public static class AdapterClassifier
             new(primaryAdapter, settings.PrimaryMetric, true)
         };
 
+        var effectivePhysical = IsSameAdapter(primaryAdapter, primaryPhysicalAdapter)
+            ? null
+            : primaryPhysicalAdapter;
+
+        if (effectivePhysical is not null)
+        {
+            plan.Add(new MetricAdjustment(effectivePhysical, settings.PhysicalMetric, false));
+        }
+
         foreach (var adapter in adapters)
         {
-            if (adapter.InterfaceIndex == primaryAdapter.InterfaceIndex &&
-                string.Equals(adapter.Id, primaryAdapter.Id, StringComparison.OrdinalIgnoreCase))
+            if (IsSameAdapter(adapter, primaryAdapter) || IsSameAdapter(adapter, effectivePhysical))
+                continue;
+
+            // 未选中的其他 EasyTier 网卡和冲突虚拟网卡必须强制拉高跃点，防止出现两条 EasyTier 都是低跃点
+            bool forceAdjust = adapter.Kind is AdapterKind.EasyTier or AdapterKind.ConflictVirtual;
+            if (!adapter.IsUp && !forceAdjust)
+                continue;
+
+            int target = adapter.Kind switch
             {
-                continue;
-            }
-
-            // 只调整已启用或有 IPv4/冲突风险的网卡，跳过完全断开且无跃点意义的虚拟设备
-            if (!adapter.IsUp && adapter.Kind != AdapterKind.ConflictVirtual)
-                continue;
-
-            int target = adapter.Kind == AdapterKind.ConflictVirtual
-                ? Math.Min(9999, settings.OtherMetric + 100)
-                : settings.OtherMetric;
+                AdapterKind.Physical => settings.SecondaryPhysicalMetric,
+                AdapterKind.ConflictVirtual => Math.Min(9999, settings.OtherMetric + 100),
+                _ => settings.OtherMetric // 未选中的 EasyTier 与其他虚拟网卡
+            };
 
             plan.Add(new MetricAdjustment(adapter, target, false));
         }
@@ -193,30 +252,66 @@ public static class AdapterClassifier
         return plan;
     }
 
-    /// <summary>检查当前网卡跃点是否已满足“主网卡严格最低且其他网卡已调高”。</summary>
+    /// <summary>检查当前网卡跃点是否已满足四级优先级阶梯（兼容重载）。</summary>
     public static bool IsMetricOptimized(
         IReadOnlyList<AdapterInfo> adapters,
         AdapterInfo? primaryAdapter,
+        OptimizerSettings settings) =>
+        IsMetricOptimized(adapters, primaryAdapter, ResolvePrimaryPhysicalAdapter(adapters, settings.PreferredPhysicalAdapterId), settings);
+
+    /// <summary>
+    /// 检查当前网卡跃点是否满足：
+    /// 1) 选中的联机虚拟网卡跃点 ≤ PrimaryMetric；
+    /// 2) 若有首选物理网卡，其跃点严格高于联机网卡且严格低于其他在线物理网卡、未选中 EasyTier 与冲突网卡；
+    /// 3) 所有未选中的 EasyTier 网卡与冲突虚拟网卡均已调高至 ≥ OtherMetric（绝不允许两条 EasyTier 同时低跃点）。
+    /// </summary>
+    public static bool IsMetricOptimized(
+        IReadOnlyList<AdapterInfo> adapters,
+        AdapterInfo? primaryAdapter,
+        AdapterInfo? primaryPhysicalAdapter,
         OptimizerSettings settings)
     {
+        settings.Normalize();
         if (primaryAdapter?.Ipv4Metric is not int primaryMetric)
             return false;
 
         if (primaryMetric > settings.PrimaryMetric)
             return false;
 
+        var effectivePhysical = IsSameAdapter(primaryAdapter, primaryPhysicalAdapter)
+            ? null
+            : primaryPhysicalAdapter;
+
+        int? physicalMetric = null;
+        if (effectivePhysical is not null && effectivePhysical.IsUp)
+        {
+            if (effectivePhysical.Ipv4Metric is not int pm)
+                return false;
+            if (pm <= primaryMetric || pm > settings.PhysicalMetric)
+                return false;
+            physicalMetric = pm;
+        }
+
         foreach (var other in adapters)
         {
-            if (other.InterfaceIndex == primaryAdapter.InterfaceIndex &&
-                string.Equals(other.Id, primaryAdapter.Id, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            if (!other.IsUp && other.Kind != AdapterKind.ConflictVirtual)
+            if (IsSameAdapter(other, primaryAdapter) || IsSameAdapter(other, effectivePhysical))
                 continue;
 
-            if (other.Ipv4Metric is int otherMetric && otherMetric <= primaryMetric)
+            bool forceCheck = other.Kind is AdapterKind.EasyTier or AdapterKind.ConflictVirtual;
+            if (!other.IsUp && !forceCheck)
+                continue;
+
+            if (other.Ipv4Metric is not int otherMetric)
+                continue;
+
+            if (otherMetric <= primaryMetric)
+                return false;
+
+            if (physicalMetric.HasValue && otherMetric <= physicalMetric.Value)
+                return false;
+
+            // 未选中的 EasyTier 或冲突虚拟网卡必须拉高到 OtherMetric 以上，禁止停留在默认低跃点（如 5）
+            if (forceCheck && otherMetric < settings.OtherMetric)
                 return false;
         }
 
@@ -227,12 +322,16 @@ public static class AdapterClassifier
     public static List<HealthCheckItem> BuildHealthChecks(
         SystemNetworkState state,
         AdapterInfo? primaryAdapter,
-        IReadOnlyList<HostPeerInfo> peers,
-        OptimizerSettings settings)
+        OptimizerSettings settings,
+        AdapterInfo? primaryPhysicalAdapter = null)
     {
         var items = new List<HealthCheckItem>();
+        var effectivePhysical = primaryPhysicalAdapter
+            ?? ResolvePrimaryPhysicalAdapter(state.Adapters, settings.PreferredPhysicalAdapterId);
+        if (primaryAdapter is not null && IsSameAdapter(primaryAdapter, effectivePhysical))
+            effectivePhysical = null;
 
-        // 1. 网卡跃点优先级
+        // 1. 网卡跃点优先级（四级阶梯）
         if (primaryAdapter is null)
         {
             items.Add(new HealthCheckItem(
@@ -241,16 +340,35 @@ public static class AdapterClassifier
         }
         else
         {
-            bool metricOk = IsMetricOptimized(state.Adapters, primaryAdapter, settings);
-            var otherLowest = state.Adapters
-                .Where(a => a.InterfaceIndex != primaryAdapter.InterfaceIndex && a.IsUp && a.Ipv4Metric.HasValue)
-                .Select(a => a.Ipv4Metric!.Value)
-                .DefaultIfEmpty()
-                .Min();
+            bool metricOk = IsMetricOptimized(state.Adapters, primaryAdapter, effectivePhysical, settings);
+            var lowOtherEasyTier = state.Adapters
+                .Where(a => a.Kind == AdapterKind.EasyTier &&
+                            !IsSameAdapter(a, primaryAdapter) &&
+                            a.Ipv4Metric is int m && m < settings.OtherMetric)
+                .ToList();
             string curText = primaryAdapter.Ipv4Metric.HasValue ? $"跃点 {primaryAdapter.Ipv4Metric}" : "未知";
-            string sub = metricOk
-                ? $"主网卡 {primaryAdapter.Name} 跃点最低（{curText}），游戏局域网广播将优先走该网卡"
-                : $"主网卡 {primaryAdapter.Name} 当前为 {curText}" + (otherLowest > 0 ? $"，其他网卡最低为 {otherLowest}" : "");
+            string physText = effectivePhysical is not null
+                ? $" · 首选物理 {effectivePhysical.Name}({(effectivePhysical.Ipv4Metric.HasValue ? $"跃点 {effectivePhysical.Ipv4Metric}" : "未知")})"
+                : "";
+            string sub;
+            if (metricOk)
+            {
+                sub = $"联机网卡 {primaryAdapter.Name} 跃点最低（{curText}）{physText}，其余网卡已按级顺延调高";
+            }
+            else if (lowOtherEasyTier.Count > 0)
+            {
+                var names = string.Join("、", lowOtherEasyTier.Take(2).Select(a => $"{a.Name}(跃点 {a.Ipv4Metric})"));
+                sub = $"联机网卡 {primaryAdapter.Name}（{curText}）{physText}；另有未选中 EasyTier 网卡跃点偏低：{names}";
+            }
+            else
+            {
+                var otherLowest = state.Adapters
+                    .Where(a => !IsSameAdapter(a, primaryAdapter) && !IsSameAdapter(a, effectivePhysical) && a.IsUp && a.Ipv4Metric.HasValue)
+                    .Select(a => a.Ipv4Metric!.Value)
+                    .DefaultIfEmpty()
+                    .Min();
+                sub = $"联机网卡 {primaryAdapter.Name}（{curText}）{physText}" + (otherLowest > 0 ? $"，其他网卡最低为 {otherLowest}" : "");
+            }
             items.Add(new HealthCheckItem(
                 "metric", "网卡跃点优先级", sub,
                 metricOk ? "success" : "warning",
@@ -327,7 +445,7 @@ public static class AdapterClassifier
         // 6. 低延迟网络栈（Windows）
         if (state.Platform == "windows")
         {
-            bool nagleOff = primaryAdapter?.NagleDisabled == true;
+            bool nagleOff = primaryAdapter?.NagleDisabled == true || effectivePhysical?.NagleDisabled == true;
             bool throttleOff = state.NetworkThrottlingDisabled;
             string stackSub = $"Nagle 算法：{(nagleOff ? "已关闭（低延迟）" : "系统默认")} · 网络节流：{(throttleOff ? "已关闭" : "系统默认")}";
             items.Add(new HealthCheckItem(
@@ -335,32 +453,6 @@ public static class AdapterClassifier
                 (nagleOff || throttleOff) ? "success" : "muted",
                 (nagleOff && throttleOff) ? "已全开" : (nagleOff || throttleOff ? "部分开启" : "默认"),
                 "open_settings", "高级调优", "outline"));
-        }
-
-        // 7. EasyTier 联机链路
-        var remotePeers = peers.Where(p => !p.IsSelf).ToList();
-        if (remotePeers.Count == 0)
-        {
-            items.Add(new HealthCheckItem(
-                "peers", "EasyTier 联机链路", "当前暂无其他在线队友节点",
-                "muted", "0 节点", "open_peers", "查看链路", "outline"));
-        }
-        else
-        {
-            int p2p = remotePeers.Count(p => string.Equals(p.RouteType, "p2p", StringComparison.OrdinalIgnoreCase));
-            int relay = remotePeers.Count - p2p;
-            var latencies = remotePeers
-                .Select(p => HostNetworks.ParseLatencyMs(p.LatencyMs))
-                .Where(ms => ms < double.MaxValue)
-                .ToList();
-            string avgLat = latencies.Count > 0 ? $"平均延迟 {latencies.Average():0.#} ms" : "延迟测算中";
-            string peerTone = relay == 0 ? "success" : (p2p > 0 ? "warning" : "error");
-            items.Add(new HealthCheckItem(
-                "peers", "EasyTier 联机链路",
-                $"共 {remotePeers.Count} 台队友：直连 {p2p} 台 · 中转 {relay} 台 · {avgLat}",
-                peerTone,
-                relay == 0 ? "全直连" : $"{relay} 台走中转",
-                "open_peers", "链路详情", "outline"));
         }
 
         return items;

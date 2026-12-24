@@ -6,17 +6,31 @@ namespace LanOptimizer;
 public sealed class OptimizerSettings
 {
     public const int DefaultPrimaryMetric = 1;
+    public const int DefaultPhysicalMetric = 50;
+    public const int DefaultSecondaryPhysicalMetric = 100;
     public const int DefaultOtherMetric = 200;
 
-    /// <summary>用户指定的主网卡 ID（Windows 为 GUID，Linux/macOS 为接口名）；为空时自动匹配在线的 EasyTier 虚拟网卡。</summary>
+    /// <summary>用户指定的联机虚拟网卡 ID（Windows 为 GUID）；为空时自动匹配在线的 EasyTier 虚拟网卡。</summary>
     [JsonPropertyName("primary_adapter_id")]
     public string? PrimaryAdapterId { get; set; }
 
-    /// <summary>主网卡目标跃点（越低优先级越高，默认 1）。</summary>
+    /// <summary>用户指定的首选上网物理网卡 ID（Windows 为 GUID）；为空时自动优先选择在线有线以太网。</summary>
+    [JsonPropertyName("preferred_physical_adapter_id")]
+    public string? PreferredPhysicalAdapterId { get; set; }
+
+    /// <summary>联机虚拟网卡目标跃点（越低优先级越高，默认 1）。</summary>
     [JsonPropertyName("primary_metric")]
     public int PrimaryMetric { get; set; } = DefaultPrimaryMetric;
 
-    /// <summary>其他网卡目标跃点（默认 200）。</summary>
+    /// <summary>首选物理网卡目标跃点（默认 50，高于联机虚拟网卡、低于备用物理与冲突虚拟网卡）。</summary>
+    [JsonPropertyName("physical_metric")]
+    public int PhysicalMetric { get; set; } = DefaultPhysicalMetric;
+
+    /// <summary>其他备用物理网卡（如备用 Wi-Fi）目标跃点（默认 100）。</summary>
+    [JsonPropertyName("secondary_physical_metric")]
+    public int SecondaryPhysicalMetric { get; set; } = DefaultSecondaryPhysicalMetric;
+
+    /// <summary>其他虚拟网卡及未选中的 EasyTier 网卡目标跃点（默认 200，冲突虚拟网卡再 +100）。</summary>
     [JsonPropertyName("other_metric")]
     public int OtherMetric { get; set; } = DefaultOtherMetric;
 
@@ -42,10 +56,14 @@ public sealed class OptimizerSettings
 
     public void Normalize()
     {
-        PrimaryMetric = Math.Clamp(PrimaryMetric, 1, 50);
-        OtherMetric = Math.Clamp(OtherMetric, Math.Max(PrimaryMetric + 10, 10), 9999);
+        PrimaryMetric = Math.Clamp(PrimaryMetric, 1, 20);
+        PhysicalMetric = Math.Clamp(PhysicalMetric, Math.Max(PrimaryMetric + 10, 10), 150);
+        SecondaryPhysicalMetric = Math.Clamp(SecondaryPhysicalMetric, Math.Max(PhysicalMetric + 10, 20), 500);
+        OtherMetric = Math.Clamp(OtherMetric, Math.Max(SecondaryPhysicalMetric + 10, 50), 9999);
         if (string.IsNullOrWhiteSpace(PrimaryAdapterId))
             PrimaryAdapterId = null;
+        if (string.IsNullOrWhiteSpace(PreferredPhysicalAdapterId))
+            PreferredPhysicalAdapterId = null;
     }
 }
 
@@ -179,6 +197,7 @@ public sealed class AdapterInfo
     public string? ConflictReason { get; set; }
     public List<string> Ipv4Addresses { get; set; } = [];
     public bool HasDefaultGateway { get; set; }
+    public bool IsWireless { get; set; }
     public bool IsUp { get; set; }
     public int? Ipv4Metric { get; set; }
     public bool? Ipv4AutomaticMetric { get; set; }

@@ -28,6 +28,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
     public async Task<SystemNetworkState> InspectAsync(
         IReadOnlyList<HostNetworkStatus> hostNetworks,
         string? primaryAdapterId,
+        string? preferredPhysicalAdapterId = null,
         CancellationToken ct = default)
     {
         var state = new SystemNetworkState
@@ -64,7 +65,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
 
         // 3. 网卡分类、过滤系统伪接口/隐藏/未连接噪声网卡，并按优先级排序（EasyTier -> 物理 -> 冲突虚拟 -> 其他虚拟）
         AdapterClassifier.ClassifyAll(adapters, hostNetworks);
-        adapters = FilterEffectiveAdapters(adapters, lastProbe, primaryAdapterId);
+        adapters = FilterEffectiveAdapters(adapters, lastProbe, primaryAdapterId, preferredPhysicalAdapterId);
         state.Adapters = adapters
             .OrderBy(a => a.Kind switch
             {
@@ -301,19 +302,24 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
     }
 
     public async Task<OperationResult> ApplyNetworkStackTweaksAsync(
-        AdapterInfo? primaryAdapter,
+        IReadOnlyList<AdapterInfo> targetAdapters,
         bool disableNagle,
         bool disableThrottling,
         OptimizerSnapshot snapshot,
         CancellationToken ct = default)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine("$out = [ordered]@{ nagle_orig = $null; throttle_orig = $null }");
+        var validGuids = targetAdapters
+            .Where(a => a is not null && IsGuidLike(a.Id))
+            .Select(a => a.Id)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
-        // 1. Nagle 算法（仅针对主网卡 GUID）
-        if (primaryAdapter is not null && IsGuidLike(primaryAdapter.Id))
+        var sb = new StringBuilder();
+        sb.AppendLine("$out = [ordered]@{ nagle_origs = @(); throttle_orig = $null }");
+
+        // 1. Nagle 算法（作用于选中的联机虚拟网卡与首选物理网卡）
+        foreach (var guid in validGuids)
         {
-            string guid = primaryAdapter.Id;
             string regPath = $"HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\{guid}";
             bool needSnapshot = !snapshot.NagleEntries.Any(n => string.Equals(n.InterfaceGuid, guid, StringComparison.OrdinalIgnoreCase));
 
@@ -324,7 +330,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
             {
                 sb.AppendLine("  $hasAck = $null -ne $item.PSObject.Properties['TcpAckFrequency']");
                 sb.AppendLine("  $hasNoDelay = $null -ne $item.PSObject.Properties['TCPNoDelay']");
-                sb.AppendLine("  $out.nagle_orig = [ordered]@{ guid = " + ProcessRunner.EscapePsSingleQuoted(guid) + "; has_ack = $hasAck; ack = if ($hasAck) { [int]$item.TcpAckFrequency } else { $null }; has_nodelay = $hasNoDelay; nodelay = if ($hasNoDelay) { [int]$item.TCPNoDelay } else { $null } }");
+                sb.AppendLine("  $out.nagle_origs += [ordered]@{ guid = " + ProcessRunner.EscapePsSingleQuoted(guid) + "; has_ack = $hasAck; ack = if ($hasAck) { [int]$item.TcpAckFrequency } else { $null }; has_nodelay = $hasNoDelay; nodelay = if ($hasNoDelay) { [int]$item.TCPNoDelay } else { $null } }");
             }
 
             if (disableNagle)
@@ -369,24 +375,29 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
         try
         {
             using var doc = JsonDocument.Parse(ExtractJsonObject(res.StdOut));
-            if (disableNagle && doc.RootElement.TryGetProperty("nagle_orig", out var nEl) && nEl.ValueKind == JsonValueKind.Object)
+            if (disableNagle && doc.RootElement.TryGetProperty("nagle_origs", out var nArr) && nArr.ValueKind == JsonValueKind.Array)
             {
-                string guid = nEl.GetProperty("guid").GetString() ?? string.Empty;
-                if (!string.IsNullOrEmpty(guid) && !snapshot.NagleEntries.Any(n => string.Equals(n.InterfaceGuid, guid, StringComparison.OrdinalIgnoreCase)))
+                foreach (var nEl in nArr.EnumerateArray())
                 {
-                    snapshot.NagleEntries.Add(new NagleSnapshot
+                    if (nEl.ValueKind != JsonValueKind.Object) continue;
+                    string guid = nEl.GetProperty("guid").GetString() ?? string.Empty;
+                    if (!string.IsNullOrEmpty(guid) && !snapshot.NagleEntries.Any(n => string.Equals(n.InterfaceGuid, guid, StringComparison.OrdinalIgnoreCase)))
                     {
-                        InterfaceGuid = guid,
-                        HadTcpAckFrequency = nEl.GetProperty("has_ack").GetBoolean(),
-                        OriginalTcpAckFrequency = nEl.GetProperty("ack").ValueKind == JsonValueKind.Number ? nEl.GetProperty("ack").GetInt32() : null,
-                        HadTcpNoDelay = nEl.GetProperty("has_nodelay").GetBoolean(),
-                        OriginalTcpNoDelay = nEl.GetProperty("nodelay").ValueKind == JsonValueKind.Number ? nEl.GetProperty("nodelay").GetInt32() : null
-                    });
+                        snapshot.NagleEntries.Add(new NagleSnapshot
+                        {
+                            InterfaceGuid = guid,
+                            HadTcpAckFrequency = nEl.GetProperty("has_ack").GetBoolean(),
+                            OriginalTcpAckFrequency = nEl.GetProperty("ack").ValueKind == JsonValueKind.Number ? nEl.GetProperty("ack").GetInt32() : null,
+                            HadTcpNoDelay = nEl.GetProperty("has_nodelay").GetBoolean(),
+                            OriginalTcpNoDelay = nEl.GetProperty("nodelay").ValueKind == JsonValueKind.Number ? nEl.GetProperty("nodelay").GetInt32() : null
+                        });
+                    }
                 }
             }
-            else if (!disableNagle && primaryAdapter is not null)
+            else if (!disableNagle && validGuids.Count > 0)
             {
-                snapshot.NagleEntries.RemoveAll(n => string.Equals(n.InterfaceGuid, primaryAdapter.Id, StringComparison.OrdinalIgnoreCase));
+                var guidSet = new HashSet<string>(validGuids, StringComparer.OrdinalIgnoreCase);
+                snapshot.NagleEntries.RemoveAll(n => guidSet.Contains(n.InterfaceGuid));
             }
 
             if (disableThrottling && snapshot.Throttling is null && doc.RootElement.TryGetProperty("throttle_orig", out var tEl) && tEl.ValueKind == JsonValueKind.Object)
@@ -531,7 +542,8 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
     internal static List<AdapterInfo> FilterEffectiveAdapters(
         List<AdapterInfo> adapters,
         WindowsProbeDto? probe,
-        string? primaryAdapterId)
+        string? primaryAdapterId,
+        string? preferredPhysicalAdapterId = null)
     {
         var visibleSet = probe?.VisibleAdapterIndices is { Count: > 0 } vis
             ? new HashSet<int>(vis.Where(i => i > 0))
@@ -544,9 +556,12 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
             : null;
 
         bool IsPreferred(AdapterInfo a) =>
-            !string.IsNullOrWhiteSpace(primaryAdapterId) &&
-            (string.Equals(a.Id, primaryAdapterId, StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(a.Name, primaryAdapterId, StringComparison.OrdinalIgnoreCase));
+            (!string.IsNullOrWhiteSpace(primaryAdapterId) &&
+             (string.Equals(a.Id, primaryAdapterId, StringComparison.OrdinalIgnoreCase) ||
+              string.Equals(a.Name, primaryAdapterId, StringComparison.OrdinalIgnoreCase))) ||
+            (!string.IsNullOrWhiteSpace(preferredPhysicalAdapterId) &&
+             (string.Equals(a.Id, preferredPhysicalAdapterId, StringComparison.OrdinalIgnoreCase) ||
+              string.Equals(a.Name, preferredPhysicalAdapterId, StringComparison.OrdinalIgnoreCase)));
 
         var candidates = adapters.Where(a =>
         {
@@ -628,6 +643,7 @@ public sealed class WindowsNetworkBackend : ISystemNetworkBackend
                 Description = nic.Description,
                 Ipv4Addresses = ipv4s,
                 HasDefaultGateway = hasGateway,
+                IsWireless = nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211,
                 IsUp = nic.OperationalStatus == OperationalStatus.Up
             });
         }

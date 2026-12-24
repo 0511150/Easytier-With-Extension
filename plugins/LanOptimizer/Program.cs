@@ -24,7 +24,6 @@ internal static class Program
     private static PluginHost? _host;
     private static PluginNotifier? _notices;
     private static List<HostNetworkStatus> _networks = [];
-    private static List<HostPeerInfo> _peers = [];
     private static SystemNetworkState _state = new();
     private static ActiveOverlay _overlay = ActiveOverlay.None;
     private static string _manualGamePath = string.Empty;
@@ -51,11 +50,6 @@ internal static class Program
                 _ = HandleNetworksChangedAsync();
                 return Task.CompletedTask;
             },
-            PeersUpdated = ev =>
-            {
-                _ = RefreshPeersOnlyAsync();
-                return Task.CompletedTask;
-            },
             PageOpened = ev =>
             {
                 _ = RefreshAllAsync(silent: true);
@@ -68,7 +62,6 @@ internal static class Program
         _notices = new PluginNotifier(_host, (_, _) => { });
 
         _networks = await _host.GetNetworksAsync();
-        _peers = await FetchHostPeersAsync();
 
         // 先推送一版初始骨架，再异步完成系统体检，避免启动卡顿
         await RenderAsync();
@@ -97,9 +90,6 @@ internal static class Program
     {
         try
         {
-            if (_host is not null && _host.IsConnected)
-                _peers = await FetchHostPeersAsync();
-
             await RefreshAllAsync(silent: true);
 
             // 若用户启用了自动守护且此前已优化过跃点（或有快照），网卡重建后自动重新应用跃点
@@ -114,29 +104,18 @@ internal static class Program
             if (shouldGuard)
             {
                 var primary = AdapterClassifier.ResolvePrimaryAdapter(_state.Adapters, _settings.PrimaryAdapterId);
-                if (primary is not null && !AdapterClassifier.IsMetricOptimized(_state.Adapters, primary, _settings))
+                var primaryPhys = AdapterClassifier.ResolvePrimaryPhysicalAdapter(_state.Adapters, _settings.PreferredPhysicalAdapterId);
+                if (primary is not null && !AdapterClassifier.IsMetricOptimized(_state.Adapters, primary, primaryPhys, _settings))
                 {
                     await RunOperationAsync("自动守护跃点", async ct =>
                     {
-                        var plan = AdapterClassifier.BuildMetricPlan(_state.Adapters, primary, _settings);
+                        var plan = AdapterClassifier.BuildMetricPlan(_state.Adapters, primary, primaryPhys, _settings);
                         var res = await _backend.ApplyMetricsAsync(plan, _settings.OptimizeIpv6Metric, _snapshot, ct);
                         SaveSnapshot();
                         return res;
                     }, notifyOnSuccess: true);
                 }
             }
-        }
-        catch { }
-    }
-
-    private static async Task RefreshPeersOnlyAsync()
-    {
-        try
-        {
-            if (_host is null || !_host.IsConnected) return;
-            var peers = await FetchHostPeersAsync();
-            lock (StateLock) _peers = peers;
-            RequestRender();
         }
         catch { }
     }
@@ -149,18 +128,15 @@ internal static class Program
             SetBusy(true);
             IReadOnlyList<HostNetworkStatus> nets;
             string? prefId;
+            string? prefPhysId;
             lock (StateLock)
             {
                 nets = _networks.ToList();
                 prefId = _settings.PrimaryAdapterId;
+                prefPhysId = _settings.PreferredPhysicalAdapterId;
             }
 
-            if (_host is not null && _host.IsConnected)
-            {
-                try { _peers = await FetchHostPeersAsync(); } catch { }
-            }
-
-            var newState = await _backend.InspectAsync(nets, prefId, _shutdownCts.Token);
+            var newState = await _backend.InspectAsync(nets, prefId, prefPhysId, _shutdownCts.Token);
             lock (StateLock) _state = newState;
 
             if (!silent)
@@ -220,6 +196,18 @@ internal static class Program
                 break;
             }
 
+            case OptimizerUi.KeyPrimaryPhysicalAdapter when ev.Action == "change":
+            {
+                string? selected = ParseString(ev.Value);
+                lock (StateLock)
+                {
+                    _settings.PreferredPhysicalAdapterId = string.IsNullOrWhiteSpace(selected) ? null : selected;
+                    _store.Save(SettingsFile, _settings);
+                }
+                await RefreshAllAsync(silent: true);
+                break;
+            }
+
             case OptimizerUi.KeyAdaptersTable when ev.Action == OptimizerUi.ActionSetPrimary && !string.IsNullOrEmpty(ev.RowId):
             {
                 AdapterInfo? target;
@@ -234,7 +222,26 @@ internal static class Program
                     _settings.PrimaryAdapterId = ev.RowId;
                     _store.Save(SettingsFile, _settings);
                 }
-                _notices?.Show("已切换联机主网卡", UiNotifySeverities.Info);
+                _notices?.Show("已切换联机虚拟网卡", UiNotifySeverities.Info);
+                await RefreshAllAsync(silent: true);
+                break;
+            }
+
+            case OptimizerUi.KeyAdaptersTable when ev.Action == OptimizerUi.ActionSetPrimaryPhysical && !string.IsNullOrEmpty(ev.RowId):
+            {
+                AdapterInfo? target;
+                lock (StateLock) target = _state.Adapters.FirstOrDefault(a => string.Equals(a.Id, ev.RowId, StringComparison.OrdinalIgnoreCase));
+                if (target is not null && target.Kind != AdapterKind.Physical)
+                {
+                    _notices?.Show("首选出口只能绑定物理网卡", UiNotifySeverities.Warning);
+                    break;
+                }
+                lock (StateLock)
+                {
+                    _settings.PreferredPhysicalAdapterId = ev.RowId;
+                    _store.Save(SettingsFile, _settings);
+                }
+                _notices?.Show("已切换首选物理网卡", UiNotifySeverities.Info);
                 await RefreshAllAsync(silent: true);
                 break;
             }
@@ -249,11 +256,6 @@ internal static class Program
 
             case OptimizerUi.KeyOpenSettings:
                 ToggleOverlay(ActiveOverlay.Settings);
-                break;
-
-            case OptimizerUi.KeyOpenPeers:
-                await RefreshPeersOnlyAsync();
-                ToggleOverlay(ActiveOverlay.Peers);
                 break;
 
             case OptimizerUi.KeyApplyAll:
@@ -300,6 +302,14 @@ internal static class Program
             // 高级设置项变更
             case OptimizerUi.KeyPrimaryMetric when ev.Action == "change" && ParseInt(ev.Value) is int pm:
                 UpdateSettings(s => s.PrimaryMetric = pm);
+                break;
+
+            case OptimizerUi.KeyPhysicalMetric when ev.Action == "change" && ParseInt(ev.Value) is int phm:
+                UpdateSettings(s => s.PhysicalMetric = phm);
+                break;
+
+            case OptimizerUi.KeySecondaryPhysicalMetric when ev.Action == "change" && ParseInt(ev.Value) is int spm:
+                UpdateSettings(s => s.SecondaryPhysicalMetric = spm);
                 break;
 
             case OptimizerUi.KeyOtherMetric when ev.Action == "change" && ParseInt(ev.Value) is int om:
@@ -374,10 +384,6 @@ internal static class Program
             case "stack_tweaks":
                 ToggleOverlay(ActiveOverlay.Settings);
                 break;
-            case "peers":
-                await RefreshPeersOnlyAsync();
-                ToggleOverlay(ActiveOverlay.Peers);
-                break;
         }
     }
 
@@ -389,10 +395,11 @@ internal static class Program
             _notices?.Show("未找到可用的联机主网卡", UiNotifySeverities.Warning);
             return;
         }
+        var primaryPhys = GetPrimaryPhysicalAdapter();
 
         await RunOperationAsync("优化网卡跃点", async ct =>
         {
-            var plan = AdapterClassifier.BuildMetricPlan(_state.Adapters, primary, _settings);
+            var plan = AdapterClassifier.BuildMetricPlan(_state.Adapters, primary, primaryPhys, _settings);
             var res = await _backend.ApplyMetricsAsync(plan, _settings.OptimizeIpv6Metric, _snapshot, ct);
             if (res.Ok)
             {
@@ -411,13 +418,14 @@ internal static class Program
             _notices?.Show("未找到可用的联机主网卡", UiNotifySeverities.Warning);
             return;
         }
+        var primaryPhys = GetPrimaryPhysicalAdapter();
 
         await RunOperationAsync("一键联机优化", async ct =>
         {
             var failures = new List<string>();
 
-            // 1. 网卡跃点
-            var plan = AdapterClassifier.BuildMetricPlan(_state.Adapters, primary, _settings);
+            // 1. 四级网卡跃点
+            var plan = AdapterClassifier.BuildMetricPlan(_state.Adapters, primary, primaryPhys, _settings);
             var rMetric = await _backend.ApplyMetricsAsync(plan, _settings.OptimizeIpv6Metric, _snapshot, ct);
             if (rMetric.Ok) _hasOptimizedMetricsOnce = true;
             else failures.Add("跃点");
@@ -445,11 +453,12 @@ internal static class Program
                 if (!rRoute.Ok) failures.Add("广播路由");
             }
 
-            // 4. 若用户勾选了低延迟网络栈调优，一并应用
+            // 4. 若用户勾选了低延迟网络栈调优，一并作用于联机网卡与首选物理网卡
             if (_backend.SupportsWindowsFeatures && (_settings.DisableNagle || _settings.DisableNetworkThrottling))
             {
+                var targets = BuildNagleTargets(primary, primaryPhys);
                 var rStack = await _backend.ApplyNetworkStackTweaksAsync(
-                    primary, _settings.DisableNagle, _settings.DisableNetworkThrottling, _snapshot, ct);
+                    targets, _settings.DisableNagle, _settings.DisableNetworkThrottling, _snapshot, ct);
                 if (!rStack.Ok) failures.Add("网络栈调优");
             }
 
@@ -464,13 +473,24 @@ internal static class Program
     private static async Task ApplyStackTweaksAsync()
     {
         var primary = GetPrimaryAdapter();
+        var primaryPhys = GetPrimaryPhysicalAdapter();
+        var targets = BuildNagleTargets(primary, primaryPhys);
         await RunOperationAsync("应用低延迟调优", async ct =>
         {
             var res = await _backend.ApplyNetworkStackTweaksAsync(
-                primary, _settings.DisableNagle, _settings.DisableNetworkThrottling, _snapshot, ct);
+                targets, _settings.DisableNagle, _settings.DisableNetworkThrottling, _snapshot, ct);
             SaveSnapshot();
             return res;
         });
+    }
+
+    private static List<AdapterInfo> BuildNagleTargets(AdapterInfo? primary, AdapterInfo? primaryPhys)
+    {
+        var list = new List<AdapterInfo>();
+        if (primary is not null) list.Add(primary);
+        if (primaryPhys is not null && !list.Any(a => string.Equals(a.Id, primaryPhys.Id, StringComparison.OrdinalIgnoreCase)))
+            list.Add(primaryPhys);
+        return list;
     }
 
     private static async Task PickAndAddGameFirewallRuleAsync()
@@ -536,12 +556,14 @@ internal static class Program
             // 操作完成后刷新最新系统状态
             IReadOnlyList<HostNetworkStatus> nets;
             string? prefId;
+            string? prefPhysId;
             lock (StateLock)
             {
                 nets = _networks.ToList();
                 prefId = _settings.PrimaryAdapterId;
+                prefPhysId = _settings.PreferredPhysicalAdapterId;
             }
-            var refreshed = await _backend.InspectAsync(nets, prefId, _shutdownCts.Token);
+            var refreshed = await _backend.InspectAsync(nets, prefId, prefPhysId, _shutdownCts.Token);
             lock (StateLock) _state = refreshed;
 
             if (result.Ok)
@@ -568,16 +590,16 @@ internal static class Program
 
     // ---------------- 状态与渲染辅助 ----------------
 
-    private static async Task<List<HostPeerInfo>> FetchHostPeersAsync()
-    {
-        if (_host is null || !_host.IsConnected) return [];
-        return await _host.Ipc.SendRequestAsync<List<HostPeerInfo>>(IpcMethods.HostGetPeers).ConfigureAwait(false) ?? [];
-    }
-
     private static AdapterInfo? GetPrimaryAdapter()
     {
         lock (StateLock)
             return AdapterClassifier.ResolvePrimaryAdapter(_state.Adapters, _settings.PrimaryAdapterId);
+    }
+
+    private static AdapterInfo? GetPrimaryPhysicalAdapter()
+    {
+        lock (StateLock)
+            return AdapterClassifier.ResolvePrimaryPhysicalAdapter(_state.Adapters, _settings.PreferredPhysicalAdapterId);
     }
 
     private static void ToggleOverlay(ActiveOverlay target)
@@ -625,7 +647,6 @@ internal static class Program
         try
         {
             SystemNetworkState state;
-            List<HostPeerInfo> peers;
             OptimizerSettings settings;
             OptimizerSnapshot snapshot;
             ActiveOverlay overlay;
@@ -634,7 +655,6 @@ internal static class Program
             lock (StateLock)
             {
                 state = _state;
-                peers = _peers.ToList();
                 settings = _settings;
                 snapshot = _snapshot;
                 overlay = _overlay;
@@ -642,16 +662,17 @@ internal static class Program
             }
 
             var primary = AdapterClassifier.ResolvePrimaryAdapter(state.Adapters, settings.PrimaryAdapterId);
+            var primaryPhys = AdapterClassifier.ResolvePrimaryPhysicalAdapter(state.Adapters, settings.PreferredPhysicalAdapterId);
             var schema = OptimizerUi.BuildSchema(
                 state,
                 primary,
-                peers,
                 settings,
                 snapshot,
                 overlay,
                 busy,
                 _host.HasUiFeature,
-                _host.HasHostFeature(HostFeatures.PickFiles));
+                _host.HasHostFeature(HostFeatures.PickFiles),
+                primaryPhys);
 
             await _host.SetSchemaAsync(MainMenuId, schema);
         }

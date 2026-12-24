@@ -39,50 +39,83 @@ public sealed class LanOptimizerTests
     }
 
     [Fact]
-    public void ResolvePrimaryAdapter_PrefersManualSelection_ThenOnlineEasyTier()
+    public void ResolvePrimaryAdapter_PrefersEasyTier_AndResolvesWiredPrimaryPhysical()
     {
         var adapters = new List<AdapterInfo>
         {
-            new() { Id = "{eth}", InterfaceIndex = 5, Name = "以太网", Kind = AdapterKind.Physical, IsUp = true },
-            new() { Id = "{et}", InterfaceIndex = 10, Name = "et_game", Kind = AdapterKind.EasyTier, IsUp = true }
+            new() { Id = "{wifi}", InterfaceIndex = 6, Name = "WLAN", Kind = AdapterKind.Physical, IsUp = true, HasDefaultGateway = true, IsWireless = true, Ipv4Metric = 25 },
+            new() { Id = "{eth}", InterfaceIndex = 5, Name = "以太网 3", Kind = AdapterKind.Physical, IsUp = true, HasDefaultGateway = true, IsWireless = false, Ipv4Metric = 35 },
+            new() { Id = "{et1}", InterfaceIndex = 10, Name = "EasyTier_With_Extension", Kind = AdapterKind.EasyTier, IsUp = true },
+            new() { Id = "{et2}", InterfaceIndex = 11, Name = "EasyTier_With_Extension_2", Kind = AdapterKind.EasyTier, IsUp = true }
         };
 
-        var auto = AdapterClassifier.ResolvePrimaryAdapter(adapters, null);
-        Assert.Equal("{et}", auto?.Id);
+        var autoPrimary = AdapterClassifier.ResolvePrimaryAdapter(adapters, null);
+        Assert.Equal("{et1}", autoPrimary?.Id);
 
-        var manual = AdapterClassifier.ResolvePrimaryAdapter(adapters, "{eth}");
-        Assert.Equal("{eth}", manual?.Id);
+        // 存在 EasyTier 网卡时，即使旧配置指定了物理网卡，联机虚拟网卡槽位仍优先保证绑定在 EasyTier 上
+        var legacyPref = AdapterClassifier.ResolvePrimaryAdapter(adapters, "{eth}");
+        Assert.Equal("{et1}", legacyPref?.Id);
+
+        // 手动切换到第二条 EasyTier 网卡
+        var manualEt2 = AdapterClassifier.ResolvePrimaryAdapter(adapters, "{et2}");
+        Assert.Equal("{et2}", manualEt2?.Id);
+
+        // 首选物理网卡自动优先有线（即使 Wi-Fi 原跃点更低）
+        var autoPhys = AdapterClassifier.ResolvePrimaryPhysicalAdapter(adapters, null);
+        Assert.Equal("{eth}", autoPhys?.Id);
+
+        // 也支持手动指定 Wi-Fi 为首选物理网卡
+        var manualPhys = AdapterClassifier.ResolvePrimaryPhysicalAdapter(adapters, "{wifi}");
+        Assert.Equal("{wifi}", manualPhys?.Id);
     }
 
     [Fact]
-    public void BuildMetricPlan_LowersPrimary_RaisesOthers_AndGivesConflictExtraMetric()
+    public void BuildMetricPlan_AppliesFourTierSchedule_AndRaisesUnselectedEasyTier()
     {
-        var settings = new OptimizerSettings { PrimaryMetric = 1, OtherMetric = 200 };
-        var primary = new AdapterInfo { Id = "{et}", InterfaceIndex = 10, Name = "et_game", Kind = AdapterKind.EasyTier, IsUp = true, Ipv4Metric = 35 };
-        var eth = new AdapterInfo { Id = "{eth}", InterfaceIndex = 5, Name = "以太网", Kind = AdapterKind.Physical, IsUp = true, Ipv4Metric = 25 };
-        var clash = new AdapterInfo { Id = "{clash}", InterfaceIndex = 11, Name = "Meta", Kind = AdapterKind.ConflictVirtual, IsUp = true, Ipv4Metric = 5 };
+        var settings = new OptimizerSettings
+        {
+            PrimaryMetric = 1,
+            PhysicalMetric = 50,
+            SecondaryPhysicalMetric = 100,
+            OtherMetric = 200
+        };
+        var et1 = new AdapterInfo { Id = "{et1}", InterfaceIndex = 10, Name = "EasyTier_With_Extension", Kind = AdapterKind.EasyTier, IsUp = true, Ipv4Metric = 5 };
+        var et2 = new AdapterInfo { Id = "{et2}", InterfaceIndex = 11, Name = "EasyTier_With_Extension_2", Kind = AdapterKind.EasyTier, IsUp = true, Ipv4Metric = 5 };
+        var eth = new AdapterInfo { Id = "{eth}", InterfaceIndex = 5, Name = "以太网 3", Kind = AdapterKind.Physical, IsUp = true, HasDefaultGateway = true, IsWireless = false, Ipv4Metric = 35 };
+        var wifi = new AdapterInfo { Id = "{wifi}", InterfaceIndex = 6, Name = "WLAN", Kind = AdapterKind.Physical, IsUp = true, HasDefaultGateway = true, IsWireless = true, Ipv4Metric = 25 };
+        var clash = new AdapterInfo { Id = "{clash}", InterfaceIndex = 12, Name = "Mihomo", Kind = AdapterKind.ConflictVirtual, IsUp = true, Ipv4Metric = 0 };
         var downNic = new AdapterInfo { Id = "{down}", InterfaceIndex = 15, Name = "未连接网卡", Kind = AdapterKind.Physical, IsUp = false, Ipv4Metric = 50 };
 
-        var plan = AdapterClassifier.BuildMetricPlan([primary, eth, clash, downNic], primary, settings);
+        var plan = AdapterClassifier.BuildMetricPlan([et1, et2, eth, wifi, clash, downNic], et1, eth, settings);
 
-        Assert.Equal(3, plan.Count);
-        Assert.Contains(plan, p => p.Adapter.Id == "{et}" && p.IsPrimary && p.TargetMetric == 1);
-        Assert.Contains(plan, p => p.Adapter.Id == "{eth}" && !p.IsPrimary && p.TargetMetric == 200);
+        Assert.Equal(5, plan.Count);
+        Assert.Contains(plan, p => p.Adapter.Id == "{et1}" && p.IsPrimary && p.TargetMetric == 1);
+        Assert.Contains(plan, p => p.Adapter.Id == "{eth}" && !p.IsPrimary && p.TargetMetric == 50);
+        Assert.Contains(plan, p => p.Adapter.Id == "{wifi}" && !p.IsPrimary && p.TargetMetric == 100);
+        Assert.Contains(plan, p => p.Adapter.Id == "{et2}" && !p.IsPrimary && p.TargetMetric == 200);
         Assert.Contains(plan, p => p.Adapter.Id == "{clash}" && !p.IsPrimary && p.TargetMetric == 300);
         Assert.DoesNotContain(plan, p => p.Adapter.Id == "{down}");
     }
 
     [Fact]
-    public void IsMetricOptimized_ReturnsTrueOnlyWhenPrimaryIsStrictlyLowest()
+    public void IsMetricOptimized_RejectsSecondLowMetricEasyTier_AndValidatesFourTiers()
     {
-        var settings = new OptimizerSettings { PrimaryMetric = 1, OtherMetric = 200 };
-        var primary = new AdapterInfo { Id = "{et}", InterfaceIndex = 10, Kind = AdapterKind.EasyTier, IsUp = true, Ipv4Metric = 1 };
-        var eth = new AdapterInfo { Id = "{eth}", InterfaceIndex = 5, Kind = AdapterKind.Physical, IsUp = true, Ipv4Metric = 200 };
+        var settings = new OptimizerSettings();
+        var et1 = new AdapterInfo { Id = "{et1}", InterfaceIndex = 10, Kind = AdapterKind.EasyTier, IsUp = true, Ipv4Metric = 1 };
+        var et2 = new AdapterInfo { Id = "{et2}", InterfaceIndex = 11, Kind = AdapterKind.EasyTier, IsUp = true, Ipv4Metric = 5 };
+        var eth = new AdapterInfo { Id = "{eth}", InterfaceIndex = 5, Kind = AdapterKind.Physical, IsUp = true, IsWireless = false, Ipv4Metric = 50 };
+        var wifi = new AdapterInfo { Id = "{wifi}", InterfaceIndex = 6, Kind = AdapterKind.Physical, IsUp = true, IsWireless = true, Ipv4Metric = 100 };
 
-        Assert.True(AdapterClassifier.IsMetricOptimized([primary, eth], primary, settings));
+        // 第二条 EasyTier 仍为低跃点 5，必须判定为未优化
+        Assert.False(AdapterClassifier.IsMetricOptimized([et1, et2, eth, wifi], et1, eth, settings));
 
-        eth.Ipv4Metric = 1;
-        Assert.False(AdapterClassifier.IsMetricOptimized([primary, eth], primary, settings));
+        // 第二条 EasyTier 调高到 200 后，满足四级顺延阶梯
+        et2.Ipv4Metric = 200;
+        Assert.True(AdapterClassifier.IsMetricOptimized([et1, et2, eth, wifi], et1, eth, settings));
+
+        // 若备用 Wi-Fi 跃点低于或等于首选有线，必须判定为未优化
+        wifi.Ipv4Metric = 50;
+        Assert.False(AdapterClassifier.IsMetricOptimized([et1, et2, eth, wifi], et1, eth, settings));
     }
 
     [Fact]
@@ -91,14 +124,20 @@ public sealed class LanOptimizerTests
         var settings = new OptimizerSettings
         {
             PrimaryMetric = -5,
+            PhysicalMetric = 2,
+            SecondaryPhysicalMetric = 5,
             OtherMetric = 3,
-            PrimaryAdapterId = "   "
+            PrimaryAdapterId = "   ",
+            PreferredPhysicalAdapterId = "  "
         };
         settings.Normalize();
 
         Assert.Equal(1, settings.PrimaryMetric);
-        Assert.Equal(11, settings.OtherMetric);
+        Assert.Equal(11, settings.PhysicalMetric);
+        Assert.Equal(21, settings.SecondaryPhysicalMetric);
+        Assert.Equal(50, settings.OtherMetric);
         Assert.Null(settings.PrimaryAdapterId);
+        Assert.Null(settings.PreferredPhysicalAdapterId);
     }
 
     [Fact]
@@ -180,11 +219,11 @@ public sealed class LanOptimizerTests
         var settings = new OptimizerSettings();
         var snapshot = new OptimizerSnapshot();
 
-        var modern = OptimizerUi.BuildSchema(state, primary, [], settings, snapshot, ActiveOverlay.Settings, false, _ => true, true);
+        var modern = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.Settings, false, _ => true, true);
         Assert.Contains(modern.Sections, s => s.Id == OptimizerUi.SectionSettings && s.Overlay == OptimizerUi.KeyOpenSettings);
         Assert.Contains(modern.Sections, s => s.Id == OptimizerUi.SectionHealth && s.Items[0].Type == "item_list");
 
-        var legacy = OptimizerUi.BuildSchema(state, primary, [], settings, snapshot, ActiveOverlay.Firewall, false, _ => false, false);
+        var legacy = OptimizerUi.BuildSchema(state, primary, settings, snapshot, ActiveOverlay.Firewall, false, _ => false, false);
         Assert.Contains(legacy.Sections, s => s.Id == OptimizerUi.SectionFirewall && s.Overlay is null);
         Assert.Contains(legacy.Sections, s => s.Id == OptimizerUi.SectionHealth && s.Items[0].Type == "table");
     }
@@ -245,7 +284,7 @@ public sealed class LanOptimizerTests
         Assert.Null(AdapterClassifier.ResolvePrimaryAdapter([clash], null));
 
         var state = new SystemNetworkState { Platform = "windows", Adapters = [wlan, clash] };
-        var schema = OptimizerUi.BuildSchema(state, wlan, [], new OptimizerSettings(), new OptimizerSnapshot(), ActiveOverlay.None, false, _ => true, true);
+        var schema = OptimizerUi.BuildSchema(state, wlan, new OptimizerSettings(), new OptimizerSnapshot(), ActiveOverlay.None, false, _ => true, true);
 
         var toolbar = schema.Sections.First(s => s.Id == OptimizerUi.SectionToolbar);
         var select = toolbar.Items.First(i => i.Key == OptimizerUi.KeyPrimaryAdapter);
