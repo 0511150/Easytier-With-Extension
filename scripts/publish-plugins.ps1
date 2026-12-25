@@ -119,11 +119,11 @@ $nativePlugins = @('screen-share', 'mouse-share', 'clipboard-share')
 $needNative = if ($Plugins.Count -eq 0) { $nativePlugins } else { @($Plugins | Where-Object { $_ -in $nativePlugins }) }
 if ($needNative.Count -gt 0) {
     $missingNative = @()
-    foreach ($pid in $needNative) {
+    foreach ($pluginId in $needNative) {
         foreach ($rid in @('linux-x64', 'linux-arm64')) {
-            $pdir = Join-Path $NativeDepsDir "$pid\$rid"
+            $pdir = Join-Path $NativeDepsDir "$pluginId\$rid"
             if (-not (Test-Path $pdir) -or -not (Get-ChildItem -Path $pdir -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)) {
-                $missingNative += @{ Id = $pid; Rid = $rid; Dir = $pdir }
+                $missingNative += @{ Id = $pluginId; Rid = $rid; Dir = $pdir }
             }
         }
     }
