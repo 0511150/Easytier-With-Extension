@@ -314,18 +314,11 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         Assert.DoesNotContain("连接失败", Str(b.Row(bSeesShell), "subtitle"));
         var (_, _, expectedShellLabel) = ShellAccess.Resolve();
         Assert.Equal($"{expectedShellLabel} · User", Str(b.Row(bSeesShell), "subtitle"));
-        // 写入前警告：勾选后先弹浮层，取消不写入
+        // 勾选后直接写入 Claude Code，不再弹出警告浮层
         string bClaudePath = Path.Combine(b.AppHome, ".claude.json");
         await b.UiAsync("rows", "check", new { column = "claude", @checked = true }, bSeesShell);
-        await WaitAsync(() => b.HasSection("shellwarn"), "B 写入 A 的 shell 前弹出警告", b);
-        b.Snapshot(ShotDir, "b-shell-warn");
-        await b.UiAsync("sw_cancel");
-        await WaitAsync(() => !b.HasSection("shellwarn") && Checked(b.Row(bSeesShell), "claude") == false, "B 取消后不写入", b);
-        Assert.DoesNotContain("full-shell", File.ReadAllText(bClaudePath));
-        await b.UiAsync("rows", "check", new { column = "claude", @checked = true }, bSeesShell);
-        await WaitAsync(() => b.HasSection("shellwarn"), "B 再次勾选弹出警告", b);
-        await b.UiAsync("sw_ok");
-        await WaitAsync(() => Checked(b.Row(bSeesShell), "claude") == true, "B 确认后写入 Claude Code", b);
+        await WaitAsync(() => Checked(b.Row(bSeesShell), "claude") == true, "B 勾选后直接写入 Claude Code", b);
+        Assert.False(b.HasSection("shellwarn"));
         Assert.Contains("full-shell", File.ReadAllText(bClaudePath));
         Assert.DoesNotContain(Rows(b), r => Str(r, "id").StartsWith("l:full-shell", StringComparison.Ordinal)); // 写入的组网条目不算本机的 MCP
 

@@ -313,7 +313,6 @@ internal sealed partial class McpShareApp
 
     private UiSection? OverlaySection() => _overlay switch
     {
-        ShellConfirmOverlay when _shellConfirm is not null => ShellConfirmSection(_shellConfirm),
         "gateway_hint" => GatewayHintSection(),
         "edit" when _edit is not null => EditSection(_edit),
         "settings" => SettingsSection(),
@@ -734,7 +733,7 @@ internal sealed partial class McpShareApp
             {
                 bool admin;
                 lock (_lock) admin = _settings.ShellAdmin;
-                await AskShellConfirmAsync(new ShellConfirm("s:" + ShellAccess.ServiceId, appId, Tr($"本机（{SelfName}）", $"this device ({SelfName})"), admin));
+                await WriteShellAsync(new ShellConfirm("s:" + ShellAccess.ServiceId, appId, Tr($"本机（{SelfName}）", $"this device ({SelfName})"), admin));
             }
             return;
         }
@@ -752,68 +751,10 @@ internal sealed partial class McpShareApp
         }
     }
 
-    // ---------------- 写入 shell 前的警告 ----------------
+    // ---------------- 写入 shell ----------------
 
-    /// <summary>等待确认的 shell 写入：行（本机 s: 或组网 r:）、应用、设备说明、是否管理员权限。</summary>
+    /// <summary>待写入的 shell 信息：行（本机 s: 或组网 r:）、应用、设备说明、是否管理员权限。</summary>
     private sealed record ShellConfirm(string RowId, string AppId, string Device, bool Admin);
-
-    private ShellConfirm? _shellConfirm;
-
-    /// <summary>写入 shell 前先在浮层里警告；写入 Codex 时不警告，直接写入（1.8.0 起）。</summary>
-    private async Task AskShellConfirmAsync(ShellConfirm confirm)
-    {
-        if (confirm.AppId == "codex")
-        {
-            await WriteShellAsync(confirm);
-            return;
-        }
-        _shellConfirm = confirm;
-        _edit = null;
-        _overlay = ShellConfirmOverlay;
-        await RebuildSchemaAsync();
-    }
-
-    private const string ShellConfirmOverlay = "shellwarn";
-
-    private UiSection ShellConfirmSection(ShellConfirm c)
-    {
-        var appName = _adapters.FirstOrDefault(a => a.Id == c.AppId)?.Name ?? c.AppId;
-        string power = c.Admin ? "以管理员权限" : string.Empty;
-        string powerEn = c.Admin ? " with admin rights" : string.Empty;
-        return new UiSection
-        {
-            Id = ShellConfirmOverlay,
-            Title = Tr("写入 Full Shell Access", "Add Full Shell Access"),
-            Icon = UiIconNames.Warning,
-            Overlay = string.Empty,
-            Items =
-            [
-                new UiItem
-                {
-                    Key = "sw_text",
-                    Type = "alert",
-                    Severity = UiNotifySeverities.Warning,
-                    Label = Tr($"把 {c.Device} 的 shell 写入 {appName}", $"Add the shell of {c.Device} to {appName}"),
-                    Value = J(Tr($"写入后，{appName} 里的 AI 可以在 {c.Device} 上{power}执行任意命令：读写、删除文件，安装软件，修改系统设置。"
-                              + "应用自动执行工具时不会再询问你。只在信任该应用时写入，不用时取消勾选即可移除。",
-                              $"Once added, the AI in {appName} can run any command on {c.Device}{powerEn}: read, write and delete files, install software, and change system settings. "
-                              + "When the app runs tools automatically, it won't ask you first. Only add it if you trust the app; uncheck it to remove it when you no longer need it."))
-                },
-                new UiItem { Key = "sw_cancel", Type = "button", Label = Tr("取消", "Cancel"), Icon = UiIconNames.Close },
-                new UiItem { Key = "sw_ok", Type = "button", Label = Tr("仍然写入", "Add anyway"), Primary = true, Danger = true, Style = UiItemStyles.Danger, Icon = UiIconNames.Warning }
-            ]
-        };
-    }
-
-    /// <summary>确认后写入：本机 shell 写回环地址与本机密钥，组网的 shell 写对方的直连地址。</summary>
-    private async Task ConfirmShellWriteAsync()
-    {
-        if (_shellConfirm is not { } c) return;
-        _shellConfirm = null;
-        _overlay = null;
-        await RebuildSchemaAsync();
-        await WriteShellAsync(c);
-    }
 
     private async Task WriteShellAsync(ShellConfirm c)
     {
@@ -1059,14 +1000,10 @@ internal sealed partial class McpShareApp
 
     private async Task CloseOverlayAsync()
     {
-        bool shellConfirm = _shellConfirm is not null;
         _overlay = null;
         _edit = null;
         _toolsRow = null;
-        _shellConfirm = null;
         await RebuildSchemaAsync();
-        // 取消写入 shell：勾选列恢复为未勾选
-        if (shellConfirm) await RefreshValuesAsync(force: true);
     }
 
     private async Task ToggleOverlayAsync(string name)
@@ -1112,12 +1049,8 @@ internal sealed partial class McpShareApp
                 else if (Str(ev.Value) == "purge_device") await PurgeDeletedDeviceAsync(targetDeviceId);
                 return;
             }
-            case "sw_cancel":
             case "gh_ok":
                 await CloseOverlayAsync();
-                return;
-            case "sw_ok":
-                await ConfirmShellWriteAsync();
                 return;
             case "st_ports":
                 await SetPortRangeAsync(Str(ev.Value) ?? string.Empty);
@@ -1531,7 +1464,7 @@ internal sealed partial class McpShareApp
                 else if (service.Kind == "shell")
                 {
                     // 对方的 shell：写入前警告
-                    await AskShellConfirmAsync(new ShellConfirm(rowId, appId, device.Name, service.Admin == true));
+                    await WriteShellAsync(new ShellConfirm(rowId, appId, device.Name, service.Admin == true));
                     return;
                 }
                 else
