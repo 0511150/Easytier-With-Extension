@@ -39,7 +39,9 @@ public sealed class ScreenShareBitrateInputTests
     [Fact]
     public void ViewerInput_AcceptsNumbersAndStrings_Normalized()
     {
-        Assert.True(global::ScreenShare.Program.TryGetBitrate(J(0), out int auto));
+        // 输入框禁止输入 0（只有下拉 allowAuto: true 时才接受 0）
+        Assert.False(global::ScreenShare.Program.TryGetBitrate(J(0), out _));
+        Assert.True(global::ScreenShare.Program.TryGetBitrate(J(0), out int auto, allowAuto: true));
         Assert.Equal(0, auto);
         Assert.True(global::ScreenShare.Program.TryGetBitrate(J(12.4), out int rounded));
         Assert.Equal(12, rounded);
@@ -110,10 +112,14 @@ public sealed class ScreenShareBitrateInputTests
     [Fact]
     public void TitleBarSchema_UsesNumberInput_OrSelectOnOlderHosts()
     {
-        var number = ScreenShareUi.BuildViewerTitleBarSchema(0).Sections[0].Items.Single(i => i.Key == "bitrate");
-        Assert.Equal(("number", 0.0, 99.0, "Mbps"), (number.Type, number.Min!.Value, number.Max!.Value, number.Unit));
-        Assert.Equal(0, number.Value!.Value.GetInt32());
-        Assert.Contains("0 为自动", number.Label);
+        var items = ScreenShareUi.BuildViewerTitleBarSchema(0).Sections[0].Items;
+        var autoBtn = items.Single(i => i.Key == "btn_bitrate_auto");
+        var number = items.Single(i => i.Key == "bitrate");
+        Assert.Equal(items.IndexOf(autoBtn) + 1, items.IndexOf(number));
+        Assert.Equal(("button", "Auto", UiItemStyles.Accent), (autoBtn.Type, autoBtn.Label, autoBtn.Style));
+        Assert.Equal(("number", 1.0, 99.0, "Mbps"), (number.Type, number.Min!.Value, number.Max!.Value, number.Unit));
+        Assert.Equal(VideoBitrates.AutoStart, number.Value!.Value.GetInt32());
+        Assert.Contains("Auto", number.Label);
         Assert.Null(number.Options);
 
         var select = ScreenShareUi.BuildViewerTitleBarSchema(30, numberInTitle: false).Sections[0].Items.Single(i => i.Key == "bitrate");
@@ -145,6 +151,10 @@ public sealed class ScreenShareBitrateInputTests
         await v226.ReadAsync("welcome");
         await using var old = await TestViewer.ConnectAsync(server, name: "old");
         await old.ReadAsync("welcome");
+
+        // 默认已是 Auto（5 Mbps），先切到固定码率再切回 Auto，验证广播给各代观众
+        await modern.SendAsync(new { type = "set_bitrate", bitrate_mbps = 12 });
+        foreach (var viewer in new[] { modern, v226, old }) await viewer.ReadAsync("bitrate_state");
 
         await modern.SendAsync(new { type = "set_bitrate", bitrate_mbps = 0 });
         foreach (var (viewer, expected) in new[] { (modern, 0), (v226, 99), (old, 20) })
@@ -180,8 +190,8 @@ public sealed class ScreenShareBitrateInputTests
         var box = Assert.Single(title.GetVisualDescendants().OfType<NumericUpDown>());
         Assert.Equal(DeclarativePluginRenderer.TitleControlHeight, box.Bounds.Height, 1);
         Assert.Equal(DeclarativePluginRenderer.TitleNumberWidth, box.Bounds.Width, 1);
-        Assert.Equal((0m, 99m, 5m), (box.Minimum, box.Maximum, box.Value!.Value));
-        Assert.Contains("0 为自动", ToolTip.GetTip(box) as string);
+        Assert.Equal((1m, 99m, 5m), (box.Minimum, box.Maximum, box.Value!.Value));
+        Assert.Contains("Auto", ToolTip.GetTip(box) as string);
         Assert.Contains(title.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Mbps");
         // 页面里不再有码率控件
         Assert.Empty(page.GetVisualDescendants().OfType<NumericUpDown>());
@@ -195,8 +205,8 @@ public sealed class ScreenShareBitrateInputTests
         Assert.Equal(99, sent.Value!.Value.GetDouble());
 
         // 共享端回报后输入框跟着变
-        renderer.ApplyValues(new Dictionary<string, JsonElement> { ["bitrate"] = J(0) });
+        renderer.ApplyValues(new Dictionary<string, JsonElement> { ["bitrate"] = J(8) });
         h.Pump();
-        Assert.Equal(0m, box.Value);
+        Assert.Equal(8m, box.Value);
     }
 }

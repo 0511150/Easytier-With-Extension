@@ -434,7 +434,7 @@ public class ScreenShareLossResilienceTests
         clock.Us += 1_000_000;
         adapter.Report("v", 0, 0, 0, 500);
         Assert.True(adapter.Evaluate());
-        Assert.Equal(16, adapter.Effective);
+        Assert.Equal(BitrateAdapter.StepDown(VideoBitrates.AutoStart), adapter.Effective);
     }
 
     [Fact]
@@ -463,14 +463,14 @@ public class ScreenShareLossResilienceTests
     public void BitrateAdapter_RequiresFreshLossAndRecoversWithRepairedPackets()
     {
         var clock = new Clock();
-        var adapter = new BitrateAdapter(16, clock.Now);
+        var adapter = new BitrateAdapter(VideoBitrates.Auto, clock.Now);
         clock.Us += BitrateAdapter.DecreaseHoldUs;
         adapter.Report("v", 1000, 500, 0, 0);
         adapter.Report("v", 1000, 0, 0, 0);
         Assert.False(adapter.Evaluate());
         for (int i = 0; i < 2; i++) adapter.Report("v", 1000, 200, 2, 0);
         Assert.True(adapter.Evaluate());
-        Assert.Equal(12, adapter.Effective);
+        Assert.Equal(BitrateAdapter.StepDown(VideoBitrates.AutoStart), adapter.Effective);
 
         for (int i = 0; i <= 10; i++)
         {
@@ -479,7 +479,7 @@ public class ScreenShareLossResilienceTests
             adapter.Report("other", 1000, 0, 0, 0);
             Assert.Equal(i == 10, adapter.Evaluate());
         }
-        Assert.Equal(16, adapter.Effective);
+        Assert.Equal(VideoBitrates.AutoStart, adapter.Effective);
         Assert.True(adapter.LossOf("v") > 0.15);
     }
 
@@ -487,7 +487,7 @@ public class ScreenShareLossResilienceTests
     public void BitrateAdapter_StepsDownOnSustainedCongestion_WithHoldTime()
     {
         var clock = new Clock();
-        var adapter = new BitrateAdapter(16, clock.Now);
+        var adapter = new BitrateAdapter(VideoBitrates.Auto, clock.Now);
         clock.Us += BitrateAdapter.DecreaseHoldUs;
 
         adapter.Report("a", 1000, 300, 0, 0);
@@ -495,8 +495,8 @@ public class ScreenShareLossResilienceTests
         clock.Us += 1_000_000;
         adapter.Report("a", 1000, 300, 0, 0);
         Assert.True(adapter.Evaluate());
-        Assert.Equal(12, adapter.Effective);
-        Assert.Equal(16, adapter.Cap);
+        Assert.Equal(4, adapter.Effective); // 5 → 4
+        Assert.Equal(99, adapter.Cap);
 
         // 8 秒内不再降
         for (int i = 0; i < 7; i++)
@@ -508,7 +508,7 @@ public class ScreenShareLossResilienceTests
         clock.Us += 1_000_000;
         adapter.Report("a", 1000, 300, 0, 0);
         Assert.True(adapter.Evaluate());
-        Assert.Equal(10, adapter.Effective); // 阶梯 16 → 12 → 10
+        Assert.Equal(3, adapter.Effective); // 阶梯 5 → 4 → 3
 
         // 积压过大同样算拥塞；最低到 1
         for (int i = 0; i < 90; i++)
@@ -539,23 +539,23 @@ public class ScreenShareLossResilienceTests
     public void BitrateAdapter_RecoversAfterCleanPeriod_UpToCap()
     {
         var clock = new Clock();
-        var adapter = new BitrateAdapter(8, clock.Now);
+        var adapter = new BitrateAdapter(VideoBitrates.Auto, clock.Now);
         clock.Us += BitrateAdapter.DecreaseHoldUs;
         adapter.Report("a", 1000, 500, 0, 0);
         adapter.Report("a", 1000, 500, 0, 0);
         Assert.True(adapter.Evaluate());
-        Assert.Equal(6, adapter.Effective);
+        Assert.Equal(4, adapter.Effective);
 
-        // 丢包率平滑下降到 1% 以下之后再干净 30 秒才升一档
+        // 恢复到起步值（5）后继续干净则逐步爬升
         int ups = 0;
-        for (int i = 0; i < 200; i++)
+        for (int i = 0; i < 50; i++)
         {
             clock.Us += 1_000_000;
             adapter.Report("a", 1000, 0, 0, 0);
             if (adapter.Evaluate()) ups++;
         }
-        Assert.Equal(1, ups);
-        Assert.Equal(8, adapter.Effective); // 不超过上限
+        Assert.True(ups >= 1);
+        Assert.True(adapter.Effective >= VideoBitrates.AutoStart);
         Assert.Equal(1, BitrateAdapter.StepDown(1));
         Assert.Equal(1, BitrateAdapter.StepDown(2));
         Assert.Equal(6, BitrateAdapter.StepDown(7)); // 自定义的值不在阶梯上：降到阶梯上低于它的一档
@@ -567,22 +567,23 @@ public class ScreenShareLossResilienceTests
     public void BitrateAdapter_SetCapResets_RemoveRestores_AndIgnoresQuietViewers()
     {
         var clock = new Clock();
-        var adapter = new BitrateAdapter(20, clock.Now);
+        var adapter = new BitrateAdapter(VideoBitrates.Auto, clock.Now);
         clock.Us += BitrateAdapter.DecreaseHoldUs;
         adapter.Report("a", 1000, 400, 3, 0);
         adapter.Report("a", 1000, 400, 3, 0);
         Assert.True(adapter.Evaluate());
-        Assert.Equal(16, adapter.Effective);
-
-        adapter.SetCap(12);
-        Assert.Equal((12, 12), (adapter.Cap, adapter.Effective));
-
-        clock.Us += BitrateAdapter.DecreaseHoldUs;
-        adapter.Report("a", 1000, 400, 0, 0);
-        adapter.Report("a", 1000, 400, 0, 0);
-        Assert.True(adapter.Evaluate());
-        Assert.Equal(10, adapter.Effective);
+        Assert.Equal(4, adapter.Effective);
         Assert.True(adapter.Remove("a"));
+        Assert.Equal(VideoBitrates.AutoStart, adapter.Effective);
+
+        // 手动固定码率：即使严重拥塞也严格锁死不降档
+        adapter.SetCap(12);
+        Assert.False(adapter.Auto);
+        Assert.Equal((12, 12), (adapter.Cap, adapter.Effective));
+        clock.Us += BitrateAdapter.DecreaseHoldUs;
+        adapter.Report("a", 1000, 400, 3, 900);
+        adapter.Report("a", 1000, 400, 3, 900);
+        Assert.False(adapter.Evaluate());
         Assert.Equal(12, adapter.Effective);
 
         // 样本太少（画面静止）不更新丢包率；超过 5 秒没回报的观众不参与
@@ -673,42 +674,25 @@ public class ScreenShareLossResilienceTests
             Assert.False(welcome.RootElement.TryGetProperty("features", out _));
         }
 
-        await modern.SendAsync(new { type = "set_bitrate", bitrate_mbps = 16 });
-        await modern.ReadAsync("bitrate_state");
-        await old.ReadAsync("bitrate_state");
-        Assert.Equal((16, 16), (server.SelectedBitrateMbps, server.BitrateMbps));
-
-        // 旧观众不能靠 rx_stats 影响码率（它没声明支持）
+        // 默认即为 Auto（5 Mbps）：旧观众不能靠 rx_stats 影响码率（它没声明支持）
         clock.Us += BitrateAdapter.DecreaseHoldUs + 1;
         for (int i = 0; i < 3; i++) await old.SendAsync(new { type = "rx_stats", expected = 1000, lost = 900, lost_frames = 5 });
 
-        // 新观众持续高丢包：降一档，所选不变
+        // 新观众持续高丢包：Auto 模式下从 5 降一档到 4
         await modern.SendAsync(new { type = "rx_stats", expected = 1000, lost = 300, fec = 200, lost_frames = 0, rtt_ms = 30 });
         await modern.SendAsync(new { type = "rx_stats", expected = 1000, lost = 300, fec = 200, lost_frames = 0, rtt_ms = 30 });
-        foreach (var viewer in new[] { modern, old })
+        foreach (var (viewer, expectedSel) in new[] { (modern, 99), (old, 20) })
         {
             using var state = JsonDocument.Parse(await viewer.ReadAsync("bitrate_state"));
-            Assert.Equal(16, state.RootElement.GetProperty("bitrate_mbps").GetInt32());
-            Assert.Equal(12, state.RootElement.GetProperty("effective_mbps").GetInt32());
+            Assert.Equal(expectedSel, state.RootElement.GetProperty("bitrate_mbps").GetInt32());
+            Assert.Equal(4, state.RootElement.GetProperty("effective_mbps").GetInt32());
         }
-        Assert.Equal((16, 12), (server.SelectedBitrateMbps, server.BitrateMbps));
-        Assert.True(await TestWait.UntilAsync(() => platform.Streamer?.Bitrates.Contains(12) == true, TimeSpan.FromSeconds(5)));
+        Assert.Equal((VideoBitrates.Auto, 4), (server.SelectedBitrateMbps, server.BitrateMbps));
+        Assert.True(await TestWait.UntilAsync(() => platform.Streamer?.Bitrates.Contains(4) == true, TimeSpan.FromSeconds(5)));
 
-        // 观众重新选码率：恢复到所选
-        await modern.SendAsync(new { type = "set_bitrate", bitrate_mbps = 16 });
-        using (var state = JsonDocument.Parse(await modern.ReadAsync("bitrate_state")))
-        {
-            Assert.Equal(16, state.RootElement.GetProperty("effective_mbps").GetInt32());
-        }
-        Assert.Equal(16, server.BitrateMbps);
-
-        // 再降一次后，回报统计的观众离开：恢复到所选
-        clock.Us += BitrateAdapter.DecreaseHoldUs + 1;
-        await modern.SendAsync(new { type = "rx_stats", expected = 1000, lost = 300 });
-        await modern.SendAsync(new { type = "rx_stats", expected = 1000, lost = 300 });
-        Assert.True(await TestWait.UntilAsync(() => server.BitrateMbps == 12, TimeSpan.FromSeconds(5)));
+        // 观众离开后恢复到 Auto 起步值（5）
         await modern.DisposeAsync();
-        Assert.True(await TestWait.UntilAsync(() => server.BitrateMbps == 16, TimeSpan.FromSeconds(5)));
+        Assert.True(await TestWait.UntilAsync(() => server.BitrateMbps == VideoBitrates.AutoStart, TimeSpan.FromSeconds(5)));
         Assert.Equal(1, server.ActiveViewerCount);
     }
 
@@ -848,14 +832,14 @@ public class ScreenShareLossResilienceTests
         }
         Assert.True(assembler.QueueDelayMs >= 150, $"Expected QueueDelayMs >= 150, got {assembler.QueueDelayMs}");
 
-        // BitrateAdapter：即使 0% 丢包，持续单向排队延迟 ≥ 120ms 也触发降档（Copa 拥塞信号）
-        var adapter = new BitrateAdapter(12, clock.Now);
+        // BitrateAdapter（Auto 模式）：即使 0% 丢包，持续单向排队延迟 ≥ 120ms 也触发降档（Copa 拥塞信号）
+        var adapter = new BitrateAdapter(VideoBitrates.Auto, clock.Now);
         clock.Us += BitrateAdapter.DecreaseHoldUs;
         adapter.Report("v", expected: 100, lost: 0, lostFrames: 0, backlogMs: 0, fecRecovered: 0, queueDelayMs: 150);
         Assert.False(adapter.Evaluate()); // 需连续两次
         clock.Us += 1_000_000;
         adapter.Report("v", expected: 100, lost: 0, lostFrames: 0, backlogMs: 0, fecRecovered: 0, queueDelayMs: 150);
         Assert.True(adapter.Evaluate());
-        Assert.Equal(BitrateAdapter.StepDown(12), adapter.Effective);
+        Assert.Equal(BitrateAdapter.StepDown(VideoBitrates.AutoStart), adapter.Effective);
     }
 }

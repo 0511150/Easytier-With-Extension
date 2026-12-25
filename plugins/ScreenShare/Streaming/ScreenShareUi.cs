@@ -349,25 +349,42 @@ public static class ScreenShareUi
     /// 宿主支持画面上的小标签（<see cref="UiFeatures.ViewportOverlay"/>，主程序 2.2.5 起）：两组小标签叠在画面左上角（约 2/3 不透明），顶栏只留控件。
     /// </param>
     /// <summary>码率输入框的悬停提示。</summary>
-    public static string BitrateInputTip => Tr($"码率上限（Mbps）：0~{VideoBitrates.InputMax}，0 为自动；网络拥塞时会在上限以下自动降低",
-        $"Bitrate limit (Mbps): 0 to {VideoBitrates.InputMax}, 0 for automatic; lowered automatically when the network is congested");
+    public static string BitrateInputTip => Tr($"锁定码率（Mbps）：{VideoBitrates.Min}~{VideoBitrates.InputMax}（禁止 0）；点击左侧 Auto 开启自动码率",
+        $"Locked bitrate (Mbps): {VideoBitrates.Min} to {VideoBitrates.InputMax}; click Auto on the left for automatic bitrate");
 
-    /// <summary>码率输入框（2.0.27 起）：0~99 的整数，0 为自动；回车或失去焦点时生效。</summary>
-    public static UiItem BitrateInput(int currentMbps) => new()
+    /// <summary>码率自动开关按钮（位于码率输入框左侧）：开启时高亮，点击切换自动 / 锁定当前码率。</summary>
+    public static UiItem BitrateAutoButton(bool isAuto) => new()
+    {
+        Key = "btn_bitrate_auto",
+        Type = "button",
+        Label = "Auto",
+        Style = isAuto ? UiItemStyles.Accent : null
+    };
+
+    /// <summary>码率输入框：1~99 的整数（禁止输入 0）；回车或失去焦点时锁定为输入码率。</summary>
+    public static UiItem BitrateInput(int currentMbps, int? effectiveMbps = null) => new()
     {
         Key = "bitrate",
         Type = "number",
         Label = BitrateInputTip,
         Unit = "Mbps",
-        Min = VideoBitrates.Auto,
+        Min = VideoBitrates.Min,
         Max = VideoBitrates.InputMax,
         Step = 1,
-        Value = JsonSerializer.SerializeToElement(BitrateInputValue(currentMbps))
+        Value = JsonSerializer.SerializeToElement(BitrateInputValue(currentMbps, effectiveMbps))
     };
 
-    /// <summary>输入框显示的值：合法的选择截到 0~99，不合法时为默认值。</summary>
-    public static int BitrateInputValue(int currentMbps) =>
-        VideoBitrates.IsValidSelection(currentMbps) ? Math.Min(currentMbps, VideoBitrates.InputMax) : VideoBitrates.Default;
+    /// <summary>输入框显示的值：手动模式显示所选码率（1~99），自动模式显示当前实际码率（缺省为 <see cref="VideoBitrates.AutoStart"/>）。</summary>
+    public static int BitrateInputValue(int currentMbps, int? effectiveMbps = null)
+    {
+        if (currentMbps == VideoBitrates.Auto)
+        {
+            return effectiveMbps is { } eff && VideoBitrates.IsValid(eff)
+                ? Math.Min(eff, VideoBitrates.InputMax)
+                : VideoBitrates.AutoStart;
+        }
+        return VideoBitrates.IsValid(currentMbps) ? Math.Min(currentMbps, VideoBitrates.InputMax) : VideoBitrates.Default;
+    }
 
     /// <summary>宿主顶栏不支持输入框时（主程序 3.0.7 及更早）的码率下拉：自动与常用档位，加上当前值。</summary>
     public static List<UiSelectOption> BitrateOptions(int currentMbps) =>
@@ -399,9 +416,9 @@ public static class ScreenShareUi
     }
 
     /// <param name="numberInTitle">宿主顶栏支持输入框（<see cref="UiFeatures.TitleNumber"/>，主程序 3.0.8 起）；否则码率用下拉。</param>
-    public static UiPageSchema BuildViewerTitleBarSchema(int bitrateMbps, int bufferSeconds = PlayoutBufferSeconds.Default, bool chipsOnViewport = false, bool numberInTitle = true)
+    public static UiPageSchema BuildViewerTitleBarSchema(int bitrateMbps, int bufferSeconds = PlayoutBufferSeconds.Default, bool chipsOnViewport = false, bool numberInTitle = true, int? effectiveMbps = null)
     {
-        var schema = BuildViewerSchema(supportsPopout: false, bitrateMbps, viewportMessage: true, bufferSeconds);
+        var schema = BuildViewerSchema(supportsPopout: false, bitrateMbps, viewportMessage: true, bufferSeconds, effectiveMbps: effectiveMbps);
         var toolbar = schema.Sections[0].Items;
         UiItem Take(string key) => toolbar.First(i => i.Key == key);
         var bitrate = numberInTitle ? Take("bitrate") : BitrateSelect(bitrateMbps);
@@ -410,21 +427,23 @@ public static class ScreenShareUi
         var buffer = Take("buffer");
         buffer.Label = Tr("缓存（抹平网络抖动，远控时自动切换为 0s）", "Buffer (smooths out network jitter; switches to 0s during remote control)");
         buffer.Placeholder = null;
+        var titleItems = new List<UiItem>
+        {
+            new UiItem { Key = "viewer_status", Type = "chips", Value = JsonSerializer.SerializeToElement(new[] { new Chip(Tr("正在连接...", "Connecting...")) }) },
+            new UiItem { Key = "viewer_codec", Type = "chips", Value = JsonSerializer.SerializeToElement(Array.Empty<Chip>()) }
+        };
+        if (numberInTitle) titleItems.Add(BitrateAutoButton(bitrateMbps == VideoBitrates.Auto));
+        titleItems.Add(bitrate);
+        titleItems.Add(buffer);
+        // 图标开关：悬停提示为“开启 / 关闭 + label”，关闭时带叉号
+        titleItems.Add(new UiItem { Key = "btn_mute", Type = "switch", Icon = UiIconNames.Volume, Label = Tr("声音", "Sound"), Value = JsonSerializer.SerializeToElement(true) });
+        titleItems.Add(new UiItem { Key = "btn_control", Type = "switch", Icon = UiIconNames.Mouse, Label = Tr("远控", "Remote control"), Value = JsonSerializer.SerializeToElement(false) });
+        titleItems.Add(new UiItem { Key = "btn_disconnect", Type = "button", Label = Tr("离开", "Leave"), Danger = true });
         schema.Sections[0] = new UiSection
         {
             Id = "title",
             Layout = "title",
-            Items =
-            [
-                new UiItem { Key = "viewer_status", Type = "chips", Value = JsonSerializer.SerializeToElement(new[] { new Chip(Tr("正在连接...", "Connecting...")) }) },
-                new UiItem { Key = "viewer_codec", Type = "chips", Value = JsonSerializer.SerializeToElement(Array.Empty<Chip>()) },
-                bitrate,
-                buffer,
-                // 图标开关：悬停提示为“开启 / 关闭 + label”，关闭时带叉号
-                new UiItem { Key = "btn_mute", Type = "switch", Icon = UiIconNames.Volume, Label = Tr("声音", "Sound"), Value = JsonSerializer.SerializeToElement(true) },
-                new UiItem { Key = "btn_control", Type = "switch", Icon = UiIconNames.Mouse, Label = Tr("远控", "Remote control"), Value = JsonSerializer.SerializeToElement(false) },
-                new UiItem { Key = "btn_disconnect", Type = "button", Label = Tr("离开", "Leave"), Danger = true }
-            ]
+            Items = titleItems
         };
         if (chipsOnViewport)
         {
@@ -482,14 +501,19 @@ public static class ScreenShareUi
 
     /// <param name="numberInput">宿主支持码率输入框（主程序 3.0.8 起）；旧宿主页面内工具栏里输入框排不进控件一行，改用下拉。</param>
     public static UiPageSchema BuildViewerSchema(bool supportsPopout, int bitrateMbps, bool viewportMessage = false, int bufferSeconds = PlayoutBufferSeconds.Default,
-        bool numberInput = true)
+        bool numberInput = true, int? effectiveMbps = null)
     {
         var toolbar = new List<UiItem>
         {
-            new() { Key = "viewer_status", Type = "status", Label = Tr("状态", "Status"), Value = JsonSerializer.SerializeToElement(Tr("正在连接...", "Connecting...")) },
+            new() { Key = "viewer_status", Type = "status", Label = Tr("状态", "Status"), Value = JsonSerializer.SerializeToElement(Tr("正在连接...", "Connecting...")) }
+        };
+        if (numberInput) toolbar.Add(BitrateAutoButton(bitrateMbps == VideoBitrates.Auto));
+        toolbar.Add(
             numberInput
-                ? WithLabel(BitrateInput(bitrateMbps), viewportMessage ? string.Empty : Tr("码率（Mbps，0 为自动）", "Bitrate (Mbps, 0 = auto)"))
-                : WithPlaceholder(WithLabel(BitrateSelect(bitrateMbps), viewportMessage ? string.Empty : Tr("码率", "Bitrate")), viewportMessage ? Tr("码率", "Bitrate") : null),
+                ? WithLabel(BitrateInput(bitrateMbps, effectiveMbps), viewportMessage ? string.Empty : Tr("码率（Mbps）", "Bitrate (Mbps)"))
+                : WithPlaceholder(WithLabel(BitrateSelect(bitrateMbps), viewportMessage ? string.Empty : Tr("码率", "Bitrate")), viewportMessage ? Tr("码率", "Bitrate") : null));
+        toolbar.AddRange(
+        [
             new()
             {
                 Key = "buffer",
@@ -505,7 +529,7 @@ public static class ScreenShareUi
             },
             new() { Key = "btn_mute", Type = "button", Label = Tr("静音", "Mute") },
             new() { Key = "btn_control", Type = "button", Label = Tr("远控", "Remote control") }
-        };
+        ]);
         if (!viewportMessage)
         {
             toolbar.Insert(toolbar.FindIndex(i => i.Key == "btn_mute"), new UiItem { Key = "control_hint", Type = "status", Label = Tr("远控方式", "Control mode"), Value = JsonSerializer.SerializeToElement(ControlModeHint) });

@@ -129,9 +129,14 @@ public sealed class BitrateAdapter
         return true;
     }
 
-    /// <summary>按当前统计判断是否调整；返回是否改变了 <see cref="Effective"/>。</summary>
+    /// <summary>按当前统计判断是否调整；只有开启 Auto 时才会自动升降档，手动码率严格锁死。返回是否改变了 <see cref="Effective"/>。</summary>
     public bool Evaluate()
     {
+        if (!Auto)
+        {
+            _cleanSinceUs = -1;
+            return false;
+        }
         long now = _nowUs();
         bool any = false, congested = false, clean = true;
         foreach (var v in _viewers.Values)

@@ -52,8 +52,9 @@ public class ScreenShareProtocolV2Tests
             var root = welcome.RootElement;
             Assert.Equal(2, root.GetProperty("proto").GetInt32());
             Assert.Equal("hevc", root.GetProperty("codec").GetString());
-            // 旧版观众（不声明 features）只认旧档位：默认 5 发成 4
-            Assert.Equal(VideoBitrates.ToLegacy(VideoBitrates.Default), root.GetProperty("bitrate_mbps").GetInt32());
+            // 旧版观众（不声明 features）只认旧档位：默认 Auto（上限 99）发成 20
+            Assert.Equal(VideoBitrates.ToLegacy(VideoBitrates.CapOf(VideoBitrates.Auto)), root.GetProperty("bitrate_mbps").GetInt32());
+            Assert.False(string.IsNullOrWhiteSpace(root.GetProperty("plugin_version").GetString()));
             Assert.False(root.TryGetProperty("message", out _)); // null 字段不序列化
             Assert.False(root.TryGetProperty("png", out _));
         }
@@ -262,7 +263,9 @@ public class ScreenShareProtocolV2Tests
         await using var client = new ScreenShareClient(viewer, new NullAudioPlayer()) { BufferSeconds = 0 };
         await client.ConnectAsync("127.0.0.1", server.BoundControlPort!.Value, "127.0.0.1", "peer (127.0.0.1)");
         Assert.True(client.IsConnected);
-        Assert.Equal(VideoBitrates.Default, client.BitrateMbps);
+        Assert.Equal(VideoBitrates.Auto, client.BitrateMbps);
+        Assert.Equal(VideoBitrates.AutoStart, client.EffectiveBitrateMbps);
+        Assert.False(string.IsNullOrWhiteSpace(client.SharerVersion));
         Assert.True(viewer.UpdatedWithUnknownCursor); // 连接后先是“已连接、光标未知”
 
         // H.265 视频经 UDP 0x03 到达，由硬件解码器解码
@@ -355,11 +358,11 @@ public class ScreenShareProtocolV2Tests
         var toolbar = Assert.Single(schema.Sections, s => s.Id == "toolbar");
         Assert.True(toolbar.Compact);
         var bitrate = Assert.Single(toolbar.Items, i => i.Key == "bitrate");
-        Assert.Equal(("number", "码率（Mbps，0 为自动）"), (bitrate.Type, bitrate.Label));
-        Assert.Equal((0.0, 99.0, 1.0, "Mbps"), (bitrate.Min!.Value, bitrate.Max!.Value, bitrate.Step!.Value, bitrate.Unit));
+        Assert.Equal(("number", "码率（Mbps）"), (bitrate.Type, bitrate.Label));
+        Assert.Equal((1.0, 99.0, 1.0, "Mbps"), (bitrate.Min!.Value, bitrate.Max!.Value, bitrate.Step!.Value, bitrate.Unit));
         Assert.Equal(12, bitrate.Value!.Value.GetInt32());
         Assert.Null(bitrate.Options);
-        Assert.Equal(0, ScreenShareUi.BuildViewerSchema(supportsPopout: false, bitrateMbps: 0).Sections[0].Items.Single(i => i.Key == "bitrate").Value!.Value.GetInt32());
+        Assert.Equal(VideoBitrates.AutoStart, ScreenShareUi.BuildViewerSchema(supportsPopout: false, bitrateMbps: 0).Sections[0].Items.Single(i => i.Key == "bitrate").Value!.Value.GetInt32());
         // 直播缓存：紧跟码率，默认 1 秒
         var buffer = Assert.Single(toolbar.Items, i => i.Key == "buffer");
         Assert.Equal(("select", "缓存"), (buffer.Type, buffer.Label));

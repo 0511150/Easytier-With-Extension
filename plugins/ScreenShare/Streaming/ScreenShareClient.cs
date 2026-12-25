@@ -227,11 +227,14 @@ public sealed class ScreenShareClient : IAsyncDisposable
     private readonly record struct BufferedFrame(byte[] AnnexB, long PtsHns, int Session, VideoCodec Codec);
     public bool RemoteAllowsControl { get; private set; }
 
-    /// <summary>观众选的码率（welcome / bitrate_state 的 bitrate_mbps），工具栏据此显示。</summary>
-    public int BitrateMbps { get; private set; } = VideoBitrates.Default;
+    /// <summary>共享端插件版本号（welcome 的 plugin_version；旧版共享端未携带时为 null）。</summary>
+    public string? SharerVersion { get; private set; }
 
-    /// <summary>共享端实际编码码率（effective_mbps；旧共享端不带时等于 <see cref="BitrateMbps"/>）。低于所选时表示网络拥塞、已自动降低。</summary>
-    public int EffectiveBitrateMbps { get; private set; } = VideoBitrates.Default;
+    /// <summary>观众选的码率（welcome / bitrate_state 的 bitrate_mbps），工具栏据此显示。</summary>
+    public int BitrateMbps { get; private set; } = VideoBitrates.Auto;
+
+    /// <summary>共享端实际编码码率（effective_mbps；旧共享端不带时等于 <see cref="BitrateMbps"/>）。</summary>
+    public int EffectiveBitrateMbps { get; private set; } = VideoBitrates.AutoStart;
 
     /// <summary>共享端也支持、本次启用的抗丢包功能（welcome 的 features）。</summary>
     private volatile bool _sendRxStats;
@@ -442,7 +445,8 @@ public sealed class ScreenShareClient : IAsyncDisposable
             : welcome.CodecNote ?? Tr($"对方使用 {VideoCodecs.DisplayName(welcomeCodec)}（同码率下画质略低）。",
                 $"The other device uses {VideoCodecs.DisplayName(welcomeCodec)} (slightly lower quality at the same bitrate).");
         ApplyStreamConfig(welcome.Width, welcome.Height, welcome.Fps);
-        BitrateMbps = welcome.BitrateMbps is { } mbps && VideoBitrates.IsValidSelection(mbps) ? mbps : VideoBitrates.Default;
+        SharerVersion = string.IsNullOrWhiteSpace(welcome.PluginVersion) ? null : welcome.PluginVersion.Trim();
+        BitrateMbps = welcome.BitrateMbps is { } mbps && VideoBitrates.IsValidSelection(mbps) ? mbps : VideoBitrates.Auto;
         EffectiveBitrateMbps = welcome.EffectiveMbps is { } eff && VideoBitrates.IsValid(eff) ? eff : VideoBitrates.CapOf(BitrateMbps);
         var features = ScreenShareProtocol.Features.Supported(welcome.Features);
         _sendRxStats = features.Contains(ScreenShareProtocol.Features.RxStats);
@@ -1061,6 +1065,9 @@ public sealed class ScreenShareClient : IAsyncDisposable
             var chips = new List<ScreenShareUi.Chip>
             {
                 new(_displayLabel, Tr("正在观看", "Watching"), EasyTierExt.Contracts.Models.UiIconNames.Monitor),
+                SharerVersion is { Length: > 0 } ver
+                    ? new($"v{ver}", Tr($"对端屏幕共享插件版本：v{ver}", $"Peer Screen Share version: v{ver}"))
+                    : new(Tr("旧版", "Legacy"), Tr("对端屏幕共享插件版本低于 3.0.5，建议更新", "Peer Screen Share version is older than 3.0.5; update recommended"), null, "warning"),
                 new($"{_streamWidth}x{_streamHeight}" + (_streamFps > 0 ? $"@{_streamFps}" : string.Empty), Tr("分辨率与帧率", "Resolution and frame rate"))
             };
             if (_decoding && _waitingForKeyFrame)

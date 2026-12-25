@@ -325,6 +325,11 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     private long _lastPliTicks;
     private static readonly long PliMinIntervalTicks = Stopwatch.Frequency * 300 / 1000;
     private readonly object _controlLock = new();
+    private static readonly string PluginVersionText = FormatPluginVersion(typeof(ScreenShareServer).Assembly.GetName().Version);
+
+    private static string FormatPluginVersion(Version? v) =>
+        v is null ? "0.0.0" : $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
+
     private readonly object _bitrateLock = new();
     private readonly ConcurrentDictionary<IPAddress, int> _pendingPerIp = new();
     private int _connectionCount;
@@ -343,9 +348,9 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
     private uint _frameCounter;
     private uint _audioSeq;
     // 实际编码码率（编码器与限速用）；_selectedMbps 为观众选的码率（自动码率的上限）。两者与 _adapter 都在 _bitrateLock 内修改
-    private int _bitrateMbps = VideoBitrates.Default;
-    private int _selectedMbps = VideoBitrates.Default;
-    private BitrateAdapter _adapter = new(VideoBitrates.Default);
+    private int _bitrateMbps = VideoBitrates.AutoStart;
+    private int _selectedMbps = VideoBitrates.Auto;
+    private BitrateAdapter _adapter = new(VideoBitrates.Auto);
     private int _bitrateChanged;
     // 音频冗余与平滑时间戳（只在音频回调线程上读写）
     private byte[]? _prevOpus;
@@ -548,9 +553,9 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
         int generation = Interlocked.Increment(ref _generation);
         lock (_bitrateLock)
         {
-            _bitrateMbps = VideoBitrates.Default;
-            _selectedMbps = VideoBitrates.Default;
-            _adapter = new BitrateAdapter(VideoBitrates.Default, AdapterClock);
+            _bitrateMbps = VideoBitrates.AutoStart;
+            _selectedMbps = VideoBitrates.Auto;
+            _adapter = new BitrateAdapter(VideoBitrates.Auto, AdapterClock);
             Interlocked.Exchange(ref _bitrateChanged, 0);
         }
 
@@ -1039,6 +1044,7 @@ public sealed class ScreenShareServer : IAsyncDisposable, IVideoStreamHost
                 AllowControl = _settings.AllowRemoteControl,
                 ControllerBusy = _controllerSessionId is not null,
                 Proto = ScreenShareProtocol.Version,
+                PluginVersion = PluginVersionText,
                 BitrateMbps = SelectionFor(session, welcomeSelected),
                 EffectiveMbps = welcomeBitrate,
                 Features = features.Count > 0 ? features : null

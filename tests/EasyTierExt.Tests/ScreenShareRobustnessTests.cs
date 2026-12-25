@@ -555,7 +555,7 @@ public class ScreenShareRobustnessTests(ITestOutputHelper output)
         await using var c = await TestViewer.ConnectAsync(server, name: "c");
         using (var welcome = JsonDocument.Parse(await c.ReadAsync("welcome")))
         {
-            Assert.Equal(VideoBitrates.ToLegacy(VideoBitrates.Default), welcome.RootElement.GetProperty("bitrate_mbps").GetInt32());
+            Assert.Equal(VideoBitrates.ToLegacy(VideoBitrates.CapOf(VideoBitrates.Auto)), welcome.RootElement.GetProperty("bitrate_mbps").GetInt32());
         }
         Assert.Equal(0, Volatile.Read(ref armed));
         // welcome 之后补发当前码率，C 的工具栏不会一直停在旧值

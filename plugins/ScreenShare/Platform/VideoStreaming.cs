@@ -34,7 +34,7 @@ public static class VideoBitrates
     public const int Auto = 0;
 
     /// <summary>选“自动”时从这个码率起步，网络干净时逐档升高。</summary>
-    public const int AutoStart = 20;
+    public const int AutoStart = 5;
 
     public const int Min = 1;
 
@@ -56,7 +56,11 @@ public static class VideoBitrates
     /// <summary>观众的选择是否合法：0（自动）或 1~100。</summary>
     public static bool IsValidSelection(int mbps) => mbps == Auto || IsValid(mbps);
 
-    /// <summary>输入框里的数（可能带小数或超出范围）换成选择：四舍五入，截到 0~<see cref="InputMax"/>。</summary>
+    /// <summary>输入框里的数（可能带小数或超出范围）换成固定码率：禁止 0，四舍五入截到 <see cref="Min"/>~<see cref="InputMax"/>。</summary>
+    public static int NormalizeInput(double mbps) =>
+        double.IsFinite(mbps) ? (int)Math.Clamp(Math.Round(mbps), Min, InputMax) : Default;
+
+    /// <summary>选择规范化：四舍五入，截到 0~<see cref="InputMax"/>。</summary>
     public static int NormalizeSelection(double mbps) =>
         double.IsFinite(mbps) ? (int)Math.Clamp(Math.Round(mbps), Auto, InputMax) : Default;
 

@@ -145,7 +145,7 @@ public sealed class ViewportOverlayTests
         var onPicture = ScreenShare.Streaming.ScreenShareUi.BuildViewerTitleBarSchema(2, 5, chipsOnViewport: true);
         var title = onPicture.Sections.Single(s => s.Layout == "title");
         Assert.DoesNotContain(title.Items, i => i.Type == "chips");
-        Assert.Equal(["bitrate", "buffer", "btn_mute", "btn_control", "btn_disconnect"], title.Items.Select(i => i.Key));
+        Assert.Equal(["btn_bitrate_auto", "bitrate", "buffer", "btn_mute", "btn_control", "btn_disconnect"], title.Items.Select(i => i.Key));
         var canvas = onPicture.Sections.Single(s => s.Items.Any(i => i.Type == "viewport"));
         Assert.Equal(["viewer_status", "viewer_codec"], canvas.Items.Where(i => i.Type == "chips").Select(i => i.Key));
         Assert.All(canvas.Items.Where(i => i.Type == "chips"), i => Assert.Equal(UiItemStyles.Overlay, i.Style));

@@ -482,10 +482,17 @@ internal static partial class Program
                     if (wantControl && UseViewerTitleBar) _notices?.Show(Tr("已开启远控，按 Ctrl+Alt+Esc 释放", "Remote control on. Press Ctrl+Alt+Esc to release"));
                     await RefreshViewerToolbarAsync();
                     break;
+                case "btn_bitrate_auto" when _client is not null:
+                {
+                    int nextMbps = _client.BitrateMbps == VideoBitrates.Auto
+                        ? ScreenShareUi.BitrateInputValue(_client.BitrateMbps, _client.EffectiveBitrateMbps)
+                        : VideoBitrates.Auto;
+                    await ApplyViewerBitrateAsync(nextMbps);
+                    break;
+                }
                 case "bitrate" when _client is not null:
-                    // 输入框（0~99，0 为自动；回车或失去焦点时回传）或旧宿主的下拉。不乐观改值：等共享端广播 bitrate_state 后工具栏才更新
-                    // 共享端总会回 bitrate_state（同值时只回给本机），输入框随之显示规范后的值（如 5.5 → 6）
-                    if (TryGetBitrate(ev.Value, out int mbps)) await ApplyViewerBitrateAsync(mbps);
+                    // 输入框（1~99，禁止 0；回车或失去焦点时锁定为所输码率）或旧宿主的下拉。不乐观改值：等共享端广播 bitrate_state 后工具栏才更新
+                    if (TryGetBitrate(ev.Value, out int mbps, allowAuto: BitrateIsSelect)) await ApplyViewerBitrateAsync(mbps);
                     break;
                 case "buffer":
                     // 观看端本地设置，不发给共享端；下次观看沿用
@@ -504,8 +511,8 @@ internal static partial class Program
         }
     }
 
-    /// <summary>码率输入框 / 下拉回传的值：数字（可能带小数或超出范围，规范到 0~99）或数字字符串。</summary>
-    internal static bool TryGetBitrate(JsonElement? value, out int mbps)
+    /// <summary>码率输入框 / 下拉回传的值：输入框禁止 0（截到 1~99），旧宿主下拉允许 0（自动）。</summary>
+    internal static bool TryGetBitrate(JsonElement? value, out int mbps, bool allowAuto = false)
     {
         mbps = VideoBitrates.Default;
         double raw;
@@ -519,7 +526,8 @@ internal static partial class Program
                 return false;
         }
         if (!double.IsFinite(raw)) return false;
-        mbps = VideoBitrates.NormalizeSelection(raw);
+        if (!allowAuto && Math.Round(raw) <= 0) return false;
+        mbps = allowAuto ? VideoBitrates.NormalizeSelection(raw) : VideoBitrates.NormalizeInput(raw);
         return true;
     }
 
@@ -1640,12 +1648,17 @@ internal static partial class Program
         }
         string ctrlLabel = _client.IsControlling ? Tr("释放远控 (Ctrl+Alt+Esc)", "Release control (Ctrl+Alt+Esc)") : Tr("远控", "Remote control");
 
+        var autoBtnState = JsonSerializer.SerializeToElement(new
+        {
+            style = _client.BitrateMbps == VideoBitrates.Auto ? UiItemStyles.Accent : null
+        });
         var values = UseViewerTitleBar
             ? new Dictionary<string, JsonElement>
             {
                 ["viewer_status"] = JsonSerializer.SerializeToElement(_client.TitleStatusChips),
                 ["viewer_codec"] = JsonSerializer.SerializeToElement(_client.TitleCodecChips),
-                ["bitrate"] = JsonSerializer.SerializeToElement(BitrateIsSelect ? _client.BitrateMbps : ScreenShareUi.BitrateInputValue(_client.BitrateMbps)),
+                ["btn_bitrate_auto"] = autoBtnState,
+                ["bitrate"] = JsonSerializer.SerializeToElement(BitrateIsSelect ? _client.BitrateMbps : ScreenShareUi.BitrateInputValue(_client.BitrateMbps, _client.EffectiveBitrateMbps)),
                 ["buffer"] = JsonSerializer.SerializeToElement(Settings.PlayoutBufferSeconds),
                 ["btn_mute"] = JsonSerializer.SerializeToElement(!_client.IsMuted),
                 ["btn_control"] = JsonSerializer.SerializeToElement(_client.IsControlling)
@@ -1653,7 +1666,8 @@ internal static partial class Program
             : new Dictionary<string, JsonElement>
         {
             ["viewer_status"] = JsonSerializer.SerializeToElement(_client.RemoteLabel),
-            ["bitrate"] = JsonSerializer.SerializeToElement(BitrateIsSelect ? _client.BitrateMbps : ScreenShareUi.BitrateInputValue(_client.BitrateMbps)),
+            ["btn_bitrate_auto"] = autoBtnState,
+            ["bitrate"] = JsonSerializer.SerializeToElement(BitrateIsSelect ? _client.BitrateMbps : ScreenShareUi.BitrateInputValue(_client.BitrateMbps, _client.EffectiveBitrateMbps)),
             ["buffer"] = JsonSerializer.SerializeToElement(Settings.PlayoutBufferSeconds),
             ["btn_mute"] = JsonSerializer.SerializeToElement(_client.IsMuted ? Tr("取消静音", "Unmute") : Tr("静音", "Mute")),
             ["btn_control"] = JsonSerializer.SerializeToElement(new
@@ -2007,12 +2021,13 @@ internal static partial class Program
 
     private static UiPageSchema BuildViewerSchema()
     {
-        int bitrate = _client?.BitrateMbps ?? VideoBitrates.Default;
+        int bitrate = _client?.BitrateMbps ?? VideoBitrates.Auto;
+        int? effective = _client?.EffectiveBitrateMbps ?? VideoBitrates.AutoStart;
         _viewerSchemaBitrate = bitrate;
         var schema = UseViewerTitleBar
             ? ScreenShareUi.BuildViewerTitleBarSchema(bitrate, Settings.PlayoutBufferSeconds,
-                chipsOnViewport: _host?.HasUiFeature(UiFeatures.ViewportOverlay) == true, numberInTitle: TitleNumberSupported)
-            : ScreenShareUi.BuildViewerSchema(supportsPopout: false, bitrate, UseViewportMessage, Settings.PlayoutBufferSeconds, numberInput: TitleNumberSupported);
+                chipsOnViewport: _host?.HasUiFeature(UiFeatures.ViewportOverlay) == true, numberInTitle: TitleNumberSupported, effectiveMbps: effective)
+            : ScreenShareUi.BuildViewerSchema(supportsPopout: false, bitrate, UseViewportMessage, Settings.PlayoutBufferSeconds, numberInput: TitleNumberSupported, effectiveMbps: effective);
         if (UseViewerLayout && _viewerSession is { } session)
             ScreenShareUi.ConfigureViewerLayout(schema, session);
         return schema;

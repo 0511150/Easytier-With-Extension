@@ -262,6 +262,10 @@ internal sealed class ControlMsg
     [JsonPropertyName("proto"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? Proto { get; set; }
 
+    /// <summary>welcome：共享端插件版本号（如 "3.0.5"），供观看端在画面左上角显示对端版本。</summary>
+    [JsonPropertyName("plugin_version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PluginVersion { get; set; }
+
     /// <summary>error：给用户看的说明。</summary>
     [JsonPropertyName("message"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Message { get; set; }
