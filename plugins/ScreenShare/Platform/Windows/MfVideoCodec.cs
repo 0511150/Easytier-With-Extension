@@ -871,9 +871,11 @@ public sealed class MfVideoEncoder : IDisposable
             {
                 var mean = MfNative.CODECAPI_AVEncCommonMeanBitRate;
                 var max = MfNative.CODECAPI_AVEncCommonMaxBitRate;
-                if (_codecApi.IsSupported(ref mean) != MfNative.S_OK || _codecApi.IsModifiable(ref mean) != MfNative.S_OK) return false;
-                bool maxSettable = _codecApi.IsSupported(ref max) == MfNative.S_OK && _codecApi.IsModifiable(ref max) == MfNative.S_OK;
+                if (_codecApi.IsSupported(ref mean) != MfNative.S_OK) return false;
+                bool maxSettable = _codecApi.IsSupported(ref max) == MfNative.S_OK;
 
+                // 部分 GPU 驱动的 ICodecAPI.IsModifiable 返回 S_FALSE/E_NOTIMPL，但直接 SetValue 实际生效；
+                // 直接尝试 SetValue 并以 HRESULT 判断是否支持动态改码率，避免无谓触发重建编码器导致卡顿。
                 var value = MfNative.PROPVARIANT.UInt32(ToBitsPerSecond(mbps));
                 bool raising = mbps > _bitrateMbps;
                 if (raising && maxSettable) _codecApi.SetValue(ref max, ref value);

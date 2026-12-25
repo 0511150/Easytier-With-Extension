@@ -218,6 +218,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
     /// <summary>当前生效的缓存时长（远控时为 0）。</summary>
     public TimeSpan EffectiveBufferDelay => _isControlling ? TimeSpan.Zero : TimeSpan.FromSeconds(_bufferSeconds);
 
+    private readonly PlayoutClock _playoutClock = new();
     private readonly PlayoutBuffer<BufferedFrame> _videoBuffer;
     // null 表示缺失一包音频，交出时调用 IAudioPlayer.PlayPacketLoss 做 Opus 丢包隐藏（PLC）
     private readonly PlayoutBuffer<byte[]?> _audioBuffer;
@@ -280,12 +281,12 @@ public sealed class ScreenShareClient : IAsyncDisposable
         _videoBuffer = new PlayoutBuffer<BufferedFrame>(f =>
         {
             if (f.Session == Volatile.Read(ref _session)) DecodeAndPresent(f.AnnexB, f.PtsHns, f.Session, f.Codec);
-        }, "ScreenShare video buffer");
+        }, "ScreenShare video buffer", sharedClock: _playoutClock);
         _audioBuffer = new PlayoutBuffer<byte[]?>(opus =>
         {
             if (opus is null) _audioPlayer.PlayPacketLoss();
             else _audioPlayer.PlayOpusPacket(opus);
-        }, "ScreenShare audio buffer") { MaxLatenessUs = 2 * OpusFrameUs };
+        }, "ScreenShare audio buffer", sharedClock: _playoutClock) { MaxLatenessUs = 2 * OpusFrameUs };
         ApplyBufferDelay();
         _viewer.MouseEvent += (x, y, flags, data) => _ = SendControlMsgAsync(new ControlMsg
         {
@@ -459,6 +460,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
         Volatile.Write(ref _sessionStartTicks, Stopwatch.GetTimestamp());
         Volatile.Write(ref _lastVideoPacketTicks, 0);
         Volatile.Write(ref _keyFrameQueuedTicks, 0);
+        _playoutClock.Reset();
         _videoBuffer.Clear();
         _audioBuffer.Clear();
         _foreignSource = null;
@@ -1411,6 +1413,7 @@ public sealed class ScreenShareClient : IAsyncDisposable
         _udp = null;
         _tcp = null;
         _writer = null;
+        _playoutClock.Reset();
         _videoBuffer.Clear();
         _audioBuffer.Clear();
         lock (_decoderLock)

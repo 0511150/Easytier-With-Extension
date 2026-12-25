@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ScreenShare.Media;
 using static EasyTierExt.Contracts.Localization.Lang;
 using ScreenShare.Streaming;
@@ -114,7 +115,12 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
                 _encoder = null;
                 return false;
             }
-            old?.Dispose();
+            if (old is not null)
+            {
+                // 新编码器已就绪：旧编码器放后台释放，避免 COM / 事件线程退出阻塞采集循环造成换码率卡顿
+                var toDispose = old;
+                _ = Task.Run(() => { try { toDispose.Dispose(); } catch { } });
+            }
             encoder = created;
             _encoder = created;
             bool sizeChanged = created.Width != dstW || created.Height != dstH || created.Fps != fps;
@@ -173,7 +179,17 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
             staging = CreateStagingTexture(device, srcW, srcH);
             Streaming.ShareLog.Write($"开始采集：{capturer.GetType().Name} {srcW}x{srcH} → {encoder!.Width}x{encoder.Height}@{fps} {encoder.Description}");
             bool hasCapturedFrame = false;
-            long ptsHns = 0;
+            long lastPtsHns = 0;
+            long NextVideoPtsHns()
+            {
+                // 与音频（ScreenShareServer.OnOpusAudioPacket）共用 Stopwatch.GetElapsedTime(0) 单调时钟：
+                // 1. 画面静止或帧率低于设定 fps 时视频时间戳不再慢于真实时间，彻底消除音画渐进漂移；
+                // 2. 观看端 FrameAssembler.SampleOneWayDelay 不再因虚假时间差误判拥塞而无限降码率。
+                long nowHns = Stopwatch.GetElapsedTime(0).Ticks;
+                if (nowHns <= lastPtsHns) nowHns = lastPtsHns + 10_000;
+                lastPtsHns = nowHns;
+                return nowHns;
+            }
             long lastEncodeTick = Environment.TickCount64;
 
             while (!ct.IsCancellationRequested)
@@ -206,21 +222,17 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
                         applied = true;
                         Interlocked.Increment(ref _bitrateUpdates);
                     }
-                    if (applied)
+                    if (!applied)
                     {
-                        encoder.RequestKeyFrame(force: true);
-                    }
-                    else
-                    {
-                        // 编码器不支持运行中改码率：按新码率重建（新编码器从 IDR 开始）；建不出来时保留旧编码器继续共享
+                        // 编码器不支持运行中改码率：按新码率重建（新编码器自带 IDR）；建不出来时保留旧编码器继续共享
                         Interlocked.Increment(ref _encoderRebuilds);
                         RebuildEncoder(broadcast: true, keepOldOnFailure: true);
                         encoder!.RequestKeyFrame(force: true);
+                        repeatLastFrame = true;
                     }
                     // 保留了旧编码器时实际码率仍是旧值：回报给服务端，观众与状态行显示实际码率
                     host.ReportEffectiveBitrate(mbps, encoder!.BitrateMbps);
                     host.NotifyStateChanged();
-                    repeatLastFrame = true;
                 }
 
                 if (encoder!.IsFaulted)
@@ -286,16 +298,14 @@ public sealed class WindowsVideoStreamer : IVideoStreamer
                     context.CopyResource(staging, gpuTex);
                     hasCapturedFrame = true;
                     ConvertStagingToNv12(context, staging, srcW, srcH, encoder!.Nv12Buffer, dstW, dstH);
-                    encoder.EncodeNv12(ptsHns, frameDurationHns);
-                    ptsHns += frameDurationHns;
+                    encoder.EncodeNv12(NextVideoPtsHns(), frameDurationHns);
                     lastEncodeTick = Environment.TickCount64;
                 }
                 else if (repeatLastFrame && hasCapturedFrame)
                 {
                     // 画面静止：暂存纹理里还是上一帧，重新编码一次，关键帧 / 新码率立即生效
                     ConvertStagingToNv12(context, staging, srcW, srcH, encoder!.Nv12Buffer, dstW, dstH);
-                    encoder.EncodeNv12(ptsHns, frameDurationHns);
-                    ptsHns += frameDurationHns;
+                    encoder.EncodeNv12(NextVideoPtsHns(), frameDurationHns);
                     lastEncodeTick = Environment.TickCount64;
                 }
 

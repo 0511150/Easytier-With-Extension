@@ -220,4 +220,68 @@ public sealed class PlayoutBufferTests
         Assert.Equal(-1, System.Text.Json.JsonSerializer.Deserialize<ShareSettings>("""{"viewer_bitrate_mbps":0}""")!.PreferredViewerBitrate);
         Assert.Equal(30, System.Text.Json.JsonSerializer.Deserialize<ShareSettings>("""{"viewer_bitrate_mbps":8,"viewer_bitrate":30}""")!.PreferredViewerBitrate);
     }
+
+    [Fact]
+    public void SharedClock_AlignsAudioAndVideoWithDifferentArrivalLatencies()
+    {
+        var clock = new Clock { NowUs = 5_000_000 };
+        var shared = new PlayoutClock();
+        var videoOut = new List<long>();
+        var audioOut = new List<long>();
+        using var video = new PlayoutBuffer<int>(_ => videoOut.Add(clock.NowUs), "video", () => clock.NowUs, startThread: false, sharedClock: shared)
+        {
+            Delay = TimeSpan.FromMilliseconds(500)
+        };
+        using var audio = new PlayoutBuffer<int>(_ => audioOut.Add(clock.NowUs), "audio", () => clock.NowUs, startThread: false, sharedClock: shared)
+        {
+            Delay = TimeSpan.FromMilliseconds(500)
+        };
+
+        // 发送端同一时刻 pts = 1_000_000：音频仅 10ms 到达，视频因编码+分片重组晚 80ms 到达
+        clock.NowUs = 5_010_000;
+        audio.Enqueue(1, 1_000_000);
+        clock.NowUs = 5_090_000;
+        video.Enqueue(1, 1_000_000);
+
+        clock.NowUs = 5_509_000;
+        audio.Pump();
+        video.Pump();
+        Assert.Empty(audioOut);
+        Assert.Empty(videoOut);
+
+        // 在 5_510_000 时两条流在同一本机时刻同步交出（音画对齐，差值为 0）
+        clock.NowUs = 5_510_000;
+        audio.Pump();
+        video.Pump();
+        Assert.Single(audioOut);
+        Assert.Single(videoOut);
+        Assert.Equal(audioOut[0], videoOut[0]);
+    }
+
+    [Fact]
+    public void SharedClock_FallsBackIndependently_WhenLegacySharerUsesDifferentVideoEpoch()
+    {
+        var clock = new Clock { NowUs = 50_000_000 };
+        var shared = new PlayoutClock();
+        var videoOut = new List<int>();
+        var audioOut = new List<int>();
+        using var audio = new PlayoutBuffer<int>(audioOut.Add, "audio", () => clock.NowUs, startThread: false, sharedClock: shared)
+        {
+            Delay = TimeSpan.FromMilliseconds(200)
+        };
+        using var video = new PlayoutBuffer<int>(videoOut.Add, "video", () => clock.NowUs, startThread: false, sharedClock: shared)
+        {
+            Delay = TimeSpan.FromMilliseconds(200)
+        };
+
+        // 音频用单调时钟（40s），旧版共享端视频从 0 开始（相差 40s > EpochMismatchUs）
+        audio.Enqueue(1, 40_000_000);
+        video.Enqueue(1, 0);
+
+        clock.NowUs = 50_200_000;
+        audio.Pump();
+        video.Pump();
+        Assert.Equal([1], audioOut);
+        Assert.Equal([1], videoOut);
+    }
 }

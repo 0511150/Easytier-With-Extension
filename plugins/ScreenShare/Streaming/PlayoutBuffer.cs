@@ -19,6 +19,61 @@ public static class PlayoutBufferSeconds
 }
 
 /// <summary>
+/// 音视频共享的直播时钟对齐基准：视频与音频共用同一发送端单调时钟时，用同一个 <c>base = min(now - ptsUs)</c>
+/// 把两条流对齐到同一本机时间轴，消除各自独立对齐导致的音画不同步。
+/// 若某条流的时间戳与共享基准相差超过 <see cref="EpochMismatchUs"/>（例如兼容旧版共享端从 0 开始的视频 PTS），
+/// 该流自动退回独立基准，互不干扰。
+/// </summary>
+public sealed class PlayoutClock
+{
+    public const long EpochMismatchUs = 2_000_000;
+
+    private readonly object _lock = new();
+    private bool _hasBase;
+    private long _base;
+    private long _windowStartUs;
+    private long _windowMin;
+
+    public void Reset()
+    {
+        lock (_lock) _hasBase = false;
+    }
+
+    /// <summary>尝试用共享基准对齐；时间戳来自不同纪元（相差超过 <see cref="EpochMismatchUs"/>）时返回 false，由调用方退回独立基准。</summary>
+    public bool TryAlign(long offset, long now, long delayUs, out long alignedBase)
+    {
+        lock (_lock)
+        {
+            if (!_hasBase)
+            {
+                _hasBase = true;
+                _base = offset;
+                _windowStartUs = now;
+                _windowMin = offset;
+                alignedBase = _base;
+                return true;
+            }
+            long diff = offset - _base;
+            if (Math.Abs(diff) > Math.Max(EpochMismatchUs, delayUs + PlayoutBuffer<object>.ResyncSlackUs))
+            {
+                alignedBase = 0;
+                return false;
+            }
+            if (offset < _base) _base = offset;
+            if (offset < _windowMin) _windowMin = offset;
+            if (now - _windowStartUs >= PlayoutBuffer<object>.BaseWindowUs)
+            {
+                _base = _windowMin;
+                _windowStartUs = now;
+                _windowMin = offset;
+            }
+            alignedBase = _base;
+            return true;
+        }
+    }
+}
+
+/// <summary>
 /// 直播缓存：按发送端时间戳把收到的帧 / 音频包推迟固定时长再交出，抹平网络抖动（帧忽快忽慢到达时画面卡顿、撕裂）。
 /// 发送端时钟与本机无关，按“到达时刻 − 时间戳”的最小值（最近 <see cref="BaseWindowUs"/> 内）对齐到本机时钟：
 /// 最早到达的那批帧视为没有排队，其余帧按时间戳间隔依次交出。按到达顺序交出（视频帧不能乱序送进解码器）。
@@ -40,6 +95,7 @@ public sealed class PlayoutBuffer<T> : IDisposable
 
     private readonly Action<T> _output;
     private readonly Func<long> _nowUs;
+    private readonly PlayoutClock? _sharedClock;
     private readonly object _lock = new();
     private readonly Queue<(T Item, long DueLocalUs)> _queue = new();
     private readonly Thread? _thread;
@@ -54,10 +110,12 @@ public sealed class PlayoutBuffer<T> : IDisposable
     /// <param name="name">缓存线程名（诊断用）。</param>
     /// <param name="nowUs">本机单调时钟（微秒），测试用；默认 <see cref="Stopwatch"/>。</param>
     /// <param name="startThread">false 时不启动缓存线程，由测试调用 <see cref="Pump"/>。</param>
-    public PlayoutBuffer(Action<T> output, string name, Func<long>? nowUs = null, bool startThread = true)
+    /// <param name="sharedClock">可选的音视频共享时钟基准（同一发送端单调时钟时保持音画同步）。</param>
+    public PlayoutBuffer(Action<T> output, string name, Func<long>? nowUs = null, bool startThread = true, PlayoutClock? sharedClock = null)
     {
         _output = output;
         _nowUs = nowUs ?? (() => Stopwatch.GetElapsedTime(0).Ticks / 10);
+        _sharedClock = sharedClock;
         if (startThread)
         {
             _thread = new Thread(Run) { IsBackground = true, Name = name };
@@ -93,28 +151,39 @@ public sealed class PlayoutBuffer<T> : IDisposable
         lock (_lock)
         {
             if (_disposed) return;
+            long delayUs = Interlocked.Read(ref _delayUs);
             long offset = now - ptsUs;
-            if (!_hasBase)
+            long effectiveBase;
+            if (_sharedClock is not null && _sharedClock.TryAlign(offset, now, delayUs, out long sharedBase))
             {
-                ResetBase(offset, now);
+                effectiveBase = sharedBase;
+                _hasBase = false;
             }
             else
             {
-                if (offset < _base) _base = offset; // 比基准还早到：之前的帧都在排队，基准随之提前
-                else if (offset - _base > Interlocked.Read(ref _delayUs) + ResyncSlackUs) ResetBase(offset, now); // 时间戳跳变
-                if (offset < _windowMin) _windowMin = offset;
-                if (now - _windowStartUs >= BaseWindowUs)
+                if (!_hasBase)
                 {
-                    _base = _windowMin;
-                    _windowStartUs = now;
-                    _windowMin = offset;
+                    ResetBase(offset, now);
                 }
+                else
+                {
+                    if (offset < _base) _base = offset; // 比基准还早到：之前的帧都在排队，基准随之提前
+                    else if (offset - _base > delayUs + ResyncSlackUs) ResetBase(offset, now); // 时间戳跳变
+                    if (offset < _windowMin) _windowMin = offset;
+                    if (now - _windowStartUs >= BaseWindowUs)
+                    {
+                        _base = _windowMin;
+                        _windowStartUs = now;
+                        _windowMin = offset;
+                    }
+                }
+                effectiveBase = _base;
             }
 
-            direct = Interlocked.Read(ref _delayUs) == 0 && _queue.Count == 0;
+            direct = delayUs == 0 && _queue.Count == 0;
             if (!direct)
             {
-                _queue.Enqueue((item, ptsUs + _base));
+                _queue.Enqueue((item, ptsUs + effectiveBase));
                 Monitor.Pulse(_lock);
             }
         }
