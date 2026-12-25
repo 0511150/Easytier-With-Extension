@@ -135,11 +135,13 @@ public class ScreenShareCaptureAndResolutionTests
         Assert.Equal(60, ShareSettings.NormalizeFps(60));
         Assert.Equal(30, ShareSettings.NormalizeFps(144));
 
-        // 码率不再是共享端设置：旧配置里的 bitrate_mbps 读取时忽略，也不再写出
+        // 码率与帧率不再持久化：旧配置里的 bitrate_mbps / fps 读取时忽略，也不再写出（每次启动默认 30fps）
         var legacy = System.Text.Json.JsonSerializer.Deserialize<ShareSettings>("""{"capture_source":"fullscreen","fps":60,"bitrate_mbps":6}""");
         Assert.NotNull(legacy);
-        Assert.Equal(("fullscreen", 60), (legacy!.CaptureSource, legacy.Fps));
-        Assert.DoesNotContain("\"bitrate_mbps\"", System.Text.Json.JsonSerializer.Serialize(legacy));
+        Assert.Equal(("fullscreen", 30), (legacy!.CaptureSource, legacy.Fps));
+        var serialized = System.Text.Json.JsonSerializer.Serialize(legacy);
+        Assert.DoesNotContain("\"bitrate_mbps\"", serialized);
+        Assert.DoesNotContain("\"fps\"", serialized);
         Assert.Null(typeof(ShareSettings).GetProperty("BitrateMbps"));
 
         var target = new ShareSettings { CaptureSource = "fullscreen", TargetMonitorId = 7, TargetMonitorDevice = "HDMI-1" }.ToCaptureTarget();

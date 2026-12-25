@@ -159,8 +159,11 @@ public sealed class ShareSettings
     [JsonPropertyName("resolution")]
     public string Resolution { get; set; } = "original";
 
-    [JsonPropertyName("fps")]
-    public int Fps { get; set; } = 30;
+    /// <summary>默认帧率：每次启动插件、每次停止共享后都回到 30fps（不持久化上次选择）。</summary>
+    public const int DefaultFps = 30;
+
+    [JsonIgnore]
+    public int Fps { get; set; } = DefaultFps;
 
     [JsonPropertyName("share_audio")]
     public bool ShareAudio { get; set; } = true;

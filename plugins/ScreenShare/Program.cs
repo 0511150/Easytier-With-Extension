@@ -705,6 +705,7 @@ internal static partial class Program
                     {
                         _sharingEnabled = false;
                         _server?.Stop();
+                        Settings.Fps = ShareSettings.DefaultFps;
                     }
                     else
                     {
@@ -799,6 +800,7 @@ internal static partial class Program
             _sharingEnabled = false;
             _server?.Stop();
             Settings.AllowRemoteControl = false; // 下次共享默认不允许远控
+            Settings.Fps = ShareSettings.DefaultFps; // 下次共享默认 30fps
         }
 
         // 开始共享时列表第一格出现本机预览（立即去拍），停止时去掉
@@ -1015,6 +1017,7 @@ internal static partial class Program
     private static async Task HandleCaptureTargetClosedAsync()
     {
         _sharingEnabled = false;
+        Settings.Fps = ShareSettings.DefaultFps;
         SetShareNotice(ScreenShareNotices.CaptureTargetClosed, UiNotifySeverities.Warning);
         RefreshSourceListsMetadata();
         await RebuildMainSchemaAsync();
@@ -1026,6 +1029,7 @@ internal static partial class Program
     private static async Task HandleCaptureUnavailableAsync(string message)
     {
         _sharingEnabled = false;
+        Settings.Fps = ShareSettings.DefaultFps;
         _statusOverride = Tr($"已停止共享：{message}", $"Sharing stopped: {message}");
         await RebuildMainSchemaAsync();
         await PushMetaUpdateAsync();
@@ -1535,6 +1539,7 @@ internal static partial class Program
         var values = new Dictionary<string, JsonElement>
         {
             ["share_status"] = BuildShareStatusValue(),
+            ["fps"] = JsonSerializer.SerializeToElement(ShareSettings.NormalizeFps(Settings.Fps)),
             ["allow_control"] = JsonSerializer.SerializeToElement(Settings.AllowRemoteControl),
             ["btn_toggle_share"] = JsonSerializer.SerializeToElement(button)
         };

@@ -30,10 +30,12 @@ public sealed class FrameAssembler
     private bool _resyncLost;
     // 单向排队延迟追踪：记录滑动窗口内 (arrivalUs - ptsUs) 的最小基准，自动抵消两端时钟偏移
     private const long DelayWindowUs = 30_000_000;
+    private const long DelayIdleResetUs = 3_000_000;
     private bool _hasDelayBase;
     private long _minDeltaUs;
     private long _windowMinDeltaUs;
     private long _delayWindowStartUs;
+    private long _lastDelaySampleUs;
     private double _smoothedQueueDelayMs;
 
     public FrameAssembler(Func<long>? nowUs = null)
@@ -86,8 +88,9 @@ public sealed class FrameAssembler
     /// <summary>已交出或判丢的帧中靠校验包还原的分片累计数。</summary>
     public long FecRecoveredSlices { get; private set; }
 
-    /// <summary>平滑后的单向排队延迟（毫秒，相对最近滑动窗口的最小延迟基准；0 = 尚未测到或无明显排队）。</summary>
-    public double QueueDelayMs => _smoothedQueueDelayMs;
+    /// <summary>平滑后的单向排队延迟（毫秒，相对最近滑动窗口的最小延迟基准；0 = 尚未测到或画面长时间静止）。</summary>
+    public double QueueDelayMs =>
+        !_hasDelayBase || _nowUs() - _lastDelaySampleUs >= DelayIdleResetUs ? 0 : _smoothedQueueDelayMs;
 
     /// <summary>用首次到达帧的第一个分片更新单向排队延迟估计（排除重传分片，避免把重传等待算进排队）。</summary>
     private void SampleOneWayDelay(long nowUs, long ptsUs)
@@ -99,6 +102,7 @@ public sealed class FrameAssembler
             _hasDelayBase = true;
             _minDeltaUs = _windowMinDeltaUs = delta;
             _delayWindowStartUs = nowUs;
+            _lastDelaySampleUs = nowUs;
             _smoothedQueueDelayMs = 0;
             return;
         }
@@ -115,7 +119,11 @@ public sealed class FrameAssembler
         }
         if (delta < _minDeltaUs) _minDeltaUs = delta;
         double sampleMs = Math.Clamp((delta - _minDeltaUs) / 1000.0, 0, 2000);
-        _smoothedQueueDelayMs = _smoothedQueueDelayMs * 0.8 + sampleMs * 0.2;
+        // 按时间间隔自适应衰减（τ = 1s）：正常帧率下与 0.2 接近；画面静止 1~2 秒后旧的延迟尖峰迅速衰减，不会持续误报拥塞
+        double dtSec = Math.Max(0, (nowUs - _lastDelaySampleUs) / 1_000_000.0);
+        _lastDelaySampleUs = nowUs;
+        double alpha = Math.Clamp(1.0 - Math.Exp(-dtSec), 0.2, 0.9);
+        _smoothedQueueDelayMs = _smoothedQueueDelayMs * (1.0 - alpha) + sampleMs * alpha;
     }
 
     /// <summary>收到一个分片（<paramref name="payload"/> 归本对象所有）。</summary>

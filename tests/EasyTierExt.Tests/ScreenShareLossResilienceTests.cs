@@ -429,10 +429,13 @@ public class ScreenShareLossResilienceTests
         clock.Us += BitrateAdapter.IncreaseCleanUs;
         adapter.Report("v", 1000, 0, 0, 0);
         Assert.False(adapter.Evaluate());
-        adapter.Report("v", 0, 0, 0, 500);
+        adapter.Report("v", 0, 0, 0, 700);
         Assert.False(adapter.Evaluate());
         clock.Us += 1_000_000;
-        adapter.Report("v", 0, 0, 0, 500);
+        adapter.Report("v", 0, 0, 0, 700);
+        Assert.False(adapter.Evaluate());
+        clock.Us += 1_000_000;
+        adapter.Report("v", 0, 0, 0, 700);
         Assert.True(adapter.Evaluate());
         Assert.Equal(BitrateAdapter.StepDown(VideoBitrates.AutoStart), adapter.Effective);
     }
@@ -468,7 +471,7 @@ public class ScreenShareLossResilienceTests
         adapter.Report("v", 1000, 500, 0, 0);
         adapter.Report("v", 1000, 0, 0, 0);
         Assert.False(adapter.Evaluate());
-        for (int i = 0; i < 2; i++) adapter.Report("v", 1000, 200, 2, 0);
+        for (int i = 0; i < BitrateAdapter.BadReportsToDecrease; i++) adapter.Report("v", 1000, 200, 2, 0);
         Assert.True(adapter.Evaluate());
         Assert.Equal(BitrateAdapter.StepDown(VideoBitrates.AutoStart), adapter.Effective);
 
@@ -494,12 +497,15 @@ public class ScreenShareLossResilienceTests
         Assert.False(adapter.Evaluate()); // 只有一次拥塞回报
         clock.Us += 1_000_000;
         adapter.Report("a", 1000, 300, 0, 0);
+        Assert.False(adapter.Evaluate()); // 只有两次拥塞回报
+        clock.Us += 1_000_000;
+        adapter.Report("a", 1000, 300, 0, 0);
         Assert.True(adapter.Evaluate());
         Assert.Equal(4, adapter.Effective); // 5 → 4
         Assert.Equal(99, adapter.Cap);
 
-        // 8 秒内不再降
-        for (int i = 0; i < 7; i++)
+        // DecreaseHoldUs（12 秒）内不再降
+        for (int i = 0; i < 11; i++)
         {
             clock.Us += 1_000_000;
             adapter.Report("a", 1000, 300, 0, 0);
@@ -541,8 +547,7 @@ public class ScreenShareLossResilienceTests
         var clock = new Clock();
         var adapter = new BitrateAdapter(VideoBitrates.Auto, clock.Now);
         clock.Us += BitrateAdapter.DecreaseHoldUs;
-        adapter.Report("a", 1000, 500, 0, 0);
-        adapter.Report("a", 1000, 500, 0, 0);
+        for (int i = 0; i < BitrateAdapter.BadReportsToDecrease; i++) adapter.Report("a", 1000, 500, 0, 0);
         Assert.True(adapter.Evaluate());
         Assert.Equal(4, adapter.Effective);
 
@@ -569,8 +574,7 @@ public class ScreenShareLossResilienceTests
         var clock = new Clock();
         var adapter = new BitrateAdapter(VideoBitrates.Auto, clock.Now);
         clock.Us += BitrateAdapter.DecreaseHoldUs;
-        adapter.Report("a", 1000, 400, 3, 0);
-        adapter.Report("a", 1000, 400, 3, 0);
+        for (int i = 0; i < BitrateAdapter.BadReportsToDecrease; i++) adapter.Report("a", 1000, 400, 3, 0);
         Assert.True(adapter.Evaluate());
         Assert.Equal(4, adapter.Effective);
         Assert.True(adapter.Remove("a"));
@@ -678,9 +682,11 @@ public class ScreenShareLossResilienceTests
         clock.Us += BitrateAdapter.DecreaseHoldUs + 1;
         for (int i = 0; i < 3; i++) await old.SendAsync(new { type = "rx_stats", expected = 1000, lost = 900, lost_frames = 5 });
 
-        // 新观众持续高丢包：Auto 模式下从 5 降一档到 4
-        await modern.SendAsync(new { type = "rx_stats", expected = 1000, lost = 300, fec = 200, lost_frames = 0, rtt_ms = 30 });
-        await modern.SendAsync(new { type = "rx_stats", expected = 1000, lost = 300, fec = 200, lost_frames = 0, rtt_ms = 30 });
+        // 新观众持续高丢包：Auto 模式下连续三次拥塞回报后从 5 降一档到 4
+        for (int i = 0; i < BitrateAdapter.BadReportsToDecrease; i++)
+        {
+            await modern.SendAsync(new { type = "rx_stats", expected = 1000, lost = 300, fec = 200, lost_frames = 0, rtt_ms = 30 });
+        }
         foreach (var (viewer, expectedSel) in new[] { (modern, 99), (old, 20) })
         {
             using var state = JsonDocument.Parse(await viewer.ReadAsync("bitrate_state"));
@@ -832,14 +838,37 @@ public class ScreenShareLossResilienceTests
         }
         Assert.True(assembler.QueueDelayMs >= 150, $"Expected QueueDelayMs >= 150, got {assembler.QueueDelayMs}");
 
-        // BitrateAdapter（Auto 模式）：即使 0% 丢包，持续单向排队延迟 ≥ 120ms 也触发降档（Copa 拥塞信号）
+        // BitrateAdapter（Auto 模式）：普通公网抖动（如 200ms）不误降；只有持续严重排队延迟（≥ 350ms 且连续 3 次）才降档
         var adapter = new BitrateAdapter(VideoBitrates.Auto, clock.Now);
         clock.Us += BitrateAdapter.DecreaseHoldUs;
-        adapter.Report("v", expected: 100, lost: 0, lostFrames: 0, backlogMs: 0, fecRecovered: 0, queueDelayMs: 150);
-        Assert.False(adapter.Evaluate()); // 需连续两次
-        clock.Us += 1_000_000;
-        adapter.Report("v", expected: 100, lost: 0, lostFrames: 0, backlogMs: 0, fecRecovered: 0, queueDelayMs: 150);
-        Assert.True(adapter.Evaluate());
+        for (int i = 0; i < 5; i++)
+        {
+            clock.Us += 1_000_000;
+            adapter.Report("v", expected: 100, lost: 0, lostFrames: 0, backlogMs: 0, fecRecovered: 0, queueDelayMs: 200);
+            Assert.False(adapter.Evaluate());
+        }
+        Assert.Equal(VideoBitrates.AutoStart, adapter.Effective);
+
+        // 静止画面（expected < MinSamples）即使带高排队延迟也不误降
+        for (int i = 0; i < 4; i++)
+        {
+            clock.Us += 1_000_000;
+            adapter.Report("v", expected: 2, lost: 0, lostFrames: 0, backlogMs: 0, fecRecovered: 0, queueDelayMs: 500);
+            Assert.False(adapter.Evaluate());
+        }
+        Assert.Equal(VideoBitrates.AutoStart, adapter.Effective);
+
+        // 有足够流量且持续 ≥ 350ms 排队延迟，连续 3 次后触发降档
+        for (int i = 0; i < BitrateAdapter.BadReportsToDecrease; i++)
+        {
+            clock.Us += 1_000_000;
+            adapter.Report("v", expected: 100, lost: 0, lostFrames: 0, backlogMs: 0, fecRecovered: 0, queueDelayMs: 400);
+            Assert.Equal(i == BitrateAdapter.BadReportsToDecrease - 1, adapter.Evaluate());
+        }
         Assert.Equal(BitrateAdapter.StepDown(VideoBitrates.AutoStart), adapter.Effective);
+
+        // 画面长时间无新帧后，QueueDelayMs 自动归零，不再残留旧尖峰
+        clock.Us += 4_000_000;
+        Assert.Equal(0, assembler.QueueDelayMs);
     }
 }

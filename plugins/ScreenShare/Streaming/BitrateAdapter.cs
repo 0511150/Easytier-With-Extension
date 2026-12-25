@@ -7,7 +7,7 @@ namespace ScreenShare.Streaming;
 /// 自动码率（插件 2.0.25 起，共享端）：观众选的码率（<see cref="Cap"/>）是上限，按观众每秒回报的接收统计（<c>rx_stats</c>）
 /// 与发送积压沿 <see cref="VideoBitrates.Ladder"/> 逐档调整实际编码码率（<see cref="Effective"/>）：
 /// <list type="bullet">
-///   <item>连续两次回报拥塞才降档，至少间隔 8 秒。分片不足时只判断发送积压。</item>
+///   <item>连续三次回报拥塞才降档，至少间隔 12 秒。分片不足时只判断发送积压，避免静止画面误降。</item>
 ///   <item>恢复到起步值前每连续健康 10 秒升一档，之后每连续健康 30 秒升一档。</item>
 ///   <item>观众改码率时上限与实际都改为新值；最后一位回报统计的观众离开时恢复到上限。</item>
 ///   <item>观众选“自动”（<see cref="VideoBitrates.Auto"/>，2.0.27 起）：上限为 <see cref="VideoBitrates.InputMax"/>，从 <see cref="VideoBitrates.AutoStart"/> 起步，
@@ -17,7 +17,8 @@ namespace ScreenShare.Streaming;
 /// </summary>
 public sealed class BitrateAdapter
 {
-    public const long DecreaseHoldUs = 8_000_000;
+    public const long DecreaseHoldUs = 12_000_000;
+    public const int BadReportsToDecrease = 3;
     public const long RecoveryUs = 10_000_000;
     public const long IncreaseCleanUs = 30_000_000;
     /// <summary>超过这么久没有回报的观众不参与判断。</summary>
@@ -25,12 +26,12 @@ public sealed class BitrateAdapter
     public const double CongestedLoss = 0.15;
     public const double LossWithFrameDrops = 0.03;
     public const double CleanLoss = 0.02;
-    public const double CongestedBacklogMs = 400;
-    public const double CleanBacklogMs = 100;
-    /// <summary>单向排队延迟（相对最小延迟基准）持续高于此值时视为早期拥塞（在缓冲区溢出成片丢包前降档）。</summary>
-    public const double CongestedQueueDelayMs = 120;
+    public const double CongestedBacklogMs = 600;
+    public const double CleanBacklogMs = 150;
+    /// <summary>单向排队延迟（相对最小延迟基准）持续高于此值时视为拥塞（避开公网/WiFi 正常抖动与关键帧突发）。</summary>
+    public const double CongestedQueueDelayMs = 350;
     /// <summary>单向排队延迟低于此值才视为健康可升档。</summary>
-    public const double CleanQueueDelayMs = 50;
+    public const double CleanQueueDelayMs = 150;
     /// <summary>一次回报的分片数少于它时不更新丢包率（画面静止时样本太少，不可信）。</summary>
     public const long MinSamples = 10;
     /// <summary>丢包率的平滑系数（新样本的权重）。</summary>
@@ -112,11 +113,12 @@ public sealed class BitrateAdapter
             v.HasLoss = true;
         }
         bool congested = backlogMs >= CongestedBacklogMs ||
-            queueDelayMs >= CongestedQueueDelayMs ||
+            (sampled && queueDelayMs >= CongestedQueueDelayMs) ||
             (raw >= CongestedLoss && residual >= LossWithFrameDrops) ||
             (lostFrames > 0 && raw >= LossWithFrameDrops);
-        v.BadReports = congested ? Math.Min(2, v.BadReports + 1) : 0;
-        v.Healthy = sampled && residual < CleanLoss && backlogMs < CleanBacklogMs && queueDelayMs < CleanQueueDelayMs && lostFrames == 0;
+        v.BadReports = congested ? Math.Min(BadReportsToDecrease, v.BadReports + 1) : 0;
+        v.Healthy = sampled && !congested && residual < CleanLoss && backlogMs < CleanBacklogMs && queueDelayMs < CleanQueueDelayMs && lostFrames == 0;
+        v.Idle = !sampled && !congested && lostFrames == 0 && backlogMs < CleanBacklogMs;
     }
 
     /// <summary>观众离开。返回是否因此改变了 <see cref="Effective"/>（最后一位回报统计的观众离开时恢复到上限，自动时恢复到起步值）。</summary>
@@ -138,13 +140,14 @@ public sealed class BitrateAdapter
             return false;
         }
         long now = _nowUs();
-        bool any = false, congested = false, clean = true;
+        bool any = false, congested = false, clean = true, anySampledHealthy = false;
         foreach (var v in _viewers.Values)
         {
             if (now - v.LastReportUs > StaleUs) continue;
             any = true;
-            if (v.BadReports >= 2) congested = true;
-            if (!v.Healthy) clean = false;
+            if (v.BadReports >= BadReportsToDecrease) congested = true;
+            if (v.Healthy) anySampledHealthy = true;
+            else if (!v.Idle) clean = false;
         }
         if (!any)
         {
@@ -166,6 +169,8 @@ public sealed class BitrateAdapter
             _cleanSinceUs = -1;
             return false;
         }
+        // 所有观众都处于画面静止（分片不足）时，不推进升档，但也不清零已累计的健康时长
+        if (!anySampledHealthy) return false;
         if (_cleanSinceUs < 0) _cleanSinceUs = now;
         long interval = Limit < Baseline ? RecoveryUs : IncreaseCleanUs;
         if (Limit >= Cap || now - _cleanSinceUs < interval || now - _lastChangeUs < interval) return false;
@@ -202,6 +207,7 @@ public sealed class BitrateAdapter
         public long Samples;
         public bool HasLoss;
         public bool Healthy;
+        public bool Idle;
         public long LastReportUs;
         public int BadReports;
     }
