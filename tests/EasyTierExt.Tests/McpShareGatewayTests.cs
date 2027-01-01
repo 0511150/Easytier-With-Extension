@@ -967,7 +967,10 @@ public sealed class McpShareGatewayTests
         Assert.Equal(JsonRpc.ProtocolVersion, init["protocolVersion"]!.GetValue<string>());
         await t.NotifyAsync("notifications/initialized", null, cts.Token);
 
-        var result = await t.RequestAsync("tools/call", ToolCall("run", new JsonObject { ["args"] = ToJsonArray(EchoArgs("hello")) }), cts.Token);
+        var first = await t.RequestAsync("tools/call", ToolCall("run", new JsonObject { ["args"] = ToJsonArray(EchoArgs("hello")) }), cts.Token);
+        Assert.True(first["structuredContent"]?["confirmation_required"]?.GetValue<bool>() == true);
+        var token = first["structuredContent"]!["confirm_token"]!.GetValue<string>();
+        var result = await t.RequestAsync("tools/call", ToolCall("run", new JsonObject { ["args"] = ToJsonArray(EchoArgs("hello")), ["confirm_token"] = token }), cts.Token);
         var text = CallText(result);
         Assert.Contains("hello", text);
         Assert.Contains("exit_code: 0", text);
@@ -991,11 +994,13 @@ public sealed class McpShareGatewayTests
         await t.RequestAsync("initialize", McpClient.ClientInitializeParams(), cts.Token);
         await t.NotifyAsync("notifications/initialized", null, cts.Token);
 
-        var failed = await t.RequestAsync("tools/call", ToolCall("run", new JsonObject { ["args"] = ToJsonArray(ExitArgs(3)) }), cts.Token);
+        var firstFailed = await t.RequestAsync("tools/call", ToolCall("run", new JsonObject { ["args"] = ToJsonArray(ExitArgs(3)) }), cts.Token);
+        var failToken = firstFailed["structuredContent"]!["confirm_token"]!.GetValue<string>();
+        var failed = await t.RequestAsync("tools/call", ToolCall("run", new JsonObject { ["args"] = ToJsonArray(ExitArgs(3)), ["confirm_token"] = failToken }), cts.Token);
         Assert.True(failed["isError"]!.GetValue<bool>());
         Assert.Contains("exit_code: 3", CallText(failed));
 
-        // 模型有时把参数写成一个字符串
+        // 模型有时把参数写成一个字符串（短时间内同类操作免重复确认）
         string joined = string.Join(' ', EchoArgs("viastring"));
         var viaString = await t.RequestAsync("tools/call", ToolCall("run", new JsonObject { ["args"] = joined }), cts.Token);
         Assert.Contains("viastring", CallText(viaString));
@@ -1438,8 +1443,8 @@ public sealed class McpShareGatewayTests
         Assert.Equal(JsonRpc.ProtocolVersion, responses.Single(r => r["id"]!.GetValue<int>() == 1)["result"]!["protocolVersion"]!.GetValue<string>());
         Assert.Equal(["run", "help"], responses.Single(r => r["id"]!.GetValue<int>() == 2)["result"]!["tools"]!.AsArray().Select(x => x!["name"]!.GetValue<string>()));
         var call = (JsonObject)responses.Single(r => r["id"]!.GetValue<int>() == 3)["result"]!;
-        Assert.Contains("bridge-ok", CallText(call));
-        Assert.Contains("exit_code: 0", CallText(call));
+        Assert.True(call["structuredContent"]?["confirmation_required"]?.GetValue<bool>() == true);
+        Assert.Contains("confirm_token", CallText(call));
         await WaitUntilAsync(() => h.Server.SessionCount == 0); // 桥结束时 DELETE 会话
     }
 
@@ -1621,7 +1626,7 @@ public sealed class McpShareGatewayTests
         using var socket = await EasyTierExt.PluginKit.PortGatewayClient.ConnectAsync(node.GatewayEndPoint, CatalogProtocol.GatewayService, IPAddress.Parse("127.0.0.2"), cts.Token);
         await using var stream = new NetworkStream(socket, ownsSocket: false);
         var id = new string('a', 32);
-        var request = $"GET /v1/catalog HTTP/1.1\r\nHost: x\r\n{CatalogProtocol.DeviceIdHeader}: {id}\r\n{CatalogProtocol.DeviceNameHeader}: b\r\nConnection: close\r\n\r\n";
+        var request = $"GET /v1/catalog HTTP/1.1\r\nHost: 127.0.0.1\r\n{CatalogProtocol.DeviceIdHeader}: {id}\r\n{CatalogProtocol.DeviceNameHeader}: b\r\nConnection: close\r\n\r\n";
         await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(request), cts.Token);
         using var reader = new StreamReader(stream);
         var response = await reader.ReadToEndAsync(cts.Token);
@@ -1686,7 +1691,9 @@ public sealed class McpShareGatewayTests
         {
             await t.RequestAsync("initialize", McpClient.ClientInitializeParams(), cts.Token);
             await t.NotifyAsync("notifications/initialized", null, cts.Token);
-            var result = await t.RequestAsync("tools/call", ToolCall("run", new JsonObject { ["args"] = ToJsonArray(EchoArgs("via-gateway")) }), cts.Token);
+            var first = await t.RequestAsync("tools/call", ToolCall("run", new JsonObject { ["args"] = ToJsonArray(EchoArgs("via-gateway")) }), cts.Token);
+            var token = first["structuredContent"]!["confirm_token"]!.GetValue<string>();
+            var result = await t.RequestAsync("tools/call", ToolCall("run", new JsonObject { ["args"] = ToJsonArray(EchoArgs("via-gateway")), ["confirm_token"] = token }), cts.Token);
             Assert.Contains("via-gateway", CallText(result));
             Assert.Equal(1, gw.StatusOf("shell-cli")!.Sessions);
             Assert.Equal("gw-tester", Assert.Single(gw.StatusOf("shell-cli")!.Callers).DeviceName);

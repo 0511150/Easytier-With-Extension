@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using McpShare.Mcp;
 using McpShare.Model;
@@ -31,6 +33,14 @@ public static class CatalogProtocol
     public const int DefaultLastServicePort = 65535;
 
     public static bool IsValidDeviceId(string? id) => id is { Length: 32 } && id.All(Uri.IsHexDigit);
+
+    /// <summary>由本机 <c>RemoteAccessSecret</c> 与对端身份（设备 ID 或 IP）无状态派生 64 位十六进制 <c>X-EtMcp-Key</c>。</summary>
+    public static string DerivePeerKey(string secret, string peerIdentity)
+    {
+        var keyBytes = Encoding.UTF8.GetBytes(secret);
+        var msgBytes = Encoding.UTF8.GetBytes("etmcp-peer:" + peerIdentity);
+        return Convert.ToHexString(HMACSHA256.HashData(keyBytes, msgBytes)).ToLowerInvariant();
+    }
 }
 
 /// <summary>工具摘要（目录里只给已授权的设备）。</summary>
@@ -94,6 +104,8 @@ public sealed class CatalogDocument
     public string State { get; set; } = CatalogShareState.None;
     /// <summary>本设备完全信任请求方所在的网络（无需配对）。</summary>
     public bool Trusted { get; set; }
+    /// <summary>本设备为请求方自动派发的 <c>X-EtMcp-Key</c>（仅当 State 为 shared 时下发；对端自动写入 AI 应用请求头）。</summary>
+    public string? AccessKey { get; set; }
     /// <summary>全网同步的已删除离线设备记录（3 天内有效，按设备 ID 合并）。</summary>
     public List<DeletedDeviceRecord> DeletedDevices { get; set; } = [];
 }

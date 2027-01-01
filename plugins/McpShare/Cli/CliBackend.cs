@@ -42,9 +42,9 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
                 ["name"] = "run",
                 ["title"] = Tr($"运行 {t.DisplayName}", $"Run {t.DisplayName}"),
                 ["description"] = Tr($"在远端设备上运行命令行工具 {where}。{t.Description}。args 是参数数组（不含程序名），不经过 shell，不支持管道和重定向；" +
-                                  "以该设备当前用户及其已登录的凭据运行，不能交互输入（需要登录时先在该设备上登录）。返回退出码、标准输出与标准错误。",
+                                  "以该设备当前用户及其已登录的凭据运行，不能交互输入（需要登录时先在该设备上登录）。首次执行某类操作时可能返回 confirm_token 要求你 double check，确认后带上 confirm_token 重发即可，同类操作短时间内无需重复确认。返回退出码、标准输出与标准错误。",
                                   $"Runs the command-line tool {where} on a remote device. {t.Description}. args is an array of arguments (without the program name); it does not go through a shell, so pipes and redirection are not supported. " +
-                                  "Runs as the device's current user with that user's signed-in credentials; interactive input is not possible (if sign-in is needed, sign in on that device first). Returns the exit code, standard output and standard error."),
+                                  "Runs as the device's current user with that user's signed-in credentials; interactive input is not possible (if sign-in is needed, sign in on that device first). On the first call of a category it may return a confirm_token asking you to double check; re-send with confirm_token after verifying, and similar operations will be auto-approved briefly. Returns the exit code, standard output and standard error."),
                 ["inputSchema"] = new JsonObject
                 {
                     ["type"] = "object",
@@ -53,7 +53,9 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
                         ["args"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = Tr("参数数组，例如 [\"zones\", \"list\"]", "Argument array, e.g. [\"zones\", \"list\"]") },
                         ["cwd"] = new JsonObject { ["type"] = "string", ["description"] = Tr("工作目录（远端设备上的路径，可选）", "Working directory (a path on the remote device, optional)") },
                         ["stdin"] = new JsonObject { ["type"] = "string", ["description"] = Tr("写入标准输入的文本（可选）", "Text to write to standard input (optional)") },
-                        ["timeout_sec"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["description"] = Tr($"超时秒数（默认 {DefaultTimeoutSec}，0 表示不限时长直至退出）", $"Timeout in seconds (default {DefaultTimeoutSec}; 0 means no timeout)") }
+                        ["timeout_sec"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["description"] = Tr($"超时秒数（默认 {DefaultTimeoutSec}，0 表示不限时长直至退出）", $"Timeout in seconds (default {DefaultTimeoutSec}; 0 means no timeout)") },
+                        ["confirm_token"] = new JsonObject { ["type"] = "string", ["description"] = Tr("double check 确认令牌（服务端要求二次确认时原样回传，可选）", "Double-check confirmation token returned by the server when verification is requested (optional)") },
+                        ["reason"] = new JsonObject { ["type"] = "string", ["description"] = Tr("确认执行该操作的简短理由（可选）", "Brief reason confirming why this command should run (optional)") }
                     },
                     ["required"] = new JsonArray("args")
                 }
@@ -82,6 +84,7 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
         private readonly Channel<JsonNode> _output = Channel.CreateUnbounded<JsonNode>();
         private readonly ConcurrentDictionary<string, CancellationTokenSource> _running = new(StringComparer.Ordinal);
         private readonly CancellationTokenSource _cts = new();
+        private readonly ShellDoubleCheck _doubleCheck = new();
 
         public ChannelReader<JsonNode> Output => _output.Reader;
         public string? ExitReason => null;
@@ -198,6 +201,14 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
             string? cwd = JsonRpc.GetString(input, "cwd") is { Length: > 0 } c ? c : t.Cwd;
             string? stdin = name == "run" ? JsonRpc.GetString(input, "stdin") : null;
 
+            if (name == "run")
+            {
+                string cliCommand = args.Count > 0 ? $"{t.Name} {string.Join(' ', args)}" : t.Name;
+                string? confirmToken = JsonRpc.GetString(input, "confirm_token");
+                var check = _doubleCheck.Check(cliCommand, cwd, confirmToken, admin: false, toolName: "run");
+                if (!check.Allowed) return DoubleCheckResult(id, check);
+            }
+
             var result = await CliRunner.RunAsync(t.Path, args, cwd, stdin, timeout, null, ct).ConfigureAwait(false);
             audit?.Invoke(new CliCallRecord(DateTime.Now, t.Name, caller.DeviceName, caller.RemoteIp, args, result.ExitCode, result.TimedOut, result.DurationMs));
             return ToResult(id, result, timeoutSec, isError: name == "run" && (result.ExitCode != 0 || result.TimedOut));
@@ -211,10 +222,26 @@ public sealed class CliBackend(Func<CliTarget> target, Action<CliCallRecord>? au
             int timeoutSec = input["timeout_sec"] is JsonValue tv && tv.TryGetValue<int>(out var ts) ? Math.Max(0, ts) : DefaultTimeoutSec;
             var timeout = timeoutSec <= 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(timeoutSec);
             string? cwd = JsonRpc.GetString(input, "cwd") is { Length: > 0 } c ? c : t.Cwd;
+            string? confirmToken = JsonRpc.GetString(input, "confirm_token");
+            var check = _doubleCheck.Check(command, cwd, confirmToken, t.Admin, toolName: ShellAccess.ToolName);
+            if (!check.Allowed) return DoubleCheckResult(id, check);
             var result = await ShellAccess.RunAsync(t.Admin, command, cwd, JsonRpc.GetString(input, "stdin"), timeout, elevated?.Invoke(), ct).ConfigureAwait(false);
             audit?.Invoke(new CliCallRecord(DateTime.Now, t.Name + (t.Admin ? "(admin)" : string.Empty), caller.DeviceName, caller.RemoteIp, [command], result.ExitCode, result.TimedOut, result.DurationMs));
             return ToResult(id, result, timeoutSec, isError: result.ExitCode != 0 || result.TimedOut);
         }
+
+        private static JsonNode DoubleCheckResult(JsonNode? id, ShellDoubleCheck.CheckOutcome check) =>
+            JsonRpc.Result(id, new JsonObject
+            {
+                ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = check.Prompt ?? string.Empty }),
+                ["structuredContent"] = new JsonObject
+                {
+                    ["confirmation_required"] = true,
+                    ["confirm_token"] = check.ConfirmToken,
+                    ["category"] = check.Category
+                },
+                ["isError"] = false
+            });
 
         private static JsonNode ToResult(JsonNode? id, CliResult result, int timeoutSec, bool isError)
         {

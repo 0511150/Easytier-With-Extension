@@ -50,8 +50,9 @@ public sealed partial class MainWindow
         string GetToml() => currentToml;
         cardStack.Children.Add(NetworkConfigForms.BuildGeneralForm(GetToml, t => currentToml = t, Environment.MachineName, profile.StaticIpv4));
 
-        // 完全信任该网络（本程序的设置，切换即保存）：放在普通设置最后，勾选前弹出警告
-        cardStack.Children.Add(BuildTrustNetworkBox(profile));
+        // 完全信任该网络（本程序的设置，切换即保存）：放在普通设置最后，勾选前校验密钥长度并弹出警告
+        var trustBox = BuildTrustNetworkBox(profile, GetToml);
+        cardStack.Children.Add(trustBox);
 
         var autoCheck = new CheckBox { Content = Tr("软件启动后自动开启该网络", "Connect this network when the app starts"), IsChecked = profile.AutoStart, MinWidth = 0 };
 
@@ -68,12 +69,19 @@ public sealed partial class MainWindow
             if (!Valid()) return Conflict();
             try
             {
-                NetworkConfigToml.Read(toml);
+                var parsed = NetworkConfigToml.Read(toml);
                 if (await _etManager.CheckConfigErrorAsync(toml) is { } coreError)
                     return Tr($"EasyTier 核心无法解析该配置。{coreError}", $"The EasyTier core can't parse this config. {coreError}");
                 if (!Valid()) return Conflict();
                 _configStore.SaveNetwork(_config, profile, toml, fileOnly ? profile.DisplayName : name, fileOnly ? profile.AutoStart : start);
                 currentToml = baseline = profile.ConfigToml;
+                if (profile.TrustNetwork && !NetworkProfile.CanTrustSecret(parsed.NetworkSecret))
+                {
+                    SetTrustNetwork(profile, false);
+                    trustBox.IsChecked = false;
+                    ShowNotification(Tr("网络密钥长度不超过 16 个字符，已自动关闭「完全信任该网络」",
+                        "Network secret is not longer than 16 characters; \"Fully trust this network\" was turned off."), UiNotifySeverities.Warning);
+                }
                 return null;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

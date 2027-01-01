@@ -1511,7 +1511,7 @@ internal sealed partial class McpShareApp
         return targets.Select(t =>
         {
             string key = $"r:{t.Device.Id}/{t.Service.Id}";
-            return (key, ProbeDefinition(key, McpDefinition.ForUrl($"http://{t.Device.Ip}:{t.Service.Port}{t.Service.Path}"), null, LocalBindFor(t.Device)));
+            return (key, ProbeDefinition(key, RemoteDefinition(t.Device, t.Service), null, LocalBindFor(t.Device)));
         }).ToList();
     }
 

@@ -1309,29 +1309,45 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
         return new McpCaller(id is null ? DeviceKeys.ForIp(ip) : DeviceKeys.ForId(id), NameForIp(ip), ip);
     }
 
+    private static bool KeyMatches(string? actual, string expected) =>
+        actual is not null
+        && actual.Length == expected.Length
+        && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(actual), Encoding.UTF8.GetBytes(expected));
+
+    private string DerivePeerKey(string peerIdentity)
+    {
+        string secret;
+        lock (_lock) secret = _settings.RemoteAccessSecret;
+        return CatalogProtocol.DerivePeerKey(secret, peerIdentity);
+    }
+
     public Task<AccessDecision> AuthorizeAsync(LocalService service, IPEndPoint remote, string? key, CancellationToken ct)
     {
-        if (service.Kind == ServiceKind.Shell)
+        var ip = Normalize(remote.Address);
+        if (IsLocalEndpoint(ip))
         {
-            var ip = Normalize(remote.Address);
-            bool validLocalKey = false;
-            if (key is not null)
+            if (service.Kind == ServiceKind.Shell)
             {
                 string expected;
                 lock (_lock) expected = _settings.ShellLocalKey;
-                validLocalKey = CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(expected));
-            }
-            // 本机经 127.0.0.1 / ::1 访问本机 shell：必须带本机密钥（本插件写进本机应用的条目带着它），本机其他程序不能借用
-            if (IsLocalEndpoint(ip))
-            {
-                return Task.FromResult(validLocalKey
+                // 本机经 127.0.0.1 / ::1 访问本机 shell：必须带本机密钥（本插件写进本机应用的条目带着它），本机其他程序不能借用
+                return Task.FromResult(KeyMatches(key, expected)
                     ? AccessDecision.Allow
                     : AccessDecision.Deny(Tr("本机的 shell 只接受 MCP 共享写进本机应用的条目", "This device's shell only accepts entries that MCP Share wrote to apps on this device")));
             }
+            return Task.FromResult(AccessDecision.Allow);
         }
-        return Task.FromResult(ShareStateFor(remote, key, out _) == CatalogShareState.Shared
+        if (ShareStateFor(remote, key, out _) != CatalogShareState.Shared)
+        {
+            return Task.FromResult(AccessDecision.Deny(Tr($"{SelfName} 只与完全信任的网络中的设备共享 MCP", $"{SelfName} only shares MCP with devices on fully trusted networks")));
+        }
+        string ipText = ip.ToString();
+        string? peerId = DeviceIdForIp(ipText);
+        bool validRemoteKey = (peerId is not null && KeyMatches(key, DerivePeerKey(peerId)))
+                              || KeyMatches(key, DerivePeerKey("ip:" + ipText));
+        return Task.FromResult(validRemoteKey
             ? AccessDecision.Allow
-            : AccessDecision.Deny(Tr($"{SelfName} 只与完全信任的网络中的设备共享 MCP", $"{SelfName} only shares MCP with devices on fully trusted networks")));
+            : AccessDecision.Deny(Tr("缺少或无效的访问密钥（X-EtMcp-Key），请在 MCP 共享中刷新并重新同步", "Missing or invalid access key (X-EtMcp-Key). Refresh and resync in MCP Share.")));
     }
 
     // ---------------- 目录（本机作为服务端） ----------------
@@ -1348,6 +1364,9 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
             Trusted = trusted
         };
         if (state != CatalogShareState.Shared) return doc;
+        string remoteIp = Normalize(remote.Address).ToString();
+        string peerIdentity = claimedId ?? DeviceIdForIp(remoteIp) ?? ("ip:" + remoteIp);
+        doc.AccessKey = DerivePeerKey(peerIdentity);
         var services = ServedServices();
         List<CliInfo> clis;
         lock (_lock) clis = [.. _clis];
@@ -1567,10 +1586,17 @@ internal sealed partial class McpShareApp : IGatewayHost, IAsyncDisposable
     }
 
     /// <summary>
-    /// 组网服务写进应用的定义：直接访问对方的 <c>http://虚拟 IP:端口/路径</c>（不经本机转发；对方按来源网络是否完全信任决定能否访问）。
+    /// 组网服务写进应用的定义：直接访问对方的 <c>http://虚拟 IP:端口/路径</c>，并自动附带对方目录派发的 <c>X-EtMcp-Key</c>（用户无感）。
     /// </summary>
-    private static McpDefinition RemoteDefinition(RemoteDevice device, CatalogService service) =>
-        McpDefinition.ForUrl($"http://{device.Ip}:{service.Port}{service.Path}");
+    private static McpDefinition RemoteDefinition(RemoteDevice device, CatalogService service)
+    {
+        var def = McpDefinition.ForUrl($"http://{device.Ip}:{service.Port}{service.Path}");
+        if (!string.IsNullOrWhiteSpace(device.Catalog?.AccessKey))
+        {
+            def.Headers[CatalogProtocol.KeyHeader] = device.Catalog.AccessKey;
+        }
+        return def;
+    }
 
     /// <summary>
     /// 对方的地址或端口变了（或是旧版写入的 127.0.0.1 挂载地址）：把写进应用的组网服务改成当前的直连地址。

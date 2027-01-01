@@ -42,11 +42,27 @@ public sealed partial class MainWindow
         "(with Full Shell Access on, they can run any command on this device). " +
         "MCP Share and Mouse Share are only available on networks with this option checked.\n\nOnly check it if every device on the network is yours.");
 
+    internal static string TrustNetworkSecretTooShortTitle => Tr("无法开启完全信任", "Cannot enable full trust");
+
+    internal static string TrustNetworkSecretTooShortMessage => Tr(
+        "为了安全，网络密钥长度必须大于 16 个字符（至少 17 位）才能开启「完全信任该网络」。请先修改网络密钥。",
+        "For security, the network secret must be longer than 16 characters (at least 17 characters) to enable \"Fully trust this network\". Please update the network secret first.");
+
+    private static string ReadCurrentSecret(string? toml, NetworkProfile profile)
+    {
+        if (!string.IsNullOrWhiteSpace(toml))
+        {
+            try { return NetworkConfigToml.Read(toml).NetworkSecret; }
+            catch (FormatException) { }
+        }
+        return profile.NetworkSecret;
+    }
+
     /// <summary>
     /// 普通设置里的“完全信任该网络”：本程序自己的设置（不写入 TOML），切换后立即保存并通知插件；
-    /// 勾选前在窗口内弹出警告，取消时恢复为不勾选。
+    /// 勾选前先校验网络密钥长度（必须大于 16 个字符），再在窗口内弹出警告，取消或校验不通过时恢复为不勾选。
     /// </summary>
-    private CheckBox BuildTrustNetworkBox(NetworkProfile profile)
+    private CheckBox BuildTrustNetworkBox(NetworkProfile profile, Func<string>? getToml = null)
     {
         var trustBox = new CheckBox { Content = TrustNetworkLabel, IsChecked = profile.TrustNetwork, MinWidth = 0 };
         bool reverting = false;
@@ -54,12 +70,24 @@ public sealed partial class MainWindow
         {
             if (reverting) return;
             bool wanted = trustBox.IsChecked == true;
-            if (wanted && !profile.TrustNetwork && !await ConfirmInWindowAsync(Tr("完全信任该网络？", "Fully trust this network?"), TrustNetworkWarning, Tr("信任该网络", "Trust this network"), danger: true))
+            if (wanted && !profile.TrustNetwork)
             {
-                reverting = true;
-                trustBox.IsChecked = false;
-                reverting = false;
-                return;
+                var secret = ReadCurrentSecret(getToml?.Invoke(), profile);
+                if (!NetworkProfile.CanTrustSecret(secret))
+                {
+                    reverting = true;
+                    trustBox.IsChecked = false;
+                    reverting = false;
+                    await ShowMessageAsync(TrustNetworkSecretTooShortTitle, TrustNetworkSecretTooShortMessage, EasyTierExt.Contracts.Ipc.UiNotifySeverities.Warning);
+                    return;
+                }
+                if (!await ConfirmInWindowAsync(Tr("完全信任该网络？", "Fully trust this network?"), TrustNetworkWarning, Tr("信任该网络", "Trust this network"), danger: true))
+                {
+                    reverting = true;
+                    trustBox.IsChecked = false;
+                    reverting = false;
+                    return;
+                }
             }
             SetTrustNetwork(profile, wanted);
         };

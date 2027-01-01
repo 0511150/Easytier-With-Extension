@@ -380,11 +380,14 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         return sessionCreatedAtUtc is null || sessionCreatedAtUtc.Value >= watermark;
     }
 
-    private static Task<(AccessDecision, McpCaller)> AuthorizeLoopbackAsync(IPEndPoint remote, HttpHead _, CancellationToken __)
+    private static Task<(AccessDecision, McpCaller)> AuthorizeLoopbackAsync(IPEndPoint remote, HttpHead head, CancellationToken __)
     {
         var ip = remote.Address.IsIPv4MappedToIPv6 ? remote.Address.MapToIPv4() : remote.Address;
         if (!IPAddress.IsLoopback(ip))
             return Task.FromResult((AccessDecision.Deny("Antigravity MCP Gateway 仅允许本机回环访问"), new McpCaller("remote", ip.ToString(), ip.ToString())));
+        var guard = HttpRequestGuard.Validate(head);
+        if (!guard.Allowed)
+            return Task.FromResult((guard, new McpCaller("local", "Antigravity", ip.ToString())));
         return Task.FromResult((AccessDecision.Allow, new McpCaller("local", "Antigravity", ip.ToString())));
     }
 

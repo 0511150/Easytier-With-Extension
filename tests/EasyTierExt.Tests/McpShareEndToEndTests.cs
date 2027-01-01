@@ -189,12 +189,17 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         string directUrl = (string)written["url"]!;
         output.WriteLine("direct url: " + directUrl);
         Assert.Equal($"http://127.0.0.2:{httpPort}/mcp", directUrl);
-        Assert.Null(written["headers"]?[CatalogProtocol.KeyHeader]);
-        Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync(directUrl, "127.0.0.3"));
+        string? remoteKey = written["headers"]?[CatalogProtocol.KeyHeader]?.GetValue<string>();
+        Assert.True(PairedDevice.IsValidKey(remoteKey), "组网服务写入应用时应自动附带 64 位 X-EtMcp-Key");
+        var remoteKeyHeader = new Dictionary<string, string> { [CatalogProtocol.KeyHeader] = remoteKey! };
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync(directUrl, "127.0.0.3")); // 无密钥拒绝
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync(directUrl, "127.0.0.3", new Dictionary<string, string> { [CatalogProtocol.KeyHeader] = "0".PadRight(64, '0') })); // 错误密钥拒绝
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync(directUrl, "127.0.0.3", new Dictionary<string, string> { [CatalogProtocol.KeyHeader] = remoteKey!, ["Origin"] = "https://evil.example" })); // 携带浏览器 Origin 拒绝
+        Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync(directUrl, "127.0.0.3", remoteKeyHeader));
 
         // ---- stdio 客户端桥：McpShare --stdio-bridge <地址>，实际跑一遍 ----
         string bridgeCmd = exe;
-        var bridgeArgs = new List<string> { "--stdio-bridge", directUrl };
+        var bridgeArgs = new List<string> { "--stdio-bridge", directUrl, "--header", $"{CatalogProtocol.KeyHeader}: {remoteKey}" };
         var psi = new ProcessStartInfo(bridgeCmd) { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
         foreach (var arg in bridgeArgs) psi.ArgumentList.Add(arg);
         using (var bridge = Process.Start(psi)!)
@@ -222,9 +227,9 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         string remoteShell = $"r:{bid}/{ShellAccess.ServiceId}";
         await WaitAsync(() => a.Row(remoteShell) is not null, "A 自动看到 B 的服务", a);
         await a.SetTrustedAsync(false);
-        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync(directUrl, "127.0.0.3"));
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync(directUrl, "127.0.0.3", remoteKeyHeader));
         await a.SetTrustedAsync(true);
-        Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync(directUrl, "127.0.0.3"));
+        Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync(directUrl, "127.0.0.3", remoteKeyHeader));
         await b.UiAsync("btn_refresh");
         await WaitAsync(() => Str(b.Row($"r:{aid}/local-http"), "ra") == "apps", "B 重新看到 A 的服务", b);
 
@@ -340,7 +345,8 @@ public sealed class McpShareEndToEndTests(ITestOutputHelper output)
         Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync(loopUrl, "127.0.0.1", keyHeader));
         Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync(loopUrl, "127.0.0.1")); // 本机其他程序不带密钥不能用
         Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync($"http://127.0.0.2:{shellPort}/mcp", "127.0.0.2"));
-        Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync($"http://127.0.0.2:{shellPort}/mcp", "127.0.0.3")); // 信任网络里的 B 照常
+        Assert.Equal(HttpStatusCode.Forbidden, await DirectInitializeAsync($"http://127.0.0.2:{shellPort}/mcp", "127.0.0.3")); // 信任网络里的 B 不带 X-EtMcp-Key 也不能裸连
+        Assert.Equal(HttpStatusCode.OK, await DirectInitializeAsync($"http://127.0.0.2:{shellPort}/mcp", "127.0.0.3", remoteKeyHeader)); // 信任网络里的 B 带自动派发的 X-EtMcp-Key 照常
         // 取消勾选：直接移除，不再询问
         await a.UiAsync("rows", "check", new { column = "codex", @checked = false }, aShellRow);
         await WaitAsync(() => Checked(a.Row(aShellRow), "codex") == false && !File.ReadAllText(codexPath).Contains(localKey), "A 从 Codex 移除本机 shell", a);

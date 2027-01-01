@@ -142,11 +142,54 @@ public class TrustNetworkTests
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("short", false)]
+    [InlineData("1234567890123456", false)]      // 恰好 16 个字符不允许（必须大于 16）
+    [InlineData("  1234567890123456  ", false)]  // 去首尾空白后仍为 16 个字符
+    [InlineData("12345678901234567", true)]      // 17 个字符允许
+    [InlineData("abcdefghijklmnopq", true)]
+    public void NetworkProfile_CanTrustSecret_RequiresMoreThan16Characters(string? secret, bool expected) =>
+        Assert.Equal(expected, NetworkProfile.CanTrustSecret(secret));
+
+    [AvaloniaFact]
+    public void GeneralTab_TrustCheckbox_RejectsSecretNotLongerThan16Chars()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"et_trust_short_{Guid.NewGuid():N}");
+        var toml16 = NetworkAdvancedUiTests.SampleToml.Replace("network_secret = \"Minecraft\"", "network_secret = \"1234567890123456\"");
+        var main = NetworkAdvancedUiTests.OpenConfigPage(dir, toml16);
+        try
+        {
+            main.SelectNetworkConfigTab(MainWindow.NetworkTabGeneral);
+            NetworkAdvancedUiTests.Pump(main);
+            var box = main.GetVisualDescendants().OfType<CheckBox>().Single(c => c.Content as string == MainWindow.TrustNetworkLabel && c.IsEffectivelyVisible);
+            Assert.False(box.IsChecked);
+
+            box.IsChecked = true;
+            NetworkAdvancedUiTests.Pump(main);
+
+            // 密钥长度不超过 16：自动恢复不勾选、不保存，并在顶栏通知中提示原因
+            Assert.False(box.IsChecked);
+            Assert.False(main.SelectedProfileForTest.TrustNetwork);
+            Assert.DoesNotContain(new ClientConfigStore(dir).Load().Networks, n => n.TrustNetwork);
+            Assert.DoesNotContain(main.GetVisualDescendants().OfType<Grid>(), g => Equals(g.Tag, MainWindow.InWindowDialogTag));
+            var texts = main.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains(texts, t => t is not null && t.Contains(MainWindow.TrustNetworkSecretTooShortTitle, StringComparison.Ordinal));
+        }
+        finally
+        {
+            main.Close();
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
     [AvaloniaFact]
     public void GeneralTab_TrustCheckbox_ConfirmsInWindow_ThenSavesImmediately()
     {
         var dir = Path.Combine(Path.GetTempPath(), $"et_trust_{Guid.NewGuid():N}");
-        var main = NetworkAdvancedUiTests.OpenConfigPage(dir, NetworkAdvancedUiTests.SampleToml);
+        var tomlLongSecret = NetworkAdvancedUiTests.SampleToml.Replace("network_secret = \"Minecraft\"", "network_secret = \"MinecraftSecretKey123\"");
+        var main = NetworkAdvancedUiTests.OpenConfigPage(dir, tomlLongSecret);
         try
         {
             main.SelectNetworkConfigTab(MainWindow.NetworkTabGeneral);

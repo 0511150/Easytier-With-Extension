@@ -90,10 +90,10 @@ public static class ShellAccess
                 ["title"] = Tr($"{t.DeviceName} 的 shell", $"Shell on {t.DeviceName}"),
                 ["description"] = Tr($"在远端设备 {t.DeviceName}（{OsName}）上用 {shellName} 执行一条命令（{privilege}），支持管道、重定向与多条命令。" +
                                   (OperatingSystem.IsWindows() ? "使用 PowerShell 语法。" : "使用 bash 语法。") +
-                                  "不能交互输入（需要输入的命令会等到超时）。返回退出码、标准输出与标准错误。",
+                                  "不能交互输入（需要输入的命令会等到超时）。首次执行某类操作时可能返回 confirm_token 要求你 double check，确认后带上 confirm_token 重发即可，同类操作短时间内无需重复确认。返回退出码、标准输出与标准错误。",
                                   $"Runs one command with {shellName} on remote device {t.DeviceName} ({OsName}, {privilege}); pipes, redirection and multiple commands are supported. " +
                                   (OperatingSystem.IsWindows() ? "Use PowerShell syntax. " : "Use bash syntax. ") +
-                                  "Interactive input is not possible (commands that wait for input run until the timeout). Returns the exit code, standard output and standard error."),
+                                  "Interactive input is not possible (commands that wait for input run until the timeout). On the first call of a category it may return a confirm_token asking you to double check; re-send with confirm_token after verifying, and similar operations will be auto-approved briefly. Returns the exit code, standard output and standard error."),
                 ["inputSchema"] = new JsonObject
                 {
                     ["type"] = "object",
@@ -102,7 +102,9 @@ public static class ShellAccess
                         ["command"] = new JsonObject { ["type"] = "string", ["description"] = Tr("要执行的命令", "The command to run") },
                         ["cwd"] = new JsonObject { ["type"] = "string", ["description"] = Tr("工作目录（远端设备上的路径，可选，默认用户主目录）", "Working directory (a path on the remote device, optional, defaults to the user's home directory)") },
                         ["stdin"] = new JsonObject { ["type"] = "string", ["description"] = Tr("写入标准输入的文本（可选）", "Text to write to standard input (optional)") },
-                        ["timeout_sec"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["description"] = Tr($"超时秒数（默认 {CliBackend.DefaultTimeoutSec}，0 表示不限时长直至退出）", $"Timeout in seconds (default {CliBackend.DefaultTimeoutSec}; 0 means no timeout)") }
+                        ["timeout_sec"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["description"] = Tr($"超时秒数（默认 {CliBackend.DefaultTimeoutSec}，0 表示不限时长直至退出）", $"Timeout in seconds (default {CliBackend.DefaultTimeoutSec}; 0 means no timeout)") },
+                        ["confirm_token"] = new JsonObject { ["type"] = "string", ["description"] = Tr("double check 确认令牌（服务端要求二次确认时原样回传，可选）", "Double-check confirmation token returned by the server when verification is requested (optional)") },
+                        ["reason"] = new JsonObject { ["type"] = "string", ["description"] = Tr("确认执行该操作的简短理由（可选）", "Brief reason confirming why this command should run (optional)") }
                     },
                     ["required"] = new JsonArray("command")
                 },

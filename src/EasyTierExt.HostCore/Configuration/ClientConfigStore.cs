@@ -161,6 +161,13 @@ public sealed class NetworkProfile
 {
     public const string DefaultPeer = "tcp://public.easytier.top:11010";
 
+    /// <summary>开启“完全信任该网络”要求网络密钥长度严格大于 16 个字符（至少 17 位）。</summary>
+    public const int MinTrustSecretExclusiveLength = 16;
+
+    /// <summary>判断网络密钥是否满足开启“完全信任该网络”的最低长度要求（大于 16 个字符）。</summary>
+    public static bool CanTrustSecret(string? secret) =>
+        (secret ?? string.Empty).Trim().Length > MinTrustSecretExclusiveLength;
+
     /// <summary>
     /// 新建网络：网络名与密钥随机生成。默认节点是公共服务器，固定的默认名称与密钥会让所有没改设置的用户进到同一个网络。
     /// （属性初值仍是旧的固定值，只用于读取缺少这些字段的旧配置。）
@@ -171,7 +178,7 @@ public sealed class NetworkProfile
         var profile = new NetworkProfile
         {
             NetworkName = "et-" + System.Security.Cryptography.RandomNumberGenerator.GetString(alphabet, 8),
-            NetworkSecret = System.Security.Cryptography.RandomNumberGenerator.GetString(alphabet, 16)
+            NetworkSecret = System.Security.Cryptography.RandomNumberGenerator.GetString(alphabet, 20)
         };
         if (!string.IsNullOrWhiteSpace(displayName)) profile.DisplayName = displayName;
         return profile;

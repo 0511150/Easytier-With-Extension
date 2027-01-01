@@ -247,6 +247,8 @@ public sealed class Gateway : IAsyncDisposable
                 case ServiceKind.Http:
                     _proxy = new HttpProxy(() => TargetOf(_service), async (remote, head, ct) =>
                         {
+                            var guard = HttpRequestGuard.Validate(head);
+                            if (!guard.Allowed) return guard;
                             var decision = await host.AuthorizeAsync(_service, remote, head.Get(CatalogProtocol.KeyHeader), ct).ConfigureAwait(false);
                             if (decision.Allowed && head.Get(AntigravityMcpGateway.ViaGatewayHeader) is null)
                                 host.OnNativeRequest(_service, remote);
@@ -280,6 +282,8 @@ public sealed class Gateway : IAsyncDisposable
 
         private async Task<(AccessDecision, McpCaller)> AuthorizeMcpAsync(IPEndPoint remote, HttpHead head, CancellationToken ct)
         {
+            var guard = HttpRequestGuard.Validate(head);
+            if (!guard.Allowed) return (guard, _owner._host.DescribeCaller(remote));
             var decision = await _owner._host.AuthorizeAsync(_service, remote, head.Get(CatalogProtocol.KeyHeader), ct).ConfigureAwait(false);
             if (decision.Allowed && head.Get(AntigravityMcpGateway.ViaGatewayHeader) is null)
                 _owner._host.OnNativeRequest(_service, remote);
@@ -349,6 +353,12 @@ public sealed class Gateway : IAsyncDisposable
                     await HttpResponses.WriteErrorAsync(stream, 400, ex.Message, ct, close: true).ConfigureAwait(false);
                     return;
                 }
+            }
+            var guard = HttpRequestGuard.Validate(request);
+            if (!guard.Allowed)
+            {
+                await HttpResponses.WriteErrorAsync(stream, guard.Status, guard.Message ?? Tr("没有访问权限", "Access denied"), ct, close: true).ConfigureAwait(false);
+                return;
             }
             string? claimedId = request.Get(CatalogProtocol.DeviceIdHeader) is { } id && CatalogProtocol.IsValidDeviceId(id) ? id : null;
             string claimedName = CatalogClient.DecodeName(request.Get(CatalogProtocol.DeviceNameHeader));

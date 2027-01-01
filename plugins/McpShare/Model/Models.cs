@@ -179,6 +179,11 @@ public sealed class Settings
     /// 防止本机其他程序借本机 shell（尤其是管理员 shell）执行命令。组网中的设备按信任网络放行，不用它。
     /// </summary>
     public string ShellLocalKey { get; set; } = string.Empty;
+    /// <summary>
+    /// 组网远端访问的主密钥（每台设备独立随机生成）：在完全信任网络中向对端目录响应派发按对端身份派生的 <c>X-EtMcp-Key</c>，
+    /// 替代“仅凭虚拟 IP 裸放行”，对用户完全无感。
+    /// </summary>
+    public string RemoteAccessSecret { get; set; } = string.Empty;
     /// <summary>shell 以管理员权限运行（Linux / macOS 经 sudo -n，Windows 经 UAC 确认的助手进程）。</summary>
     public bool ShellAdmin { get; set; }
     /// <summary>列表里显示勾选列的应用 id（设置中选择）；为 null 时显示已安装或已有 MCP 的应用。</summary>
@@ -244,6 +249,7 @@ public sealed class Settings
         CliDisplay = CliDisplayModes.Normalize(CliDisplay, ShowLocalClis);
         ShowLocalClis = CliDisplay == CliDisplayModes.All;
         if (!PairedDevice.IsValidKey(ShellLocalKey)) ShellLocalKey = PairedDevice.NewKey();
+        if (!PairedDevice.IsValidKey(RemoteAccessSecret)) RemoteAccessSecret = PairedDevice.NewKey();
         if (PortStart is < 1024 or > 65535 || PortEnd is < 1024 or > 65535 || PortStart > PortEnd)
         {
             PortStart = Net.CatalogProtocol.DefaultFirstServicePort;

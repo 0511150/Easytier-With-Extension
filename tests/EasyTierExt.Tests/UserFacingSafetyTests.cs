@@ -22,7 +22,8 @@ public class UserFacingSafetyTests
         Assert.NotEqual("easytier-ext", a.NetworkName);
         Assert.NotEqual("easytier-secret", a.NetworkSecret);
         Assert.StartsWith("et-", a.NetworkName);
-        Assert.Equal(16, a.NetworkSecret.Length);
+        Assert.Equal(20, a.NetworkSecret.Length);
+        Assert.True(NetworkProfile.CanTrustSecret(a.NetworkSecret));
         Assert.NotEqual(a.NetworkName, b.NetworkName);
         Assert.NotEqual(a.NetworkSecret, b.NetworkSecret);
     }
