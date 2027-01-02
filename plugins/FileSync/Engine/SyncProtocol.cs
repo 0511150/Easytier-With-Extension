@@ -48,6 +48,14 @@ public static class SyncProtocol
     public const string TypePutCommitOk = "put_commit_ok";
     public const string TypeDelete = "delete_file";
     public const string TypeDeleteOk = "delete_ok";
+    public const string TypeFsRoots = "fs_roots";
+    public const string TypeFsRootsOk = "fs_roots_ok";
+    public const string TypeFsList = "fs_list";
+    public const string TypeFsListOk = "fs_list_ok";
+    public const string TypeFsMkdir = "fs_mkdir";
+    public const string TypeFsMkdirOk = "fs_mkdir_ok";
+    public const string TypeFsWalk = "fs_walk";
+    public const string TypeFsWalkOk = "fs_walk_ok";
     public const string TypeError = "error";
 
     public const string ErrorVersion = "version";
@@ -200,6 +208,13 @@ public sealed class SyncMessage
     [JsonPropertyName("backup_existing")] public bool? BackupExisting { get; set; }
     [JsonPropertyName("session_tag")] public string? SessionTag { get; set; }
     [JsonPropertyName("backup_path")] public string? BackupPath { get; set; }
+    [JsonPropertyName("base_dir")] public string? BaseDir { get; set; }
+    [JsonPropertyName("fs_path")] public string? FsPath { get; set; }
+    [JsonPropertyName("parent_path")] public string? ParentPath { get; set; }
+    [JsonPropertyName("is_dir")] public bool? IsDir { get; set; }
+    [JsonPropertyName("fs_roots")] public List<FsRootEntry>? FsRoots { get; set; }
+    [JsonPropertyName("fs_entries")] public List<FsItemEntry>? FsEntries { get; set; }
+    [JsonPropertyName("default_path")] public string? DefaultPath { get; set; }
     [JsonPropertyName("code")] public string? Code { get; set; }
     [JsonPropertyName("message")] public string? Message { get; set; }
 

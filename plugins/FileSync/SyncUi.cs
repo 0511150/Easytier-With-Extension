@@ -9,7 +9,8 @@ namespace FileSyncPlugin;
 public enum ActiveSyncOverlay
 {
     None,
-    TaskEditor
+    TaskEditor,
+    NewFolder
 }
 
 public sealed record SyncPeerOption(
@@ -33,11 +34,17 @@ public sealed record FileSyncUiModel(
     bool CanOpenPath,
     bool HasContainers,
     bool HasOverlay,
-    bool HasFill);
+    bool HasFill,
+    string LocalDeviceName,
+    FilePaneState LocalPane,
+    FilePaneState RemotePane,
+    string? TransferPeerId,
+    IReadOnlyList<DirectTransferSnapshot> Transfers,
+    NewFolderDraft? MkdirDraft);
 
 /// <summary>
-/// FileSync v3 极简用户友好 UI：
-/// - 顶栏：3 个导航页签（同步 / 变更 / 日志）+ 动态状态胶囊（仅同步中或有冲突时出现）+ 右侧 2–3 个简洁控件；
+/// FileSync UI：
+/// - 顶栏：4 个导航页签（同步 / 传输 / 变更 / 日志）+ 动态状态胶囊 + 右侧简洁控件；
 /// - 严禁显示任何端口号（统一走宿主网关 65000，对用户完全透明）；
 /// - 零解释性废话：只展示名称、大小、方向/状态、进度与必要操作；
 /// - 极简按钮：每任务行仅 1 个主按钮 + ⋯ 菜单；非冲突文件行 0 按钮。
@@ -46,9 +53,13 @@ public static class FileSyncUi
 {
     public const string SectionTitle = "title_bar";
     public const string SectionWorkspace = "workspace";
+    public const string SectionTransferPanes = "transfer_panes";
+    public const string SectionTransferQueue = "transfer_queue";
     public const string SectionTaskOverlay = "overlay_task";
+    public const string SectionMkdirOverlay = "overlay_mkdir";
 
     public const string ViewTasks = "tasks";
+    public const string ViewTransfer = "transfer";
     public const string ViewChanges = "changes";
     public const string ViewLogs = "logs";
 
@@ -60,6 +71,42 @@ public static class FileSyncUi
 
     // 同步列表
     public const string KeyTasksList = "tasks_list";
+
+    // 双栏文件传输
+    public const string KeyXferSendToRemote = "btn_xfer_send_remote";
+    public const string KeyXferSendToLocal = "btn_xfer_send_local";
+    public const string KeyXferPeer = "xfer_peer";
+    public const string KeyLocalBack = "btn_local_back";
+    public const string KeyLocalUp = "btn_local_up";
+    public const string KeyLocalRefresh = "btn_local_refresh";
+    public const string KeyLocalMkdir = "btn_local_mkdir";
+    public const string KeyLocalPath = "local_path";
+    public const string KeyLocalRoots = "btn_local_roots";
+    public const string KeyLocalFiles = "local_files";
+    public const string KeyLocalSelectAll = "btn_local_select_all";
+    public const string KeyLocalPrev = "btn_local_prev";
+    public const string KeyLocalNext = "btn_local_next";
+    public const string KeyRemoteBack = "btn_remote_back";
+    public const string KeyRemoteUp = "btn_remote_up";
+    public const string KeyRemoteRefresh = "btn_remote_refresh";
+    public const string KeyRemoteMkdir = "btn_remote_mkdir";
+    public const string KeyRemotePath = "remote_path";
+    public const string KeyRemoteRoots = "btn_remote_roots";
+    public const string KeyRemoteFiles = "remote_files";
+    public const string KeyRemoteSelectAll = "btn_remote_select_all";
+    public const string KeyRemotePrev = "btn_remote_prev";
+    public const string KeyRemoteNext = "btn_remote_next";
+    public const string KeyXferSummaryChips = "xfer_summary_chips";
+    public const string KeyXferPauseAll = "btn_xfer_pause_all";
+    public const string KeyXferResumeAll = "btn_xfer_resume_all";
+    public const string KeyXferCancelAll = "btn_xfer_cancel_all";
+    public const string KeyXferClearDone = "btn_xfer_clear_done";
+    public const string KeyXferList = "xfer_list";
+
+    // 新建文件夹浮层
+    public const string KeyMkdirName = "mkdir_name";
+    public const string KeyMkdirCancel = "btn_mkdir_cancel";
+    public const string KeyMkdirConfirm = "btn_mkdir_confirm";
 
     // 变更明细
     public const string KeyChangesTaskSelect = "changes_task_select";
@@ -94,19 +141,27 @@ public static class FileSyncUi
 
     public static UiPageSchema BuildPage(FileSyncUiModel m)
     {
-        var sections = new List<UiSection>
+        var sections = new List<UiSection> { BuildTitleBar(m) };
+        switch (m.ActiveView)
         {
-            BuildTitleBar(m),
-            m.ActiveView switch
-            {
-                ViewChanges => BuildChangesView(m),
-                ViewLogs => BuildLogsView(m),
-                _ => BuildTasksView(m)
-            }
-        };
+            case ViewTransfer:
+                sections.AddRange(BuildTransferView(m));
+                break;
+            case ViewChanges:
+                sections.Add(BuildChangesView(m));
+                break;
+            case ViewLogs:
+                sections.Add(BuildLogsView(m));
+                break;
+            default:
+                sections.Add(BuildTasksView(m));
+                break;
+        }
 
         if (m.Overlay == ActiveSyncOverlay.TaskEditor && m.Draft is not null)
             sections.Add(BuildTaskOverlay(m, m.Draft));
+        else if (m.Overlay == ActiveSyncOverlay.NewFolder && m.MkdirDraft is not null)
+            sections.Add(BuildNewFolderOverlay(m, m.MkdirDraft));
 
         return new UiPageSchema { Sections = sections };
     }
@@ -122,6 +177,11 @@ public static class FileSyncUi
         if (m.ActiveView == ViewTasks)
         {
             values[KeyTasksList] = BuildTaskRows(m);
+        }
+        else if (m.ActiveView == ViewTransfer)
+        {
+            values[KeyXferSummaryChips] = BuildTransferSummaryChips(m);
+            values[KeyXferList] = BuildTransferRows(m);
         }
         else if (m.ActiveView == ViewChanges)
         {
@@ -153,6 +213,7 @@ public static class FileSyncUi
                 Options =
                 [
                     UiValues.Option(Tr("同步", "Sync"), ViewTasks),
+                    UiValues.Option(Tr("传输", "Transfer"), ViewTransfer),
                     UiValues.Option(Tr("变更", "Changes"), ViewChanges),
                     UiValues.Option(Tr("日志", "Logs"), ViewLogs)
                 ]
@@ -166,26 +227,29 @@ public static class FileSyncUi
             }
         };
 
-        if (m.Settings.Profiles.Count > 0 || anyRunning)
+        if (m.ActiveView != ViewTransfer)
         {
+            if (m.Settings.Profiles.Count > 0 || anyRunning)
+            {
+                items.Add(new UiItem
+                {
+                    Key = KeySyncAll,
+                    Type = "icon_button",
+                    Icon = anyRunning ? UiIconNames.Stop : UiIconNames.Play,
+                    Severity = anyRunning ? "error" : null,
+                    Label = anyRunning ? Tr("停止", "Stop") : Tr("全部同步", "Sync all")
+                });
+            }
+
             items.Add(new UiItem
             {
-                Key = KeySyncAll,
-                Type = "icon_button",
-                Icon = anyRunning ? UiIconNames.Stop : UiIconNames.Play,
-                Severity = anyRunning ? "error" : null,
-                Label = anyRunning ? Tr("停止", "Stop") : Tr("全部同步", "Sync all")
+                Key = KeyAddTask,
+                Type = "button",
+                Label = Tr("新建同步", "New sync"),
+                Icon = UiIconNames.Plus,
+                Style = UiItemStyles.Accent
             });
         }
-
-        items.Add(new UiItem
-        {
-            Key = KeyAddTask,
-            Type = "button",
-            Label = Tr("新建同步", "New sync"),
-            Icon = UiIconNames.Plus,
-            Style = UiItemStyles.Accent
-        });
 
         return new UiSection
         {
@@ -215,7 +279,462 @@ public static class FileSyncUi
         ]
     };
 
-    // ---------------- 视图 2：变更明细 ----------------
+    // ---------------- 视图 2：双栏文件传输 ----------------
+
+    private static List<UiSection> BuildTransferView(FileSyncUiModel m)
+    {
+        bool hasPeer = !string.IsNullOrEmpty(m.TransferPeerId) && m.Peers.Any(p => p.Id == m.TransferPeerId);
+        var localCard = BuildBrowserPaneCard(m, isRemote: false, hasPeer);
+        var remoteCard = BuildBrowserPaneCard(m, isRemote: true, hasPeer);
+
+        var panesSection = new UiSection
+        {
+            Id = SectionTransferPanes,
+            Layout = "flat",
+            Items = m.HasContainers
+                ? [new UiItem { Key = "xfer_grid", Type = "grid", Min = 340, Max = 2, Items = [localCard, remoteCard] }]
+                : [localCard, remoteCard]
+        };
+
+        var headerItems = new List<UiItem>
+        {
+            new() { Key = KeyXferSummaryChips, Type = "chips", Column = "left", Value = J(BuildTransferSummaryChips(m)) }
+        };
+        if (m.Transfers.Any(j => j.Status is DirectTransferStatus.Running or DirectTransferStatus.Queued))
+        {
+            headerItems.Add(new UiItem
+            {
+                Key = KeyXferPauseAll,
+                Type = "button",
+                Label = Tr("暂停全部", "Pause all"),
+                Style = UiItemStyles.Outline
+            });
+        }
+        if (m.Transfers.Any(j => j.Status == DirectTransferStatus.Paused))
+        {
+            headerItems.Add(new UiItem
+            {
+                Key = KeyXferResumeAll,
+                Type = "button",
+                Label = Tr("全部开始", "Resume all"),
+                Style = UiItemStyles.Accent
+            });
+        }
+        if (m.Transfers.Any(j => j.Status is DirectTransferStatus.Running or DirectTransferStatus.Queued or DirectTransferStatus.Paused))
+        {
+            headerItems.Add(new UiItem
+            {
+                Key = KeyXferCancelAll,
+                Type = "button",
+                Label = Tr("全部取消", "Cancel all"),
+                Style = UiItemStyles.Outline
+            });
+        }
+        if (m.Transfers.Any(j => j.Status is DirectTransferStatus.Done or DirectTransferStatus.Failed or DirectTransferStatus.Cancelled))
+        {
+            headerItems.Add(new UiItem
+            {
+                Key = KeyXferClearDone,
+                Type = "button",
+                Label = Tr("清除完结", "Clear finished"),
+                Style = UiItemStyles.Outline
+            });
+        }
+
+        var queueSection = new UiSection
+        {
+            Id = SectionTransferQueue,
+            Title = Tr("传输列表", "Transfers"),
+            HeaderItems = headerItems,
+            Items =
+            [
+                new UiItem
+                {
+                    Key = KeyXferList,
+                    Type = "file_list",
+                    Style = UiItemStyles.NoBottomBorder,
+                    Placeholder = Tr("勾选文件后点击“发送”开始传输", "Select files above and click Send"),
+                    Value = J(BuildTransferRows(m))
+                }
+            ]
+        };
+
+        return [panesSection, queueSection];
+    }
+
+    private static UiItem BuildBrowserPaneCard(FileSyncUiModel m, bool isRemote, bool hasPeer)
+    {
+        var pane = isRemote ? m.RemotePane : m.LocalPane;
+        var otherPane = isRemote ? m.LocalPane : m.RemotePane;
+        bool browsable = !string.IsNullOrWhiteSpace(pane.CurrentPath);
+        bool destReady = !string.IsNullOrWhiteSpace(otherPane.CurrentPath);
+        int selCount = pane.Entries.Count(e => pane.SelectedNames.Contains(e.Name));
+        bool canSend = selCount > 0 && browsable && hasPeer && destReady;
+
+        // 标题行
+        UiItem headerRow;
+        if (!isRemote)
+        {
+            headerRow = new UiItem
+            {
+                Key = "local_head",
+                Type = "row",
+                Align = "between",
+                Items =
+                [
+                    new UiItem { Key = "local_name", Type = "text", Icon = UiIconNames.Monitor, Label = string.IsNullOrWhiteSpace(m.LocalDeviceName) ? Tr("本机", "This device") : m.LocalDeviceName },
+                    new UiItem { Key = "local_badge", Type = "badge", Value = J(Tr("本机", "Local")), Severity = "info" },
+                    new UiItem { Key = "sp_lh", Type = "spacer" },
+                    new UiItem
+                    {
+                        Key = KeyXferSendToRemote,
+                        Type = "button",
+                        Label = selCount > 0 ? Tr($"发送 ({selCount}) →", $"Send ({selCount}) →") : Tr("发送 →", "Send →"),
+                        Style = UiItemStyles.Accent,
+                        Disabled = !canSend
+                    }
+                ]
+            };
+        }
+        else
+        {
+            var peerOpts = m.Peers.Count == 0
+                ? new List<UiSelectOption> { UiValues.Option(Tr("无在线设备", "No online peers"), string.Empty) }
+                : m.Peers.Select(p => UiValues.Option(p.Label, p.Id)).ToList();
+
+            headerRow = new UiItem
+            {
+                Key = "remote_head",
+                Type = "row",
+                Align = "between",
+                Items =
+                [
+                    new UiItem
+                    {
+                        Key = KeyXferSendToLocal,
+                        Type = "button",
+                        Label = selCount > 0 ? Tr($"← 发送 ({selCount})", $"← Send ({selCount})") : Tr("← 发送", "← Send"),
+                        Style = UiItemStyles.Accent,
+                        Disabled = !canSend
+                    },
+                    new UiItem { Key = "sp_rh", Type = "spacer" },
+                    new UiItem { Key = "remote_badge", Type = "badge", Value = J(Tr("远端", "Remote")), Severity = "success" },
+                    new UiItem
+                    {
+                        Key = KeyXferPeer,
+                        Type = "select",
+                        Label = Tr("远端设备", "Remote peer"),
+                        Width = 148,
+                        Disabled = m.Peers.Count == 0,
+                        Value = J(m.TransferPeerId ?? string.Empty),
+                        Options = peerOpts
+                    }
+                ]
+            };
+        }
+
+        // 工具栏行：后退 / 上一级 / 刷新 / 新建 + 路径输入 + 常用目录
+        var rootsMenu = pane.Roots.Select(r => new { id = r.Path, label = r.Label }).ToList();
+        var navRow = new UiItem
+        {
+            Key = isRemote ? "remote_nav" : "local_nav",
+            Type = "row",
+            Align = "between",
+            Items =
+            [
+                new UiItem
+                {
+                    Key = isRemote ? KeyRemoteBack : KeyLocalBack,
+                    Type = "button",
+                    Label = "←",
+                    Style = UiItemStyles.Outline,
+                    Disabled = pane.BackHistory.Count == 0 || (isRemote && !hasPeer)
+                },
+                new UiItem
+                {
+                    Key = isRemote ? KeyRemoteUp : KeyLocalUp,
+                    Type = "button",
+                    Label = "↑",
+                    Style = UiItemStyles.Outline,
+                    Disabled = pane.ParentPath is null || (isRemote && !hasPeer)
+                },
+                new UiItem
+                {
+                    Key = isRemote ? KeyRemoteRefresh : KeyLocalRefresh,
+                    Type = "icon_button",
+                    Icon = UiIconNames.Refresh,
+                    Label = Tr("刷新", "Refresh"),
+                    Disabled = isRemote && !hasPeer
+                },
+                new UiItem
+                {
+                    Key = isRemote ? KeyRemoteMkdir : KeyLocalMkdir,
+                    Type = "icon_button",
+                    Icon = UiIconNames.Plus,
+                    Label = Tr("新建文件夹", "New folder"),
+                    Disabled = !browsable || (isRemote && !hasPeer)
+                },
+                new UiItem { Key = isRemote ? "sp_rn" : "sp_ln", Type = "spacer" },
+                new UiItem
+                {
+                    Key = isRemote ? KeyRemotePath : KeyLocalPath,
+                    Type = "input",
+                    Width = 195,
+                    Placeholder = isRemote ? Tr("远端路径", "Remote path") : Tr("路径", "Path"),
+                    Disabled = isRemote && !hasPeer,
+                    Value = J(pane.CurrentPath)
+                },
+                new UiItem
+                {
+                    Key = isRemote ? KeyRemoteRoots : KeyLocalRoots,
+                    Type = "icon_button",
+                    Icon = UiIconNames.Folder,
+                    Label = Tr("常用目录", "Quick jump"),
+                    Disabled = rootsMenu.Count == 0 || (isRemote && !hasPeer),
+                    Menu = rootsMenu.Count > 0 ? J(rootsMenu) : null
+                }
+            ]
+        };
+
+        string placeholder;
+        if (isRemote && !hasPeer) placeholder = Tr("暂无在线组网设备", "No online EasyTier peers");
+        else if (pane.Loading) placeholder = Tr("加载中…", "Loading…");
+        else if (!string.IsNullOrEmpty(pane.Error)) placeholder = pane.Error!;
+        else placeholder = Tr("空文件夹", "Empty folder");
+
+        int totalPages = Math.Max(1, (pane.Entries.Count + FilePaneState.DefaultPageSize - 1) / FilePaneState.DefaultPageSize);
+        int page = Math.Clamp(pane.Page, 0, totalPages - 1);
+
+        var fileList = new UiItem
+        {
+            Key = isRemote ? KeyRemoteFiles : KeyLocalFiles,
+            Type = "item_list",
+            Style = UiItemStyles.Inline,
+            Placeholder = placeholder,
+            Columns =
+            [
+                new UiTableColumn { Key = "sel", Label = Tr("选择", "Select"), Badge = "✓", Color = "#3B82F6" }
+            ],
+            RowActions =
+            [
+                new UiRowAction
+                {
+                    Id = "open",
+                    Label = Tr("打开", "Open"),
+                    Icon = UiIconNames.Folder,
+                    Style = UiItemStyles.Icon,
+                    WhenKey = "is_dir",
+                    WhenEquals = J("true")
+                }
+            ],
+            Value = J(BuildPaneRows(pane, page))
+        };
+
+        var cardItems = new List<UiItem> { headerRow, navRow, fileList };
+        if (pane.Entries.Count > 0 && browsable)
+        {
+            bool allSelected = pane.Entries.All(e => pane.SelectedNames.Contains(e.Name));
+            var footerItems = new List<UiItem>
+            {
+                new()
+                {
+                    Key = isRemote ? KeyRemoteSelectAll : KeyLocalSelectAll,
+                    Type = "button",
+                    Label = allSelected ? Tr("取消全选", "Clear all") : Tr("全选", "Select all"),
+                    Style = UiItemStyles.Outline
+                }
+            };
+            if (totalPages > 1)
+            {
+                footerItems.Add(new UiItem { Key = isRemote ? "sp_rf" : "sp_lf", Type = "spacer" });
+                footerItems.Add(new UiItem
+                {
+                    Key = isRemote ? KeyRemotePrev : KeyLocalPrev,
+                    Type = "button",
+                    Label = "<",
+                    Style = UiItemStyles.Outline,
+                    Disabled = page <= 0
+                });
+                footerItems.Add(new UiItem
+                {
+                    Key = isRemote ? "remote_pg" : "local_pg",
+                    Type = "text",
+                    Label = $"{page + 1}/{totalPages}"
+                });
+                footerItems.Add(new UiItem
+                {
+                    Key = isRemote ? KeyRemoteNext : KeyLocalNext,
+                    Type = "button",
+                    Label = ">",
+                    Style = UiItemStyles.Outline,
+                    Disabled = page >= totalPages - 1
+                });
+            }
+            cardItems.Add(new UiItem
+            {
+                Key = isRemote ? "remote_foot" : "local_foot",
+                Type = "row",
+                Align = "between",
+                Items = footerItems
+            });
+        }
+
+        return new UiItem
+        {
+            Key = isRemote ? "pane_remote" : "pane_local",
+            Type = "card",
+            Items = cardItems
+        };
+    }
+
+    private static List<Dictionary<string, object?>> BuildPaneRows(FilePaneState pane, int page)
+    {
+        bool browsable = !string.IsNullOrWhiteSpace(pane.CurrentPath);
+        var rows = new List<Dictionary<string, object?>>();
+        foreach (var entry in pane.Entries.Skip(page * FilePaneState.DefaultPageSize).Take(FilePaneState.DefaultPageSize))
+        {
+            var metaParts = new List<string>();
+            if (entry.MtimeMs > 0)
+            {
+                metaParts.Add(DateTimeOffset.FromUnixTimeMilliseconds(entry.MtimeMs).ToLocalTime().ToString("MM-dd HH:mm"));
+            }
+            metaParts.Add(entry.IsDir ? Tr("文件夹", "Folder") : SyncEngine.FormatBytes(entry.Size));
+
+            var row = new Dictionary<string, object?>
+            {
+                ["id"] = entry.Name,
+                ["title"] = entry.Name,
+                ["subtitle"] = string.Join(" · ", metaParts),
+                ["tip"] = entry.FullPath,
+                ["dot"] = entry.IsDir ? UiTones.Warning : UiTones.Muted,
+                ["is_dir"] = entry.IsDir ? "true" : "false"
+            };
+            if (browsable)
+            {
+                row["checks"] = new Dictionary<string, bool> { ["sel"] = pane.SelectedNames.Contains(entry.Name) };
+            }
+            rows.Add(row);
+        }
+        return rows;
+    }
+
+    private static List<object> BuildTransferSummaryChips(FileSyncUiModel m)
+    {
+        var chips = new List<object>();
+        int active = m.Transfers.Count(j => j.Status is DirectTransferStatus.Running or DirectTransferStatus.Queued);
+        int done = m.Transfers.Count(j => j.Status == DirectTransferStatus.Done);
+        int failed = m.Transfers.Count(j => j.Status == DirectTransferStatus.Failed);
+
+        if (active > 0)
+            chips.Add(new { text = Tr($"传输中 {active}", $"{active} active"), severity = "info", pill = true });
+        if (done > 0)
+            chips.Add(new { text = Tr($"已传输 {done}", $"{done} done"), severity = "success", pill = true });
+        if (failed > 0)
+            chips.Add(new { text = Tr($"失败 {failed}", $"{failed} failed"), severity = "error", pill = true });
+        return chips;
+    }
+
+    private static List<Dictionary<string, object?>> BuildTransferRows(FileSyncUiModel m)
+    {
+        var rows = new List<Dictionary<string, object?>>();
+        foreach (var job in m.Transfers)
+        {
+            string icon = job.IsDir ? UiIconNames.Folder : UiFileKinds.ForFileName(job.Name);
+            string srcTag = job.Direction == DirectTransferDirection.Upload ? Tr("本机", "Local") : Tr("远端", "Remote");
+            string dstTag = job.Direction == DirectTransferDirection.Upload ? Tr("远端", "Remote") : Tr("本机", "Local");
+            var sub = new List<string>();
+            if (job.TotalBytes > 0) sub.Add(SyncEngine.FormatBytes(job.TotalBytes));
+            sub.Add($"{srcTag} {ShortPath(job.SourcePath, 24)} → {dstTag} {ShortPath(job.DestDir, 24)}");
+
+            object status;
+            double? progress = null;
+            var actions = new List<object>();
+
+            switch (job.Status)
+            {
+                case DirectTransferStatus.Running:
+                {
+                    int pct = job.TotalBytes > 0 ? (int)Math.Clamp(job.TransferredBytes * 100 / job.TotalBytes, 0, 100) : 0;
+                    progress = pct;
+                    string txt = job.SpeedBytesPerSec > 0
+                        ? $"{pct}% · {SyncEngine.FormatBytes((long)job.SpeedBytesPerSec)}/s"
+                        : $"{pct}%";
+                    status = new { text = txt, tone = UiTones.Accent };
+                    actions.Add(new { id = "pause", label = Tr("暂停", "Pause"), style = UiItemStyles.Outline });
+                    actions.Add(new { id = "cancel", label = Tr("取消", "Cancel"), style = UiItemStyles.Danger });
+                    break;
+                }
+                case DirectTransferStatus.Queued:
+                    status = new { text = Tr("排队中", "Queued"), tone = UiTones.Muted };
+                    actions.Add(new { id = "cancel", label = Tr("取消", "Cancel"), style = UiItemStyles.Outline });
+                    break;
+                case DirectTransferStatus.Paused:
+                {
+                    int pct = job.TotalBytes > 0 ? (int)Math.Clamp(job.TransferredBytes * 100 / job.TotalBytes, 0, 100) : 0;
+                    progress = pct;
+                    status = new { text = Tr($"已暂停 {pct}%", $"Paused {pct}%"), tone = UiTones.Warning };
+                    actions.Add(new { id = "resume", label = Tr("继续", "Resume"), style = UiItemStyles.Accent });
+                    actions.Add(new { id = "cancel", label = Tr("取消", "Cancel"), style = UiItemStyles.Outline });
+                    break;
+                }
+                case DirectTransferStatus.Done:
+                    status = new
+                    {
+                        text = job.Direction == DirectTransferDirection.Upload
+                            ? Tr("✓ 已发送", "✓ Sent")
+                            : Tr("✓ 已接收", "✓ Received"),
+                        tone = UiTones.Success
+                    };
+                    actions.Add(new { id = "remove", label = Tr("删除", "Remove"), style = UiItemStyles.Outline });
+                    break;
+                case DirectTransferStatus.Cancelled:
+                    status = new { text = Tr("已取消", "Cancelled"), tone = UiTones.Muted };
+                    actions.Add(new { id = "resume", label = Tr("重试", "Retry"), style = UiItemStyles.Outline });
+                    actions.Add(new { id = "remove", label = Tr("删除", "Remove"), style = UiItemStyles.Outline });
+                    break;
+                default:
+                    status = new { text = job.Error ?? Tr("失败", "Failed"), tone = UiTones.Error };
+                    actions.Add(new { id = "resume", label = Tr("重试", "Retry"), style = UiItemStyles.Accent });
+                    actions.Add(new { id = "remove", label = Tr("删除", "Remove"), style = UiItemStyles.Outline });
+                    break;
+            }
+
+            rows.Add(new Dictionary<string, object?>
+            {
+                ["id"] = job.Id,
+                ["icon"] = icon,
+                ["title"] = job.Name,
+                ["subtitle"] = string.Join(" · ", sub),
+                ["status"] = status,
+                ["progress"] = progress,
+                ["actions"] = actions
+            });
+        }
+        return rows;
+    }
+
+    private static UiSection BuildNewFolderOverlay(FileSyncUiModel m, NewFolderDraft d) => new()
+    {
+        Id = SectionMkdirOverlay,
+        Title = d.IsRemote ? Tr("新建远端文件夹", "New remote folder") : Tr("新建文件夹", "New folder"),
+        Icon = UiIconNames.Folder,
+        Overlay = m.HasOverlay ? string.Empty : null,
+        Items =
+        [
+            new UiItem
+            {
+                Key = KeyMkdirName,
+                Type = "input",
+                Label = Tr("名称", "Name"),
+                Placeholder = Tr("文件夹名称", "Folder name"),
+                Value = J(d.Name)
+            },
+            new UiItem { Key = KeyMkdirCancel, Type = "button", Label = Tr("取消", "Cancel") },
+            new UiItem { Key = KeyMkdirConfirm, Type = "button", Label = Tr("创建", "Create"), Primary = true }
+        ]
+    };
+
+    // ---------------- 视图 3：变更明细 ----------------
 
     private static UiSection BuildChangesView(FileSyncUiModel m)
     {
@@ -559,6 +1078,14 @@ public static class FileSyncUi
             int pct = p.TotalBytes > 0 ? (int)Math.Clamp(p.TransferredBytes * 100 / p.TotalBytes, 0, 100) : 0;
             string text = p.SpeedBytesPerSec > 0
                 ? $"{pct}% · {SyncEngine.FormatBytes((long)p.SpeedBytesPerSec)}/s"
+                : $"{pct}%";
+            chips.Add(new { text, severity = "info", pill = true });
+        }
+        else if (m.Transfers.FirstOrDefault(j => j.Status == DirectTransferStatus.Running) is { } xfer)
+        {
+            int pct = xfer.TotalBytes > 0 ? (int)Math.Clamp(xfer.TransferredBytes * 100 / xfer.TotalBytes, 0, 100) : 0;
+            string text = xfer.SpeedBytesPerSec > 0
+                ? $"{pct}% · {SyncEngine.FormatBytes((long)xfer.SpeedBytesPerSec)}/s"
                 : $"{pct}%";
             chips.Add(new { text, severity = "info", pill = true });
         }

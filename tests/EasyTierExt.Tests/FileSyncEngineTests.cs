@@ -291,4 +291,139 @@ public sealed class FileSyncEngineTests : IDisposable
         Assert.Equal(2 * 1024 * 1024, SyncEngine.AutoChunkSizeBytes(64L * 1024 * 1024));
         Assert.Equal(4 * 1024 * 1024, SyncEngine.AutoChunkSizeBytes(256L * 1024 * 1024));
     }
+
+    [Fact]
+    public void LocalFileBrowser_ListCreateAndWalk_Works()
+    {
+        string dir = NewDir("browserRoot");
+        string sub = Path.Combine(dir, "alpha_dir");
+        Directory.CreateDirectory(sub);
+        Directory.CreateDirectory(Path.Combine(sub, "empty_nested"));
+        Directory.CreateDirectory(Path.Combine(dir, SafeSyncPaths.InternalTempDir));
+        File.WriteAllText(Path.Combine(dir, "b.txt"), "hello");
+        File.WriteAllText(Path.Combine(dir, "a.txt"), "world!");
+        File.WriteAllText(Path.Combine(sub, "inside.bin"), "123456");
+
+        var roots = LocalFileBrowser.GetRoots();
+        Assert.NotEmpty(roots);
+
+        var list = LocalFileBrowser.ListDirectory(dir);
+        Assert.Equal(3, list.Entries.Count); // excludes .filesync_tmp
+        Assert.True(list.Entries[0].IsDir);
+        Assert.Equal("alpha_dir", list.Entries[0].Name);
+        Assert.Equal("a.txt", list.Entries[1].Name);
+        Assert.Equal("b.txt", list.Entries[2].Name);
+
+        string created = LocalFileBrowser.CreateDirectory(dir, "new_folder");
+        Assert.True(Directory.Exists(created));
+        Assert.Throws<ArgumentException>(() => LocalFileBrowser.CreateDirectory(dir, "../escape"));
+        Assert.Throws<ArgumentException>(() => LocalFileBrowser.CreateDirectory(dir, "a/b"));
+
+        var fileWalk = LocalFileBrowser.WalkForTransfer(Path.Combine(dir, "a.txt"));
+        Assert.False(fileWalk.IsDir);
+        Assert.Single(fileWalk.Files);
+        Assert.Equal("a.txt", fileWalk.Files[0].RelPath);
+
+        var dirWalk = LocalFileBrowser.WalkForTransfer(sub);
+        Assert.True(dirWalk.IsDir);
+        Assert.Single(dirWalk.Files);
+        Assert.Equal("inside.bin", dirWalk.Files[0].RelPath);
+        Assert.Contains("empty_nested", dirWalk.EmptyDirs);
+    }
+
+    [Fact]
+    public async Task RemoteDualPaneTransfer_BrowseUploadDownload_OverGateway()
+    {
+        int gwPort = GatewayTestNode.FreePort();
+        await using var nodeServer = new GatewayTestNode("127.0.0.2", gwPort, "file-sync");
+        string remoteRoot = NewDir("dpRemote");
+        string localRoot = NewDir("dpLocal");
+        string uploadSrc = Path.Combine(localRoot, "project_dir");
+        Directory.CreateDirectory(Path.Combine(uploadSrc, "sub"));
+        Directory.CreateDirectory(Path.Combine(uploadSrc, "empty_dir"));
+        byte[] bigData = RandomBytes(3 * 1024 * 1024 + 200 * 1024);
+        string bigSrc = Path.Combine(uploadSrc, "sub", "asset.bin");
+        await File.WriteAllBytesAsync(bigSrc, bigData);
+        string bigSha = await FileHasher.ComputeSha256Async(bigSrc);
+
+        byte[] downData = RandomBytes(2 * 1024 * 1024 + 12345);
+        string downSrc = Path.Combine(remoteRoot, "from_remote.dat");
+        await File.WriteAllBytesAsync(downSrc, downData);
+        string downSha = await FileHasher.ComputeSha256Async(downSrc);
+
+        var srvCache = new HashCache();
+        var cliCache = new HashCache();
+        var srvTransfers = new SyncTransferManager();
+        var cliTransfers = new SyncTransferManager();
+        var cliLogs = new SyncLogStore(NewDir("dpLogs"));
+
+        bool trusted = false;
+        await using var server = new SyncServer(
+            () => remoteRoot, () => "dp-srv-12345678", () => "DP-SRV",
+            _ => trusted, () => "", () => "", srvCache, srvTransfers, new SyncLogStore(NewDir("dpSrvLogs")));
+        await server.StartGatewayAsync(nodeServer.Registrar);
+
+        var addr = new SyncPeerAddress(nodeServer.Address, gwPort, null, SyncProtocol.GatewayService);
+        var client = new RemotePeerSyncTarget("DP-SRV", "et:dp", [addr], "dp-cli-12345678", "DP-CLI", cliCache, cliTransfers);
+
+        // 非信任网络拒绝浏览
+        var unEx = await Assert.ThrowsAsync<SyncException>(() => client.FsRootsAsync(CancellationToken.None));
+        Assert.Equal(SyncProtocol.ErrorUntrusted, unEx.Code);
+        var unListEx = await Assert.ThrowsAsync<SyncException>(() => client.FsListAsync(remoteRoot, CancellationToken.None));
+        Assert.Equal(SyncProtocol.ErrorUntrusted, unListEx.Code);
+
+        // 信任网络浏览 + 新建目录 + 扫描
+        trusted = true;
+        var (defPath, roots) = await client.FsRootsAsync(CancellationToken.None);
+        Assert.NotEmpty(roots);
+        Assert.False(string.IsNullOrWhiteSpace(defPath));
+
+        var list = await client.FsListAsync(remoteRoot, CancellationToken.None);
+        Assert.Contains(list.Entries, e => e.Name == "from_remote.dat" && !e.IsDir);
+
+        string mkdirPath = await client.FsMkdirAsync(remoteRoot, "uploaded_here", CancellationToken.None);
+        Assert.True(Directory.Exists(mkdirPath));
+
+        var walk = await client.FsWalkAsync(downSrc, CancellationToken.None);
+        Assert.False(walk.IsDir);
+        Assert.Single(walk.Files);
+
+        // 通过队列执行整文件夹上传 + 单文件下载
+        var queue = new FileTransferQueue(cliCache, cliTransfers, cliLogs);
+        string upId = queue.Enqueue(
+            DirectTransferDirection.Upload, "et:dp", "DP-SRV", [addr], "dp-cli-12345678", "DP-CLI",
+            new FsItemEntry("project_dir", uploadSrc, IsDir: true, Size: 0, MtimeMs: 0), mkdirPath);
+        string downId = queue.Enqueue(
+            DirectTransferDirection.Download, "et:dp", "DP-SRV", [addr], "dp-cli-12345678", "DP-CLI",
+            new FsItemEntry("from_remote.dat", downSrc, IsDir: false, Size: downData.Length, MtimeMs: 0), localRoot);
+
+        bool allDone = false;
+        for (int i = 0; i < 100; i++)
+        {
+            var snap = queue.Snapshot();
+            if (snap.Count == 2 && snap.All(s => s.Status == DirectTransferStatus.Done))
+            {
+                allDone = true;
+                break;
+            }
+            Assert.DoesNotContain(snap, s => s.Status == DirectTransferStatus.Failed);
+            await Task.Delay(100);
+        }
+        Assert.True(allDone, "Transfer queue jobs did not finish in time");
+
+        string uploadedAsset = Path.Combine(mkdirPath, "project_dir", "sub", "asset.bin");
+        Assert.True(File.Exists(uploadedAsset));
+        Assert.Equal(bigSha, await FileHasher.ComputeSha256Async(uploadedAsset));
+        Assert.True(Directory.Exists(Path.Combine(mkdirPath, "project_dir", "empty_dir")));
+        Assert.False(Directory.Exists(Path.Combine(mkdirPath, "project_dir", SafeSyncPaths.InternalTempDir)));
+
+        string downloadedFile = Path.Combine(localRoot, "from_remote.dat");
+        Assert.True(File.Exists(downloadedFile));
+        Assert.Equal(downSha, await FileHasher.ComputeSha256Async(downloadedFile));
+        Assert.False(Directory.Exists(Path.Combine(localRoot, SafeSyncPaths.InternalTempDir)));
+
+        queue.CancelAllAndWait();
+        srvTransfers.DisposeAllHandles();
+        cliTransfers.DisposeAllHandles();
+    }
 }

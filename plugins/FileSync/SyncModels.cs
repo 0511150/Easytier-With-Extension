@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using EasyTierExt.Contracts.Ipc;
+using FileSyncPlugin.Engine;
 
 namespace FileSyncPlugin;
 
@@ -250,4 +251,28 @@ public sealed class TaskDraft
     public ConflictPolicy ConflictPolicy { get; set; } = ConflictPolicy.Report;
     public string IgnoreRules { get; set; } = "debug/, *.tmp";
     public string IncludeRules { get; set; } = string.Empty;
+}
+
+/// <summary>双栏文件浏览器单侧面板状态。</summary>
+public sealed class FilePaneState
+{
+    public const int DefaultPageSize = 8;
+
+    public string CurrentPath { get; set; } = string.Empty;
+    public string? ParentPath { get; set; }
+    public Stack<string> BackHistory { get; } = new();
+    public List<FsRootEntry> Roots { get; set; } = [];
+    public List<FsItemEntry> Entries { get; set; } = [];
+    public HashSet<string> SelectedNames { get; } = new(StringComparer.Ordinal);
+    public int Page { get; set; }
+    public bool Loading { get; set; }
+    public string? Error { get; set; }
+}
+
+/// <summary>新建文件夹浮层草稿。</summary>
+public sealed class NewFolderDraft
+{
+    public bool IsRemote { get; set; }
+    public string ParentPath { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
 }

@@ -138,7 +138,92 @@ public sealed class FileSyncUiTests : IDisposable
             CanOpenPath: true,
             HasContainers: true,
             HasOverlay: true,
-            HasFill: true);
+            HasFill: true,
+            LocalDeviceName: "Gaming",
+            LocalPane: new FilePaneState(),
+            RemotePane: new FilePaneState(),
+            TransferPeerId: "et:office",
+            Transfers: [],
+            MkdirDraft: null);
+    }
+
+    private static FileSyncUiModel CreateTransferModel(ActiveSyncOverlay overlay = ActiveSyncOverlay.None)
+    {
+        var settings = new SyncSettings { CurrentLocalFolder = @"D:\Project\Unity" };
+        settings.Normalize();
+
+        long t1 = DateTimeOffset.Now.AddDays(-2).ToUnixTimeMilliseconds();
+        long t2 = DateTimeOffset.Now.AddHours(-5).ToUnixTimeMilliseconds();
+
+        var localPane = new FilePaneState
+        {
+            CurrentPath = @"D:\Project\Unity",
+            ParentPath = @"D:\Project",
+            Roots = [new FsRootEntry(Lang.Tr("桌面", "Desktop"), @"C:\Users\Demo\Desktop"), new FsRootEntry("D:", @"D:\")],
+            Entries =
+            [
+                new FsItemEntry("land_transformer_demoA", @"D:\Project\Unity\land_transformer_demoA", true, 0, t1),
+                new FsItemEntry("MillField_Scene", @"D:\Project\Unity\MillField_Scene", true, 0, t1),
+                new FsItemEntry("TestA", @"D:\Project\Unity\TestA", true, 0, t2),
+                new FsItemEntry("ValleyView", @"D:\Project\Unity\ValleyView", true, 0, t2),
+                new FsItemEntry("geek.exe", @"D:\Project\Unity\geek.exe", false, 7_580_000, t2)
+            ]
+        };
+        localPane.BackHistory.Push(@"D:\Project");
+        localPane.SelectedNames.Add("land_transformer_demoA");
+
+        var remotePane = new FilePaneState
+        {
+            CurrentPath = @"C:\Users\ASUS\Desktop",
+            ParentPath = @"C:\Users\ASUS",
+            Roots = [new FsRootEntry(Lang.Tr("桌面", "Desktop"), @"C:\Users\ASUS\Desktop"), new FsRootEntry("C:", @"C:\")],
+            Entries =
+            [
+                new FsItemEntry("CC Switch", @"C:\Users\ASUS\Desktop\CC Switch", true, 0, t1),
+                new FsItemEntry("Easytier-Ext", @"C:\Users\ASUS\Desktop\Easytier-Ext", true, 0, t2),
+                new FsItemEntry("emcp", @"C:\Users\ASUS\Desktop\emcp", true, 0, t2),
+                new FsItemEntry("desktop.ini", @"C:\Users\ASUS\Desktop\desktop.ini", false, 1024, t1),
+                new FsItemEntry("report.pdf", @"C:\Users\ASUS\Desktop\report.pdf", false, 2_450_000, t2)
+            ]
+        };
+
+        var transfers = new List<DirectTransferSnapshot>
+        {
+            new("j1", DirectTransferDirection.Upload, "et:office", "Mac_Killer", "land_transformer_demoA", true,
+                @"D:\Project\Unity\land_transformer_demoA", @"C:\Users\ASUS\Desktop", @"C:\Users\ASUS\Desktop\land_transformer_demoA",
+                DirectTransferStatus.Running, 6_796_785_664L, 4_349_942_824L, 42, 27, 48.5 * 1024 * 1024, null),
+            new("j2", DirectTransferDirection.Upload, "et:office", "Mac_Killer", "geek.exe", false,
+                @"D:\Win\geek.exe", @"C:\Users\ASUS\Desktop", @"C:\Users\ASUS\Desktop\geek.exe",
+                DirectTransferStatus.Done, 7_580_000L, 7_580_000L, 1, 1, 0, null)
+        };
+
+        var mkdirDraft = overlay == ActiveSyncOverlay.NewFolder
+            ? new NewFolderDraft { IsRemote = false, ParentPath = @"D:\Project\Unity", Name = string.Empty }
+            : null;
+
+        return new FileSyncUiModel(
+            Settings: settings,
+            TaskStates: new Dictionary<string, SyncTaskRuntimeState>(),
+            Peers: [new SyncPeerOption("et:office", "Mac_Killer", "10.126.126.5"), new SyncPeerOption("et:laptop", "LAPTOP", "10.126.126.9")],
+            Logs: [],
+            ActiveView: FileSyncUi.ViewTransfer,
+            SelectedTaskId: null,
+            ChangesFilter: "all",
+            ChangesSearch: string.Empty,
+            LogsFilter: "all",
+            Overlay: overlay,
+            Draft: null,
+            CanPickFolder: true,
+            CanOpenPath: true,
+            HasContainers: true,
+            HasOverlay: true,
+            HasFill: true,
+            LocalDeviceName: "Gaming",
+            LocalPane: localPane,
+            RemotePane: remotePane,
+            TransferPeerId: "et:office",
+            Transfers: transfers,
+            MkdirDraft: mkdirDraft);
     }
 
     private static (Window Window, StackPanel Root) RenderShell(FileSyncUiModel model, double width, double height, string? shotName = null)
@@ -230,6 +315,20 @@ public sealed class FileSyncUiTests : IDisposable
         Assert.DoesNotContain("IP 地址", modalJson);
         Assert.DoesNotContain("IP address", modalJson);
         Assert.DoesNotContain("task_direct_host", modalJson);
+
+        var xferSchema = FileSyncUi.BuildPage(CreateTransferModel());
+        string xferJson = JsonSerializer.Serialize(xferSchema);
+        var xferBack = JsonSerializer.Deserialize<UiPageSchema>(xferJson)!;
+        Assert.Contains(xferBack.Sections, s => s.Id == FileSyncUi.SectionTransferPanes);
+        Assert.Contains(xferBack.Sections, s => s.Id == FileSyncUi.SectionTransferQueue);
+        Assert.DoesNotContain("65000", xferJson);
+        Assert.DoesNotContain("39765", xferJson);
+        Assert.DoesNotContain("39766", xferJson);
+        Assert.DoesNotContain("口令", xferJson);
+        Assert.DoesNotContain("并发", xferJson);
+        Assert.DoesNotContain("分段大小", xferJson);
+        Assert.DoesNotContain("IP 地址", xferJson);
+        Assert.DoesNotContain("IP address", xferJson);
     }
 
     [AvaloniaFact]
@@ -242,7 +341,10 @@ public sealed class FileSyncUiTests : IDisposable
             ("v4-02-tasks", CreateModel(empty: false, activeView: FileSyncUi.ViewTasks), 1180, 680),
             ("v4-03-changes", CreateModel(empty: false, activeView: FileSyncUi.ViewChanges), 1180, 680),
             ("v4-04-task-modal", CreateModel(empty: false, activeView: FileSyncUi.ViewTasks, overlay: ActiveSyncOverlay.TaskEditor, includeDraft: true), 1180, 720),
-            ("v4-05-narrow-720", CreateModel(empty: false, activeView: FileSyncUi.ViewTasks), 720, 640)
+            ("v4-05-narrow-720", CreateModel(empty: false, activeView: FileSyncUi.ViewTasks), 720, 640),
+            ("v5-01-transfer-wide", CreateTransferModel(), 1180, 780),
+            ("v5-02-transfer-narrow", CreateTransferModel(), 760, 740),
+            ("v5-03-transfer-mkdir", CreateTransferModel(ActiveSyncOverlay.NewFolder), 1180, 720)
         };
 
         foreach (var (name, model, w, h) in cases)
@@ -268,7 +370,9 @@ public sealed class FileSyncUiTests : IDisposable
             CreateModel(empty: false, activeView: FileSyncUi.ViewTasks),
             CreateModel(empty: false, activeView: FileSyncUi.ViewChanges),
             CreateModel(empty: false, activeView: FileSyncUi.ViewLogs),
-            CreateModel(empty: false, activeView: FileSyncUi.ViewTasks, overlay: ActiveSyncOverlay.TaskEditor, includeDraft: true)
+            CreateModel(empty: false, activeView: FileSyncUi.ViewTasks, overlay: ActiveSyncOverlay.TaskEditor, includeDraft: true),
+            CreateTransferModel(),
+            CreateTransferModel(ActiveSyncOverlay.NewFolder)
         };
 
         foreach (var model in models)

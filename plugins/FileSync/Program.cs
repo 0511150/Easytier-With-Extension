@@ -25,6 +25,7 @@ internal static class Program
     private static SyncStateStore _stateStore = null!;
     private static SyncLogStore _logs = null!;
     private static SyncTransferManager _transfers = new();
+    private static FileTransferQueue _transferQueue = null!;
     private static SyncServer _server = null!;
 
     private static readonly Dictionary<string, SyncEngine> Engines = new(StringComparer.Ordinal);
@@ -40,6 +41,12 @@ internal static class Program
     private static string _logsFilter = "all";
     private static ActiveSyncOverlay _overlay = ActiveSyncOverlay.None;
     private static TaskDraft? _draft;
+    private static NewFolderDraft? _mkdirDraft;
+
+    private static readonly FilePaneState _localPane = new();
+    private static readonly FilePaneState _remotePane = new();
+    private static string? _transferPeerId;
+    private static bool _localPaneInitialized;
 
     private static int _dirtyValues = 1;
     private static int _dirtySchema;
@@ -62,6 +69,18 @@ internal static class Program
         _stateStore = new SyncStateStore(launch.DataDirectory);
         _logs = new SyncLogStore(launch.DataDirectory);
         _logs.Changed += () => Interlocked.Exchange(ref _dirtyValues, 1);
+
+        _transferQueue = new FileTransferQueue(_hashCache, _transfers, _logs);
+        _transferQueue.Changed += () => Interlocked.Exchange(ref _dirtyValues, 1);
+        _transferQueue.JobCompleted += (dir, peerId, destDir) =>
+        {
+            if (_activeView != FileSyncUi.ViewTransfer) return;
+            if (dir == DirectTransferDirection.Download && PathsEqual(_localPane.CurrentPath, destDir))
+                LoadLocalPane(_localPane.CurrentPath, pushHistory: false);
+            else if (dir == DirectTransferDirection.Upload && _transferPeerId == peerId && PathsEqual(_remotePane.CurrentPath, destDir))
+                _ = LoadRemotePaneAsync(_remotePane.CurrentPath, pushHistory: false);
+            Interlocked.Exchange(ref _dirtySchema, 1);
+        };
 
         _selectedTaskId = _settings.Profiles.FirstOrDefault()?.Id;
 
@@ -88,6 +107,16 @@ internal static class Program
             {
                 lock (Lock) _servicePeers = ev.ServicePeers;
                 if (_overlay == ActiveSyncOverlay.TaskEditor) Interlocked.Exchange(ref _dirtySchema, 1);
+                if (_activeView == FileSyncUi.ViewTransfer)
+                {
+                    var peers = BuildPeerOptions();
+                    if (string.IsNullOrEmpty(_transferPeerId) && peers.Count > 0)
+                    {
+                        _transferPeerId = peers[0].Id;
+                        _ = LoadRemotePaneAsync(null, pushHistory: false, resetHistory: true);
+                    }
+                    Interlocked.Exchange(ref _dirtySchema, 1);
+                }
                 return Task.CompletedTask;
             },
             PageOpened = ev =>
@@ -155,7 +184,7 @@ internal static class Program
                     }
 
                     bool anyRunning;
-                    lock (Lock) anyRunning = TaskStates.Values.Any(s => s.Progress.Running);
+                    lock (Lock) anyRunning = TaskStates.Values.Any(s => s.Progress.Running) || _transferQueue.HasActive;
 
                     if (Interlocked.Exchange(ref _dirtySchema, 0) == 1)
                         await Quietly.RunAsync(RebuildSchemaAsync);
@@ -175,6 +204,7 @@ internal static class Program
         {
             foreach (var eng in Engines.Values) eng.Cancel();
         }
+        _transferQueue.CancelAllAndWait();
         _transfers.DisposeAllHandles();
         _hashCache.SaveIfDirty();
         SaveSettings();
@@ -190,6 +220,7 @@ internal static class Program
         {
             _overlay = ActiveSyncOverlay.None;
             _draft = null;
+            _mkdirDraft = null;
             await RebuildSchemaAsync();
             return;
         }
@@ -198,6 +229,7 @@ internal static class Program
         {
             case FileSyncUi.KeyNavTabs when ev.Action == "tab" && Str(ev.Value) is { } view:
                 _activeView = view;
+                if (view == FileSyncUi.ViewTransfer) EnsureTransferInitialized();
                 await RebuildSchemaAsync();
                 break;
 
@@ -360,6 +392,182 @@ internal static class Program
 
             case FileSyncUi.KeyTaskSave:
                 await SaveTaskDraftAsync();
+                break;
+
+            // ---- 双栏文件传输 ----
+            case FileSyncUi.KeyXferPeer when ev.Action == "change":
+                _transferPeerId = Str(ev.Value);
+                _remotePane.BackHistory.Clear();
+                _remotePane.SelectedNames.Clear();
+                _remotePane.Page = 0;
+                _ = LoadRemotePaneAsync(null, pushHistory: false, resetHistory: true);
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyLocalBack when _localPane.BackHistory.Count > 0:
+                LoadLocalPane(_localPane.BackHistory.Pop(), pushHistory: false);
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyLocalUp when _localPane.ParentPath is not null:
+                LoadLocalPane(_localPane.ParentPath, pushHistory: true);
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyLocalRefresh:
+                _localPane.Roots = LocalFileBrowser.GetRoots();
+                LoadLocalPane(_localPane.CurrentPath, pushHistory: false);
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyLocalRoots when ev.Action == "menu" && Str(ev.Value) is { } lroot:
+                LoadLocalPane(lroot, pushHistory: true);
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyLocalPath when ev.Action == "change":
+            {
+                string p = (Str(ev.Value) ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(p) && OperatingSystem.IsWindows())
+                {
+                    LoadLocalPane(string.Empty, pushHistory: true);
+                    await RebuildSchemaAsync();
+                }
+                else if (Directory.Exists(p))
+                {
+                    LoadLocalPane(p, pushHistory: true);
+                    await RebuildSchemaAsync();
+                }
+                break;
+            }
+
+            case FileSyncUi.KeyLocalFiles when !string.IsNullOrEmpty(ev.RowId):
+                await HandlePaneItemActionAsync(_localPane, isRemote: false, ev.Action, ev.RowId, ev.Value);
+                break;
+
+            case FileSyncUi.KeyLocalSelectAll:
+                ToggleSelectAll(_localPane);
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyLocalPrev:
+                if (_localPane.Page > 0) _localPane.Page--;
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyLocalNext:
+                _localPane.Page++;
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyLocalMkdir when !string.IsNullOrWhiteSpace(_localPane.CurrentPath):
+                _mkdirDraft = new NewFolderDraft { IsRemote = false, ParentPath = _localPane.CurrentPath };
+                _overlay = ActiveSyncOverlay.NewFolder;
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyRemoteBack when _remotePane.BackHistory.Count > 0:
+                await LoadRemotePaneAsync(_remotePane.BackHistory.Pop(), pushHistory: false);
+                break;
+
+            case FileSyncUi.KeyRemoteUp when _remotePane.ParentPath is not null:
+                await LoadRemotePaneAsync(_remotePane.ParentPath, pushHistory: true);
+                break;
+
+            case FileSyncUi.KeyRemoteRefresh:
+                await LoadRemotePaneAsync(_remotePane.CurrentPath, pushHistory: false, reloadRoots: true);
+                break;
+
+            case FileSyncUi.KeyRemoteRoots when ev.Action == "menu" && Str(ev.Value) is { } rroot:
+                await LoadRemotePaneAsync(rroot, pushHistory: true);
+                break;
+
+            case FileSyncUi.KeyRemotePath when ev.Action == "change":
+            {
+                string rp = (Str(ev.Value) ?? string.Empty).Trim();
+                if (string.IsNullOrEmpty(rp) || rp.StartsWith('/') || (rp.Length >= 3 && char.IsAsciiLetter(rp[0]) && rp[1] == ':' && rp[2] is '\\' or '/'))
+                    await LoadRemotePaneAsync(rp, pushHistory: true);
+                break;
+            }
+
+            case FileSyncUi.KeyRemoteFiles when !string.IsNullOrEmpty(ev.RowId):
+                await HandlePaneItemActionAsync(_remotePane, isRemote: true, ev.Action, ev.RowId, ev.Value);
+                break;
+
+            case FileSyncUi.KeyRemoteSelectAll:
+                ToggleSelectAll(_remotePane);
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyRemotePrev:
+                if (_remotePane.Page > 0) _remotePane.Page--;
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyRemoteNext:
+                _remotePane.Page++;
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyRemoteMkdir when !string.IsNullOrWhiteSpace(_remotePane.CurrentPath):
+                _mkdirDraft = new NewFolderDraft { IsRemote = true, ParentPath = _remotePane.CurrentPath };
+                _overlay = ActiveSyncOverlay.NewFolder;
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyMkdirName when ev.Action == "change" && _mkdirDraft is not null:
+                _mkdirDraft.Name = Str(ev.Value) ?? string.Empty;
+                break;
+
+            case FileSyncUi.KeyMkdirCancel:
+                _overlay = ActiveSyncOverlay.None;
+                _mkdirDraft = null;
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyMkdirConfirm:
+                await ConfirmMkdirAsync();
+                break;
+
+            case FileSyncUi.KeyXferSendToRemote:
+                EnqueueSelected(DirectTransferDirection.Upload);
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyXferSendToLocal:
+                EnqueueSelected(DirectTransferDirection.Download);
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyXferPauseAll:
+                _transferQueue.PauseAll();
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyXferResumeAll:
+                _transferQueue.ResumeAll();
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyXferCancelAll:
+                _transferQueue.CancelAll();
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyXferClearDone:
+                _transferQueue.ClearCompleted();
+                await RebuildSchemaAsync();
+                break;
+
+            case FileSyncUi.KeyXferList when !string.IsNullOrEmpty(ev.RowId):
+                switch (ev.Action)
+                {
+                    case "pause": _transferQueue.Pause(ev.RowId); break;
+                    case "resume": _transferQueue.Resume(ev.RowId); break;
+                    case "cancel": _transferQueue.Cancel(ev.RowId); break;
+                    case "remove": _transferQueue.Remove(ev.RowId); break;
+                }
+                await RebuildSchemaAsync();
                 break;
         }
     }
@@ -707,15 +915,7 @@ internal static class Program
 
         if (t.Kind == SyncTargetKind.EasyTierPeer && !string.IsNullOrWhiteSpace(t.PeerDeviceId))
         {
-            var addresses = ServicePeerMeta.OrderByRoute(
-                    _servicePeers.Where(p => ServicePeerMeta.DeviceId(p, SyncProtocol.IsValidDeviceId) == t.PeerDeviceId && PortGatewayClient.UsesGateway(p) && IPAddress.TryParse(p.Ipv4, out _)),
-                    p => p)
-                .Select(p => new SyncPeerAddress(
-                    IPAddress.Parse(p.Ipv4),
-                    p.GatewayPort,
-                    HostNetworks.LocalAddressFor(_networks, p.NetworkId),
-                    SyncProtocol.GatewayService))
-                .ToList();
+            var addresses = BuildPeerAddresses(t.PeerDeviceId);
             if (addresses.Count == 0 && IPAddress.TryParse(t.Host, out var fallbackIp))
                 addresses.Add(new SyncPeerAddress(fallbackIp, PortGatewayProtocol.Port, null, SyncProtocol.GatewayService));
 
@@ -724,6 +924,240 @@ internal static class Program
 
         return null;
     }
+
+    private static List<SyncPeerAddress> BuildPeerAddresses(string peerIdOrDevId)
+    {
+        string devId = peerIdOrDevId.StartsWith("et:", StringComparison.Ordinal)
+            ? peerIdOrDevId["et:".Length..]
+            : peerIdOrDevId;
+        return ServicePeerMeta.OrderByRoute(
+                _servicePeers.Where(p => ServicePeerMeta.DeviceId(p, SyncProtocol.IsValidDeviceId) == devId && PortGatewayClient.UsesGateway(p) && IPAddress.TryParse(p.Ipv4, out _)),
+                p => p)
+            .Select(p => new SyncPeerAddress(
+                IPAddress.Parse(p.Ipv4),
+                p.GatewayPort,
+                HostNetworks.LocalAddressFor(_networks, p.NetworkId),
+                SyncProtocol.GatewayService))
+            .ToList();
+    }
+
+    private static void EnsureTransferInitialized()
+    {
+        if (!_localPaneInitialized)
+        {
+            _localPaneInitialized = true;
+            _localPane.Roots = LocalFileBrowser.GetRoots();
+            LoadLocalPane(LocalFileBrowser.GetDefaultPath(), pushHistory: false);
+        }
+        var peers = BuildPeerOptions();
+        if ((string.IsNullOrEmpty(_transferPeerId) || peers.All(p => p.Id != _transferPeerId)) && peers.Count > 0)
+        {
+            _transferPeerId = peers[0].Id;
+            _ = LoadRemotePaneAsync(null, pushHistory: false, resetHistory: true);
+        }
+    }
+
+    private static void LoadLocalPane(string? path, bool pushHistory)
+    {
+        try
+        {
+            string prev = _localPane.CurrentPath;
+            var res = LocalFileBrowser.ListDirectory(path);
+            if (pushHistory && !PathsEqual(prev, res.CurrentPath))
+                _localPane.BackHistory.Push(prev);
+            _localPane.CurrentPath = res.CurrentPath;
+            _localPane.ParentPath = res.ParentPath;
+            _localPane.Entries = res.Entries;
+            _localPane.SelectedNames.Clear();
+            _localPane.Page = 0;
+            _localPane.Error = null;
+        }
+        catch (Exception ex)
+        {
+            _localPane.Error = ex.Message;
+            _localPane.Entries = [];
+            _notices?.Show(ex.Message, UiNotifySeverities.Warning);
+        }
+    }
+
+    private static async Task LoadRemotePaneAsync(string? path, bool pushHistory, bool resetHistory = false, bool reloadRoots = false)
+    {
+        if (string.IsNullOrEmpty(_transferPeerId))
+        {
+            _remotePane.CurrentPath = string.Empty;
+            _remotePane.ParentPath = null;
+            _remotePane.Entries = [];
+            _remotePane.Roots = [];
+            _remotePane.Error = null;
+            return;
+        }
+
+        string peerId = _transferPeerId;
+        var addrs = BuildPeerAddresses(peerId);
+        if (addrs.Count == 0)
+        {
+            _remotePane.Error = Tr("设备离线", "Peer offline");
+            _remotePane.Entries = [];
+            Interlocked.Exchange(ref _dirtySchema, 1);
+            return;
+        }
+
+        _remotePane.Loading = true;
+        _remotePane.Error = null;
+        Interlocked.Exchange(ref _dirtySchema, 1);
+
+        try
+        {
+            string peerLabel = BuildPeerOptions().FirstOrDefault(p => p.Id == peerId)?.Label ?? peerId;
+            var client = new RemotePeerSyncTarget(peerLabel, peerId, addrs, _settings.DeviceId, LocalDeviceName(), _hashCache, _transfers);
+
+            string? targetPath = path;
+            if (resetHistory || reloadRoots || _remotePane.Roots.Count == 0)
+            {
+                var (defPath, roots) = await client.FsRootsAsync(CancellationToken.None);
+                if (_transferPeerId != peerId) return;
+                _remotePane.Roots = roots;
+                if (targetPath is null) targetPath = defPath;
+            }
+
+            string prev = _remotePane.CurrentPath;
+            var res = await client.FsListAsync(targetPath, CancellationToken.None);
+            if (_transferPeerId != peerId) return;
+            if (pushHistory && !resetHistory && !PathsEqual(prev, res.CurrentPath))
+                _remotePane.BackHistory.Push(prev);
+            if (resetHistory) _remotePane.BackHistory.Clear();
+            _remotePane.CurrentPath = res.CurrentPath;
+            _remotePane.ParentPath = res.ParentPath;
+            _remotePane.Entries = res.Entries;
+            _remotePane.SelectedNames.Clear();
+            _remotePane.Page = 0;
+            _remotePane.Error = null;
+        }
+        catch (Exception ex)
+        {
+            if (_transferPeerId != peerId) return;
+            _remotePane.Error = ex.Message;
+            _remotePane.Entries = [];
+        }
+        finally
+        {
+            if (_transferPeerId == peerId)
+            {
+                _remotePane.Loading = false;
+                await Quietly.RunAsync(RebuildSchemaAsync);
+            }
+        }
+    }
+
+    private static async Task HandlePaneItemActionAsync(FilePaneState pane, bool isRemote, string action, string itemName, JsonElement? value)
+    {
+        if (action == "check")
+        {
+            bool isChecked = value is { ValueKind: JsonValueKind.Object } obj &&
+                             obj.TryGetProperty("checked", out var cv) &&
+                             cv.ValueKind == JsonValueKind.True;
+            if (isChecked) pane.SelectedNames.Add(itemName);
+            else pane.SelectedNames.Remove(itemName);
+            await RebuildSchemaAsync();
+        }
+        else if (action == "open")
+        {
+            var entry = pane.Entries.FirstOrDefault(e => e.Name == itemName && e.IsDir);
+            if (entry is null) return;
+            if (isRemote)
+                await LoadRemotePaneAsync(entry.FullPath, pushHistory: true);
+            else
+            {
+                LoadLocalPane(entry.FullPath, pushHistory: true);
+                await RebuildSchemaAsync();
+            }
+        }
+    }
+
+    private static void ToggleSelectAll(FilePaneState pane)
+    {
+        if (pane.Entries.Count == 0) return;
+        bool allSelected = pane.Entries.All(e => pane.SelectedNames.Contains(e.Name));
+        if (allSelected) pane.SelectedNames.Clear();
+        else
+        {
+            foreach (var e in pane.Entries) pane.SelectedNames.Add(e.Name);
+        }
+    }
+
+    private static async Task ConfirmMkdirAsync()
+    {
+        if (_mkdirDraft is null) return;
+        string name = _mkdirDraft.Name.Trim();
+        if (string.IsNullOrEmpty(name))
+        {
+            _notices?.Show(Tr("请输入文件夹名称", "Enter folder name"), UiNotifySeverities.Warning);
+            return;
+        }
+
+        try
+        {
+            if (_mkdirDraft.IsRemote)
+            {
+                if (string.IsNullOrEmpty(_transferPeerId)) return;
+                var addrs = BuildPeerAddresses(_transferPeerId);
+                string peerLabel = BuildPeerOptions().FirstOrDefault(p => p.Id == _transferPeerId)?.Label ?? _transferPeerId;
+                var client = new RemotePeerSyncTarget(peerLabel, _transferPeerId, addrs, _settings.DeviceId, LocalDeviceName(), _hashCache, _transfers);
+                await client.FsMkdirAsync(_mkdirDraft.ParentPath, name, CancellationToken.None);
+                _overlay = ActiveSyncOverlay.None;
+                _mkdirDraft = null;
+                await LoadRemotePaneAsync(_remotePane.CurrentPath, pushHistory: false);
+            }
+            else
+            {
+                LocalFileBrowser.CreateDirectory(_mkdirDraft.ParentPath, name);
+                _overlay = ActiveSyncOverlay.None;
+                _mkdirDraft = null;
+                LoadLocalPane(_localPane.CurrentPath, pushHistory: false);
+                await RebuildSchemaAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            _notices?.Show(ex.Message, UiNotifySeverities.Error);
+        }
+    }
+
+    private static void EnqueueSelected(DirectTransferDirection direction)
+    {
+        if (string.IsNullOrEmpty(_transferPeerId)) return;
+        var addrs = BuildPeerAddresses(_transferPeerId);
+        if (addrs.Count == 0)
+        {
+            _notices?.Show(Tr("设备离线", "Peer offline"), UiNotifySeverities.Warning);
+            return;
+        }
+
+        var srcPane = direction == DirectTransferDirection.Upload ? _localPane : _remotePane;
+        var dstPane = direction == DirectTransferDirection.Upload ? _remotePane : _localPane;
+        if (string.IsNullOrWhiteSpace(dstPane.CurrentPath))
+        {
+            _notices?.Show(Tr("请先进入目标目录", "Open a destination folder first"), UiNotifySeverities.Warning);
+            return;
+        }
+
+        var selected = srcPane.Entries.Where(e => srcPane.SelectedNames.Contains(e.Name)).ToList();
+        if (selected.Count == 0) return;
+
+        string peerName = BuildPeerOptions().FirstOrDefault(p => p.Id == _transferPeerId)?.Label ?? _transferPeerId;
+        string myName = LocalDeviceName();
+        foreach (var item in selected)
+        {
+            _transferQueue.Enqueue(direction, _transferPeerId, peerName, addrs, _settings.DeviceId, myName, item, dstPane.CurrentPath);
+        }
+        srcPane.SelectedNames.Clear();
+    }
+
+    private static bool PathsEqual(string a, string b) =>
+        string.Equals(
+            a.TrimEnd('/', '\\'),
+            b.TrimEnd('/', '\\'),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     private static List<SyncPeerOption> BuildPeerOptions()
     {
@@ -804,7 +1238,13 @@ internal static class Program
             CanOpenPath: _canOpenPath,
             HasContainers: _hasContainers,
             HasOverlay: _hasOverlay,
-            HasFill: _hasFill);
+            HasFill: _hasFill,
+            LocalDeviceName: LocalDeviceName(),
+            LocalPane: _localPane,
+            RemotePane: _remotePane,
+            TransferPeerId: _transferPeerId,
+            Transfers: _transferQueue.Snapshot(),
+            MkdirDraft: _mkdirDraft);
     }
 
     private static async Task RebuildSchemaAsync()

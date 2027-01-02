@@ -301,6 +301,13 @@ public sealed class SyncTransferManager
         }
 
         TryDelete(metaPath);
+        try
+        {
+            string? tmpDir = Path.GetDirectoryName(partPath);
+            if (!string.IsNullOrEmpty(tmpDir) && Directory.Exists(tmpDir) && !Directory.EnumerateFileSystemEntries(tmpDir).Any())
+                Directory.Delete(tmpDir);
+        }
+        catch { }
         _sessions.TryRemove(sessionId, out _);
         return backupPath;
     }

@@ -148,6 +148,14 @@ public sealed class SyncServer(
         }
     }
 
+    private static string ResolveTransferRoot(string? baseDir, string defaultRoot)
+    {
+        if (string.IsNullOrWhiteSpace(baseDir)) return defaultRoot;
+        if (baseDir.Contains('\0') || !Path.IsPathFullyQualified(baseDir))
+            throw new SyncException(SyncProtocol.ErrorBadRequest, "Invalid base_dir");
+        return Path.GetFullPath(baseDir);
+    }
+
     private async Task DispatchRequestAsync(NetworkStream stream, SyncMessage req, CancellationToken ct)
     {
         string rootDir = getRootDir();
@@ -189,11 +197,12 @@ public sealed class SyncServer(
 
             case SyncProtocol.TypeHashBatch:
             {
+                string targetRoot = ResolveTransferRoot(req.BaseDir, rootDir);
                 var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (var rel in (req.Paths ?? []).Take(500))
                 {
                     if (!SafeSyncPaths.TryNormalizeRelativePath(rel, out var norm)) continue;
-                    string full = SafeSyncPaths.ResolveSafePath(rootDir, norm);
+                    string full = SafeSyncPaths.ResolveSafePath(targetRoot, norm);
                     if (!File.Exists(full)) continue;
                     try
                     {
@@ -216,7 +225,8 @@ public sealed class SyncServer(
                 if (string.IsNullOrEmpty(req.RelPath) || req.Offset is null or < 0 || req.ChunkLen is null or <= 0 or > SyncProtocol.MaxChunkBytes)
                     throw new SyncException(SyncProtocol.ErrorBadRequest, "Invalid get_chunk params");
 
-                string full = SafeSyncPaths.ResolveSafePath(rootDir, req.RelPath);
+                string targetRoot = ResolveTransferRoot(req.BaseDir, rootDir);
+                string full = SafeSyncPaths.ResolveSafePath(targetRoot, req.RelPath);
                 if (!File.Exists(full))
                     throw new SyncException(SyncProtocol.ErrorNotFound, SyncProtocol.DescribeError(SyncProtocol.ErrorNotFound, null));
 
@@ -258,8 +268,12 @@ public sealed class SyncServer(
                 if (string.IsNullOrEmpty(req.RelPath) || req.Size is null or < 0 || string.IsNullOrEmpty(req.Sha256))
                     throw new SyncException(SyncProtocol.ErrorBadRequest, "Invalid put_init params");
 
+                string targetRoot = ResolveTransferRoot(req.BaseDir, rootDir);
+                if (!string.IsNullOrWhiteSpace(req.BaseDir))
+                    Directory.CreateDirectory(targetRoot);
+
                 var meta = transfers.InitOrResumeReceive(
-                    rootDir, req.RelPath, req.Size.Value, req.MtimeMs ?? 0,
+                    targetRoot, req.RelPath, req.Size.Value, req.MtimeMs ?? 0,
                     req.Sha256, req.ChunkSize ?? SyncProtocol.DefaultChunkBytes);
 
                 await SyncProtocol.WriteFrameAsync(stream, new SyncMessage
@@ -278,10 +292,11 @@ public sealed class SyncServer(
                     req.ChunkLen is null or <= 0 or > SyncProtocol.MaxChunkBytes)
                     throw new SyncException(SyncProtocol.ErrorBadRequest, "Invalid put_chunk params");
 
+                string targetRoot = ResolveTransferRoot(req.BaseDir, rootDir);
                 var buf = new byte[req.ChunkLen.Value];
                 await SyncProtocol.ReadExactlyAsync(stream, buf, ct).ConfigureAwait(false);
                 await transfers.WriteChunkAsync(
-                    rootDir, req.TransferKey, req.ChunkIndex.Value, req.Offset.Value,
+                    targetRoot, req.TransferKey, req.ChunkIndex.Value, req.Offset.Value,
                     buf, req.ChunkSha256, ct).ConfigureAwait(false);
 
                 await SyncProtocol.WriteFrameAsync(stream, new SyncMessage
@@ -297,14 +312,68 @@ public sealed class SyncServer(
                 if (string.IsNullOrEmpty(req.TransferKey))
                     throw new SyncException(SyncProtocol.ErrorBadRequest, "Invalid put_commit params");
 
+                string targetRoot = ResolveTransferRoot(req.BaseDir, rootDir);
                 string? backup = await transfers.CommitReceiveAsync(
-                    rootDir, req.TransferKey, req.BackupExisting ?? true,
+                    targetRoot, req.TransferKey, req.BackupExisting ?? true,
                     req.SessionTag ?? SafeSyncPaths.BuildSessionTag(), ct).ConfigureAwait(false);
 
                 await SyncProtocol.WriteFrameAsync(stream, new SyncMessage
                 {
                     Type = SyncProtocol.TypePutCommitOk,
                     BackupPath = backup
+                }, ct).ConfigureAwait(false);
+                break;
+            }
+
+            case SyncProtocol.TypeFsRoots:
+            {
+                await SyncProtocol.WriteFrameAsync(stream, new SyncMessage
+                {
+                    Type = SyncProtocol.TypeFsRootsOk,
+                    DefaultPath = LocalFileBrowser.GetDefaultPath(),
+                    FsRoots = LocalFileBrowser.GetRoots()
+                }, ct).ConfigureAwait(false);
+                break;
+            }
+
+            case SyncProtocol.TypeFsList:
+            {
+                var res = LocalFileBrowser.ListDirectory(req.FsPath);
+                await SyncProtocol.WriteFrameAsync(stream, new SyncMessage
+                {
+                    Type = SyncProtocol.TypeFsListOk,
+                    FsPath = res.CurrentPath,
+                    ParentPath = res.ParentPath,
+                    FsEntries = res.Entries
+                }, ct).ConfigureAwait(false);
+                break;
+            }
+
+            case SyncProtocol.TypeFsMkdir:
+            {
+                if (string.IsNullOrWhiteSpace(req.FsPath) || string.IsNullOrWhiteSpace(req.FolderName))
+                    throw new SyncException(SyncProtocol.ErrorBadRequest, "Invalid fs_mkdir params");
+                string created = LocalFileBrowser.CreateDirectory(req.FsPath, req.FolderName);
+                await SyncProtocol.WriteFrameAsync(stream, new SyncMessage
+                {
+                    Type = SyncProtocol.TypeFsMkdirOk,
+                    FsPath = created
+                }, ct).ConfigureAwait(false);
+                break;
+            }
+
+            case SyncProtocol.TypeFsWalk:
+            {
+                if (string.IsNullOrWhiteSpace(req.FsPath))
+                    throw new SyncException(SyncProtocol.ErrorBadRequest, "Invalid fs_walk params");
+                var walk = LocalFileBrowser.WalkForTransfer(req.FsPath);
+                await SyncProtocol.WriteFrameAsync(stream, new SyncMessage
+                {
+                    Type = SyncProtocol.TypeFsWalkOk,
+                    FsPath = walk.BaseDir,
+                    IsDir = walk.IsDir,
+                    Files = walk.Files,
+                    Paths = walk.EmptyDirs
                 }, ct).ConfigureAwait(false);
                 break;
             }

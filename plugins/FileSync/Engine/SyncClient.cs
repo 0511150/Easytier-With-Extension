@@ -64,7 +64,10 @@ public sealed class RemotePeerSyncTarget(
             .ToList();
     }
 
-    public async Task<Dictionary<string, string>> HashBatchAsync(IReadOnlyList<string> relPaths, CancellationToken ct)
+    public Task<Dictionary<string, string>> HashBatchAsync(IReadOnlyList<string> relPaths, CancellationToken ct) =>
+        HashBatchAsync(relPaths, remoteBaseDir: null, ct);
+
+    public async Task<Dictionary<string, string>> HashBatchAsync(IReadOnlyList<string> relPaths, string? remoteBaseDir, CancellationToken ct)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         if (relPaths.Count == 0) return result;
@@ -78,6 +81,7 @@ public sealed class RemotePeerSyncTarget(
             await SyncProtocol.WriteFrameAsync(conn.Stream, new SyncMessage
             {
                 Type = SyncProtocol.TypeHashBatch,
+                BaseDir = remoteBaseDir,
                 Paths = batch
             }, ct).ConfigureAwait(false);
             var reply = await ReadCheckedAsync(conn.Stream, ct).ConfigureAwait(false);
@@ -95,9 +99,86 @@ public sealed class RemotePeerSyncTarget(
         return result;
     }
 
-    public async Task<(string Sha256, long ResumedBytes)> DownloadFileAsync(
+    public async Task<(string DefaultPath, List<FsRootEntry> Roots)> FsRootsAsync(CancellationToken ct)
+    {
+        await using var conn = await OpenAuthenticatedAsync(ct).ConfigureAwait(false);
+        await SyncProtocol.WriteFrameAsync(conn.Stream, new SyncMessage { Type = SyncProtocol.TypeFsRoots }, ct).ConfigureAwait(false);
+        var reply = await ReadCheckedAsync(conn.Stream, ct).ConfigureAwait(false);
+        if (reply.Type != SyncProtocol.TypeFsRootsOk)
+            throw new SyncException(null, Tr("获取对方常用目录失败", "Failed to fetch remote roots"));
+        return (reply.DefaultPath ?? string.Empty, reply.FsRoots ?? []);
+    }
+
+    public async Task<FsListResult> FsListAsync(string? path, CancellationToken ct)
+    {
+        await using var conn = await OpenAuthenticatedAsync(ct).ConfigureAwait(false);
+        await SyncProtocol.WriteFrameAsync(conn.Stream, new SyncMessage
+        {
+            Type = SyncProtocol.TypeFsList,
+            FsPath = path
+        }, ct).ConfigureAwait(false);
+        var reply = await ReadCheckedAsync(conn.Stream, ct).ConfigureAwait(false);
+        if (reply.Type != SyncProtocol.TypeFsListOk)
+            throw new SyncException(null, Tr("读取对方目录失败", "Failed to list remote directory"));
+        return new FsListResult(reply.FsPath ?? string.Empty, reply.ParentPath, reply.FsEntries ?? []);
+    }
+
+    public async Task<string> FsMkdirAsync(string parentPath, string folderName, CancellationToken ct)
+    {
+        await using var conn = await OpenAuthenticatedAsync(ct).ConfigureAwait(false);
+        await SyncProtocol.WriteFrameAsync(conn.Stream, new SyncMessage
+        {
+            Type = SyncProtocol.TypeFsMkdir,
+            FsPath = parentPath,
+            FolderName = folderName
+        }, ct).ConfigureAwait(false);
+        var reply = await ReadCheckedAsync(conn.Stream, ct).ConfigureAwait(false);
+        if (reply.Type != SyncProtocol.TypeFsMkdirOk)
+            throw new SyncException(null, Tr("创建对方文件夹失败", "Failed to create remote folder"));
+        return reply.FsPath ?? LocalFileBrowser.JoinRemotePath(parentPath, folderName);
+    }
+
+    public async Task<FsWalkResult> FsWalkAsync(string itemPath, CancellationToken ct)
+    {
+        await using var conn = await OpenAuthenticatedAsync(ct).ConfigureAwait(false);
+        await SyncProtocol.WriteFrameAsync(conn.Stream, new SyncMessage
+        {
+            Type = SyncProtocol.TypeFsWalk,
+            FsPath = itemPath
+        }, ct).ConfigureAwait(false);
+        var reply = await ReadCheckedAsync(conn.Stream, ct).ConfigureAwait(false);
+        if (reply.Type != SyncProtocol.TypeFsWalkOk)
+            throw new SyncException(null, Tr("扫描对方文件失败", "Failed to scan remote files"));
+        return new FsWalkResult(reply.FsPath ?? itemPath, reply.IsDir == true, reply.Files ?? [], reply.Paths ?? []);
+    }
+
+    public Task<(string Sha256, long ResumedBytes)> DownloadFileAsync(
         FileEntry remoteFile,
         string localRoot,
+        int concurrency,
+        int chunkSizeBytes,
+        bool backupExisting,
+        string sessionTag,
+        Action<TransferProgress>? progress,
+        CancellationToken ct) =>
+        DownloadFileCoreAsync(remoteFile, localRoot, remoteBaseDir: null, concurrency, chunkSizeBytes, backupExisting, sessionTag, progress, ct);
+
+    public Task<(string Sha256, long ResumedBytes)> DownloadFileFromBaseAsync(
+        FileEntry remoteFile,
+        string localRoot,
+        string remoteBaseDir,
+        int concurrency,
+        int chunkSizeBytes,
+        bool backupExisting,
+        string sessionTag,
+        Action<TransferProgress>? progress,
+        CancellationToken ct) =>
+        DownloadFileCoreAsync(remoteFile, localRoot, remoteBaseDir, concurrency, chunkSizeBytes, backupExisting, sessionTag, progress, ct);
+
+    private async Task<(string Sha256, long ResumedBytes)> DownloadFileCoreAsync(
+        FileEntry remoteFile,
+        string localRoot,
+        string? remoteBaseDir,
         int concurrency,
         int chunkSizeBytes,
         bool backupExisting,
@@ -108,7 +189,7 @@ public sealed class RemotePeerSyncTarget(
         string expectedSha = remoteFile.Sha256 ?? string.Empty;
         if (!SyncProtocol.IsValidSha256(expectedSha))
         {
-            var hashes = await HashBatchAsync([remoteFile.RelPath], ct).ConfigureAwait(false);
+            var hashes = await HashBatchAsync([remoteFile.RelPath], remoteBaseDir, ct).ConfigureAwait(false);
             if (!hashes.TryGetValue(remoteFile.RelPath, out expectedSha!) || !SyncProtocol.IsValidSha256(expectedSha))
                 throw new SyncException(SyncProtocol.ErrorNotFound, SyncProtocol.DescribeError(SyncProtocol.ErrorNotFound, null));
         }
@@ -163,6 +244,7 @@ public sealed class RemotePeerSyncTarget(
                                         await SyncProtocol.WriteFrameAsync(conn.Stream, new SyncMessage
                                         {
                                             Type = SyncProtocol.TypeGetChunk,
+                                            BaseDir = remoteBaseDir,
                                             RelPath = remoteFile.RelPath,
                                             Sha256 = expectedSha,
                                             Offset = offset,
@@ -221,9 +303,33 @@ public sealed class RemotePeerSyncTarget(
         return (expectedSha, resumedBytes);
     }
 
-    public async Task<(string Sha256, long ResumedBytes)> UploadFileAsync(
+    public Task<(string Sha256, long ResumedBytes)> UploadFileAsync(
         FileEntry localFile,
         string localRoot,
+        int concurrency,
+        int chunkSizeBytes,
+        bool backupExisting,
+        string sessionTag,
+        Action<TransferProgress>? progress,
+        CancellationToken ct) =>
+        UploadFileCoreAsync(localFile, localRoot, remoteBaseDir: null, concurrency, chunkSizeBytes, backupExisting, sessionTag, progress, ct);
+
+    public Task<(string Sha256, long ResumedBytes)> UploadFileToBaseAsync(
+        FileEntry localFile,
+        string localRoot,
+        string remoteBaseDir,
+        int concurrency,
+        int chunkSizeBytes,
+        bool backupExisting,
+        string sessionTag,
+        Action<TransferProgress>? progress,
+        CancellationToken ct) =>
+        UploadFileCoreAsync(localFile, localRoot, remoteBaseDir, concurrency, chunkSizeBytes, backupExisting, sessionTag, progress, ct);
+
+    private async Task<(string Sha256, long ResumedBytes)> UploadFileCoreAsync(
+        FileEntry localFile,
+        string localRoot,
+        string? remoteBaseDir,
         int concurrency,
         int chunkSizeBytes,
         bool backupExisting,
@@ -252,6 +358,7 @@ public sealed class RemotePeerSyncTarget(
             await SyncProtocol.WriteFrameAsync(initConn.Stream, new SyncMessage
             {
                 Type = SyncProtocol.TypePutInit,
+                BaseDir = remoteBaseDir,
                 RelPath = localFile.RelPath,
                 Size = totalSize,
                 MtimeMs = mtimeMs,
@@ -326,6 +433,7 @@ public sealed class RemotePeerSyncTarget(
                                     await SyncProtocol.WriteFrameWithPayloadAsync(conn.Stream, new SyncMessage
                                     {
                                         Type = SyncProtocol.TypePutChunk,
+                                        BaseDir = remoteBaseDir,
                                         RelPath = localFile.RelPath,
                                         TransferKey = transferKey,
                                         ChunkIndex = chunkIdx,
@@ -373,6 +481,7 @@ public sealed class RemotePeerSyncTarget(
             await SyncProtocol.WriteFrameAsync(commitConn.Stream, new SyncMessage
             {
                 Type = SyncProtocol.TypePutCommit,
+                BaseDir = remoteBaseDir,
                 RelPath = localFile.RelPath,
                 TransferKey = transferKey,
                 BackupExisting = backupExisting,
@@ -432,7 +541,7 @@ public sealed class RemotePeerSyncTarget(
                     V = SyncProtocol.Version,
                     DeviceId = myDeviceId,
                     DeviceName = myDeviceName,
-                    Caps = ["chunk_parallel", "resume_bitmap"]
+                    Caps = ["chunk_parallel", "resume_bitmap", "fs_browse"]
                 }, hs.Token).ConfigureAwait(false);
 
                 var authOk = await ReadCheckedAsync(stream, hs.Token).ConfigureAwait(false);
