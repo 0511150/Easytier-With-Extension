@@ -313,10 +313,6 @@ internal static class Program
                 _draft.TargetPeerId = Str(ev.Value) ?? string.Empty;
                 break;
 
-            case FileSyncUi.KeyTaskDirectHost when ev.Action == "change" && _draft is not null:
-                _draft.DirectHost = Str(ev.Value) ?? string.Empty;
-                break;
-
             case FileSyncUi.KeyTaskDirection when ev.Action == "change" && _draft is not null:
                 _draft.Direction = FileSyncUi.ParseDirection(Str(ev.Value));
                 if (_draft.Direction == SyncDirection.Bidirectional) _draft.DeleteExtra = false;
@@ -586,12 +582,7 @@ internal static class Program
 
     private static void OpenEditTaskOverlay(SyncProfile task)
     {
-        string mode = task.Target?.Kind switch
-        {
-            SyncTargetKind.LocalFolder => "local",
-            SyncTargetKind.DirectEndpoint => "ip",
-            _ => "et"
-        };
+        string mode = task.Target?.Kind == SyncTargetKind.LocalFolder ? "local" : "et";
         _draft = new TaskDraft
         {
             EditingTaskId = task.Id,
@@ -599,7 +590,6 @@ internal static class Program
             Name = task.Name,
             LocalFolder = task.LocalFolder,
             TargetPeerId = task.Target?.Id ?? string.Empty,
-            DirectHost = task.Target?.Host ?? string.Empty,
             TargetLocalFolder = task.Target?.LocalPath ?? string.Empty,
             Direction = task.Direction,
             DeleteExtra = task.DeleteExtra,
@@ -641,27 +631,6 @@ internal static class Program
                 Id = $"local:{dst}",
                 Label = FileSyncUi.FolderLeaf(dst),
                 LocalPath = Path.GetFullPath(dst)
-            };
-        }
-        else if (_draft.Mode == "ip")
-        {
-            string host = _draft.DirectHost.Trim();
-            if (string.IsNullOrEmpty(host))
-            {
-                _notices?.Show(Tr("请输入 IP 地址", "Enter IP address"), UiNotifySeverities.Warning);
-                return;
-            }
-            // 去掉误输入的端口号，统一经宿主 65000 网关接入
-            int colon = host.LastIndexOf(':');
-            if (colon > 0 && !host.Contains(']')) host = host[..colon];
-            target = new SyncTarget
-            {
-                Kind = SyncTargetKind.DirectEndpoint,
-                Id = $"ip:{host}",
-                Label = host,
-                Host = host,
-                Port = PortGatewayProtocol.Port,
-                UseGateway = true
             };
         }
         else
@@ -751,14 +720,6 @@ internal static class Program
                 addresses.Add(new SyncPeerAddress(fallbackIp, PortGatewayProtocol.Port, null, SyncProtocol.GatewayService));
 
             return new RemotePeerSyncTarget(t.Label, t.StableKey(), addresses, _settings.DeviceId, LocalDeviceName(), _hashCache, _transfers);
-        }
-
-        if (t.Kind == SyncTargetKind.DirectEndpoint && !string.IsNullOrWhiteSpace(t.Host))
-        {
-            IPAddress? ip = IPAddress.TryParse(t.Host, out var parsed) ? parsed : QuietlyTryResolve(t.Host);
-            if (ip is null) return null;
-            var addr = new SyncPeerAddress(ip, PortGatewayProtocol.Port, null, SyncProtocol.GatewayService);
-            return new RemotePeerSyncTarget(t.Label, t.StableKey(), [addr], _settings.DeviceId, LocalDeviceName(), _hashCache, _transfers);
         }
 
         return null;
@@ -874,12 +835,6 @@ internal static class Program
         if (_host is null || !_canOpenPath) return;
         try { await _host.OpenPathAsync(MenuId, path, reveal); }
         catch (Exception ex) { _notices?.Show(ex.Message, UiNotifySeverities.Error); }
-    }
-
-    private static IPAddress? QuietlyTryResolve(string host)
-    {
-        try { return Dns.GetHostAddresses(host).FirstOrDefault(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork); }
-        catch { return null; }
     }
 
     private static string LocalDeviceName() => HostNetworks.LocalName(_networks);

@@ -224,6 +224,12 @@ public sealed class FileSyncUiTests : IDisposable
         Assert.DoesNotContain("口令", json);
         Assert.DoesNotContain("并发", json);
         Assert.DoesNotContain("分段大小", json);
+
+        var modalSchema = FileSyncUi.BuildPage(CreateModel(empty: false, activeView: FileSyncUi.ViewTasks, overlay: ActiveSyncOverlay.TaskEditor, includeDraft: true));
+        string modalJson = JsonSerializer.Serialize(modalSchema);
+        Assert.DoesNotContain("IP 地址", modalJson);
+        Assert.DoesNotContain("IP address", modalJson);
+        Assert.DoesNotContain("task_direct_host", modalJson);
     }
 
     [AvaloniaFact]
@@ -245,7 +251,8 @@ public sealed class FileSyncUiTests : IDisposable
             var texts = CollectVisibleTexts(win);
             Assert.DoesNotContain(texts, t =>
                 t.Contains("65000") || t.Contains("39765") || t.Contains("39766") ||
-                t.Contains("口令") || t.Contains("并发") || t.Contains("分段大小"));
+                t.Contains("口令") || t.Contains("并发") || t.Contains("分段大小") ||
+                t.Contains("IP 地址") || t.Contains("IP address"));
             win.Close();
         }
     }

@@ -79,7 +79,6 @@ public static class FileSyncUi
     public const string KeyTaskMode = "task_mode";
     public const string KeyTaskLocal = "task_local";
     public const string KeyTaskPeer = "task_peer";
-    public const string KeyTaskDirectHost = "task_direct_host";
     public const string KeyTaskTargetLocal = "task_target_local";
     public const string KeyTaskDirection = "task_direction";
     public const string KeyTaskDeleteExtra = "task_delete_extra";
@@ -370,7 +369,6 @@ public static class FileSyncUi
                 Options =
                 [
                     UiValues.Option(Tr("组网设备", "Peer"), "et"),
-                    UiValues.Option(Tr("IP 地址", "IP address"), "ip"),
                     UiValues.Option(Tr("本地目录", "Local folder"), "local")
                 ]
             },
@@ -412,17 +410,6 @@ public static class FileSyncUi
                     Placeholder = @"D:\path\to\target",
                     Value = J(d.TargetLocalFolder)
                 });
-        }
-        else if (d.Mode == "ip")
-        {
-            items.Add(new UiItem
-            {
-                Key = KeyTaskDirectHost,
-                Type = "input",
-                Label = Tr("IP 地址", "IP address"),
-                Placeholder = "10.126.126.5",
-                Value = J(d.DirectHost)
-            });
         }
         else
         {

@@ -19,9 +19,8 @@ public enum ConflictPolicy
 
 public enum SyncTargetKind
 {
-    EasyTierPeer,
-    DirectEndpoint,
-    LocalFolder
+    EasyTierPeer = 0,
+    LocalFolder = 2
 }
 
 public enum SyncActionKind
@@ -91,7 +90,6 @@ public sealed class SyncTarget
     {
         SyncTargetKind.LocalFolder => $"local:{PathKey(LocalPath)}",
         SyncTargetKind.EasyTierPeer => $"et:{PeerDeviceId ?? Host ?? Id}",
-        SyncTargetKind.DirectEndpoint => $"ip:{Host?.Trim().ToLowerInvariant()}",
         _ => Id
     };
 
@@ -238,12 +236,11 @@ public sealed class SyncTaskRuntimeState
 public sealed class TaskDraft
 {
     public string? EditingTaskId { get; set; }
-    /// <summary><c>"et"</c> / <c>"ip"</c> / <c>"local"</c></summary>
+    /// <summary><c>"et"</c> / <c>"local"</c></summary>
     public string Mode { get; set; } = "et";
     public string Name { get; set; } = string.Empty;
     public string LocalFolder { get; set; } = string.Empty;
     public string TargetPeerId { get; set; } = string.Empty;
-    public string DirectHost { get; set; } = string.Empty;
     public string TargetLocalFolder { get; set; } = string.Empty;
     public SyncDirection Direction { get; set; } = SyncDirection.Bidirectional;
     public bool DeleteExtra { get; set; }

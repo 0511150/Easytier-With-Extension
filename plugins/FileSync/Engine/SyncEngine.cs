@@ -154,10 +154,10 @@ public sealed class SyncEngine(
             logs.Info(Tr(
                 dryRun
                     ? $"开始预览：{localRoot} ↔ {target.DisplayLabel}"
-                    : $"开始同步：{localRoot} ↔ {target.DisplayLabel}（并发 {concurrency}，分段 {chunkSizeMb} MB）",
+                    : $"开始同步：{localRoot} ↔ {target.DisplayLabel}",
                 dryRun
                     ? $"Starting preview: {localRoot} ↔ {target.DisplayLabel}"
-                    : $"Starting sync: {localRoot} ↔ {target.DisplayLabel} (concurrency {concurrency}, chunk {chunkSizeMb} MB)"), "system");
+                    : $"Starting sync: {localRoot} ↔ {target.DisplayLabel}"), "system");
 
             var localScanTask = FileHasher.ScanDirectoryAsync(localRoot, filter, hashCache, eagerHash: false, ct);
             var remoteScanTask = target is RemotePeerSyncTarget remoteTarget
