@@ -256,7 +256,7 @@ public sealed class TaskDraft
 /// <summary>双栏文件浏览器单侧面板状态。</summary>
 public sealed class FilePaneState
 {
-    public const int DefaultPageSize = 8;
+    public const int DefaultPageSize = 10;
 
     public string CurrentPath { get; set; } = string.Empty;
     public string? ParentPath { get; set; }

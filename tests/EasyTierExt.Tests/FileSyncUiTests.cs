@@ -329,6 +329,14 @@ public sealed class FileSyncUiTests : IDisposable
         Assert.DoesNotContain("分段大小", xferJson);
         Assert.DoesNotContain("IP 地址", xferJson);
         Assert.DoesNotContain("IP address", xferJson);
+
+        var panesSection = xferBack.Sections.Single(s => s.Id == FileSyncUi.SectionTransferPanes);
+        var allItems = panesSection.Items
+            .SelectMany(i => i.Items ?? [])
+            .SelectMany(i => i.Items ?? [])
+            .ToList();
+        Assert.Contains(allItems, i => i.Key == FileSyncUi.KeyLocalFiles && i.Type == "tree");
+        Assert.Contains(allItems, i => i.Key == FileSyncUi.KeyRemoteFiles && i.Type == "tree");
     }
 
     [AvaloniaFact]
@@ -342,9 +350,9 @@ public sealed class FileSyncUiTests : IDisposable
             ("v4-03-changes", CreateModel(empty: false, activeView: FileSyncUi.ViewChanges), 1180, 680),
             ("v4-04-task-modal", CreateModel(empty: false, activeView: FileSyncUi.ViewTasks, overlay: ActiveSyncOverlay.TaskEditor, includeDraft: true), 1180, 720),
             ("v4-05-narrow-720", CreateModel(empty: false, activeView: FileSyncUi.ViewTasks), 720, 640),
-            ("v5-01-transfer-wide", CreateTransferModel(), 1180, 780),
-            ("v5-02-transfer-narrow", CreateTransferModel(), 760, 740),
-            ("v5-03-transfer-mkdir", CreateTransferModel(ActiveSyncOverlay.NewFolder), 1180, 720)
+            ("v6-01-transfer-wide", CreateTransferModel(), 1180, 780),
+            ("v6-02-transfer-narrow", CreateTransferModel(), 760, 740),
+            ("v6-03-transfer-mkdir", CreateTransferModel(ActiveSyncOverlay.NewFolder), 1180, 720)
         };
 
         foreach (var (name, model, w, h) in cases)

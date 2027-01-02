@@ -1051,13 +1051,23 @@ internal static class Program
 
     private static async Task HandlePaneItemActionAsync(FilePaneState pane, bool isRemote, string action, string itemName, JsonElement? value)
     {
-        if (action == "check")
+        if (action == "select")
         {
-            bool isChecked = value is { ValueKind: JsonValueKind.Object } obj &&
-                             obj.TryGetProperty("checked", out var cv) &&
-                             cv.ValueKind == JsonValueKind.True;
-            if (isChecked) pane.SelectedNames.Add(itemName);
-            else pane.SelectedNames.Remove(itemName);
+            if (string.IsNullOrWhiteSpace(pane.CurrentPath))
+            {
+                var drive = pane.Entries.FirstOrDefault(e => e.Name == itemName && e.IsDir);
+                if (drive is null) return;
+                if (isRemote)
+                    await LoadRemotePaneAsync(drive.FullPath, pushHistory: true);
+                else
+                {
+                    LoadLocalPane(drive.FullPath, pushHistory: true);
+                    await RebuildSchemaAsync();
+                }
+                return;
+            }
+            if (!pane.SelectedNames.Add(itemName))
+                pane.SelectedNames.Remove(itemName);
             await RebuildSchemaAsync();
         }
         else if (action == "open")

@@ -375,6 +375,7 @@ public static class FileSyncUi
         UiItem headerRow;
         if (!isRemote)
         {
+            string localName = string.IsNullOrWhiteSpace(m.LocalDeviceName) ? Tr("本机", "This device") : m.LocalDeviceName;
             headerRow = new UiItem
             {
                 Key = "local_head",
@@ -382,7 +383,7 @@ public static class FileSyncUi
                 Align = "between",
                 Items =
                 [
-                    new UiItem { Key = "local_name", Type = "text", Icon = UiIconNames.Monitor, Label = string.IsNullOrWhiteSpace(m.LocalDeviceName) ? Tr("本机", "This device") : m.LocalDeviceName },
+                    new UiItem { Key = "local_name", Type = "status", Icon = UiIconNames.Monitor, Severity = "info", Value = J(localName) },
                     new UiItem { Key = "local_badge", Type = "badge", Value = J(Tr("本机", "Local")), Severity = "info" },
                     new UiItem { Key = "sp_lh", Type = "spacer" },
                     new UiItem
@@ -424,7 +425,7 @@ public static class FileSyncUi
                         Key = KeyXferPeer,
                         Type = "select",
                         Label = Tr("远端设备", "Remote peer"),
-                        Width = 148,
+                        Width = 152,
                         Disabled = m.Peers.Count == 0,
                         Value = J(m.TransferPeerId ?? string.Empty),
                         Options = peerOpts
@@ -433,29 +434,27 @@ public static class FileSyncUi
             };
         }
 
-        // 工具栏行：后退 / 上一级 / 刷新 / 新建 + 路径输入 + 常用目录
+        // 工具栏行：统一 30×30 无边框图标按钮 + 宽路径输入，零空白断层
         var rootsMenu = pane.Roots.Select(r => new { id = r.Path, label = r.Label }).ToList();
         var navRow = new UiItem
         {
             Key = isRemote ? "remote_nav" : "local_nav",
             Type = "row",
-            Align = "between",
+            Align = "left",
             Items =
             [
                 new UiItem
                 {
                     Key = isRemote ? KeyRemoteBack : KeyLocalBack,
-                    Type = "button",
-                    Label = "←",
-                    Style = UiItemStyles.Outline,
+                    Type = "icon_button",
+                    Label = Tr("← 返回", "← Back"),
                     Disabled = pane.BackHistory.Count == 0 || (isRemote && !hasPeer)
                 },
                 new UiItem
                 {
                     Key = isRemote ? KeyRemoteUp : KeyLocalUp,
-                    Type = "button",
-                    Label = "↑",
-                    Style = UiItemStyles.Outline,
+                    Type = "icon_button",
+                    Label = Tr("↑ 上级目录", "↑ Up"),
                     Disabled = pane.ParentPath is null || (isRemote && !hasPeer)
                 },
                 new UiItem
@@ -474,12 +473,11 @@ public static class FileSyncUi
                     Label = Tr("新建文件夹", "New folder"),
                     Disabled = !browsable || (isRemote && !hasPeer)
                 },
-                new UiItem { Key = isRemote ? "sp_rn" : "sp_ln", Type = "spacer" },
                 new UiItem
                 {
                     Key = isRemote ? KeyRemotePath : KeyLocalPath,
                     Type = "input",
-                    Width = 195,
+                    Width = 285,
                     Placeholder = isRemote ? Tr("远端路径", "Remote path") : Tr("路径", "Path"),
                     Disabled = isRemote && !hasPeer,
                     Value = J(pane.CurrentPath)
@@ -508,32 +506,18 @@ public static class FileSyncUi
         var fileList = new UiItem
         {
             Key = isRemote ? KeyRemoteFiles : KeyLocalFiles,
-            Type = "item_list",
-            Style = UiItemStyles.Inline,
+            Type = "tree",
             Placeholder = placeholder,
-            Columns =
-            [
-                new UiTableColumn { Key = "sel", Label = Tr("选择", "Select"), Badge = "✓", Color = "#3B82F6" }
-            ],
-            RowActions =
-            [
-                new UiRowAction
-                {
-                    Id = "open",
-                    Label = Tr("打开", "Open"),
-                    Icon = UiIconNames.Folder,
-                    Style = UiItemStyles.Icon,
-                    WhenKey = "is_dir",
-                    WhenEquals = J("true")
-                }
-            ],
-            Value = J(BuildPaneRows(pane, page))
+            Value = J(BuildPaneTreeNodes(pane, page))
         };
 
         var cardItems = new List<UiItem> { headerRow, navRow, fileList };
         if (pane.Entries.Count > 0 && browsable)
         {
             bool allSelected = pane.Entries.All(e => pane.SelectedNames.Contains(e.Name));
+            string countText = selCount > 0
+                ? Tr($"已选 {selCount}/{pane.Entries.Count}", $"{selCount}/{pane.Entries.Count} selected")
+                : Tr($"{pane.Entries.Count} 项", $"{pane.Entries.Count} items");
             var footerItems = new List<UiItem>
             {
                 new()
@@ -541,7 +525,13 @@ public static class FileSyncUi
                     Key = isRemote ? KeyRemoteSelectAll : KeyLocalSelectAll,
                     Type = "button",
                     Label = allSelected ? Tr("取消全选", "Clear all") : Tr("全选", "Select all"),
-                    Style = UiItemStyles.Outline
+                    Style = UiItemStyles.Ghost
+                },
+                new()
+                {
+                    Key = isRemote ? "remote_cnt" : "local_cnt",
+                    Type = "text",
+                    Label = countText
                 }
             };
             if (totalPages > 1)
@@ -550,9 +540,8 @@ public static class FileSyncUi
                 footerItems.Add(new UiItem
                 {
                     Key = isRemote ? KeyRemotePrev : KeyLocalPrev,
-                    Type = "button",
-                    Label = "<",
-                    Style = UiItemStyles.Outline,
+                    Type = "icon_button",
+                    Label = Tr("< 上一页", "< Previous page"),
                     Disabled = page <= 0
                 });
                 footerItems.Add(new UiItem
@@ -564,9 +553,8 @@ public static class FileSyncUi
                 footerItems.Add(new UiItem
                 {
                     Key = isRemote ? KeyRemoteNext : KeyLocalNext,
-                    Type = "button",
-                    Label = ">",
-                    Style = UiItemStyles.Outline,
+                    Type = "icon_button",
+                    Label = Tr("> 下一页", "> Next page"),
                     Disabled = page >= totalPages - 1
                 });
             }
@@ -587,12 +575,13 @@ public static class FileSyncUi
         };
     }
 
-    private static List<Dictionary<string, object?>> BuildPaneRows(FilePaneState pane, int page)
+    private static List<Dictionary<string, object?>> BuildPaneTreeNodes(FilePaneState pane, int page)
     {
         bool browsable = !string.IsNullOrWhiteSpace(pane.CurrentPath);
-        var rows = new List<Dictionary<string, object?>>();
+        var nodes = new List<Dictionary<string, object?>>();
         foreach (var entry in pane.Entries.Skip(page * FilePaneState.DefaultPageSize).Take(FilePaneState.DefaultPageSize))
         {
+            bool isSelected = browsable && pane.SelectedNames.Contains(entry.Name);
             var metaParts = new List<string>();
             if (entry.MtimeMs > 0)
             {
@@ -600,22 +589,36 @@ public static class FileSyncUi
             }
             metaParts.Add(entry.IsDir ? Tr("文件夹", "Folder") : SyncEngine.FormatBytes(entry.Size));
 
-            var row = new Dictionary<string, object?>
+            string icon = isSelected
+                ? UiIconNames.CheckCircle
+                : entry.IsDir
+                    ? UiIconNames.Folder
+                    : UiFileKinds.ForFileName(entry.Name);
+            string? tone = isSelected
+                ? UiTones.Accent
+                : entry.IsDir
+                    ? UiTones.Warning
+                    : null;
+
+            var node = new Dictionary<string, object?>
             {
                 ["id"] = entry.Name,
                 ["title"] = entry.Name,
-                ["subtitle"] = string.Join(" · ", metaParts),
-                ["tip"] = entry.FullPath,
-                ["dot"] = entry.IsDir ? UiTones.Warning : UiTones.Muted,
-                ["is_dir"] = entry.IsDir ? "true" : "false"
+                ["icon"] = icon,
+                ["tone"] = tone,
+                ["selected"] = isSelected,
+                ["status"] = string.Join(" · ", metaParts)
             };
-            if (browsable)
+            if (entry.IsDir)
             {
-                row["checks"] = new Dictionary<string, bool> { ["sel"] = pane.SelectedNames.Contains(entry.Name) };
+                node["actions"] = new object[]
+                {
+                    new { id = "open", label = Tr("打开", "Open"), icon = UiIconNames.ChevronRight }
+                };
             }
-            rows.Add(row);
+            nodes.Add(node);
         }
-        return rows;
+        return nodes;
     }
 
     private static List<object> BuildTransferSummaryChips(FileSyncUiModel m)
