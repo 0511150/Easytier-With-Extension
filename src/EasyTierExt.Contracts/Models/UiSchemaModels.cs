@@ -750,12 +750,18 @@ public static class UiFeatures
     /// </summary>
     public const string DynamicOptions = "dynamic_options";
 
+    /// <summary>
+    /// 原生双栏文件浏览器控件（<c>type: "file_browser"</c>）：工具栏 + 快捷路径下拉框 +
+    /// 名称/修改日期/类型/大小 四列勾选表格 + 双击进入 + 内联重命名 + 右键菜单（删除/重命名/全选）。
+    /// </summary>
+    public const string FileBrowser = "file_browser";
+
     /// <summary>本宿主支持的全部能力。</summary>
     public static readonly string[] All = [ItemStyle, ScreenLayoutContext, ScreenLayoutPointer, ScreenLayoutMenu, SectionHeader, FileList, DropZone, PathBar,
         Visibility, RowActionMenu, ItemList, Activity, Metrics, TablePaging, TableRowDetail, SectionFill, Overlay, GlobalOverlay, Chips, TileGrid, ViewportMessage, ViewerLayout,
         SectionTabs, TileSelect, ChartKinds, Tree, Canvas, TitleBar, TitleChips, IconToggle, TitleControls, TitleNumber, ViewportOverlay, ItemListChecks, ItemListCheckLinks,
         NetworkConfig, ItemListCheckAddr, ItemListExpand, ItemListGrid, CardClick, PageFileDrop, HeaderChips, ScreenLayoutGroups,
-        TitleRich, LayoutContainers, ButtonMenu, DynamicOptions];
+        TitleRich, LayoutContainers, ButtonMenu, DynamicOptions, FileBrowser];
 }
 
 public sealed class UiSelectOption

@@ -56,6 +56,10 @@ public static class SyncProtocol
     public const string TypeFsMkdirOk = "fs_mkdir_ok";
     public const string TypeFsWalk = "fs_walk";
     public const string TypeFsWalkOk = "fs_walk_ok";
+    public const string TypeFsRename = "fs_rename";
+    public const string TypeFsRenameOk = "fs_rename_ok";
+    public const string TypeFsDelete = "fs_delete";
+    public const string TypeFsDeleteOk = "fs_delete_ok";
     public const string TypeError = "error";
 
     public const string ErrorVersion = "version";
@@ -215,6 +219,7 @@ public sealed class SyncMessage
     [JsonPropertyName("fs_roots")] public List<FsRootEntry>? FsRoots { get; set; }
     [JsonPropertyName("fs_entries")] public List<FsItemEntry>? FsEntries { get; set; }
     [JsonPropertyName("default_path")] public string? DefaultPath { get; set; }
+    [JsonPropertyName("new_name")] public string? NewName { get; set; }
     [JsonPropertyName("code")] public string? Code { get; set; }
     [JsonPropertyName("message")] public string? Message { get; set; }
 

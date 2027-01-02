@@ -351,13 +351,49 @@ public sealed class SyncServer(
 
             case SyncProtocol.TypeFsMkdir:
             {
-                if (string.IsNullOrWhiteSpace(req.FsPath) || string.IsNullOrWhiteSpace(req.FolderName))
+                if (string.IsNullOrWhiteSpace(req.FsPath))
                     throw new SyncException(SyncProtocol.ErrorBadRequest, "Invalid fs_mkdir params");
-                string created = LocalFileBrowser.CreateDirectory(req.FsPath, req.FolderName);
+                string name;
+                string created;
+                if (string.IsNullOrWhiteSpace(req.FolderName) || req.FolderName == "*")
+                {
+                    (name, created) = LocalFileBrowser.CreateUniqueFolder(req.FsPath);
+                }
+                else
+                {
+                    name = req.FolderName;
+                    created = LocalFileBrowser.CreateDirectory(req.FsPath, req.FolderName);
+                }
                 await SyncProtocol.WriteFrameAsync(stream, new SyncMessage
                 {
                     Type = SyncProtocol.TypeFsMkdirOk,
-                    FsPath = created
+                    FsPath = created,
+                    FolderName = name
+                }, ct).ConfigureAwait(false);
+                break;
+            }
+
+            case SyncProtocol.TypeFsRename:
+            {
+                if (string.IsNullOrWhiteSpace(req.FsPath) || string.IsNullOrWhiteSpace(req.FolderName) || string.IsNullOrWhiteSpace(req.NewName))
+                    throw new SyncException(SyncProtocol.ErrorBadRequest, "Invalid fs_rename params");
+                string renamed = LocalFileBrowser.RenameItem(req.FsPath, req.FolderName, req.NewName);
+                await SyncProtocol.WriteFrameAsync(stream, new SyncMessage
+                {
+                    Type = SyncProtocol.TypeFsRenameOk,
+                    FsPath = renamed
+                }, ct).ConfigureAwait(false);
+                break;
+            }
+
+            case SyncProtocol.TypeFsDelete:
+            {
+                if (string.IsNullOrWhiteSpace(req.FsPath) || string.IsNullOrWhiteSpace(req.FolderName))
+                    throw new SyncException(SyncProtocol.ErrorBadRequest, "Invalid fs_delete params");
+                LocalFileBrowser.DeleteItem(req.FsPath, req.FolderName);
+                await SyncProtocol.WriteFrameAsync(stream, new SyncMessage
+                {
+                    Type = SyncProtocol.TypeFsDeleteOk
                 }, ct).ConfigureAwait(false);
                 break;
             }

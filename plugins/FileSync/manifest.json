@@ -2,7 +2,7 @@
   "id": "file-sync",
   "name": "文件同步",
   "name_en": "File Sync",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "author": "EasyTier Extension",
   "description": "让多台电脑里的文件夹保持一致，一边改了文件，另一边自动更新",
   "description_en": "Keep folders identical across your computers: change a file on one, and the others update automatically",

@@ -56,6 +56,7 @@ internal static class Program
     private static bool _hasContainers;
     private static bool _hasOverlay;
     private static bool _hasFill;
+    private static bool _hasFileBrowser;
 
     public static async Task Main(string[] args)
     {
@@ -136,6 +137,7 @@ internal static class Program
         _hasContainers = _host.HasUiFeature(UiFeatures.LayoutContainers);
         _hasOverlay = _host.HasUiFeature(UiFeatures.Overlay);
         _hasFill = _host.HasUiFeature(UiFeatures.SectionFill);
+        _hasFileBrowser = _host.HasUiFeature(UiFeatures.FileBrowser);
 
         _networks = await _host.GetNetworksAsync();
 
@@ -395,6 +397,14 @@ internal static class Program
                 break;
 
             // ---- 双栏文件传输 ----
+            case FileSyncUi.KeyLocalBrowser:
+                await HandleNativeBrowserActionAsync(_localPane, isRemote: false, ev.Action, ev.RowId, ev.Value);
+                break;
+
+            case FileSyncUi.KeyRemoteBrowser:
+                await HandleNativeBrowserActionAsync(_remotePane, isRemote: true, ev.Action, ev.RowId, ev.Value);
+                break;
+
             case FileSyncUi.KeyXferPeer when ev.Action == "change":
                 _transferPeerId = Str(ev.Value);
                 _remotePane.BackHistory.Clear();
@@ -1049,6 +1059,183 @@ internal static class Program
         }
     }
 
+    private static async Task HandleNativeBrowserActionAsync(FilePaneState pane, bool isRemote, string action, string? rowId, JsonElement? value)
+    {
+        switch (action)
+        {
+            case "back":
+                if (pane.BackHistory.Count == 0) return;
+                pane.RenamingName = null;
+                if (isRemote) await LoadRemotePaneAsync(pane.BackHistory.Pop(), pushHistory: false);
+                else { LoadLocalPane(pane.BackHistory.Pop(), pushHistory: false); await RebuildSchemaAsync(); }
+                break;
+
+            case "up":
+                if (pane.ParentPath is null) return;
+                pane.RenamingName = null;
+                if (isRemote) await LoadRemotePaneAsync(pane.ParentPath, pushHistory: true);
+                else { LoadLocalPane(pane.ParentPath, pushHistory: true); await RebuildSchemaAsync(); }
+                break;
+
+            case "refresh":
+                pane.RenamingName = null;
+                if (isRemote) await LoadRemotePaneAsync(pane.CurrentPath, pushHistory: false, reloadRoots: true);
+                else { pane.Roots = LocalFileBrowser.GetRoots(); LoadLocalPane(pane.CurrentPath, pushHistory: false); await RebuildSchemaAsync(); }
+                break;
+
+            case "navigate":
+            {
+                string target = Str(value) ?? string.Empty;
+                pane.RenamingName = null;
+                if (isRemote) await LoadRemotePaneAsync(target, pushHistory: true);
+                else { LoadLocalPane(target, pushHistory: true); await RebuildSchemaAsync(); }
+                break;
+            }
+
+            case "peer" when isRemote:
+                _transferPeerId = Str(value);
+                _remotePane.BackHistory.Clear();
+                _remotePane.SelectedNames.Clear();
+                _remotePane.RenamingName = null;
+                _remotePane.Page = 0;
+                _ = LoadRemotePaneAsync(null, pushHistory: false, resetHistory: true);
+                await RebuildSchemaAsync();
+                break;
+
+            case "open" when !string.IsNullOrEmpty(rowId):
+            {
+                var entry = pane.Entries.FirstOrDefault(e => e.Name == rowId && e.IsDir);
+                if (entry is null) return;
+                pane.RenamingName = null;
+                if (isRemote) await LoadRemotePaneAsync(entry.FullPath, pushHistory: true);
+                else { LoadLocalPane(entry.FullPath, pushHistory: true); await RebuildSchemaAsync(); }
+                break;
+            }
+
+            case "toggle_select" when !string.IsNullOrEmpty(rowId):
+            {
+                bool on = value is { ValueKind: JsonValueKind.True };
+                if (on) pane.SelectedNames.Add(rowId);
+                else pane.SelectedNames.Remove(rowId);
+                await RebuildSchemaAsync();
+                break;
+            }
+
+            case "select_all":
+            {
+                bool on = value is { ValueKind: JsonValueKind.True };
+                if (on) { foreach (var e in pane.Entries) pane.SelectedNames.Add(e.Name); }
+                else pane.SelectedNames.Clear();
+                await RebuildSchemaAsync();
+                break;
+            }
+
+            case "send":
+                EnqueueSelected(isRemote ? DirectTransferDirection.Download : DirectTransferDirection.Upload);
+                await RebuildSchemaAsync();
+                break;
+
+            case "mkdir" when !string.IsNullOrWhiteSpace(pane.CurrentPath):
+                try
+                {
+                    string createdName;
+                    if (isRemote)
+                    {
+                        if (CreateRemoteClient() is not { } client) return;
+                        (createdName, _) = await client.FsCreateUniqueFolderAsync(pane.CurrentPath, CancellationToken.None);
+                        await LoadRemotePaneAsync(pane.CurrentPath, pushHistory: false);
+                    }
+                    else
+                    {
+                        (createdName, _) = LocalFileBrowser.CreateUniqueFolder(pane.CurrentPath);
+                        LoadLocalPane(pane.CurrentPath, pushHistory: false);
+                    }
+                    pane.RenamingName = createdName;
+                    await RebuildSchemaAsync();
+                }
+                catch (Exception ex)
+                {
+                    _notices?.Show(ex.Message, UiNotifySeverities.Error);
+                }
+                break;
+
+            case "rename_start" when !string.IsNullOrEmpty(rowId):
+                pane.RenamingName = rowId;
+                await RebuildSchemaAsync();
+                break;
+
+            case "rename_cancel":
+                pane.RenamingName = null;
+                await RebuildSchemaAsync();
+                break;
+
+            case "rename_commit" when !string.IsNullOrEmpty(rowId):
+            {
+                string newName = (Str(value) ?? string.Empty).Trim();
+                pane.RenamingName = null;
+                if (string.IsNullOrEmpty(newName) || newName == rowId)
+                {
+                    await RebuildSchemaAsync();
+                    return;
+                }
+                try
+                {
+                    if (isRemote)
+                    {
+                        if (CreateRemoteClient() is not { } client) return;
+                        await client.FsRenameAsync(pane.CurrentPath, rowId, newName, CancellationToken.None);
+                        await LoadRemotePaneAsync(pane.CurrentPath, pushHistory: false);
+                    }
+                    else
+                    {
+                        LocalFileBrowser.RenameItem(pane.CurrentPath, rowId, newName);
+                        LoadLocalPane(pane.CurrentPath, pushHistory: false);
+                        await RebuildSchemaAsync();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _notices?.Show(ex.Message, UiNotifySeverities.Error);
+                    await RebuildSchemaAsync();
+                }
+                break;
+            }
+
+            case "delete" when !string.IsNullOrEmpty(rowId):
+                try
+                {
+                    if (isRemote)
+                    {
+                        if (CreateRemoteClient() is not { } client) return;
+                        await client.FsDeleteAsync(pane.CurrentPath, rowId, CancellationToken.None);
+                        pane.SelectedNames.Remove(rowId);
+                        await LoadRemotePaneAsync(pane.CurrentPath, pushHistory: false);
+                    }
+                    else
+                    {
+                        LocalFileBrowser.DeleteItem(pane.CurrentPath, rowId);
+                        pane.SelectedNames.Remove(rowId);
+                        LoadLocalPane(pane.CurrentPath, pushHistory: false);
+                        await RebuildSchemaAsync();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _notices?.Show(ex.Message, UiNotifySeverities.Error);
+                }
+                break;
+        }
+    }
+
+    private static RemotePeerSyncTarget? CreateRemoteClient()
+    {
+        if (string.IsNullOrEmpty(_transferPeerId)) return null;
+        var addrs = BuildPeerAddresses(_transferPeerId);
+        if (addrs.Count == 0) return null;
+        string peerLabel = BuildPeerOptions().FirstOrDefault(p => p.Id == _transferPeerId)?.Label ?? _transferPeerId;
+        return new RemotePeerSyncTarget(peerLabel, _transferPeerId, addrs, _settings.DeviceId, LocalDeviceName(), _hashCache, _transfers);
+    }
+
     private static async Task HandlePaneItemActionAsync(FilePaneState pane, bool isRemote, string action, string itemName, JsonElement? value)
     {
         if (action == "select")
@@ -1249,6 +1436,7 @@ internal static class Program
             HasContainers: _hasContainers,
             HasOverlay: _hasOverlay,
             HasFill: _hasFill,
+            HasFileBrowser: _hasFileBrowser,
             LocalDeviceName: LocalDeviceName(),
             LocalPane: _localPane,
             RemotePane: _remotePane,

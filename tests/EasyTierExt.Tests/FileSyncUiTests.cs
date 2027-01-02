@@ -139,6 +139,7 @@ public sealed class FileSyncUiTests : IDisposable
             HasContainers: true,
             HasOverlay: true,
             HasFill: true,
+            HasFileBrowser: true,
             LocalDeviceName: "Gaming",
             LocalPane: new FilePaneState(),
             RemotePane: new FilePaneState(),
@@ -147,43 +148,68 @@ public sealed class FileSyncUiTests : IDisposable
             MkdirDraft: null);
     }
 
-    private static FileSyncUiModel CreateTransferModel(ActiveSyncOverlay overlay = ActiveSyncOverlay.None)
+    private static FileSyncUiModel CreateTransferModel(
+        ActiveSyncOverlay overlay = ActiveSyncOverlay.None,
+        string? renamingName = null)
     {
-        var settings = new SyncSettings { CurrentLocalFolder = @"D:\Project\Unity" };
+        var settings = new SyncSettings { CurrentLocalFolder = @"D:\Project\Unity\" };
         settings.Normalize();
 
-        long t1 = DateTimeOffset.Now.AddDays(-2).ToUnixTimeMilliseconds();
+        long t1 = DateTimeOffset.Now.AddDays(-12).ToUnixTimeMilliseconds();
         long t2 = DateTimeOffset.Now.AddHours(-5).ToUnixTimeMilliseconds();
+
+        var localEntries = new List<FsItemEntry>
+        {
+            new("land_transformer_demoA", @"D:\Project\Unity\land_transformer_demoA", true, 0, t1),
+            new("MillField_Scene", @"D:\Project\Unity\MillField_Scene", true, 0, t1),
+            new("TestA", @"D:\Project\Unity\TestA", true, 0, t2),
+            new("ValleyView", @"D:\Project\Unity\ValleyView", true, 0, t2)
+        };
+        if (renamingName is not null)
+        {
+            localEntries.Add(new(renamingName, $@"D:\Project\Unity\{renamingName}", true, 0, t2));
+        }
 
         var localPane = new FilePaneState
         {
-            CurrentPath = @"D:\Project\Unity",
+            CurrentPath = @"D:\Project\Unity\",
             ParentPath = @"D:\Project",
-            Roots = [new FsRootEntry(Lang.Tr("桌面", "Desktop"), @"C:\Users\Demo\Desktop"), new FsRootEntry("D:", @"D:\")],
-            Entries =
+            RenamingName = renamingName,
+            Roots =
             [
-                new FsItemEntry("land_transformer_demoA", @"D:\Project\Unity\land_transformer_demoA", true, 0, t1),
-                new FsItemEntry("MillField_Scene", @"D:\Project\Unity\MillField_Scene", true, 0, t1),
-                new FsItemEntry("TestA", @"D:\Project\Unity\TestA", true, 0, t2),
-                new FsItemEntry("ValleyView", @"D:\Project\Unity\ValleyView", true, 0, t2),
-                new FsItemEntry("geek.exe", @"D:\Project\Unity\geek.exe", false, 7_580_000, t2)
-            ]
+                new FsRootEntry(Lang.Tr("此电脑", "This PC"), string.Empty, "pc"),
+                new FsRootEntry("(C:)", @"C:\", "drive"),
+                new FsRootEntry("Games (D:)", @"D:\", "drive"),
+                new FsRootEntry(Lang.Tr("我的文档", "Documents"), @"C:\Users\Demo\Documents", "document"),
+                new FsRootEntry(Lang.Tr("桌面", "Desktop"), @"C:\Users\Demo\Desktop", "desktop"),
+                new FsRootEntry(Lang.Tr("图片", "Pictures"), @"C:\Users\Demo\Pictures", "image"),
+                new FsRootEntry(Lang.Tr("视频", "Videos"), @"C:\Users\Demo\Videos", "video"),
+                new FsRootEntry(Lang.Tr("音乐", "Music"), @"C:\Users\Demo\Music", "audio"),
+                new FsRootEntry(Lang.Tr("下载", "Downloads"), @"C:\Users\Demo\Downloads", "download")
+            ],
+            Entries = localEntries
         };
         localPane.BackHistory.Push(@"D:\Project");
-        localPane.SelectedNames.Add("land_transformer_demoA");
+        if (renamingName is null) localPane.SelectedNames.Add("land_transformer_demoA");
 
         var remotePane = new FilePaneState
         {
             CurrentPath = @"C:\Users\ASUS\Desktop",
             ParentPath = @"C:\Users\ASUS",
-            Roots = [new FsRootEntry(Lang.Tr("桌面", "Desktop"), @"C:\Users\ASUS\Desktop"), new FsRootEntry("C:", @"C:\")],
+            Roots =
+            [
+                new FsRootEntry(Lang.Tr("此电脑", "This PC"), string.Empty, "pc"),
+                new FsRootEntry("(C:)", @"C:\", "drive"),
+                new FsRootEntry(Lang.Tr("桌面", "Desktop"), @"C:\Users\ASUS\Desktop", "desktop")
+            ],
             Entries =
             [
                 new FsItemEntry("CC Switch", @"C:\Users\ASUS\Desktop\CC Switch", true, 0, t1),
+                new FsItemEntry("desktop.ini", @"C:\Users\ASUS\Desktop\desktop.ini", false, 1024, t1),
                 new FsItemEntry("Easytier-Ext", @"C:\Users\ASUS\Desktop\Easytier-Ext", true, 0, t2),
                 new FsItemEntry("emcp", @"C:\Users\ASUS\Desktop\emcp", true, 0, t2),
-                new FsItemEntry("desktop.ini", @"C:\Users\ASUS\Desktop\desktop.ini", false, 1024, t1),
-                new FsItemEntry("report.pdf", @"C:\Users\ASUS\Desktop\report.pdf", false, 2_450_000, t2)
+                new FsItemEntry("Epic Games", @"C:\Users\ASUS\Desktop\Epic Games", true, 0, t2),
+                new FsItemEntry("land_transformer_demoA", @"C:\Users\ASUS\Desktop\land_transformer_demoA", true, 0, t2)
             ]
         };
 
@@ -198,7 +224,7 @@ public sealed class FileSyncUiTests : IDisposable
         };
 
         var mkdirDraft = overlay == ActiveSyncOverlay.NewFolder
-            ? new NewFolderDraft { IsRemote = false, ParentPath = @"D:\Project\Unity", Name = string.Empty }
+            ? new NewFolderDraft { IsRemote = false, ParentPath = @"D:\Project\Unity\", Name = string.Empty }
             : null;
 
         return new FileSyncUiModel(
@@ -218,6 +244,7 @@ public sealed class FileSyncUiTests : IDisposable
             HasContainers: true,
             HasOverlay: true,
             HasFill: true,
+            HasFileBrowser: true,
             LocalDeviceName: "Gaming",
             LocalPane: localPane,
             RemotePane: remotePane,
@@ -331,12 +358,9 @@ public sealed class FileSyncUiTests : IDisposable
         Assert.DoesNotContain("IP address", xferJson);
 
         var panesSection = xferBack.Sections.Single(s => s.Id == FileSyncUi.SectionTransferPanes);
-        var allItems = panesSection.Items
-            .SelectMany(i => i.Items ?? [])
-            .SelectMany(i => i.Items ?? [])
-            .ToList();
-        Assert.Contains(allItems, i => i.Key == FileSyncUi.KeyLocalFiles && i.Type == "tree");
-        Assert.Contains(allItems, i => i.Key == FileSyncUi.KeyRemoteFiles && i.Type == "tree");
+        var browsers = panesSection.Items.SelectMany(i => i.Items ?? []).ToList();
+        Assert.Contains(browsers, i => i.Key == FileSyncUi.KeyLocalBrowser && i.Type == "file_browser");
+        Assert.Contains(browsers, i => i.Key == FileSyncUi.KeyRemoteBrowser && i.Type == "file_browser");
     }
 
     [AvaloniaFact]
@@ -350,9 +374,9 @@ public sealed class FileSyncUiTests : IDisposable
             ("v4-03-changes", CreateModel(empty: false, activeView: FileSyncUi.ViewChanges), 1180, 680),
             ("v4-04-task-modal", CreateModel(empty: false, activeView: FileSyncUi.ViewTasks, overlay: ActiveSyncOverlay.TaskEditor, includeDraft: true), 1180, 720),
             ("v4-05-narrow-720", CreateModel(empty: false, activeView: FileSyncUi.ViewTasks), 720, 640),
-            ("v6-01-transfer-wide", CreateTransferModel(), 1180, 780),
-            ("v6-02-transfer-narrow", CreateTransferModel(), 760, 740),
-            ("v6-03-transfer-mkdir", CreateTransferModel(ActiveSyncOverlay.NewFolder), 1180, 720)
+            ("v7-01-transfer-wide", CreateTransferModel(), 1180, 780),
+            ("v7-02-transfer-rename", CreateTransferModel(renamingName: "新建文件夹"), 1180, 780),
+            ("v7-03-transfer-narrow", CreateTransferModel(), 760, 780)
         };
 
         foreach (var (name, model, w, h) in cases)

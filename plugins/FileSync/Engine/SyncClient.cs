@@ -138,6 +138,51 @@ public sealed class RemotePeerSyncTarget(
         return reply.FsPath ?? LocalFileBrowser.JoinRemotePath(parentPath, folderName);
     }
 
+    public async Task<(string Name, string FullPath)> FsCreateUniqueFolderAsync(string parentPath, CancellationToken ct)
+    {
+        await using var conn = await OpenAuthenticatedAsync(ct).ConfigureAwait(false);
+        await SyncProtocol.WriteFrameAsync(conn.Stream, new SyncMessage
+        {
+            Type = SyncProtocol.TypeFsMkdir,
+            FsPath = parentPath,
+            FolderName = "*"
+        }, ct).ConfigureAwait(false);
+        var reply = await ReadCheckedAsync(conn.Stream, ct).ConfigureAwait(false);
+        if (reply.Type != SyncProtocol.TypeFsMkdirOk)
+            throw new SyncException(null, Tr("创建对方文件夹失败", "Failed to create remote folder"));
+        string name = reply.FolderName ?? Path.GetFileName(reply.FsPath ?? string.Empty);
+        return (name, reply.FsPath ?? LocalFileBrowser.JoinRemotePath(parentPath, name));
+    }
+
+    public async Task FsRenameAsync(string parentPath, string oldName, string newName, CancellationToken ct)
+    {
+        await using var conn = await OpenAuthenticatedAsync(ct).ConfigureAwait(false);
+        await SyncProtocol.WriteFrameAsync(conn.Stream, new SyncMessage
+        {
+            Type = SyncProtocol.TypeFsRename,
+            FsPath = parentPath,
+            FolderName = oldName,
+            NewName = newName
+        }, ct).ConfigureAwait(false);
+        var reply = await ReadCheckedAsync(conn.Stream, ct).ConfigureAwait(false);
+        if (reply.Type != SyncProtocol.TypeFsRenameOk)
+            throw new SyncException(null, Tr("重命名失败", "Failed to rename item"));
+    }
+
+    public async Task FsDeleteAsync(string parentPath, string name, CancellationToken ct)
+    {
+        await using var conn = await OpenAuthenticatedAsync(ct).ConfigureAwait(false);
+        await SyncProtocol.WriteFrameAsync(conn.Stream, new SyncMessage
+        {
+            Type = SyncProtocol.TypeFsDelete,
+            FsPath = parentPath,
+            FolderName = name
+        }, ct).ConfigureAwait(false);
+        var reply = await ReadCheckedAsync(conn.Stream, ct).ConfigureAwait(false);
+        if (reply.Type != SyncProtocol.TypeFsDeleteOk)
+            throw new SyncException(null, Tr("删除失败", "Failed to delete item"));
+    }
+
     public async Task<FsWalkResult> FsWalkAsync(string itemPath, CancellationToken ct)
     {
         await using var conn = await OpenAuthenticatedAsync(ct).ConfigureAwait(false);

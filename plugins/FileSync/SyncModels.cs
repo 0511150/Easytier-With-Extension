@@ -267,6 +267,7 @@ public sealed class FilePaneState
     public int Page { get; set; }
     public bool Loading { get; set; }
     public string? Error { get; set; }
+    public string? RenamingName { get; set; }
 }
 
 /// <summary>新建文件夹浮层草稿。</summary>

@@ -306,6 +306,26 @@ public sealed class FileSyncEngineTests : IDisposable
 
         var roots = LocalFileBrowser.GetRoots();
         Assert.NotEmpty(roots);
+        Assert.All(roots, r => Assert.False(string.IsNullOrWhiteSpace(r.Icon)));
+        Assert.Equal("txt", LocalFileBrowser.FormatEntryKind(new FsItemEntry("a.TXT", "", false, 1, 0)));
+        Assert.False(string.IsNullOrEmpty(LocalFileBrowser.FormatEntryDate(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())));
+
+        var (u1Name, u1Path) = LocalFileBrowser.CreateUniqueFolder(dir, "新建文件夹");
+        var (u2Name, u2Path) = LocalFileBrowser.CreateUniqueFolder(dir, "新建文件夹");
+        Assert.Equal("新建文件夹", u1Name);
+        Assert.Equal("新建文件夹 (2)", u2Name);
+        Assert.True(Directory.Exists(u1Path));
+        Assert.True(Directory.Exists(u2Path));
+
+        string renamed = LocalFileBrowser.RenameItem(dir, u2Name, "已重命名");
+        Assert.True(Directory.Exists(renamed));
+        Assert.False(Directory.Exists(u2Path));
+        Assert.Throws<ArgumentException>(() => LocalFileBrowser.RenameItem(dir, u1Name, "../bad"));
+
+        LocalFileBrowser.DeleteItem(dir, u1Name);
+        LocalFileBrowser.DeleteItem(dir, "已重命名");
+        Assert.False(Directory.Exists(u1Path));
+        Assert.False(Directory.Exists(renamed));
 
         var list = LocalFileBrowser.ListDirectory(dir);
         Assert.Equal(3, list.Entries.Count); // excludes .filesync_tmp
@@ -383,6 +403,13 @@ public sealed class FileSyncEngineTests : IDisposable
 
         string mkdirPath = await client.FsMkdirAsync(remoteRoot, "uploaded_here", CancellationToken.None);
         Assert.True(Directory.Exists(mkdirPath));
+
+        var (uniqName, uniqPath) = await client.FsCreateUniqueFolderAsync(remoteRoot, CancellationToken.None);
+        Assert.True(Directory.Exists(uniqPath));
+        await client.FsRenameAsync(remoteRoot, uniqName, "renamed_remote", CancellationToken.None);
+        Assert.True(Directory.Exists(Path.Combine(remoteRoot, "renamed_remote")));
+        await client.FsDeleteAsync(remoteRoot, "renamed_remote", CancellationToken.None);
+        Assert.False(Directory.Exists(Path.Combine(remoteRoot, "renamed_remote")));
 
         var walk = await client.FsWalkAsync(downSrc, CancellationToken.None);
         Assert.False(walk.IsDir);

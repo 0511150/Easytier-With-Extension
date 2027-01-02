@@ -35,6 +35,7 @@ public sealed record FileSyncUiModel(
     bool HasContainers,
     bool HasOverlay,
     bool HasFill,
+    bool HasFileBrowser,
     string LocalDeviceName,
     FilePaneState LocalPane,
     FilePaneState RemotePane,
@@ -73,6 +74,8 @@ public static class FileSyncUi
     public const string KeyTasksList = "tasks_list";
 
     // 双栏文件传输
+    public const string KeyLocalBrowser = "local_browser";
+    public const string KeyRemoteBrowser = "remote_browser";
     public const string KeyXferSendToRemote = "btn_xfer_send_remote";
     public const string KeyXferSendToLocal = "btn_xfer_send_local";
     public const string KeyXferPeer = "xfer_peer";
@@ -180,6 +183,11 @@ public static class FileSyncUi
         }
         else if (m.ActiveView == ViewTransfer)
         {
+            if (m.HasFileBrowser)
+            {
+                values[KeyLocalBrowser] = BuildFileBrowserPayload(m, isRemote: false, HasTransferPeer(m));
+                values[KeyRemoteBrowser] = BuildFileBrowserPayload(m, isRemote: true, HasTransferPeer(m));
+            }
             values[KeyXferSummaryChips] = BuildTransferSummaryChips(m);
             values[KeyXferList] = BuildTransferRows(m);
         }
@@ -281,20 +289,49 @@ public static class FileSyncUi
 
     // ---------------- 视图 2：双栏文件传输 ----------------
 
+    private static bool HasTransferPeer(FileSyncUiModel m) =>
+        !string.IsNullOrEmpty(m.TransferPeerId) && m.Peers.Any(p => p.Id == m.TransferPeerId);
+
     private static List<UiSection> BuildTransferView(FileSyncUiModel m)
     {
-        bool hasPeer = !string.IsNullOrEmpty(m.TransferPeerId) && m.Peers.Any(p => p.Id == m.TransferPeerId);
-        var localCard = BuildBrowserPaneCard(m, isRemote: false, hasPeer);
-        var remoteCard = BuildBrowserPaneCard(m, isRemote: true, hasPeer);
-
-        var panesSection = new UiSection
+        bool hasPeer = HasTransferPeer(m);
+        UiSection panesSection;
+        if (m.HasFileBrowser)
         {
-            Id = SectionTransferPanes,
-            Layout = "flat",
-            Items = m.HasContainers
-                ? [new UiItem { Key = "xfer_grid", Type = "grid", Min = 340, Max = 2, Items = [localCard, remoteCard] }]
-                : [localCard, remoteCard]
-        };
+            var localBrowser = new UiItem
+            {
+                Key = KeyLocalBrowser,
+                Type = "file_browser",
+                Value = J(BuildFileBrowserPayload(m, isRemote: false, hasPeer))
+            };
+            var remoteBrowser = new UiItem
+            {
+                Key = KeyRemoteBrowser,
+                Type = "file_browser",
+                Value = J(BuildFileBrowserPayload(m, isRemote: true, hasPeer))
+            };
+            panesSection = new UiSection
+            {
+                Id = SectionTransferPanes,
+                Layout = "flat",
+                Items = m.HasContainers
+                    ? [new UiItem { Key = "xfer_grid", Type = "grid", Min = 420, Max = 2, Items = [localBrowser, remoteBrowser] }]
+                    : [localBrowser, remoteBrowser]
+            };
+        }
+        else
+        {
+            var localCard = BuildBrowserPaneCard(m, isRemote: false, hasPeer);
+            var remoteCard = BuildBrowserPaneCard(m, isRemote: true, hasPeer);
+            panesSection = new UiSection
+            {
+                Id = SectionTransferPanes,
+                Layout = "flat",
+                Items = m.HasContainers
+                    ? [new UiItem { Key = "xfer_grid", Type = "grid", Min = 340, Max = 2, Items = [localCard, remoteCard] }]
+                    : [localCard, remoteCard]
+            };
+        }
 
         var headerItems = new List<UiItem>
         {
@@ -360,6 +397,76 @@ public static class FileSyncUi
         };
 
         return [panesSection, queueSection];
+    }
+
+    private static object BuildFileBrowserPayload(FileSyncUiModel m, bool isRemote, bool hasPeer)
+    {
+        var pane = isRemote ? m.RemotePane : m.LocalPane;
+        var otherPane = isRemote ? m.LocalPane : m.RemotePane;
+        bool browsable = !string.IsNullOrWhiteSpace(pane.CurrentPath);
+        bool destReady = !string.IsNullOrWhiteSpace(otherPane.CurrentPath);
+        int selCount = pane.Entries.Count(e => pane.SelectedNames.Contains(e.Name));
+        bool canSend = selCount > 0 && browsable && hasPeer && destReady;
+
+        string placeholder;
+        if (isRemote && !hasPeer) placeholder = Tr("暂无在线组网设备", "No online EasyTier peers");
+        else if (pane.Loading) placeholder = Tr("加载中…", "Loading…");
+        else if (!string.IsNullOrEmpty(pane.Error)) placeholder = pane.Error!;
+        else placeholder = Tr("空文件夹", "Empty folder");
+
+        string selectedText = selCount > 0
+            ? Tr($"选中 {selCount} 个文件", selCount == 1 ? "1 selected" : $"{selCount} selected")
+            : string.Empty;
+
+        var entries = pane.Entries.Select(e => new
+        {
+            name = e.Name,
+            mtime = LocalFileBrowser.FormatEntryDate(e.MtimeMs),
+            kind = LocalFileBrowser.FormatEntryKind(e),
+            size = e.IsDir ? "--" : SyncEngine.FormatBytes(e.Size),
+            is_dir = e.IsDir,
+            selected = browsable && pane.SelectedNames.Contains(e.Name),
+            icon = e.IsDir ? UiIconNames.Folder : UiFileKinds.ForFileName(e.Name)
+        }).ToList();
+
+        return new
+        {
+            side = isRemote ? "remote" : "local",
+            device_name = isRemote
+                ? (m.Peers.FirstOrDefault(p => p.Id == m.TransferPeerId)?.Label ?? Tr("远端", "Remote"))
+                : (string.IsNullOrWhiteSpace(m.LocalDeviceName) ? Tr("本机", "This device") : m.LocalDeviceName),
+            device_badge = isRemote ? Tr("远端", "Remote") : Tr("本机", "Local"),
+            peer_id = isRemote ? (m.TransferPeerId ?? string.Empty) : null,
+            peers = isRemote ? m.Peers.Select(p => new { id = p.Id, label = p.Label }).ToList() : null,
+            send_label = Tr("发送", "Send"),
+            can_send = canSend,
+            selected_text = selectedText,
+            current_path = pane.CurrentPath,
+            browsable,
+            can_back = pane.BackHistory.Count > 0 && (!isRemote || hasPeer),
+            can_up = pane.ParentPath is not null && (!isRemote || hasPeer),
+            can_mkdir = browsable && (!isRemote || hasPeer),
+            roots = pane.Roots.Select(r => new { label = r.Label, path = r.Path, icon = r.Icon }).ToList(),
+            entries,
+            renaming_name = pane.RenamingName,
+            placeholder,
+            all_selected = browsable && pane.Entries.Count > 0 && pane.Entries.All(e => pane.SelectedNames.Contains(e.Name)),
+            labels = new
+            {
+                col_name = Tr("名称", "Name"),
+                col_date = Tr("修改日期", "Date modified"),
+                col_type = Tr("类型", "Type"),
+                col_size = Tr("大小", "Size"),
+                tip_back = Tr("返回", "Back"),
+                tip_up = Tr("上级目录", "Up"),
+                tip_refresh = Tr("刷新", "Refresh"),
+                tip_mkdir = Tr("新建文件夹", "New folder"),
+                menu_delete = Tr("删除", "Delete"),
+                menu_rename = Tr("重命名", "Rename"),
+                menu_select_all = Tr("全选", "Select all"),
+                no_peers = Tr("无在线设备", "No online peers")
+            }
+        };
     }
 
     private static UiItem BuildBrowserPaneCard(FileSyncUiModel m, bool isRemote, bool hasPeer)

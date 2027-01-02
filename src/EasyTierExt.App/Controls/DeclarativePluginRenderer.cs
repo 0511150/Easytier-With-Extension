@@ -212,13 +212,14 @@ public sealed partial class DeclarativePluginRenderer
             return new Border { Child = CreateItem(pluginId, menuId, only, ResolveValue(only, cachedValues)) };
         }
 
+        bool flat = string.Equals(section.Layout, "flat", StringComparison.OrdinalIgnoreCase);
         var card = new Border
         {
-            Background = Brush(CardBackground),
-            BorderBrush = Brush(CardBorder),
-            BorderThickness = new Thickness(1),
+            Background = flat ? Brushes.Transparent : Brush(CardBackground),
+            BorderBrush = flat ? Brushes.Transparent : Brush(CardBorder),
+            BorderThickness = flat ? default : new Thickness(1),
             CornerRadius = new CornerRadius(8),
-            Padding = section.Compact ? new Thickness(14, 10, 14, 10) : new Thickness(18, 16, 18, 16)
+            Padding = flat ? default : (section.Compact ? new Thickness(14, 10, 14, 10) : new Thickness(18, 16, 18, 16))
         };
 
         if (containsViewport)
@@ -753,6 +754,7 @@ public sealed partial class DeclarativePluginRenderer
         "checkbox" => CreateCheckBox(pluginId, menuId, item, initial),
         "card_list" => CreateCardList(pluginId, menuId, item, initial, legend),
         "file_list" => CreateFileList(pluginId, menuId, item, initial),
+        "file_browser" => CreateFileBrowser(pluginId, menuId, item, initial),
         "drop_zone" => CreateDropZone(pluginId, menuId, item, initial),
         "path" => CreatePathBar(pluginId, menuId, item, initial),
         "network_config" => CreateNetworkConfig(pluginId, menuId, item, initial),
